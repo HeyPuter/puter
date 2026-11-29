@@ -32,8 +32,6 @@ const en = {
         add_app: 'Add an app',
         add_app_ai: 'Create an app with AI',
         add_app_ai_desc: 'Describe the app you want and AI will build it!',
-        add_app_browse: 'Find an app',
-        add_app_browse_desc: 'Browse the App Center and install what you need',
         add_app_request: 'Request an app',
         add_app_request_c2a: 'Tell us what app you wish Puter had. Your request goes straight to our team.',
         add_app_request_desc: 'Tell us what we should build next',

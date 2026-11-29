@@ -382,8 +382,6 @@ const ko = {
         add_app: '앱 추가',
         add_app_ai: 'AI로 앱 만들기',
         add_app_ai_desc: '원하는 앱을 설명하면 AI가 만들어 드립니다!',
-        add_app_browse: '앱 찾기',
-        add_app_browse_desc: '앱 센터를 둘러보고 필요한 앱을 설치하세요',
         add_app_request: '앱 요청',
         add_app_request_c2a: 'Puter에 있었으면 하는 앱을 알려주세요. 요청은 저희 팀에 바로 전달됩니다.',
         add_app_request_desc: '다음에 만들 앱을 알려주세요',

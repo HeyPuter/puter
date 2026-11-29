@@ -74,7 +74,6 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
      * refuses the tab.
      */
     const ADD_APP_DESTINATIONS = {
-        browse: { site: 'https://apps.puter.com/', appName: 'app-center' },
         ai: { site: 'https://builder.puter.com/', appName: 'builder' },
     };
 
@@ -609,18 +608,12 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
         });
     }
 
-    // What the grid's add-an-app tile asks: which of the three ways to get an app
-    // do you want? Install one that already exists, have one built for you, or ask
-    // for one that doesn't exist yet. Uses the same modal shell as the uninstall
-    // confirmation above, with the options as rows rather than a question.
+    // What the grid's add-an-app tile asks: which way to get an app do you want?
+    // Have one built for you, or ask for one that doesn't exist yet. Uses the same
+    // modal shell as the uninstall confirmation above, with the options as rows
+    // rather than a question.
     function showAddAppModal ({ $el_window }) {
         const options = [
-            {
-                key: 'browse',
-                icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>',
-                title: i18n('add_app_browse'),
-                desc: i18n('add_app_browse_desc'),
-            },
             {
                 key: 'ai',
                 icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M11 3.5 12.7 8.3 17.5 10 12.7 11.7 11 16.5 9.3 11.7 4.5 10 9.3 8.3z"/><path d="M18 14.5 18.8 16.7 21 17.5 18.8 18.3 18 20.5 17.2 18.3 15 17.5 17.2 16.7z"/></svg>',
@@ -638,7 +631,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
         let h = '<div class="myapps-modal-overlay">';
         h += `<div class="myapps-modal myapps-add-modal" role="dialog" aria-modal="true" aria-label="${i18n('add_app')}">`;
 
-        // The three ways in.
+        // The ways in.
         h += '<div class="myapps-add-pane" data-pane="options">';
         h += `<h3>${i18n('add_app')}</h3>`;
         h += '<div class="myapps-add-options">';
@@ -732,7 +725,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
         // When the browser refuses the site's tab, the app opens in-page,
         // exactly like an /app/<name> landing: the same pedagogical
         // click→morph→open intro plays (see beginDeepLinkLaunch) — and since
-        // choosing App Center or the AI builder is usually asking for an app the
+        // choosing the AI builder is usually asking for an app the
         // grid doesn't have yet, the intro is also what INSTALLS it: the tile
         // arrives in the grid with the install choreography, and only then does
         // the window grow out of the app's own slot. The user watches the app

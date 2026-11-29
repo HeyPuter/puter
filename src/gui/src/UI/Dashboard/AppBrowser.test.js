@@ -266,26 +266,27 @@ describe('shared app browser', () => {
         expect(browser._launchingApps.size).toBe(0);
     });
 
-    it.each([
-        ['browse', 'https://apps.puter.com/'],
-        ['ai', 'https://builder.puter.com/'],
-    ])('opens the %s option of the add-app dialog as a signed-in site in a new tab', async (option, site) => {
+    it('offers building an app with AI and requesting one in the add-app dialog', async () => {
+        await mount({ editable: true });
+        $('.myapps-add-tile').trigger('click');
+        const options = $('.myapps-add-option').map((_, el) => el.dataset.addOption).get();
+        expect(options).toEqual(['ai', 'request']);
+    });
+
+    it('opens the AI option of the add-app dialog as a signed-in site in a new tab', async () => {
         const actions = {
             launchApp: vi.fn(async () => {}),
             openSite: vi.fn(() => Promise.resolve()),
         };
         await mount({ editable: true, onLaunch: undefined, actions });
         $('.myapps-add-tile').trigger('click');
-        $(`.myapps-add-option[data-add-option="${option}"]`).trigger('click');
-        expect(actions.openSite).toHaveBeenCalledWith(site);
+        $('.myapps-add-option[data-add-option="ai"]').trigger('click');
+        expect(actions.openSite).toHaveBeenCalledWith('https://builder.puter.com/');
         expect(actions.launchApp).not.toHaveBeenCalled();
         expect($('.myapps-add-modal')).toHaveLength(0);
     });
 
-    it.each([
-        ['browse', 'app-center'],
-        ['ai', 'builder'],
-    ])('opens the %s option\'s app in-page when the browser refuses the tab', async (option, appName) => {
+    it('opens the AI option\'s app in-page when the browser refuses the tab', async () => {
         const actions = {
             launchApp: vi.fn(async () => {}),
             settleTileLaunch: vi.fn(),
@@ -294,9 +295,9 @@ describe('shared app browser', () => {
         puter.apps = { get: async name => ({ name, title: name }) };
         await mount({ editable: true, onLaunch: undefined, actions });
         $('.myapps-add-tile').trigger('click');
-        $(`.myapps-add-option[data-add-option="${option}"]`).trigger('click');
+        $('.myapps-add-option[data-add-option="ai"]').trigger('click');
         await vi.waitFor(() => expect(actions.launchApp).toHaveBeenCalledWith(
-            expect.objectContaining({ name: appName, maximized: true }),
+            expect.objectContaining({ name: 'builder', maximized: true }),
         ));
         expect($('.myapps-add-modal')).toHaveLength(0);
     });
