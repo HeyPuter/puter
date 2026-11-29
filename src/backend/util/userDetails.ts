@@ -240,6 +240,7 @@ export async function buildUserDetails(
         referral_code: user.referral_code,
         oidc_only: oidcOnly,
         otp: !!user.otp_enabled,
+        email_notifications: isUser ? !user.unsubscribed : undefined,
         feature_flags,
         created_ts: toUnixSeconds(user.timestamp),
         metadata,
