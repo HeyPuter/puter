@@ -113,6 +113,11 @@ export class StaticPagesController extends PuterController {
     line-height: 1.5;
     color: #555;
   }
+  p a {
+    color: #111;
+    font-weight: 500;
+    text-underline-offset: 2px;
+  }
   .links {
     position: fixed;
     bottom: 0;
