@@ -28,6 +28,7 @@ import {
     openEditProfileDialog,
 } from './UIAccountDialogs.js';
 import UIProfilePictureCropModal from './UIProfilePictureCropModal.js';
+import UIDashboardDialog from './UIDashboardDialog.js';
 import { isOrgSeat, orgSeatTeamName } from './orgSeat.js';
 
 const TabAccount = {
@@ -150,7 +151,7 @@ const TabAccount = {
             h += '</div>';
             h += '<div class="dashboard-settings-card-info">';
             h += `<strong>${i18n('email_notifications')}</strong>`;
-            h += `<span class="email-notifications-hint">${i18n('email_notifications_description')}</span>`;
+            h += `<span>${i18n('email_notifications_description')}</span>`;
             h += '</div>';
             h += '</div>';
             h += '<label class="dashboard-switch">';
@@ -258,7 +259,6 @@ const TabAccount = {
         }).on('change', async function () {
             const $toggle = $(this);
             const $label = $toggle.closest('.dashboard-switch');
-            const $hint = $el_window.find('.dashboard-section-account .email-notifications-hint');
             const enabled = $toggle.is(':checked');
             savingEmailNotifications = true;
             $toggle.attr('aria-disabled', 'true');
@@ -282,11 +282,14 @@ const TabAccount = {
             $label.removeClass('dashboard-switch-pending');
             if ( ! saved ) {
                 $toggle.prop('checked', ! enabled);
-                $hint.text(i18n('email_notifications_save_failed', [], false));
+                UIDashboardDialog({
+                    message: i18n('email_notifications_save_failed'),
+                    tone: 'error',
+                    ...dialogOptions(this),
+                });
                 return;
             }
             if ( window.user ) window.user.email_notifications = enabled;
-            $hint.text(i18n('email_notifications_description', [], false));
         });
         $el_window.find('.dashboard-section-account .copy-auth-token').on('click', function () {
             openCreateTokenDialog({ ...dialogOptions(this), $sessionsParent: $el_window });
