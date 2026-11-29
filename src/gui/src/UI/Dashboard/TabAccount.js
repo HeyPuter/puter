@@ -250,12 +250,18 @@ const TabAccount = {
         $el_window.find('.dashboard-section-account .change-language').on('click', function () {
             openChangeLanguageDialog(dialogOptions(this));
         });
-        $el_window.find('.dashboard-section-account .toggle-email-notifications').on('change', async function () {
+        // Held off while a save is in flight without `disabled`, which would
+        // drop keyboard focus to <body>.
+        let savingEmailNotifications = false;
+        $el_window.find('.dashboard-section-account .toggle-email-notifications').on('click', function (e) {
+            if ( savingEmailNotifications ) e.preventDefault();
+        }).on('change', async function () {
             const $toggle = $(this);
             const $label = $toggle.closest('.dashboard-switch');
             const $hint = $el_window.find('.dashboard-section-account .email-notifications-hint');
             const enabled = $toggle.is(':checked');
-            $toggle.prop('disabled', true);
+            savingEmailNotifications = true;
+            $toggle.attr('aria-disabled', 'true');
             $label.addClass('dashboard-switch-pending');
             let saved = false;
             try {
@@ -271,7 +277,8 @@ const TabAccount = {
             } catch {
                 // Reported below like a refused request.
             }
-            $toggle.prop('disabled', false);
+            savingEmailNotifications = false;
+            $toggle.removeAttr('aria-disabled');
             $label.removeClass('dashboard-switch-pending');
             if ( ! saved ) {
                 $toggle.prop('checked', ! enabled);
