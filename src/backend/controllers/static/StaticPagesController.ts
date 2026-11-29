@@ -225,14 +225,19 @@ export class StaticPagesController extends PuterController {
                     res.send(err('User not found.'));
                     return;
                 }
+                const resubscribe = `You can turn them back on in your <a href="${origin}/dashboard#account">account settings</a>.`;
                 if (user.unsubscribed) {
-                    res.send(ok('You are already unsubscribed.'));
+                    res.send(
+                        ok(`You are already unsubscribed. ${resubscribe}`),
+                    );
                     return;
                 }
 
                 await this.stores.user.update(user.id, { unsubscribed: 1 });
                 res.send(
-                    ok('You have successfully unsubscribed from all emails.'),
+                    ok(
+                        `You have successfully unsubscribed from notification emails. ${resubscribe}`,
+                    ),
                 );
             },
         );

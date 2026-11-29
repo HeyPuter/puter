@@ -260,6 +260,7 @@ describe('StaticPagesController GET /unsubscribe', () => {
         expect(String(captured.body)).toContain(
             'You have successfully unsubscribed',
         );
+        expect(String(captured.body)).toContain('/dashboard#account');
         const refreshed = await server.stores.user.getById(user.id);
         // User store stores booleans as 1/0 in sqlite; both forms are accepted.
         expect(Boolean(refreshed?.unsubscribed)).toBe(true);
@@ -275,6 +276,7 @@ describe('StaticPagesController GET /unsubscribe', () => {
             res,
         );
         expect(String(captured.body)).toContain('already unsubscribed');
+        expect(String(captured.body)).toContain('/dashboard#account');
     });
 });
 

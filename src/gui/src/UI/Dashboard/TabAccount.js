@@ -140,6 +140,24 @@ const TabAccount = {
                 ? setByTeamNote()
                 : `<button class="button change-email">${i18n('change_email')}</button>`;
             h += '</div>';
+
+            // Email notifications card
+            const notificationsOn = window.user.email_notifications !== false;
+            h += '<div class="dashboard-card dashboard-settings-card">';
+            h += '<div class="dashboard-settings-card-content">';
+            h += '<div class="dashboard-settings-card-icon">';
+            h += '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+            h += '</div>';
+            h += '<div class="dashboard-settings-card-info">';
+            h += `<strong>${i18n('email_notifications')}</strong>`;
+            h += `<span class="email-notifications-hint">${i18n('email_notifications_description')}</span>`;
+            h += '</div>';
+            h += '</div>';
+            h += '<label class="dashboard-switch">';
+            h += `<input type="checkbox" class="toggle-email-notifications"${notificationsOn ? ' checked' : ''} aria-label="${html_encode(i18n('email_notifications', [], false))}">`;
+            h += '<span class="dashboard-switch-slider"></span>';
+            h += '</label>';
+            h += '</div>';
         }
 
         // Language card
@@ -231,6 +249,37 @@ const TabAccount = {
         });
         $el_window.find('.dashboard-section-account .change-language').on('click', function () {
             openChangeLanguageDialog(dialogOptions(this));
+        });
+        $el_window.find('.dashboard-section-account .toggle-email-notifications').on('change', async function () {
+            const $toggle = $(this);
+            const $label = $toggle.closest('.dashboard-switch');
+            const $hint = $el_window.find('.dashboard-section-account .email-notifications-hint');
+            const enabled = $toggle.is(':checked');
+            $toggle.prop('disabled', true);
+            $label.addClass('dashboard-switch-pending');
+            let saved = false;
+            try {
+                const resp = await fetch(`${window.api_origin}/auth/email-notifications`, {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${puter.authToken}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ enabled }),
+                });
+                saved = resp.ok;
+            } catch {
+                // Reported below like a refused request.
+            }
+            $toggle.prop('disabled', false);
+            $label.removeClass('dashboard-switch-pending');
+            if ( ! saved ) {
+                $toggle.prop('checked', ! enabled);
+                $hint.text(i18n('email_notifications_save_failed', [], false));
+                return;
+            }
+            if ( window.user ) window.user.email_notifications = enabled;
+            $hint.text(i18n('email_notifications_description', [], false));
         });
         $el_window.find('.dashboard-section-account .copy-auth-token').on('click', function () {
             openCreateTokenDialog({ ...dialogOptions(this), $sessionsParent: $el_window });
