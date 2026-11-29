@@ -214,7 +214,7 @@ const en = {
         email_change_confirmation_sent: 'A confirmation email has been sent to your new email address. Please check your inbox and follow the instructions to complete the process.',
         email_invalid: 'Email is invalid.',
         email_notifications: 'Email notifications',
-        email_notifications_description: 'Emails about things shared with you and other activity on your account',
+        email_notifications_description: 'Things shared with you, account activity, and news and offers from Puter',
         email_notifications_save_failed: 'Your email notification setting could not be saved. Please try again.',
         email_or_username: 'Email or Username',
         email_required: 'Email is required.',

@@ -4002,8 +4002,8 @@ export class AuthController extends PuterController {
     // -- Email preferences -------------------------------------------
 
     /**
-     * Turns notification emails on or off. Off is the same opt-out the
-     * unsubscribe link in those emails records.
+     * Turns notification and marketing emails on or off. Off is the same
+     * opt-out the unsubscribe link in those emails records.
      */
     @Post('/auth/email-notifications', {
         subdomain: 'api',

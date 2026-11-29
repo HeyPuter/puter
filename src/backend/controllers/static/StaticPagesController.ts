@@ -241,7 +241,7 @@ export class StaticPagesController extends PuterController {
                 await this.stores.user.update(user.id, { unsubscribed: 1 });
                 res.send(
                     ok(
-                        `You have successfully unsubscribed from notification emails. ${resubscribe}`,
+                        `You have successfully unsubscribed from notification and marketing emails. ${resubscribe}`,
                     ),
                 );
             },

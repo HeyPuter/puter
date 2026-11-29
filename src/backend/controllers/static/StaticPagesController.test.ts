@@ -258,7 +258,7 @@ describe('StaticPagesController GET /unsubscribe', () => {
             res,
         );
         expect(String(captured.body)).toContain(
-            'You have successfully unsubscribed',
+            'You have successfully unsubscribed from notification and marketing emails',
         );
         expect(String(captured.body)).toContain('/dashboard#account');
         const refreshed = await server.stores.user.getById(user.id);
