@@ -54,6 +54,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import type { IChatModel } from './types.js';
+import { buildCostsOverride, costKeys } from './utils/pricing.js';
 import { ALIBABA_MODELS } from '../../providers/alibaba/chat/models.js';
 import { AZURE_MODELS } from '../../providers/azure/chat/models.js';
 import { BYTEPLUS_MODELS } from '../../providers/byteplus/chat/models.js';
@@ -68,6 +69,7 @@ import { MISTRAL_MODELS } from '../../providers/mistral/chat/models.js';
 import { MOONSHOT_MODELS } from '../../providers/moonshot/chat/models.js';
 import { OPEN_AI_MODELS } from '../../providers/openai/chat/models.js';
 import { OPEN_ROUTER_MODEL_OVERRIDES } from '../../providers/openrouter/chat/modelOverrides.js';
+import { XAI_CHAT_MODELS } from '../../providers/xai/chat/catalog.js';
 import { XAI_MODELS } from '../../providers/xai/chat/models.js';
 import { ZAI_MODELS } from '../../providers/zai/chat/models.js';
 
@@ -305,16 +307,29 @@ it.each([
 
 // -- Long-prompt pricing tiers ---------------------------------------
 
-// A model whose window passes its vendor's long-prompt threshold but declares
-// no tier bills every long prompt at the short-prompt rate, and nothing fails.
+// A model whose window passes its vendor's long-prompt threshold but bills a
+// long prompt at the short-prompt rate undercharges, and nothing fails. The
+// checks bill prompts around the threshold through the real pricing code.
 // Thresholds and exemptions come only from the vendor's price page in `source`.
-type TierPolicy =
+// A `context` set below the real window can hide a missing tier; out of scope.
+
+/** Where a vendor's long-prompt rate starts. */
+interface TierBoundary {
     /**
-     * Prompts above `threshold` (or at it, when `inclusive`) cost more. The
-     * lowest threshold the vendor publishes, so every model that can reach a
-     * tier needs a decision.
+     * The lowest threshold the vendor publishes, so every model that can reach
+     * a tier needs a decision.
      */
-    | { kind: 'tier'; threshold: number; inclusive?: true; source: string }
+    threshold: number;
+    /** The long rate applies at `threshold` itself, not only above it. */
+    inclusive: boolean;
+    source: string;
+    /** Limits the boundary to one mirrored vendor's models. */
+    puterIdPrefix?: string;
+}
+
+type TierPolicy =
+    /** Every model matches exactly one boundary. */
+    | { kind: 'tier'; boundaries: readonly TierBoundary[] }
     /** The vendor lists one rate per model whatever the prompt size. */
     | { kind: 'noTier'; source: string }
     /** The entries carry no price; a live feed supplies prices and tiers. */
@@ -322,7 +337,23 @@ type TierPolicy =
     /** The vendor's page could not be read to confirm either way. */
     | { kind: 'unverified'; reason: string };
 
+/** How a model's bills disagree with its vendor's boundary. */
+type TierFault =
+    | 'no input rate'
+    | 'long rate under the threshold'
+    | 'no higher rate past the threshold'
+    | 'short rate at an inclusive threshold'
+    | 'long rate at an exclusive threshold';
+
 interface TierExemption {
+    reason: string;
+    source: string;
+    /** The instant the vendor stops billing the tier, when that is scheduled. */
+    startsAt?: string;
+}
+
+interface KnownTierGap {
+    fault: TierFault;
     reason: string;
     source: string;
 }
@@ -336,6 +367,17 @@ const MINIMAX_PRICING = 'https://platform.minimax.io/docs/guides/pricing-paygo';
 const OPENAI_PRICING = 'https://developers.openai.com/api/docs/pricing';
 const XAI_PRICING = 'https://docs.x.ai/docs/models';
 
+const XAI_BOUNDARY = {
+    threshold: 200_000,
+    inclusive: true,
+    source: XAI_PRICING,
+};
+const OPENAI_BOUNDARY = {
+    threshold: 272_000,
+    inclusive: false,
+    source: OPENAI_PRICING,
+};
+
 // Keyed by CATALOGS row; the first test below fails for a row with no entry.
 const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
     ALIBABA_MODELS: {
@@ -345,22 +387,25 @@ const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
             'against https://www.alibabacloud.com/help/en/model-studio/model-pricing',
     },
     // Billed at the mirrored vendor's list price (providers/azure/chat/
-    // models.ts). xAI's tier at 200K is lower than OpenAI's above 272K.
+    // models.ts).
     AZURE_MODELS: {
         kind: 'tier',
-        threshold: 200_000,
-        inclusive: true,
-        source: XAI_PRICING,
+        boundaries: [
+            { ...XAI_BOUNDARY, puterIdPrefix: 'azure:x-ai/' },
+            { ...OPENAI_BOUNDARY, puterIdPrefix: 'azure:openai/' },
+        ],
     },
     BYTEPLUS_MODELS: {
         kind: 'tier',
-        threshold: 128_000,
-        source: BYTEPLUS_PRICING,
+        boundaries: [
+            { threshold: 128_000, inclusive: false, source: BYTEPLUS_PRICING },
+        ],
     },
     CLAUDE_MODELS: {
         kind: 'tier',
-        threshold: 100_000,
-        source: ANTHROPIC_PRICING,
+        boundaries: [
+            { threshold: 100_000, inclusive: false, source: ANTHROPIC_PRICING },
+        ],
     },
     DEEPSEEK_MODELS: {
         kind: 'noTier',
@@ -368,8 +413,9 @@ const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
     },
     GEMINI_MODELS: {
         kind: 'tier',
-        threshold: 200_000,
-        source: GEMINI_PRICING,
+        boundaries: [
+            { threshold: 200_000, inclusive: false, source: GEMINI_PRICING },
+        ],
     },
     GROQ_MODELS: {
         kind: 'noTier',
@@ -379,11 +425,17 @@ const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
         kind: 'noTier',
         source: 'https://hoonify.ai/catalog?mode=inference',
     },
-    META_MODELS: { kind: 'tier', threshold: 200_000, source: META_PRICING },
+    META_MODELS: {
+        kind: 'tier',
+        boundaries: [
+            { threshold: 200_000, inclusive: false, source: META_PRICING },
+        ],
+    },
     MINIMAX_MODELS: {
         kind: 'tier',
-        threshold: 512_000,
-        source: MINIMAX_PRICING,
+        boundaries: [
+            { threshold: 512_000, inclusive: false, source: MINIMAX_PRICING },
+        ],
     },
     MISTRAL_MODELS: {
         kind: 'noTier',
@@ -393,25 +445,21 @@ const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
         kind: 'noTier',
         source: 'https://platform.moonshot.ai/docs/pricing/chat',
     },
-    OPEN_AI_MODELS: {
-        kind: 'tier',
-        threshold: 272_000,
-        source: OPENAI_PRICING,
-    },
+    OPEN_AI_MODELS: { kind: 'tier', boundaries: [OPENAI_BOUNDARY] },
     OPEN_ROUTER_MODEL_OVERRIDES: {
         kind: 'livePricing',
         source: 'min_prompt_tokens in the OpenRouter feed, see openrouter/chat/pricing.ts',
     },
-    XAI_MODELS: {
-        kind: 'tier',
-        threshold: 200_000,
-        inclusive: true,
-        source: XAI_PRICING,
-    },
+    XAI_MODELS: { kind: 'tier', boundaries: [XAI_BOUNDARY] },
     ZAI_MODELS: {
         kind: 'noTier',
         source: 'https://docs.z.ai/guides/overview/pricing',
     },
+};
+
+// The direct xAI provider bills a converted copy of XAI_MODELS.
+const BILLED_AS: Record<string, readonly IChatModel[]> = {
+    XAI_MODELS: XAI_CHAT_MODELS,
 };
 
 const OPENAI_FLAT: TierExemption = {
@@ -483,6 +531,11 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
         'gemini-3-flash-preview': GEMINI_FLAT,
         'gemini-2.5-flash': GEMINI_FLAT,
         'gemini-2.5-flash-lite': GEMINI_FLAT,
+        'gemini-2.5-pro': {
+            reason: 'the legacy route bills at the one Flash rate from this date',
+            source: GEMINI_PRICING,
+            startsAt: '2026-12-01T00:00:00.000Z',
+        },
         'gemini-3.5-flash': {
             reason: 'served and billed as gemini-3.6-flash, which has one rate',
             source: GEMINI_PRICING,
@@ -529,21 +582,34 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
     },
 };
 
-const BYTEPLUS_SEED_TIER: TierExemption = {
+const BYTEPLUS_SEED_TIER: KnownTierGap = {
+    fault: 'no higher rate past the threshold',
     reason: 'BytePlus bills (128, 256] K-token prompts at 2x; catalog has the base band only',
     source: BYTEPLUS_PRICING,
 };
-const XAI_GROK_4_1_FAST_TIER: TierExemption = {
+const XAI_GROK_4_1_FAST_TIER: KnownTierGap = {
+    fault: 'no higher rate past the threshold',
     reason: "xAI's last list price doubled input and output above 128K prompt tokens; catalog is flat",
     source: 'https://web.archive.org/web/20251208160216/https://docs.x.ai/docs/models',
 };
+const AZURE_XAI_BOUNDARY: KnownTierGap = {
+    fault: 'short rate at an inclusive threshold',
+    reason:
+        'xAI and the direct xAI provider bill a prompt of exactly 200,000 ' +
+        'tokens at 2x; this Azure mirror bills it at 1x and doubles only ' +
+        'above 200,000, which may be deliberate',
+    source: XAI_PRICING,
+};
 
-// TEMPORARY: the vendor bills a tier these entries lack, so long prompts are
-// undercharged today. The stale check fails once the catalog gains the tier.
-const KNOWN_TIER_GAPS: Record<string, Record<string, TierExemption>> = {
+// Bills that disagree with the vendor today, each with the one fault it shows.
+// Any other fault still fails, and the stale check fails once this one is gone.
+const KNOWN_TIER_GAPS: Record<string, Record<string, KnownTierGap>> = {
     AZURE_MODELS: {
         'grok-4-1-fast-non-reasoning': XAI_GROK_4_1_FAST_TIER,
         'grok-4-1-fast-reasoning': XAI_GROK_4_1_FAST_TIER,
+        'grok-4.3': AZURE_XAI_BOUNDARY,
+        'grok-4-20-non-reasoning': AZURE_XAI_BOUNDARY,
+        'grok-4-20-reasoning': AZURE_XAI_BOUNDARY,
     },
     BYTEPLUS_MODELS: {
         'seed-2-0-lite-260428': BYTEPLUS_SEED_TIER,
@@ -553,21 +619,62 @@ const KNOWN_TIER_GAPS: Record<string, Record<string, TierExemption>> = {
     },
 };
 
-const declaresTier = (model: IChatModel) =>
-    model.long_context_pricing !== undefined ||
-    (model.pricingOverrides ?? []).some(
-        (override) => override.minPromptTokens !== undefined,
-    );
+// Billing at the moment the suite runs checks a scheduled price change from
+// the day it takes effect.
+const NOW = new Date();
 
-const reachesTier = (
-    context: number,
+const exemptionInForce = (exemption: TierExemption | undefined) =>
+    exemption !== undefined &&
+    (exemption.startsAt === undefined ||
+        NOW.getTime() >= Date.parse(exemption.startsAt));
+
+const boundariesFor = (
+    model: IChatModel,
     policy: Extract<TierPolicy, { kind: 'tier' }>,
 ) =>
-    policy.inclusive ? context >= policy.threshold : context > policy.threshold;
+    policy.boundaries.filter(
+        (b) =>
+            b.puterIdPrefix === undefined ||
+            model.puterId?.startsWith(b.puterIdPrefix),
+    );
+
+const reachesTier = (context: number, boundary: TierBoundary) =>
+    boundary.inclusive
+        ? context >= boundary.threshold
+        : context > boundary.threshold;
+
+const tierFaults = (
+    model: IChatModel,
+    { threshold, inclusive }: TierBoundary,
+): TierFault[] => {
+    const { inputKey } = costKeys(model);
+    const bill = (promptTokens: number) =>
+        buildCostsOverride({ [inputKey]: promptTokens }, model, NOW)[inputKey];
+    // A one-token prompt's rate, so a time-of-day rate is the baseline too.
+    const shortRate = bill(1);
+    if (!Number.isFinite(shortRate)) return ['no input rate'];
+    const billsShortRate = (promptTokens: number) =>
+        bill(promptTokens) === promptTokens * shortRate;
+
+    const faults: TierFault[] = [];
+    if (!billsShortRate(threshold - 1)) {
+        faults.push('long rate under the threshold');
+    }
+    if (!(bill(threshold + 1) > (threshold + 1) * shortRate)) {
+        faults.push('no higher rate past the threshold');
+    } else if (inclusive && billsShortRate(threshold)) {
+        faults.push('short rate at an inclusive threshold');
+    } else if (!inclusive && !billsShortRate(threshold)) {
+        faults.push('long rate at an exclusive threshold');
+    }
+    return faults;
+};
 
 const tieredCatalogs = CATALOGS.flatMap(([name, models]) => {
     const policy = VENDOR_TIER_THRESHOLDS[name];
-    return policy?.kind === 'tier' ? [[name, models, policy] as const] : [];
+    return policy?.kind === 'tier'
+        ? [[name, BILLED_AS[name] ?? models, policy] as const]
+        : [];
 });
 
 describe('long-prompt pricing tiers', () => {
@@ -580,31 +687,58 @@ describe('long-prompt pricing tiers', () => {
     });
 
     it.each(tieredCatalogs)(
-        '%s declares the tier on every model past the vendor threshold',
+        '%s bills the long-prompt rate from the vendor threshold',
         (name, models, policy) => {
-            const missing = models.flatMap((m) => {
-                if (m.context === undefined) {
-                    return [`${name} / ${m.id}: no context to check`];
-                }
-                if (!reachesTier(m.context, policy) || declaresTier(m)) {
-                    return [];
-                }
-                if (TIER_EXEMPTIONS[name]?.[m.id]) return [];
-                if (KNOWN_TIER_GAPS[name]?.[m.id]) return [];
-                return [
-                    `${name} / ${m.id}: context ${m.context} ` +
-                        `${policy.inclusive ? '>=' : '>'} threshold ` +
-                        `${policy.threshold} (${policy.source}) but no ` +
-                        'long-prompt tier and no exemption',
-                ];
-            });
+            const problems: string[] = [];
+            const matched = new Set<TierBoundary>();
 
-            expect(missing, missing.join('\n')).toEqual([]);
+            for (const m of models) {
+                const where = `${name} / ${m.id}`;
+                const boundaries = boundariesFor(m, policy);
+                if (boundaries.length !== 1) {
+                    problems.push(
+                        `${where}: matches ${boundaries.length} tier boundaries`,
+                    );
+                    continue;
+                }
+                const [boundary] = boundaries;
+                matched.add(boundary);
+                if (m.context === undefined) {
+                    problems.push(`${where}: no context to check`);
+                    continue;
+                }
+                if (!reachesTier(m.context, boundary)) continue;
+                if (exemptionInForce(TIER_EXEMPTIONS[name]?.[m.id])) continue;
+
+                const accepted = KNOWN_TIER_GAPS[name]?.[m.id]?.fault;
+                for (const fault of tierFaults(m, boundary)) {
+                    if (fault === accepted) continue;
+                    problems.push(
+                        `${where}: ${fault} (context ${m.context}, vendor ` +
+                            `threshold ${boundary.threshold}` +
+                            `${boundary.inclusive ? ' inclusive' : ''}, ` +
+                            `${boundary.source})`,
+                    );
+                }
+            }
+
+            for (const b of policy.boundaries) {
+                if (!matched.has(b)) {
+                    problems.push(
+                        `${name}: the ${b.threshold} boundary for ` +
+                            `${b.puterIdPrefix ?? 'every model'} matches no model`,
+                    );
+                }
+            }
+
+            expect(problems, problems.join('\n')).toEqual([]);
         },
     );
 
     it('has no stale exemptions or known gaps', () => {
-        const catalogs = new Map(CATALOGS);
+        const catalogs = new Map(
+            tieredCatalogs.map(([name, models]) => [name, models]),
+        );
         const stale: string[] = [];
         const tables = [
             ['TIER_EXEMPTIONS', TIER_EXEMPTIONS],
@@ -617,22 +751,36 @@ describe('long-prompt pricing tiers', () => {
                 for (const id of Object.keys(byId)) {
                     const where = `${table}: ${name} / ${id}`;
                     const model = catalogs.get(name)?.find((m) => m.id === id);
+                    if (policy?.kind !== 'tier') {
+                        stale.push(`${where}: catalog has no tier threshold`);
+                        continue;
+                    }
                     if (!model) {
                         stale.push(`${where}: no such model`);
-                    } else if (policy?.kind !== 'tier') {
-                        stale.push(`${where}: catalog has no tier threshold`);
-                    } else if (declaresTier(model)) {
-                        stale.push(`${where}: model now declares the tier`);
-                    } else if (!reachesTier(model.context ?? 0, policy)) {
+                        continue;
+                    }
+                    const [boundary] = boundariesFor(model, policy);
+                    if (!boundary) {
+                        stale.push(`${where}: no tier boundary matches`);
+                    } else if (!reachesTier(model.context ?? 0, boundary)) {
                         stale.push(
                             `${where}: context ${model.context} no longer ` +
-                                `passes threshold ${policy.threshold}`,
+                                `passes threshold ${boundary.threshold}`,
                         );
-                    } else if (
-                        table === 'TIER_EXEMPTIONS' &&
-                        KNOWN_TIER_GAPS[name]?.[id]
-                    ) {
+                    } else if (table === 'KNOWN_TIER_GAPS') {
+                        const { fault } = KNOWN_TIER_GAPS[name][id];
+                        if (!tierFaults(model, boundary).includes(fault)) {
+                            stale.push(`${where}: no longer ${fault}`);
+                        }
+                    } else if (KNOWN_TIER_GAPS[name]?.[id]) {
                         stale.push(`${where}: also listed as a known gap`);
+                    } else if (
+                        exemptionInForce(TIER_EXEMPTIONS[name][id]) &&
+                        !tierFaults(model, boundary).includes(
+                            'no higher rate past the threshold',
+                        )
+                    ) {
+                        stale.push(`${where}: model now bills a long rate`);
                     }
                 }
             }
