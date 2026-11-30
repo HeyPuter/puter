@@ -4,7 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## November 30, 2026
 
-- Fixed audio and video published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) never arriving on either side when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published at the same moment from different browsers, such as a Chrome host and a Firefox guest. The connection still opened and messages still arrived.
+- Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.
 
 ## November 29, 2026
 
