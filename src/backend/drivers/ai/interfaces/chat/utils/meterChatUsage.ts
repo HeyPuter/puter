@@ -20,6 +20,7 @@
 import type { Actor } from '../../../../../core/actor.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type { IChatModel, ServiceSpeed } from '../types.js';
+import { BoundedTtlMap } from '../../../../../util/boundedTtlMap.js';
 import { serviceSpeedBillingModel } from './serviceSpeed.js';
 import { buildCostsOverride } from './pricing.js';
 
@@ -37,6 +38,52 @@ export interface MeterChatUsageOptions {
     /** Per-key µ¢ costs that win over the model's rates. */
     costOverrides?: Record<string, number>;
 }
+
+/**
+ * `${provider}\u0000${fieldPath}` pairs already warned about. Vendors name the
+ * fields, an open set behind aggregators, so past 1,000 pairs the least
+ * recently seen is forgotten and can warn once more.
+ */
+const warnedUnread = new BoundedTtlMap<string, true>({ maxEntries: 1000 });
+
+/** Dotted paths of the non-zero finite numbers in `usage` outside `read`. */
+const unreadCounts = (
+    usage: unknown,
+    read: ReadonlySet<string>,
+    prefix: string,
+): string[] => {
+    if (typeof usage !== 'object' || usage === null || Array.isArray(usage))
+        return [];
+    return Object.entries(usage).flatMap(([key, value]) => {
+        const path = prefix + key;
+        if (read.has(path)) return [];
+        if (typeof value === 'number')
+            return Number.isFinite(value) && value !== 0 ? [path] : [];
+        return unreadCounts(value, read, `${path}.`);
+    });
+};
+
+/**
+ * Warns, once per process for each provider (the metering key's prefix) and
+ * field path, that a vendor's raw usage carries a count its metering doesn't
+ * read: usage the catalog has no rate for yet. `read` holds dotted paths; a
+ * listed path covers everything under it.
+ */
+export const warnUnreadUsageFields = (
+    meteringKey: string,
+    usage: unknown,
+    read: ReadonlySet<string>,
+): void => {
+    const provider = meteringKey.split(':', 1)[0];
+    for (const path of unreadCounts(usage, read, '')) {
+        const pair = `${provider}\u0000${path}`;
+        if (warnedUnread.has(pair)) continue;
+        warnedUnread.set(pair, true);
+        console.warn(
+            `[ai-chat] usage field ${path} on ${meteringKey} is not read by metering`,
+        );
+    }
+};
 
 /**
  * Splits `total` whole µ¢ across the keys in proportion to their weights,

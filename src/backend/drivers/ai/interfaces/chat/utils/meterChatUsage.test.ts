@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../../../../../core/actor.js';
 import { ALIBABA_MODELS } from '../../../providers/alibaba/chat/models.js';
 import { BYTEPLUS_MODELS } from '../../../providers/byteplus/chat/models.js';
@@ -29,7 +29,7 @@ import { MISTRAL_MODELS } from '../../../providers/mistral/chat/models.js';
 import { MOONSHOT_MODELS } from '../../../providers/moonshot/chat/models.js';
 import { ZAI_MODELS } from '../../../providers/zai/chat/models.js';
 import type { IChatModel } from '../types.js';
-import { meterChatUsage } from './meterChatUsage.js';
+import { meterChatUsage, warnUnreadUsageFields } from './meterChatUsage.js';
 import { splitCachedPrompt } from '../../../protocols/openaiCompatible/OpenAIUtil.js';
 import { usageCost } from './pricing.js';
 
@@ -206,6 +206,86 @@ describe('meterChatUsage', () => {
             inputMicroCents: 25_000_000,
             outputMicroCents: 0,
         });
+    });
+});
+
+// Warnings dedupe per process by provider and field, so each test uses
+// providers of its own.
+describe('unread usage fields', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const warnings = () =>
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = new Set([
+        'prompt_tokens',
+        'completion_tokens',
+        'prompt_tokens_details.cached_tokens',
+        'iterations',
+    ]);
+
+    it('warns once per provider and field path, whatever the model', () => {
+        const warn = warnings();
+        const usage = {
+            prompt_tokens: 10,
+            web_search_requests: 3,
+            prompt_tokens_details: { cached_tokens: 2, audio_tokens: 40 },
+        };
+
+        warnUnreadUsageFields('once:model-a', usage, read);
+        warnUnreadUsageFields('once:model-b', usage, read);
+
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field web_search_requests on once:model-a is not read by metering',
+            '[ai-chat] usage field prompt_tokens_details.audio_tokens on once:model-a is not read by metering',
+        ]);
+    });
+
+    it('warns again for another provider', () => {
+        const warn = warnings();
+        warnUnreadUsageFields('first:m', { image_tokens: 1 }, read);
+        warnUnreadUsageFields('second:m', { image_tokens: 1 }, read);
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field image_tokens on first:m is not read by metering',
+            '[ai-chat] usage field image_tokens on second:m is not read by metering',
+        ]);
+    });
+
+    it('stays quiet for zero, missing and non-count values', () => {
+        const warn = warnings();
+        warnUnreadUsageFields(
+            'quiet:m',
+            {
+                zero: 0,
+                nothing: null,
+                tier: 'priority',
+                flag: true,
+                notANumber: Number.NaN,
+                infinite: Number.POSITIVE_INFINITY,
+                list: [1, 2],
+                nested: { zero: 0, label: 'x' },
+            },
+            read,
+        );
+        warnUnreadUsageFields('quiet:m', undefined, read);
+        warnUnreadUsageFields('quiet:m', 'usage', read);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('stays quiet for read fields and everything under a read path', () => {
+        const warn = warnings();
+        warnUnreadUsageFields(
+            'known:m',
+            {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                prompt_tokens_details: { cached_tokens: 4 },
+                iterations: { input_tokens: 7 },
+            },
+            read,
+        );
+        expect(warn).not.toHaveBeenCalled();
     });
 });
 
