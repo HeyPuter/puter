@@ -176,8 +176,8 @@ export async function buildUserDetails(
     deps: UserDetailsDeps,
     opts: {
         isUser: boolean;
-        /** The account's team seat when the caller already read it. */
-        orgSeat?: OrgSeatRow | null;
+        /** The account's team seat when the caller already started the lookup. */
+        orgSeat?: OrgSeatRow | null | Promise<OrgSeatRow | null | undefined>;
     },
 ): Promise<Record<string, unknown>> {
     const { config, clients, stores, services } = deps;
@@ -259,8 +259,8 @@ export async function buildUserDetails(
     // The team that pays for the account; every seat restriction keys on it.
     const orgSeat = async () => {
         if (!isUser || config.teams_enabled !== true) return null;
-        if (opts.orgSeat !== undefined) return { seat: opts.orgSeat };
         try {
+            if (opts.orgSeat !== undefined) return { seat: await opts.orgSeat };
             return { seat: await stores.team?.getOrgSeat(user.id) };
         } catch (error) {
             return { error };

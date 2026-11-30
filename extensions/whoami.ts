@@ -34,10 +34,11 @@ const APP_VISIBLE_LISTENER_KEYS: ReadonlySet<string> = new Set([
 const readOrgSeat = async (
     userId: number,
 ): Promise<OrgSeatRow | null | undefined> => {
-    if (extension.config.teams_enabled !== true || !stores.team) return null;
+    if (extension.config.teams_enabled !== true) return null;
     try {
-        return await stores.team.getOrgSeat(userId);
-    } catch {
+        return await stores.team?.getOrgSeat(userId);
+    } catch (error) {
+        console.warn('[whoami] team lookup failed:', error);
         return undefined;
     }
 };
@@ -49,11 +50,10 @@ const readOrgSeat = async (
  */
 const senderEmailOf = (
     user: UserRow,
-    emailConfirmed: boolean,
     seat: OrgSeatRow | null,
 ): string | null => {
     if (seat) return puterEmailAddressesOf(user.username)[0];
-    return emailConfirmed && user.email ? user.email : null;
+    return user.email_confirmed && user.email ? user.email : null;
 };
 
 export const handleWhoami = async (
@@ -78,13 +78,10 @@ export const handleWhoami = async (
         }
     };
     // Started beside the row read: the actor carries the row's uuid.
-    const emailCheck = isUser ? null : canReadEmail(actor.user.uuid);
-    // senderEmail ships with the email, so an app's seat read waits on that
-    // grant; most app calls hold none and never make it.
-    const userId = actor.user.id;
-    const seatRead = emailCheck
-        ? emailCheck.then((readable) => (readable ? readOrgSeat(userId) : null))
-        : readOrgSeat(userId);
+    const emailCheck = isUser
+        ? Promise.resolve(true)
+        : canReadEmail(actor.user.uuid);
+    const userSeat = isUser ? readOrgSeat(actor.user.id) : null;
     // Token auth loaded this request's row already; `hasPassword` marks an
     // actor built from it.
     const user =
@@ -96,18 +93,25 @@ export const handleWhoami = async (
         return;
     }
 
-    const seat = await seatRead;
-    const details = await buildUserDetails(
-        user,
-        { config: extension.config, clients, stores, services },
-        { isUser, ...(isUser && seat !== undefined ? { orgSeat: seat } : {}) },
-    );
-    if (seat !== undefined) {
-        const senderEmail = senderEmailOf(
-            user,
-            Boolean(details.email_confirmed),
-            seat,
+    const emailReadable =
+        isUser || user.uuid === actor.user.uuid
+            ? emailCheck
+            : canReadEmail(user.uuid);
+    const seatRead =
+        userSeat ??
+        emailReadable.then((readable) =>
+            readable ? readOrgSeat(user.id) : undefined,
         );
+    const [details, seat] = await Promise.all([
+        buildUserDetails(
+            user,
+            { config: extension.config, clients, stores, services },
+            { isUser, orgSeat: userSeat ?? undefined },
+        ),
+        seatRead,
+    ]);
+    if (seat !== undefined) {
+        const senderEmail = senderEmailOf(user, seat);
         if (senderEmail) details.senderEmail = senderEmail;
     }
     details.human_readable_age = user.timestamp
@@ -116,13 +120,9 @@ export const handleWhoami = async (
 
     // Strip sensitive fields for app actors
     if (!isUser) {
-        const emailReadable = await (user.uuid === actor.user.uuid
-            ? emailCheck
-            : canReadEmail(user.uuid));
-        if (!emailReadable) {
+        if (!(await emailReadable)) {
             delete details.email;
             delete details.unconfirmed_email;
-            delete details.senderEmail;
         }
         delete details.human_readable_age;
         delete details.created_ts;

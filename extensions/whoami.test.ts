@@ -151,7 +151,13 @@ describe('whoami extension — handleWhoami', () => {
         const teamStore = () =>
             storesContainers.team as NonNullable<typeof storesContainers.team>;
 
-        const seed = (fields: { email_confirmed?: boolean } = {}) => {
+        const seed = (
+            fields: {
+                email_confirmed?: boolean;
+                password?: string | null;
+                username?: string;
+            } = {},
+        ) => {
             const slug = Math.random().toString(36).slice(2, 8);
             return server.stores.user.create({
                 username: `WSend_${slug}`,
@@ -237,6 +243,46 @@ describe('whoami extension — handleWhoami', () => {
             });
         });
 
+        it("omits an admin's unconfirmed email as a sender", async () => {
+            const admin = await seed({
+                username: 'admin',
+                email_confirmed: false,
+            });
+            const body = await whoamiAs(userActor(admin));
+            expect(body.email_confirmed).toBe(true);
+            expect(body).not.toHaveProperty('senderEmail');
+        });
+
+        it('omits the sender when teams is enabled without a seat store', async () => {
+            const user = await seed({ email_confirmed: true });
+            expect(storesContainers.team).toBeUndefined();
+            const body = await withTeams(() => whoamiAs(userActor(user)));
+            expect(body).not.toHaveProperty('senderEmail');
+        });
+
+        it('reads the linked provider while the seat lookup is pending', async () => {
+            const user = await seed({ password: null });
+            stubSeats([]);
+            const pending = Promise.withResolvers<null>();
+            vi.spyOn(teamStore(), 'getOrgSeat').mockReturnValue(
+                pending.promise,
+            );
+            const provider = vi.spyOn(
+                servicesContainers.oidc,
+                'getLinkedProviderForUser',
+            );
+            const response = withTeams(() => whoamiAs(userActor(user)));
+            try {
+                await vi.waitFor(() =>
+                    expect(provider).toHaveBeenCalledWith(user.id),
+                );
+            } finally {
+                pending.resolve(null);
+                await response;
+                provider.mockRestore();
+            }
+        });
+
         it('treats nobody as a seat where teams is off', async () => {
             const seat = await seed();
             stubSeats([seat.id]);
@@ -264,15 +310,50 @@ describe('whoami extension — handleWhoami', () => {
             expect(after).not.toHaveProperty('team');
         });
 
+        it('uses the loaded row for both the grant and seat lookup', async () => {
+            const seat = await seed({ email_confirmed: true });
+            const other = await seed();
+            stubSeats([seat.id]);
+            const lookup = vi.spyOn(teamStore(), 'getOrgSeat');
+            const { actor } = await appActorWithEmail(seat);
+            const check = vi
+                .spyOn(servicesContainers.permission, 'check')
+                .mockImplementation(
+                    async (_actor, key) =>
+                        key === `user:${seat.uuid}:email:read`,
+                );
+            try {
+                await withTeams(async () => {
+                    const denied = await whoamiAs({
+                        ...actor,
+                        user: { uuid: seat.uuid, id: other.id },
+                    });
+                    expect(denied).not.toHaveProperty('email');
+                    expect(denied).not.toHaveProperty('senderEmail');
+                    expect(lookup).not.toHaveBeenCalled();
+                    const permitted = await whoamiAs({
+                        ...actor,
+                        user: { uuid: other.uuid, id: seat.id },
+                    });
+                    expect(permitted.senderEmail).toBe(
+                        `${seat.username.toLowerCase()}@puter.email`,
+                    );
+                });
+            } finally {
+                check.mockRestore();
+            }
+        });
+
         it('is left out when the seat cannot be read', async () => {
             const user = await seed({ email_confirmed: true });
             stubSeats([]);
-            vi.spyOn(teamStore(), 'getOrgSeat').mockRejectedValue(
-                new Error('cache down'),
-            );
+            const lookup = vi
+                .spyOn(teamStore(), 'getOrgSeat')
+                .mockRejectedValue(new Error('cache down'));
             const body = await withTeams(() => whoamiAs(userActor(user)));
             expect(body).not.toHaveProperty('senderEmail');
             expect(body.email).toBe(user.email);
+            expect(lookup).toHaveBeenCalledTimes(1);
         });
     });
 
