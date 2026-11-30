@@ -4,6 +4,7 @@ import { makeActor } from '../../actor.js';
 
 describe('auth', () => {
     let appToken = '';
+    let passwordlessAppToken = '';
 
     const seed = async (env: BenchEnv) => {
         const owner = await env.server.stores.user.getByUsername(
@@ -19,6 +20,16 @@ describe('auth', () => {
         );
         appToken = await env.server.services.auth.getUserAppToken(
             makeActor({ user: owner! }),
+            app.uid,
+        );
+        const passwordless = await env.server.stores.user.create({
+            username: 'auth-bench-passwordless',
+            uuid: crypto.randomUUID(),
+            password: null,
+            email: 'auth-bench@example.com',
+        });
+        passwordlessAppToken = await env.server.services.auth.getUserAppToken(
+            makeActor({ user: passwordless }),
             app.uid,
         );
     };
@@ -40,6 +51,13 @@ describe('auth', () => {
     env.scenario('whoami with an app token', async () => {
         await env.request('/whoami', { token: appToken });
     });
+
+    env.scenario(
+        'whoami with an app token for a passwordless account',
+        async () => {
+            await env.request('/whoami', { token: passwordlessAppToken });
+        },
+    );
 
     env.scenario('log in with a password', async () => {
         const { username, password } = env.users.other;

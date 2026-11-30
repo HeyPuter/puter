@@ -19,10 +19,10 @@
 
 import type { Actor } from '../../../../../core/actor.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
-import type { IChatModel, ServiceSpeed } from '../types.js';
 import { BoundedTtlMap } from '../../../../../util/boundedTtlMap.js';
+import type { IChatModel, ServiceSpeed } from '../types.js';
 import { serviceSpeedBillingModel } from './serviceSpeed.js';
-import { buildCostsOverride } from './pricing.js';
+import { priceTrackedUsage, type UnpricedUsageKey } from './pricing.js';
 
 /** Microcents per US dollar. */
 const MICROCENTS_PER_USD = 100_000_000;
@@ -105,6 +105,37 @@ export const warnUnreadUsageFields = (
 };
 
 /**
+ * `${meteringKey}\u0000${usageKey}` pairs already warned about. The cap sits
+ * far above the catalog's metering keys times the usage keys vendors report, so
+ * eviction only bounds memory.
+ */
+const warnedUnpriced = new BoundedTtlMap<string, true>({ maxEntries: 10_000 });
+
+/**
+ * Warns, once per process for each metering key and usage key, that a usage key
+ * was billed at the model's base rate because the model lists no rate for it.
+ * Keys in `costOverrides` are priced by the caller and stay quiet.
+ */
+export const warnUnpricedUsage = (
+    meteringKey: string,
+    unpriced: UnpricedUsageKey[],
+    costOverrides?: Record<string, number>,
+): void => {
+    try {
+        for (const { key, fallsBackTo } of unpriced) {
+            if (costOverrides && Object.hasOwn(costOverrides, key)) continue;
+            const pair = `${meteringKey}\u0000${key}`;
+            if (!warnedUnpriced.shouldEmit(pair)) continue;
+            console.warn(
+                `[ai-chat] no rate for usage key ${key} on ${meteringKey}; billed at the model's ${fallsBackTo} rate`,
+            );
+        }
+    } catch {
+        // A diagnostic: it never fails a completion whose usage is recorded.
+    }
+};
+
+/**
  * Splits `total` whole µ¢ across the keys in proportion to their weights,
  * summing exactly to `total`. Null when nothing carries weight.
  */
@@ -148,14 +179,13 @@ export const meterChatUsage = (
         serviceSpeed = 'standard',
     }: MeterChatUsageOptions = {},
 ): { usage: Record<string, number>; costs: Record<string, number> } => {
-    const priced = {
-        ...buildCostsOverride(
-            usage,
-            serviceSpeedBillingModel(model, serviceSpeed),
-            pricingTime,
-        ),
-        ...costOverrides,
-    };
+    const billingModel = serviceSpeedBillingModel(model, serviceSpeed);
+    const { costs, unpriced } = priceTrackedUsage(
+        usage,
+        billingModel,
+        pricingTime,
+    );
+    const priced = { ...costs, ...costOverrides };
     if (authoritativeUsd !== undefined) {
         const billed = { ...usage, billedUsage: 1 };
         const recorded: Record<string, number> = Object.fromEntries(
@@ -173,5 +203,6 @@ export const meterChatUsage = (
         };
     }
     metering.utilRecordUsageObject(usage, actor!, meteringKey, priced);
+    warnUnpricedUsage(meteringKey, unpriced, costOverrides);
     return { usage, costs: priced };
 };

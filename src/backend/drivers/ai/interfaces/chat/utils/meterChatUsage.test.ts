@@ -348,6 +348,95 @@ describe('unread usage fields', () => {
     });
 });
 
+// Warnings dedupe per process, so each test uses metering keys of its own.
+describe('unpriced usage keys', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const warnings = () =>
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    it('warns once per metering key and usage key billed at a base rate', () => {
+        const warn = warnings();
+        const { calls, metering } = recordingMetering();
+        const usage = { prompt_tokens: 10, completion_tokens: 2, cached_tokens: 4 };
+
+        meterChatUsage(metering, actor, 'p:once', model, usage);
+        meterChatUsage(metering, actor, 'p:once', model, usage);
+
+        expect(warn.mock.calls).toEqual([
+            [
+                "[ai-chat] no rate for usage key cached_tokens on p:once; billed at the model's input rate",
+            ],
+        ]);
+        expect(calls.map(([, , costs]) => costs)).toEqual([
+            { prompt_tokens: 30, completion_tokens: 30, cached_tokens: 12 },
+            { prompt_tokens: 30, completion_tokens: 30, cached_tokens: 12 },
+        ]);
+    });
+
+    it('warns again for a new usage key or another metering key', () => {
+        const warn = warnings();
+        const { metering } = recordingMetering();
+
+        meterChatUsage(metering, actor, 'p:again', model, { cached_tokens: 4 });
+        meterChatUsage(metering, actor, 'p:again', model, {
+            cached_tokens: 4,
+            audio_output_tokens: 1,
+        });
+        meterChatUsage(metering, actor, 'q:again', model, { cached_tokens: 4 });
+
+        expect(warn.mock.calls.flat()).toEqual([
+            "[ai-chat] no rate for usage key cached_tokens on p:again; billed at the model's input rate",
+            "[ai-chat] no rate for usage key audio_output_tokens on p:again; billed at the model's output rate",
+            "[ai-chat] no rate for usage key cached_tokens on q:again; billed at the model's input rate",
+        ]);
+    });
+
+    it('stays quiet for keys a cost override prices', () => {
+        const warn = warnings();
+        const { metering } = recordingMetering();
+        meterChatUsage(
+            metering,
+            actor,
+            'p:override',
+            model,
+            { prompt_tokens: 10, web_search_calls: 2 },
+            { costOverrides: { web_search_calls: 1000 } },
+        );
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('records and returns the charge when the warning itself throws', () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {
+            throw new Error('log sink closed');
+        });
+        const { calls, metering } = recordingMetering();
+        const usage = { prompt_tokens: 10, cached_tokens: 4 };
+
+        const metered = meterChatUsage(metering, actor, 'p:throws', model, usage);
+
+        const costs = { prompt_tokens: 30, cached_tokens: 12 };
+        expect(metered).toEqual({ usage, costs });
+        expect(calls).toEqual([[usage, 'p:throws', costs]]);
+    });
+
+    it('stays quiet when the upstream bill is authoritative', () => {
+        const warn = warnings();
+        const { metering } = recordingMetering();
+        meterChatUsage(
+            metering,
+            actor,
+            'gw:authoritative',
+            gatewayModel,
+            { prompt: 10, completion: 2, cache_write_tokens: 5 },
+            { authoritativeUsd: 0.25 },
+        );
+        expect(warn).not.toHaveBeenCalled();
+    });
+});
+
 // Every catalog the hand-rolled `amount * costs[key]` pricing used to bill.
 // A cached read is priced once, at the model's cache rate, or at its input
 // rate when it publishes none; it is never free on a paid model.

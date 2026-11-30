@@ -51,6 +51,10 @@ A string containing the user's referral code.
 
 A boolean value indicating whether the user's account needs email confirmation.
 
+#### `senderEmail` (String)
+
+The email address to use when your app sends mail for the user, such as the Reply-To of a message. For an account a team created, it's the user's Puter mail address, `<username>@puter.email`. For any other account, it's the user's email address once they've confirmed it. It's missing when there's no address to use. Apps get it only after the user gives them access to their email with [`puter.perms.request('email')`](/Perms/request/).
+
 #### `subscribed` (Boolean)
 
 A boolean value indicating whether the user is subscribed.

@@ -1,4 +1,6 @@
 import { Miniflare, RequestInit as MiniflareRequestInit } from 'miniflare';
+import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 import { puterServices } from '..';
 import { makeActor } from '../../core';
 import { loadFileInput } from '../../drivers/util/fileInput';
@@ -15,6 +17,8 @@ import { FINAL_FLUSH_TIMEOUT_MS } from '../../util/gracefulShutdown.js';
 import { PuterService } from '../types';
 
 const MAX_SOURCE_SIZE = 10 * 1024 * 1024; // 10 MB
+// A deploy error carries the runtime's output, which the script controls.
+const MAX_DEPLOY_ERROR_LENGTH = 2000;
 
 // Each Miniflare instance holds a dedicated loopback port, so we can't keep
 // every deployed worker resident indefinitely. Dispose a worker after this
@@ -28,6 +32,8 @@ const lastAccess = new Map<string, number>();
 // Worker name -> its first-request deploy, while that deploy is running.
 const inflightColdStarts = new Map<string, Promise<boolean>>();
 let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
+// Instances already disposed, which a failed redeploy must not put back.
+const disposed = new WeakSet<Miniflare>();
 
 /**
  * Events workers are deployed under this prefix on the same maps ordinary
@@ -46,6 +52,59 @@ const eventsKey = (workerName: string): string =>
  * opt-in via `workers.allowLanAccess`.
  */
 const LINK_LOCAL_RANGE = '169.254.0.0/16';
+
+// In verbose mode the runtime writes a script's console calls and uncaught
+// errors to stderr as info lines of its own. Every runtime line names a level.
+const RUNTIME_LINE = /^[^\s:]+:\d+: (\w+): /;
+const CONSOLE_LINE = /: info: console\.log\(\); message\(\) = (.*)$/;
+const UNCAUGHT_LINE =
+    /: info: uncaught exception; source = (.*?); stack = (.*)$/;
+
+/** The arguments of one console call, as the runtime's JSON array of them. */
+const formatConsoleArgs = (text: string): string => {
+    try {
+        return (JSON.parse(text) as unknown[])
+            .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))
+            .join(' ');
+    } catch {
+        return text;
+    }
+};
+
+/**
+ * Prints a worker's console output and uncaught errors on the server console,
+ * and drops the runtime's other info lines.
+ */
+const printWorkerOutput = (
+    workerName: string,
+    stdout: Readable,
+    stderr: Readable,
+): void => {
+    const tag = `[worker:${workerName}]`;
+    createInterface(stdout).on('line', (line) => console.log(tag, line));
+    // Whether lines that follow belong to something printed: an error's stack.
+    let printing = true;
+    createInterface(stderr).on('line', (line) => {
+        const header = RUNTIME_LINE.exec(line);
+        if (header) printing = header[1] !== 'info';
+        const logged = CONSOLE_LINE.exec(line);
+        if (logged) {
+            printing = true;
+            // Each line of a multi-line message carries the worker's name.
+            for (const part of formatConsoleArgs(logged[1]).split('\n')) {
+                console.log(tag, part);
+            }
+            return;
+        }
+        const uncaught = UNCAUGHT_LINE.exec(line);
+        if (uncaught) {
+            printing = true;
+            console.error(tag, uncaught[1], uncaught[2]);
+            return;
+        }
+        if (printing) console.error(tag, line);
+    });
+};
 
 export class LocalWorkerService extends PuterService {
     declare protected stores: LayerInstances<typeof puterStores>;
@@ -115,6 +174,9 @@ export class LocalWorkerService extends PuterService {
                     puter_endpoint: this.config.api_base_url,
                 },
                 script: code,
+                verbose: true,
+                handleRuntimeStdio: (stdout: Readable, stderr: Readable) =>
+                    printWorkerOutput(workerName, stdout, stderr),
             } as WorkerOptions);
             // Registered before the old instance goes, so a request never
             // finds the key empty mid-redeploy.
@@ -126,8 +188,15 @@ export class LocalWorkerService extends PuterService {
                 await mf.ready;
             } catch (err) {
                 if (activeWorkers.get(key) === mf) {
-                    if (previous) activeWorkers.set(key, previous);
-                    else activeWorkers.delete(key);
+                    if (previous && !disposed.has(previous)) {
+                        activeWorkers.set(key, previous);
+                    } else {
+                        activeWorkers.delete(key);
+                    }
+                } else {
+                    // Replaced or deleted while it started, so nothing put
+                    // `previous` back: it is serving nothing and goes too.
+                    await this.#disposeInstance(previous);
                 }
                 await this.#disposeInstance(mf);
                 throw err;
@@ -138,8 +207,14 @@ export class LocalWorkerService extends PuterService {
                 errors: [],
                 url: this.#localWorkerUrl(workerName),
             };
-        } catch (_e) {
-            return { success: false, errors: [], url: null };
+        } catch (err) {
+            // The runtime's message names what is wrong with the script.
+            const message = err instanceof Error ? err.message : String(err);
+            return {
+                success: false,
+                errors: [message.slice(0, MAX_DEPLOY_ERROR_LENGTH)],
+                url: null,
+            };
         }
     }
 
@@ -182,12 +257,18 @@ export class LocalWorkerService extends PuterService {
         // `request` is a WHATWG Request built by the local-worker proxy
         // middleware. Miniflare's `dispatchFetch(input, init)` needs us to coerce this
         const hasBody = request.body != null;
+        // Compressing on the loopback hop buffers a streamed body inside the
+        // runtime. Puter's own response applies the client's encoding.
+        const headers = new Headers(request.headers);
+        headers.set('accept-encoding', 'identity');
         return mf.dispatchFetch(request.url, {
             method: request.method,
-            headers: [...request.headers] as [string, string][],
+            headers: [...headers] as [string, string][],
             body: hasBody ? (request.body as unknown as BodyInit) : undefined,
             // `duplex: 'half'` is required by undici when body is a stream.
             ...(hasBody ? { duplex: 'half' } : {}),
+            // The client follows a worker's redirect, as it does on the edge.
+            redirect: 'manual',
         } as unknown as MiniflareRequestInit);
     }
     /**
@@ -231,6 +312,8 @@ export class LocalWorkerService extends PuterService {
             body: hasBody ? (request.body as unknown as BodyInit) : undefined,
             // `duplex: 'half'` is required by undici when body is a stream.
             ...(hasBody ? { duplex: 'half' } : {}),
+            // The caller gets the redirect itself; nothing here follows it.
+            redirect: 'manual',
         } as unknown as MiniflareRequestInit)) as unknown as Response;
     }
 
@@ -262,6 +345,7 @@ export class LocalWorkerService extends PuterService {
 
     async #disposeInstance(mf: Miniflare | undefined): Promise<void> {
         if (!mf) return;
+        disposed.add(mf);
         try {
             await mf.dispose(); // releases the instance's port
         } catch {
