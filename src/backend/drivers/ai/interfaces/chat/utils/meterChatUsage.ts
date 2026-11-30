@@ -19,6 +19,7 @@
 
 import type { Actor } from '../../../../../core/actor.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
+import { BoundedTtlMap } from '../../../../../util/boundedTtlMap.js';
 import type { IChatModel, ServiceSpeed } from '../types.js';
 import { serviceSpeedBillingModel } from './serviceSpeed.js';
 import { buildCostsOverride, unpricedUsageKeys } from './pricing.js';
@@ -39,10 +40,11 @@ export interface MeterChatUsageOptions {
 }
 
 /**
- * `${meteringKey}\u0000${usageKey}` pairs already warned about. Bounded by the
- * catalog's metering keys times the usage keys vendors report.
+ * `${meteringKey}\u0000${usageKey}` pairs already warned about. The cap sits
+ * far above the catalog's metering keys times the usage keys vendors report, so
+ * eviction only bounds memory.
  */
-const warnedUnpriced = new Set<string>();
+const warnedUnpriced = new BoundedTtlMap<string, true>({ maxEntries: 10_000 });
 
 /**
  * Warns, once per process for each metering key and usage key, that a usage key
@@ -63,8 +65,7 @@ export const warnUnpricedUsage = (
     )) {
         if (costOverrides && Object.hasOwn(costOverrides, key)) continue;
         const pair = `${meteringKey}\u0000${key}`;
-        if (warnedUnpriced.has(pair)) continue;
-        warnedUnpriced.add(pair);
+        if (!warnedUnpriced.shouldEmit(pair)) continue;
         console.warn(
             `[ai-chat] no rate for usage key ${key} on ${meteringKey}; billed at the model's ${fallsBackTo} rate`,
         );
