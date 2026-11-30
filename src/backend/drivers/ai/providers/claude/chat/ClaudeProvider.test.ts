@@ -3691,6 +3691,32 @@ describe('ClaudeProvider usage warnings', () => {
         expect(withNew).toEqual([plain, plain]);
     });
 
+    it('records the charge for a usage payload nested far past the walk depth, and warns after recording', async () => {
+        const unread = warningsMatching('is not read by metering');
+        const order: string[] = [];
+        recordSpy.mockImplementation(() => {
+            order.push('record');
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {
+            order.push('warn');
+        });
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: JSON.parse(
+                `{"input_tokens":1000,"output_tokens":500,"deep_marker_tokens":4,"x":${'{"d":'.repeat(5_000)}1${'}'.repeat(5_000)}}`,
+            ),
+        });
+
+        await completeHaiku(provider);
+
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['record', 'warn']);
+        expect(unread()).toEqual([
+            '[ai-chat] usage field deep_marker_tokens on claude:claude-haiku-4-5-20251001 is not read by metering',
+        ]);
+    });
+
     it('reads exactly the usage fields ANTHROPIC_USAGE_FIELDS lists', async () => {
         const { provider } = makeProvider();
         const recorder = usageReadRecorder();

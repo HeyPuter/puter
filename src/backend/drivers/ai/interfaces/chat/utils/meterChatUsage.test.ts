@@ -287,6 +287,51 @@ describe('unread usage fields', () => {
         );
         expect(warn).not.toHaveBeenCalled();
     });
+
+    it('survives a cyclic usage object, following it only to the depth limit', () => {
+        const warn = warnings();
+        const cyclic: Record<string, unknown> = { cycle_tokens: 3 };
+        cyclic.self = cyclic;
+        expect(() => warnUnreadUsageFields('cyclic:m', cyclic, read)).not.toThrow();
+        const lines = warn.mock.calls.flat();
+        expect(lines[0]).toBe(
+            '[ai-chat] usage field cycle_tokens on cyclic:m is not read by metering',
+        );
+        expect(lines).toHaveLength(6);
+    });
+
+    it('stops descending past a fixed depth, however deep the payload nests', () => {
+        const warn = warnings();
+        const usage = {
+            shallow_tokens: 2,
+            nested: JSON.parse(
+                `${'{"d":'.repeat(5_000)}{"buried_tokens":1}${'}'.repeat(5_000)}`,
+            ),
+        };
+        expect(() => warnUnreadUsageFields('deep:m', usage, read)).not.toThrow();
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field shallow_tokens on deep:m is not read by metering',
+        ]);
+    });
+
+    it('caps the warnings and the work one payload can cause', () => {
+        const warn = warnings();
+        const wide = Object.fromEntries(
+            Array.from({ length: 100_000 }, (_, i) => [`k${i}`, 1]),
+        );
+        warnUnreadUsageFields('wide:m', wide, read);
+        expect(warn).toHaveBeenCalledTimes(20);
+    });
+
+    it('bounds a cycle that branches at every level', () => {
+        const warn = warnings();
+        const hub: Record<string, unknown> = {};
+        for (let i = 0; i < 50; i++) hub[`h${i}`] = hub;
+        const started = Date.now();
+        warnUnreadUsageFields('hub:m', hub, read);
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(warn).not.toHaveBeenCalled();
+    });
 });
 
 // Every catalog the hand-rolled `amount * costs[key]` pricing used to bill.

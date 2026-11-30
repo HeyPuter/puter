@@ -466,6 +466,7 @@ export class ClaudeProvider implements IChatProvider {
             });
             const { usage, costs, details } = metered;
             this.#record(metered, modelUsed, Context.get('actor'));
+            this.#warnUnread((msg as Message).usage, modelUsed);
 
             // A rerun of a declined request uploads the files again.
             if (nativeMsg.stop_reason === 'refusal') restoreUploads();
@@ -1425,6 +1426,19 @@ export class ClaudeProvider implements IChatProvider {
             ...(costs.advisor ?? {}),
         });
         chatStream.end({ ...usage.executor, ...(usage.advisor ?? {}) });
+        this.#warnUnread(finalUsage, modelUsed);
+    }
+
+    /**
+     * After the charge is recorded, so the check can't cost a completion its
+     * bill.
+     */
+    #warnUnread(raw: unknown, modelUsed: IChatModel): void {
+        warnUnreadUsageFields(
+            this.meteringModelKey(modelUsed.id),
+            raw,
+            ANTHROPIC_USAGE_FIELDS,
+        );
     }
 
     #warnUnknownBlockOnce(type: string) {
@@ -1506,11 +1520,6 @@ export class ClaudeProvider implements IChatProvider {
         advisorModel?: IChatModel;
     } {
         raw = raw ?? {};
-        warnUnreadUsageFields(
-            this.meteringModelKey(modelUsed.id),
-            raw,
-            ANTHROPIC_USAGE_FIELDS,
-        );
         // Reported as upstream sent it; the folded totals below are for billing.
         const topInputTokens = raw.input_tokens ?? 0;
         const topOutputTokens = raw.output_tokens ?? 0;
