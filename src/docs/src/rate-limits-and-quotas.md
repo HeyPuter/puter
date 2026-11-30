@@ -90,7 +90,7 @@ Gemini 4 Carbon, Gemini 4 Hydrogen and Gemini 4 Neon accept text and images with
 
 A `gemini-4-argon` or `gemini-4-carbon` response that isn't streamed is capped at 32,768 output tokens, and a larger `max_tokens` is lowered to that cap. Streaming uses the model-directory limit.
 
-Text-to-speech calls to AWS Polly, OpenAI, ElevenLabs, xAI, Speechify and Gemini time out after 2 minutes; xAI speech-to-text and voice-changer calls after 10 minutes, upload included. A call that times out before any audio or transcript comes back fails with `504 upstream_timeout`. For Gemini, the 2 minutes cover the whole reply, audio included. When no `voice` is given, AWS Polly looks one up first, and that lookup has its own 2-minute timeout. An AWS Polly call that times out isn't charged.
+Text-to-speech calls to AWS Polly, OpenAI, ElevenLabs, xAI, Speechify and Gemini time out after 2 minutes. xAI speech-to-text and voice-changer calls time out after 10 minutes, upload included. A call that times out before any audio or transcript comes back fails with `504 upstream_timeout`. A text-to-speech call to AWS Polly, OpenAI, ElevenLabs, xAI or Speechify that times out isn't charged. For Gemini, the 2 minutes cover the whole reply, audio included. For AWS Polly, the 2 minutes end when the response starts, and audio that stops arriving after that has no timeout. When no `voice` is given, AWS Polly looks one up first, and that lookup has its own 2-minute timeout.
 
 A Speechify text-to-speech reply is capped at 64 MiB, an xAI speech-to-text reply at 32 MiB, and an ElevenLabs voice listing at 32 MiB. A larger reply fails with `502 upstream_failed` and isn't charged.
 

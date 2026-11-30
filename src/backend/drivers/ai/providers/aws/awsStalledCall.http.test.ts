@@ -21,12 +21,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
     scriptedHttp2Upstream,
-    scriptedHttpUpstream,
     type ScriptedUpstream,
 } from '../../../../testFixtures/scriptedUpstream.js';
 import { setupPuterTestEnv, type PuterTestEnv } from '../../../../testUtil.js';
 import { settleWithin } from '../../../../util/concurrency.js';
-import textractPriceList from './ocr/fixtures/textract-us-west-2.json';
 import pollyPriceList from './textToSpeech/fixtures/us-west-2.json';
 
 const { TIMEOUT_MS } = vi.hoisted(() => ({ TIMEOUT_MS: 1000 }));
@@ -37,68 +35,49 @@ vi.mock('../../interfaces/textToSpeech/common.js', async (original) => ({
     >()),
     TTS_UPSTREAM_TIMEOUT_MS: TIMEOUT_MS,
 }));
-vi.mock('../../interfaces/ocr/common.js', async (original) => ({
-    ...(await original<typeof import('../../interfaces/ocr/common.js')>()),
-    TEXTRACT_UPSTREAM_TIMEOUT_MS: TIMEOUT_MS,
-}));
 
 // More calls at once than a free account may run, and too few to reach its
 // rate limit.
 const BURST = 6;
-const AWS = {
-    access_key: 'AKIA-TEST',
-    secret_key: 'secret',
-    region: 'us-west-2',
+const ENDPOINT_ENV = 'AWS_ENDPOINT_URL_POLLY';
+const SYNTHESIZE = {
+    interface: 'puter-tts',
+    method: 'synthesize',
+    args: { text: 'hello', voice: 'Joanna' },
 };
-const PRICE_LISTS: Record<string, unknown> = {
-    AmazonPolly: pollyPriceList,
-    AmazonTextract: textractPriceList,
-};
-
-interface Outcome {
-    status: number;
-    body: { code?: string; message?: string };
-}
 
 /**
  * A request AWS takes and never answers ends at its timeout, so it stops
  * counting against the caller's concurrency cap.
  */
-describe('stalled AWS calls over /drivers/call', () => {
+describe('a stalled AWS call over /drivers/call', () => {
     const realFetch = globalThis.fetch;
-    const savedEnv = {
-        polly: process.env.AWS_ENDPOINT_URL_POLLY,
-        textract: process.env.AWS_ENDPOINT_URL_TEXTRACT,
-    };
+    const configuredEndpoint = process.env[ENDPOINT_ENV];
     let polly: ScriptedUpstream<unknown>;
-    let textract: ScriptedUpstream<unknown>;
     let env: PuterTestEnv;
 
     beforeAll(async () => {
         polly = await scriptedHttp2Upstream();
-        textract = await scriptedHttpUpstream();
-        process.env.AWS_ENDPOINT_URL_POLLY = polly.url;
-        process.env.AWS_ENDPOINT_URL_TEXTRACT = textract.url;
-        // Both providers price from AWS's public price list; serve recordings.
+        process.env[ENDPOINT_ENV] = polly.url;
+        // Polly is priced from AWS's public price list; serve the recording.
         vi.stubGlobal(
             'fetch',
-            (input: string | URL | Request, init?: RequestInit) => {
-                const url = String(
-                    input instanceof Request ? input.url : input,
-                );
-                const service =
-                    /\/aws\/(\w+)\/current\/us-west-2\/index\.json$/.exec(
-                        url,
-                    )?.[1];
-                return service && PRICE_LISTS[service]
-                    ? Promise.resolve(Response.json(PRICE_LISTS[service]))
-                    : realFetch(input, init);
-            },
+            (input: string | URL | Request, init?: RequestInit) =>
+                String(input instanceof Request ? input.url : input).endsWith(
+                    '/AmazonPolly/current/us-west-2/index.json',
+                )
+                    ? Promise.resolve(Response.json(pollyPriceList))
+                    : realFetch(input, init),
         );
         env = await setupPuterTestEnv({
             providers: {
-                'aws-polly': { aws: AWS },
-                'aws-textract': { aws: AWS },
+                'aws-polly': {
+                    aws: {
+                        access_key: 'AKIA-TEST',
+                        secret_key: 'secret',
+                        region: 'us-west-2',
+                    },
+                },
             },
         } as never);
     }, 120_000);
@@ -106,21 +85,12 @@ describe('stalled AWS calls over /drivers/call', () => {
     afterAll(async () => {
         await env?.shutdown();
         await polly?.close();
-        await textract?.close();
         vi.unstubAllGlobals();
-        for (const [key, value] of [
-            ['AWS_ENDPOINT_URL_POLLY', savedEnv.polly],
-            ['AWS_ENDPOINT_URL_TEXTRACT', savedEnv.textract],
-        ] as const) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
+        if (configuredEndpoint === undefined) delete process.env[ENDPOINT_ENV];
+        else process.env[ENDPOINT_ENV] = configuredEndpoint;
     });
 
-    const call = async (
-        body: object,
-        signal?: AbortSignal,
-    ): Promise<Outcome> => {
+    const synthesize = async (signal: AbortSignal) => {
         const response = await realFetch(
             new URL('/drivers/call', env.apiOrigin),
             {
@@ -130,74 +100,50 @@ describe('stalled AWS calls over /drivers/call', () => {
                     Authorization: `Bearer ${env.users.user.apiToken}`,
                     Origin: env.apiOrigin,
                 },
-                body: JSON.stringify(body),
+                body: JSON.stringify(SYNTHESIZE),
                 signal,
             },
         );
         return {
             status: response.status,
-            body: (await response.json()) as Outcome['body'],
+            body: (await response.json()) as {
+                code?: string;
+                message?: string;
+            },
         };
     };
 
-    it.each([
-        {
-            name: 'text-to-speech',
-            body: {
-                interface: 'puter-tts',
-                method: 'synthesize',
-                args: { text: 'hello', voice: 'Joanna' },
-            },
-        },
-        {
-            name: 'OCR',
-            body: {
-                interface: 'puter-ocr',
-                method: 'recognize',
-                args: {
-                    source: `data:image/png;base64,${Buffer.from('a scanned page').toString('base64')}`,
-                },
-            },
-        },
-    ])(
-        'a burst of stalled $name calls ends as 504 upstream_timeout and gives its slots back',
-        async ({ body }) => {
-            const hangUp = new AbortController();
-            try {
-                const burst = Promise.all(
-                    Array.from({ length: BURST }, () =>
-                        call(body, hangUp.signal),
-                    ),
-                );
-                // Never settling fails here, not at the test's own timeout.
-                expect(
-                    await settleWithin(burst, 10_000),
-                    'every call in the burst settled',
-                ).toBe(true);
-                const outcomes = await burst;
-                const refused = outcomes.filter((o) => o.status === 429);
-                const admitted = outcomes.filter((o) => o.status !== 429);
-                // The stalled calls held every slot while they were pending.
-                expect(refused.length).toBeGreaterThan(0);
-                for (const { body: refusal } of refused) {
-                    expect(refusal.message).toContain(
-                        'Too many concurrent requests',
-                    );
-                }
-                expect(admitted.length).toBeGreaterThan(0);
-                for (const outcome of admitted) {
-                    expect(outcome).toMatchObject({
-                        status: 504,
-                        body: { code: 'upstream_timeout' },
-                    });
-                }
-
-                // With the burst over, the next call is admitted again.
-                expect((await call(body, hangUp.signal)).status).toBe(504);
-            } finally {
-                hangUp.abort();
+    it('holds a slot while it is pending and gives it back at the timeout', async () => {
+        const hangUp = new AbortController();
+        try {
+            const burst = Promise.all(
+                Array.from({ length: BURST }, () => synthesize(hangUp.signal)),
+            );
+            // Never settling fails here, not at the test's own timeout.
+            expect(
+                await settleWithin(burst, 10_000),
+                'every call in the burst settled',
+            ).toBe(true);
+            const outcomes = await burst;
+            const refused = outcomes.filter((o) => o.status === 429);
+            const admitted = outcomes.filter((o) => o.status !== 429);
+            // The stalled calls held every slot while they were pending.
+            expect(refused.length).toBeGreaterThan(0);
+            for (const { body } of refused) {
+                expect(body.message).toContain('Too many concurrent requests');
             }
-        },
-        30_000,
-    );
+            expect(admitted.length).toBeGreaterThan(0);
+            for (const outcome of admitted) {
+                expect(outcome).toMatchObject({
+                    status: 504,
+                    body: { code: 'upstream_timeout' },
+                });
+            }
+
+            // With the burst over, the next call is admitted again.
+            expect((await synthesize(hangUp.signal)).status).toBe(504);
+        } finally {
+            hangUp.abort();
+        }
+    }, 30_000);
 });

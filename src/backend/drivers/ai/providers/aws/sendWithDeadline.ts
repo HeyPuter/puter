@@ -31,10 +31,7 @@ export async function sendWithDeadline<T>(
 ): Promise<T> {
     const deadline = new AbortController();
     try {
-        return await withTimeout(
-            Promise.resolve().then(() => send(deadline.signal)),
-            timeoutMs,
-        );
+        return await withTimeout(send(deadline.signal), timeoutMs);
     } catch (e) {
         // Only on failure: aborting after the headers would cut a stream. No
         // reason given, since the SDK retries an abort caused by a timeout.

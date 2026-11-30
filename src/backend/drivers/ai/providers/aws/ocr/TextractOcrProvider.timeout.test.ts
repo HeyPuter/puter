@@ -18,12 +18,8 @@
  */
 
 /**
- * TextractOcrProvider against an AWS that stops answering.
- *
- * The provider and the Textract SDK client are the real ones. AWS is stubbed at
- * the network layer only: `AWS_ENDPOINT_URL_TEXTRACT` points the client at a
- * local HTTP server that takes each request and answers only as a test scripts
- * it. The timeout is shortened for the suite; sockets and timers are real.
+ * The real provider and SDK client against a local server that answers only as
+ * a test scripts it. The timeout is shortened; sockets and timers are real.
  */
 
 import {
@@ -67,8 +63,7 @@ const { TIMEOUT_MS } = vi.hoisted(() => ({ TIMEOUT_MS: 1000 }));
 const CEILING_MS = 5000;
 const SETTLED = 'the call settled before the ceiling';
 
-vi.mock('../../../interfaces/ocr/common.js', async (original) => ({
-    ...(await original<typeof import('../../../interfaces/ocr/common.js')>()),
+vi.mock('./textractTimeout.js', () => ({
     TEXTRACT_UPSTREAM_TIMEOUT_MS: TIMEOUT_MS,
 }));
 

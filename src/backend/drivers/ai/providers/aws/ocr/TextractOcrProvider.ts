@@ -29,7 +29,6 @@ import type { ResolvedFileInput } from '../../../../util/fileInput.js';
 import {
     badRequest,
     estimateOcrPages,
-    TEXTRACT_UPSTREAM_TIMEOUT_MS,
 } from '../../../interfaces/ocr/common.js';
 import { OCR_COSTS } from '../../../interfaces/ocr/costs.js';
 import type { OcrModel } from '../../../interfaces/ocr/models.js';
@@ -44,6 +43,7 @@ import {
 } from '../../../../../util/aiCostFactor.js';
 import { sendWithDeadline } from '../sendWithDeadline.js';
 import { textractRates } from './textractPricing.js';
+import { TEXTRACT_UPSTREAM_TIMEOUT_MS } from './textractTimeout.js';
 
 const DEFAULT_TEXTRACT_REGION = 'us-west-2';
 export const TEXTRACT_PAGE_USAGE_TYPE =

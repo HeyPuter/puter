@@ -18,12 +18,9 @@
  */
 
 /**
- * AWSPollyTTSProvider against an AWS that stops answering.
- *
- * The provider and the Polly SDK client are the real ones. AWS is stubbed at
- * the network layer only: `AWS_ENDPOINT_URL_POLLY` points the client at a local
- * HTTP/2 server that takes each request and answers only as a test scripts it.
- * The speech timeout is shortened for the suite; sockets and timers are real.
+ * The real provider and SDK client against a local HTTP/2 server that answers
+ * only as a test scripts it. The timeout is shortened; sockets and timers are
+ * real.
  */
 
 import {
