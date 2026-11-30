@@ -29,6 +29,7 @@ import {
     scheduledChangeTimes,
     trackedInputTokens,
     trackedOutputTokens,
+    unpricedUsageKeys,
     usageCost,
     usageDetailsFromUsage,
     usdPerMToken,
@@ -176,6 +177,96 @@ describe('buildCostsOverride', () => {
             input_tokens: 30,
             output_tokens: 180,
             cached_tokens: 15,
+        });
+    });
+});
+
+describe('unpricedUsageKeys', () => {
+    const rates = model({ prompt_tokens: 110, completion_tokens: 440 });
+
+    it('reports a key billed at the input rate because the model has no rate for it', () => {
+        expect(
+            unpricedUsageKeys(
+                { prompt_tokens: 173, completion_tokens: 12, cached_tokens: 2816 },
+                rates,
+            ),
+        ).toEqual([{ key: 'cached_tokens', fallsBackTo: 'input' }]);
+    });
+
+    it('reports an output-denominated key billed at the output rate', () => {
+        expect(
+            unpricedUsageKeys({ fast_output_tokens: 30 }, rates),
+        ).toEqual([{ key: 'fast_output_tokens', fallsBackTo: 'output' }]);
+    });
+
+    it('reports a per-call count billed at a per-token rate', () => {
+        expect(
+            unpricedUsageKeys({ prompt_tokens: 10, web_fetch_requests: 1 }, rates),
+        ).toEqual([{ key: 'web_fetch_requests', fallsBackTo: 'input' }]);
+    });
+
+    it('does not report keys the model prices, including at an explicit zero', () => {
+        expect(
+            unpricedUsageKeys(
+                { prompt_tokens: 10, completion_tokens: 5, cached_tokens: 99 },
+                model({ prompt_tokens: 8, completion_tokens: 30, cached_tokens: 0 }),
+            ),
+        ).toEqual([]);
+    });
+
+    it('does not report the standard input and output names under another key', () => {
+        // A model priced under `input`/`output` that is sent `prompt_tokens`:
+        // the base rate is that key's own rate by definition.
+        const gateway = {
+            ...model({ input: 20, output: 80 }),
+            input_cost_key: 'input',
+            output_cost_key: 'output',
+        } as IChatModel;
+        expect(
+            unpricedUsageKeys(
+                {
+                    prompt_tokens: 10,
+                    input_tokens: 1,
+                    completion_tokens: 5,
+                    output_tokens: 1,
+                    thinking_tokens: 3,
+                },
+                gateway,
+            ),
+        ).toEqual([]);
+    });
+
+    it('does not report a zero count, an unpriced request fee, or a model with no rates', () => {
+        expect(
+            unpricedUsageKeys({ prompt_tokens: 10, cached_tokens: 0, request: 1 }, rates),
+        ).toEqual([]);
+        expect(unpricedUsageKeys({ cached_tokens: 5 }, model({}))).toEqual([]);
+    });
+
+    it('leaves the prices it reports on byte for byte', () => {
+        const usage = {
+            prompt_tokens: 1234,
+            completion_tokens: 567,
+            cached_tokens: 89,
+            grounding_requests: 1,
+        };
+        const withCache = model({
+            prompt_tokens: 3,
+            completion_tokens: 15,
+            cached_tokens: 0.3,
+        });
+        expect(unpricedUsageKeys(usage, withCache)).toEqual([
+            { key: 'grounding_requests', fallsBackTo: 'input' },
+        ]);
+        expect(buildCostsOverride(usage, withCache)).toEqual({
+            prompt_tokens: 3702,
+            completion_tokens: 8505,
+            cached_tokens: 89 * 0.3,
+            grounding_requests: 3,
+        });
+        expect(usageCost(usage, withCache)).toEqual({
+            inputMicroCents: 3732,
+            outputMicroCents: 8505,
         });
     });
 });
