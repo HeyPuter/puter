@@ -2527,6 +2527,7 @@ describe('ClaudeProvider metering', () => {
         expect(overrides.web_search_requests).toBe(2 * 1_000_000);
     });
 
+    // Warnings dedupe per process, so this pair is used by this test alone.
     it('warns once that web_fetch_requests has no rate and bills it at the input rate', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const { provider } = makeProvider();
@@ -2545,7 +2546,7 @@ describe('ClaudeProvider metering', () => {
         for (let i = 0; i < 2; i++) {
             await withTestActor(() =>
                 provider.complete({
-                    model: 'claude-haiku-4-5-20251001',
+                    model: 'claude-opus-4-6',
                     messages: [{ role: 'user', content: 'hi' }],
                 }),
             );
@@ -2553,13 +2554,15 @@ describe('ClaudeProvider metering', () => {
 
         expect(
             warn.mock.calls.flat().filter((line) =>
-                String(line).includes('no rate for usage key'),
+                String(line).includes(
+                    'no rate for usage key web_fetch_requests on claude:claude-opus-4-6;',
+                ),
             ),
         ).toEqual([
-            "[ai-chat] no rate for usage key web_fetch_requests on claude:claude-haiku-4-5-20251001; billed at the model's input rate",
+            "[ai-chat] no rate for usage key web_fetch_requests on claude:claude-opus-4-6; billed at the model's input rate",
         ]);
         const [, , , overrides] = recordSpy.mock.calls[0]!;
-        expect(overrides.web_fetch_requests).toBe(100);
+        expect(overrides.web_fetch_requests).toBe(500);
     });
 
     it('records advisor iterations separately, under the advisor model\'s own rates', async () => {
@@ -3669,8 +3672,8 @@ describe('ClaudeProvider refusals', () => {
     });
 });
 
-// Warnings dedupe per process, so each test uses a model and usage key no
-// earlier test in this file reports.
+// Warnings dedupe per process, so each test uses a model and usage key of its
+// own and looks only at that model's warning lines.
 describe('ClaudeProvider usage warnings', () => {
     const warningsMatching = (text: string) => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -3682,7 +3685,7 @@ describe('ClaudeProvider usage warnings', () => {
     };
 
     it('stays quiet about unpriced keys in fast mode, where every fast_* key has a fast rate', async () => {
-        const unpriced = warningsMatching('no rate for usage key');
+        const unpriced = warningsMatching(' on claude:claude-opus-5;');
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({
             content: [{ type: 'text', text: 'hi' }],
@@ -3710,11 +3713,13 @@ describe('ClaudeProvider usage warnings', () => {
     });
 
     it('stays quiet about unpriced keys for a refusal recorded at no cost', async () => {
-        const unpriced = warningsMatching('no rate for usage key');
+        const unpriced = warningsMatching(
+            'no rate for usage key web_fetch_requests on claude:claude-sonnet-5;',
+        );
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({
             type: 'message',
-            model: 'claude-opus-4-8',
+            model: 'claude-sonnet-5',
             content: [],
             stop_reason: 'refusal',
             stop_details: {
@@ -3730,7 +3735,7 @@ describe('ClaudeProvider usage warnings', () => {
         });
         await withTestActor(() =>
             provider.complete({
-                model: 'claude-opus-4-8',
+                model: 'claude-sonnet-5',
                 messages: [{ role: 'user', content: 'hi' }],
             } as never),
         );
