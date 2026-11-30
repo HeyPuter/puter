@@ -48,7 +48,10 @@ import {
     sdkClientOptions,
     sdkRetryOptions,
 } from '../../../interfaces/chat/utils/sdkClient.js';
-import { meterChatUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
+import {
+    meterChatUsage,
+    warnUnreadUsageFields,
+} from '../../../interfaces/chat/utils/meterChatUsage.js';
 
 const isWebSearchTool = (tool: Record<string, unknown>): boolean =>
     tool.type === 'web_search' ||
@@ -322,6 +325,11 @@ export class OpenAiChatProvider implements IChatProvider {
                     modelUsed,
                     trackedUsage,
                     { serviceSpeed },
+                );
+                warnUnreadUsageFields(
+                    this.meteringModelKey(modelUsed.id),
+                    usage,
+                    OpenAiUtil.OPENAI_USAGE_FIELDS,
                 );
                 setUsageCosts(metered.costs);
                 setUsageDetails({

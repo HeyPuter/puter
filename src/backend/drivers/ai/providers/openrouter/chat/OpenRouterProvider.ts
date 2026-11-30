@@ -161,6 +161,9 @@ export class OpenRouterProvider extends OpenAICompatProvider {
             // OpenRouter rejects an overlarge max_tokens rather than
             // truncating.
             retryOnContextLength: true,
+            // Billed at the gateway's reported cost, which covers usage
+            // fields the catalog prices don't.
+            usageFields: null,
         });
         this.#apiBaseUrl = apiBaseUrl;
     }

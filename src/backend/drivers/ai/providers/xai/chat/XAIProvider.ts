@@ -32,10 +32,19 @@ import type {
 } from '../../../interfaces/chat/types.js';
 import { XAI_BASE_URL, XAI_CHAT_MODELS, fetchXaiCatalog } from './catalog.js';
 import { cachedRemoteCatalog } from '../../../shared/cachedRemoteCatalog.js';
-import { meterChatUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
+import {
+    meterChatUsage,
+    warnUnreadUsageFields,
+} from '../../../interfaces/chat/utils/meterChatUsage.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import { toolsToWire } from '../../../protocols/openaiCompatible/openaiParams.js';
+
+/** The raw usage fields xAI's metering reads. */
+const XAI_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    ...OpenAIUtil.OPENAI_USAGE_FIELDS,
+    'cost_in_usd_ticks',
+]);
 
 export class XAIProvider implements IChatProvider {
     #openai: OpenAI;
@@ -149,6 +158,11 @@ export class XAIProvider implements IChatProvider {
                                 ? undefined
                                 : reportedTicks / 10_000_000_000,
                     },
+                );
+                warnUnreadUsageFields(
+                    this.meteringModelKey(modelUsed.id),
+                    usage,
+                    XAI_USAGE_FIELDS,
                 );
                 setUsageCosts(costs);
                 if (requestedServiceSpeed !== undefined)

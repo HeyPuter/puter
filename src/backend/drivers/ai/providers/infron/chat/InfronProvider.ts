@@ -216,6 +216,9 @@ export class InfronProvider extends OpenAICompatProvider {
                 chunk.usage
                     ? { ...chunk.usage, cost: chunk.cost }
                     : chunk.usage,
+            // Billed at the gateway's reported cost, which covers usage
+            // fields the catalog prices don't.
+            usageFields: null,
         });
         this.#apiKey = config.apiKey;
         this.#apiBaseUrl = apiBaseUrl;

@@ -495,6 +495,32 @@ export const extractMeteredUsage = (usage) => {
  */
 
 /**
+ * The OpenAI-shaped usage fields `splitCachedPrompt` accounts for: the ones it
+ * reads, then breakdowns of a count it reads that bill at that count's rate.
+ *
+ * @type {ReadonlySet<string>}
+ */
+export const OPENAI_USAGE_FIELDS = new Set([
+    'prompt_tokens',
+    'completion_tokens',
+    'prompt_tokens_details.cached_tokens',
+    'prompt_tokens_details.cache_write_tokens',
+    'prompt_tokens_details.cache_write_tokens_details.ttl_12h_tokens',
+    'input_tokens',
+    'output_tokens',
+    'input_tokens_details.cached_tokens',
+    'input_tokens_details.cache_write_tokens',
+    'input_tokens_details.cache_write_tokens_details.ttl_12h_tokens',
+    'total_tokens',
+    'prompt_tokens_details.cache_write_tokens_details.ttl_30m_tokens',
+    'input_tokens_details.cache_write_tokens_details.ttl_30m_tokens',
+    'completion_tokens_details.reasoning_tokens',
+    'completion_tokens_details.accepted_prediction_tokens',
+    'completion_tokens_details.rejected_prediction_tokens',
+    'output_tokens_details.reasoning_tokens',
+]);
+
+/**
  * OpenAI-shaped usage as it's metered. The prompt count reports cached reads
  * and cache writes inside it, so they come out of it and are priced once each
  * under their own keys: `cached_tokens` for reads, `cache_write_tokens` for

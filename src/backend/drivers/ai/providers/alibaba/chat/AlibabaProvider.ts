@@ -48,6 +48,12 @@ export class AlibabaProvider extends OpenAICompatProvider {
             meteringPrefix: 'alibaba',
             defaultMaxTokens: 1000,
             passthrough: ['temperature'],
+            usageFields: new Set([
+                ...OpenAIUtil.OPENAI_USAGE_FIELDS,
+                'prompt_tokens_details.audio_tokens',
+                // The prompt tokens other than audio, billed as the prompt.
+                'prompt_tokens_details.text_tokens',
+            ]),
         });
         this.#apiBaseUrl = (
             config.apiBaseUrl ??
