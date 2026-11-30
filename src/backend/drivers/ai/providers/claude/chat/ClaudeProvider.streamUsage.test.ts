@@ -330,3 +330,32 @@ describe('Claude streamed cache lifetimes', () => {
         });
     });
 });
+
+describe('Claude streamed usage fields', () => {
+    it("warns about a field metering doesn't read in a stream's final usage", async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const plain = await streamUsage(startUsage, endUsage);
+        recordSpy.mockClear();
+        const withNewField = await streamUsage(
+            { ...startUsage, audio_input_tokens: 64 } as Partial<BetaUsage>,
+            {
+                ...endUsage,
+                server_tool_use: {
+                    web_search_requests: 0,
+                    web_fetch_requests: 0,
+                    code_execution_requests: 2,
+                },
+            } as Partial<BetaMessageDeltaUsage>,
+        );
+        expect(
+            warn.mock.calls
+                .flat()
+                .filter((line) => String(line).includes('is not read by metering')),
+        ).toEqual([
+            `[ai-chat] usage field audio_input_tokens on claude:${model} is not read by metering`,
+            `[ai-chat] usage field server_tool_use.code_execution_requests on claude:${model} is not read by metering`,
+        ]);
+        expect(withNewField.usage).toEqual(plain.usage);
+        expect(withNewField.costs).toEqual(plain.costs);
+    });
+});

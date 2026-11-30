@@ -44,6 +44,7 @@ import {
     isToolChoice,
     toolChoiceFromWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
+import { warnUnreadUsageFields } from '../../../interfaces/chat/utils/meterChatUsage.js';
 import { buildCostsOverride } from '../../../interfaces/chat/utils/pricing.js';
 import { serviceSpeedCosts } from '../../../interfaces/chat/utils/serviceSpeed.js';
 import type {
@@ -235,6 +236,23 @@ const iterationDetails = (it: any) => ({
         0,
     cacheWrite1hTokens: it?.cache_creation?.ephemeral_1h_input_tokens ?? 0,
 });
+
+/** The raw Anthropic usage fields `#meter` reads. */
+export const ANTHROPIC_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens',
+    'output_tokens',
+    'cache_creation_input_tokens',
+    'cache_creation.ephemeral_5m_input_tokens',
+    'cache_creation.ephemeral_1h_input_tokens',
+    'cache_read_input_tokens',
+    'output_tokens_details.thinking_tokens',
+    'thinking_tokens',
+    'server_tool_use.web_search_requests',
+    'server_tool_use.web_fetch_requests',
+    'iterations',
+    'speed',
+    'service_tier',
+]);
 
 const COUNT_TOKENS_FIELDS = [
     'model',
@@ -1488,6 +1506,11 @@ export class ClaudeProvider implements IChatProvider {
         advisorModel?: IChatModel;
     } {
         raw = raw ?? {};
+        warnUnreadUsageFields(
+            this.meteringModelKey(modelUsed.id),
+            raw,
+            ANTHROPIC_USAGE_FIELDS,
+        );
         // Reported as upstream sent it; the folded totals below are for billing.
         const topInputTokens = raw.input_tokens ?? 0;
         const topOutputTokens = raw.output_tokens ?? 0;

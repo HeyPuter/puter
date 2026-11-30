@@ -54,13 +54,14 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { generateDefaultFsentries } from '../../../../../util/userProvisioning.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
+import { usageReadRecorder } from '../../../shared/usageReadsTestUtil.js';
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { estimatePromptTokens } from '../../../interfaces/chat/utils/usageEstimate.js';
 import { FILES_API_BETA } from './fileUpload.js';
 import { CLAUDE_MODELS } from './models.js';
-import { ClaudeProvider } from './ClaudeProvider.js';
+import { ANTHROPIC_USAGE_FIELDS, ClaudeProvider } from './ClaudeProvider.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
 
 // ── Anthropic SDK mock ──────────────────────────────────────────────
@@ -3631,5 +3632,95 @@ describe('ClaudeProvider refusals', () => {
                 'claude-opus-5-5',
             );
         });
+    });
+});
+
+// Warnings dedupe per process, so each test uses a usage field no earlier
+// test in this file reports.
+describe('ClaudeProvider usage warnings', () => {
+    const warningsMatching = (text: string) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        return () =>
+            warn.mock.calls
+                .flat()
+                .map(String)
+                .filter((line) => line.includes(text));
+    };
+    const completeHaiku = (provider: ClaudeProvider) =>
+        withTestActor(() =>
+            provider.complete({
+                model: 'claude-haiku-4-5-20251001',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+    it('warns once per usage field Anthropic reports beyond what it meters, and bills it the same', async () => {
+        const unread = warningsMatching('is not read by metering');
+        const { provider } = makeProvider();
+        const reply = (usage: Record<string, unknown>) => ({
+            content: [{ type: 'text', text: 'hi' }],
+            usage,
+        });
+        const known = {
+            input_tokens: 10,
+            output_tokens: 5,
+            server_tool_use: { web_search_requests: 0 },
+        };
+        const withNewFields = {
+            ...known,
+            audio_input_tokens: 50_000,
+            server_tool_use: {
+                web_search_requests: 0,
+                code_execution_requests: 7,
+            },
+        };
+        messagesCreateMock
+            .mockResolvedValueOnce(reply(known))
+            .mockResolvedValueOnce(reply(withNewFields))
+            .mockResolvedValueOnce(reply(withNewFields));
+
+        for (let i = 0; i < 3; i++) await completeHaiku(provider);
+
+        expect(unread()).toEqual([
+            '[ai-chat] usage field server_tool_use.code_execution_requests on claude:claude-haiku-4-5-20251001 is not read by metering',
+            '[ai-chat] usage field audio_input_tokens on claude:claude-haiku-4-5-20251001 is not read by metering',
+        ]);
+        const [plain, ...withNew] = recordSpy.mock.calls.map(
+            ([usage, , key, costs]) => [usage, key, costs],
+        );
+        expect(withNew).toEqual([plain, plain]);
+    });
+
+    it('reads exactly the usage fields ANTHROPIC_USAGE_FIELDS lists', async () => {
+        const { provider } = makeProvider();
+        const recorder = usageReadRecorder();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: recorder.serve({
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_creation_input_tokens: 3,
+                cache_creation: {
+                    ephemeral_5m_input_tokens: 2,
+                    ephemeral_1h_input_tokens: 1,
+                },
+                cache_read_input_tokens: 4,
+                // Null so the top-level spelling is read too.
+                output_tokens_details: { thinking_tokens: null },
+                thinking_tokens: 2,
+                server_tool_use: {
+                    web_search_requests: 1,
+                    web_fetch_requests: 1,
+                },
+                iterations: [],
+                speed: 'standard',
+                service_tier: 'standard',
+                inference_geo: 'us',
+            }),
+        });
+
+        await completeHaiku(provider);
+
+        expect(recorder.reads()).toEqual([...ANTHROPIC_USAGE_FIELDS].sort());
     });
 });
