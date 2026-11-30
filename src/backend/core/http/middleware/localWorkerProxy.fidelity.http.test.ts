@@ -208,4 +208,19 @@ describe('a request and its response on the local worker runtime', () => {
         },
         TEST_TIMEOUT_MS,
     );
+
+    it(
+        'gives the worker the Host and Sec-Fetch-Mode the client sent',
+        async () => {
+            const res = await send('GET', '/echo', {
+                'sec-fetch-mode': 'navigate',
+            });
+
+            const seen = JSON.parse(res.body);
+            expect(seen.host).toBe(workerHost);
+            expect(seen.fetchMode).toBe('navigate');
+            expect(seen.url).toBe(`http://${workerHost}/echo`);
+        },
+        TEST_TIMEOUT_MS,
+    );
 });

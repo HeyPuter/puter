@@ -1,4 +1,5 @@
 import { Miniflare, RequestInit as MiniflareRequestInit } from 'miniflare';
+import { randomBytes } from 'node:crypto';
 import { puterServices } from '..';
 import { makeActor } from '../../core';
 import { loadFileInput } from '../../drivers/util/fileInput';
@@ -46,6 +47,10 @@ const eventsKey = (workerName: string): string =>
  * opt-in via `workers.allowLanAccess`.
  */
 const LINK_LOCAL_RANGE = '169.254.0.0/16';
+
+// Miniflare gives the worker the Host of the URL it was asked for only on a
+// request that carries this secret; without it the worker sees a loopback port.
+const PROXY_SHARED_SECRET = randomBytes(16).toString('hex');
 
 export class LocalWorkerService extends PuterService {
     declare protected stores: LayerInstances<typeof puterStores>;
@@ -115,6 +120,7 @@ export class LocalWorkerService extends PuterService {
                     puter_endpoint: this.config.api_base_url,
                 },
                 script: code,
+                unsafeProxySharedSecret: PROXY_SHARED_SECRET,
             } as WorkerOptions);
             // Registered before the old instance goes, so a request never
             // finds the key empty mid-redeploy.
@@ -182,9 +188,15 @@ export class LocalWorkerService extends PuterService {
         // `request` is a WHATWG Request built by the local-worker proxy
         // middleware. Miniflare's `dispatchFetch(input, init)` needs us to coerce this
         const hasBody = request.body != null;
+        const headers = new Headers(request.headers);
+        headers.set('MF-Proxy-Shared-Secret', PROXY_SHARED_SECRET);
+        // The fetch into the runtime sets a mode of its own; Miniflare puts
+        // the client's back from this header.
+        const fetchMode = request.headers.get('sec-fetch-mode');
+        if (fetchMode) headers.set('MF-Sec-Fetch-Mode', fetchMode);
         return mf.dispatchFetch(request.url, {
             method: request.method,
-            headers: [...request.headers] as [string, string][],
+            headers: [...headers] as [string, string][],
             body: hasBody ? (request.body as unknown as BodyInit) : undefined,
             // `duplex: 'half'` is required by undici when body is a stream.
             ...(hasBody ? { duplex: 'half' } : {}),
