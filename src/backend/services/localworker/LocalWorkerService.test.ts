@@ -329,13 +329,28 @@ describe('LocalWorkerService deploy of a script the runtime rejects', () => {
             'test-authorization',
             'addEventListener("fetch", (e) => {',
         );
-        expect(deployed).toEqual({ success: false, errors: [], url: null });
+        expect(deployed.success).toBe(false);
+        expect(deployed.url).toBeNull();
+        // The runtime's own message, so the developer learns why.
+        expect(deployed.errors).toHaveLength(1);
+        expect(deployed.errors[0]).toContain('SyntaxError');
         // Nothing resident, so a call looks the worker up and finds no row.
         const res = await localWorkers.cfCallLocal(
             name,
             new Request('http://x.localhost/'),
         );
         expect(res.status).toBe(404);
+    }, 60_000);
+
+    it('cuts a long runtime message short', async () => {
+        const deployed = await localWorkers.cfDeployLocal(
+            `lws-loud-${Date.now()}`,
+            'test-authorization',
+            'throw new Error("x".repeat(50000));',
+        );
+        expect(deployed.success).toBe(false);
+        expect(deployed.errors[0]).toContain('xxxx');
+        expect(deployed.errors[0].length).toBeLessThanOrEqual(2000);
     }, 60_000);
 });
 
@@ -556,6 +571,9 @@ describe('LocalWorkerService.cfDeployLocal', () => {
             // constructor validates eagerly and throws.
             undefined as unknown as string,
         );
-        expect(result).toEqual({ success: false, errors: [], url: null });
+        expect(result.success).toBe(false);
+        expect(result.url).toBeNull();
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).not.toBe('');
     });
 });
