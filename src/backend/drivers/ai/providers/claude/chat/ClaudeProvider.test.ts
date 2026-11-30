@@ -54,7 +54,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { generateDefaultFsentries } from '../../../../../util/userProvisioning.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
-import { usageReadRecorder } from '../../../shared/usageReadsTestUtil.js';
+import { usageReadRecorder } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';

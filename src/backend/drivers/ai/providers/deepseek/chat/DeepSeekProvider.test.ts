@@ -47,6 +47,7 @@ import type { MeteringService } from '../../../../../services/metering/MeteringS
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
+import { unreadWarningsFor } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { costsForRequest, usageCost } from '../../../interfaces/chat/utils/pricing.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { DEEPSEEK_MODELS } from './models.js';
@@ -924,33 +925,12 @@ describe('DeepSeekProvider.checkModeration', () => {
 // The vendor's documented usage examples breed no unread-field warning:
 // each extra field only breaks down a count that is already billed.
 describe('DeepSeekProvider documented usage', () => {
-    const unreadWarningsFor = async (model: string, usage: object) => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: { content: 'hi', role: 'assistant' },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage,
-        });
-        const { provider } = makeProvider();
-        await withTestActor(() =>
-            provider.complete({
-                model,
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        );
-        return warn.mock.calls
-            .flat()
-            .map(String)
-            .filter((line) => line.includes('is not read by metering'));
-    };
+    const unreadWarnings = (model: string, usage: object) =>
+        unreadWarningsFor(createMock, makeProvider().provider, model, usage);
 
     it('the API reference example (cache hit and miss counts)', async () => {
         expect(
-            await unreadWarningsFor('deepseek-flash', {
+            await unreadWarnings('deepseek-flash', {
                 prompt_tokens: 7,
                 completion_tokens: 11,
                 total_tokens: 18,
@@ -963,7 +943,7 @@ describe('DeepSeekProvider documented usage', () => {
 
     it('a cache hit with safety-review tokens counted in the completion', async () => {
         expect(
-            await unreadWarningsFor('deepseek-v4-pro', {
+            await unreadWarnings('deepseek-v4-pro', {
                 prompt_tokens: 71,
                 completion_tokens: 30,
                 total_tokens: 101,

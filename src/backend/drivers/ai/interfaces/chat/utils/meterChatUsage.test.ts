@@ -300,6 +300,20 @@ describe('unread usage fields', () => {
         expect(lines).toHaveLength(6);
     });
 
+    it('ignores a usage object whose field throws when read', () => {
+        const warn = warnings();
+        const usage = Object.defineProperty({ prompt_tokens: 10 }, 'broken', {
+            enumerable: true,
+            get: () => {
+                throw new Error('unreadable');
+            },
+        });
+        expect(() =>
+            warnUnreadUsageFields('throwing:m', usage, read),
+        ).not.toThrow();
+        expect(warn).not.toHaveBeenCalled();
+    });
+
     it('stops descending past a fixed depth, however deep the payload nests', () => {
         const warn = warnings();
         const usage = {

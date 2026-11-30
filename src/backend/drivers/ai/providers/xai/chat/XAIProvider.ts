@@ -44,8 +44,9 @@ import { toolsToWire } from '../../../protocols/openaiCompatible/openaiParams.js
 const XAI_USAGE_FIELDS: ReadonlySet<string> = new Set([
     ...OpenAIUtil.OPENAI_USAGE_FIELDS,
     'cost_in_usd_ticks',
-    // The prompt tokens other than audio and image, billed as the prompt.
+    // The prompt's text and image tokens, billed as the prompt.
     'prompt_tokens_details.text_tokens',
+    'prompt_tokens_details.image_tokens',
 ]);
 
 export class XAIProvider implements IChatProvider {
@@ -161,11 +162,13 @@ export class XAIProvider implements IChatProvider {
                                 : reportedTicks / 10_000_000_000,
                     },
                 );
-                warnUnreadUsageFields(
-                    this.meteringModelKey(modelUsed.id),
-                    usage,
-                    XAI_USAGE_FIELDS,
-                );
+                // xAI's own bill already covers whatever it reports.
+                if (reportedTicks === undefined)
+                    warnUnreadUsageFields(
+                        this.meteringModelKey(modelUsed.id),
+                        usage,
+                        XAI_USAGE_FIELDS,
+                    );
                 setUsageCosts(costs);
                 if (requestedServiceSpeed !== undefined)
                     setUsageDetails?.({

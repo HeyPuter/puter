@@ -46,6 +46,7 @@ import type { MeteringService } from '../../../../../services/metering/MeteringS
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
+import { unreadWarningsFor } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { costsForRequest, usageCost } from '../../../interfaces/chat/utils/pricing.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { XAI_CHAT_MODELS } from './catalog.js';
@@ -1311,49 +1312,49 @@ describe('xAI service speed billing', () => {
 // The vendor's documented usage examples breed no unread-field warning:
 // each extra field only breaks down a count that is already billed.
 describe('XAIProvider documented usage', () => {
-    const unreadWarningsFor = async (model: string, usage: object) => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: { content: 'hi', role: 'assistant' },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage,
-        });
-        const { provider } = makeProvider();
-        await withTestActor(() =>
-            provider.complete({
-                model,
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        );
-        return warn.mock.calls
-            .flat()
-            .map(String)
-            .filter((line) => line.includes('is not read by metering'));
+    const unreadWarnings = (model: string, usage: object) =>
+        unreadWarningsFor(createMock, makeProvider().provider, model, usage);
+
+    const documented = {
+        prompt_tokens: 432,
+        completion_tokens: 9,
+        total_tokens: 551,
+        prompt_tokens_details: {
+            text_tokens: 32,
+            audio_tokens: 0,
+            image_tokens: 400,
+            cached_tokens: 8,
+        },
+        completion_tokens_details: {
+            reasoning_tokens: 110,
+            audio_tokens: 0,
+            accepted_prediction_tokens: 0,
+            rejected_prediction_tokens: 0,
+        },
+        num_sources_used: 0,
     };
 
-    it('the API reference example (modality breakdown of the prompt)', async () => {
+    it('the API reference example with an image in the prompt', async () => {
+        expect(await unreadWarnings('grok-4.6', documented)).toEqual([]);
+    });
+
+    it('warns about a count outside the list when the catalog prices the completion', async () => {
         expect(
-            await unreadWarningsFor('grok-4.6', {
-                prompt_tokens: 32,
-                completion_tokens: 9,
-                total_tokens: 151,
-                prompt_tokens_details: {
-                    text_tokens: 32,
-                    audio_tokens: 0,
-                    image_tokens: 0,
-                    cached_tokens: 8,
-                },
-                completion_tokens_details: {
-                    reasoning_tokens: 110,
-                    audio_tokens: 0,
-                    accepted_prediction_tokens: 0,
-                    rejected_prediction_tokens: 0,
-                },
-                num_sources_used: 0,
+            await unreadWarnings('grok-4.6', {
+                ...documented,
+                num_sources_used: 3,
+            }),
+        ).toEqual([
+            '[ai-chat] usage field num_sources_used on xai:grok-4.6 is not read by metering',
+        ]);
+    });
+
+    it("stays quiet about any field when xAI's reported cost is the bill", async () => {
+        expect(
+            await unreadWarnings('grok-4.6', {
+                ...documented,
+                // A count no other test reports, so the dedupe can't hide it.
+                completion_tokens_details: { audio_tokens: 7 },
                 cost_in_usd_ticks: 23_000_000,
             }),
         ).toEqual([]);

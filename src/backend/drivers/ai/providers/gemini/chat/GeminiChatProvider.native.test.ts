@@ -44,7 +44,7 @@ import {
     readStreamResult,
     withTestActor,
 } from '../../../shared/integrationTestUtil.js';
-import { usageReadRecorder } from '../../../shared/usageReadsTestUtil.js';
+import { usageReadRecorder } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
 import type { ICompleteArguments, UsageDetails } from '../../../interfaces/chat/types.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';

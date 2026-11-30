@@ -54,6 +54,7 @@ import {
     readStreamResult,
     withTestActor,
 } from '../../../shared/integrationTestUtil.js';
+import { unreadWarningsFor } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { MOONSHOT_MODELS } from './models.js';
 import { MoonshotProvider } from './MoonshotProvider.js';
@@ -1463,33 +1464,12 @@ describe('Kimi K3.1 Pro', () => {
 // The vendor's documented usage examples breed no unread-field warning:
 // each extra field only breaks down a count that is already billed.
 describe('MoonshotProvider documented usage', () => {
-    const unreadWarningsFor = async (model: string, usage: object) => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: { content: 'hi', role: 'assistant' },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage,
-        });
-        const { provider } = makeProvider();
-        await withTestActor(() =>
-            provider.complete({
-                model,
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        );
-        return warn.mock.calls
-            .flat()
-            .map(String)
-            .filter((line) => line.includes('is not read by metering'));
-    };
+    const unreadWarnings = (model: string, usage: object) =>
+        unreadWarningsFor(createMock, makeProvider().provider, model, usage);
 
     it('a top-level cached_tokens beside the prompt details', async () => {
         expect(
-            await unreadWarningsFor('kimi-k3', {
+            await unreadWarnings('kimi-k3', {
                 prompt_tokens: 373,
                 completion_tokens: 112,
                 total_tokens: 485,

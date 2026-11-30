@@ -55,49 +55,52 @@ const MAX_WARNINGS = 20;
  * Warns, once per process for each provider (the metering key's prefix) and
  * field path, that a vendor's raw usage carries a count its metering doesn't
  * read: usage the catalog has no rate for yet. `read` holds dotted paths; a
- * listed path covers everything under it. The walk is iterative and bounded, so
- * a cyclic, very deep or very wide payload can't throw or flood the log.
+ * listed path covers everything under it. The walk is iterative, bounded and
+ * guarded, so no payload can throw or flood the log.
  */
 export const warnUnreadUsageFields = (
     meteringKey: string,
     usage: unknown,
     read: ReadonlySet<string>,
 ): void => {
-    const provider = meteringKey.split(':', 1)[0];
-    const objectEntries = (value: unknown) =>
-        typeof value === 'object' && value !== null && !Array.isArray(value)
-            ? Object.entries(value).values()
-            : undefined;
-    const root = objectEntries(usage);
-    if (!root) return;
-    // One entry iterator per level, so fields come out in the vendor's order.
-    const levels = [{ entries: root, prefix: '' }];
-    let visits = 0;
-    let warnings = 0;
-    for (let level = levels.at(-1); level; level = levels.at(-1)) {
-        const next = level.entries.next();
-        if (next.done) {
-            levels.pop();
-            continue;
+    try {
+        const provider = meteringKey.split(':', 1)[0];
+        const objectEntries = (value: unknown) =>
+            typeof value === 'object' && value !== null && !Array.isArray(value)
+                ? Object.entries(value).values()
+                : undefined;
+        const root = objectEntries(usage);
+        if (!root) return;
+        // One entry iterator per level, so fields come out in the vendor's order.
+        const levels = [{ entries: root, prefix: '' }];
+        let visits = 0;
+        let warnings = 0;
+        for (let level = levels.at(-1); level; level = levels.at(-1)) {
+            const next = level.entries.next();
+            if (next.done) {
+                levels.pop();
+                continue;
+            }
+            if (++visits > MAX_VISITS) return;
+            const [key, value] = next.value;
+            const path = level.prefix + key;
+            if (read.has(path)) continue;
+            if (typeof value === 'number') {
+                if (!Number.isFinite(value) || value === 0) continue;
+                const pair = `${provider}\u0000${path}`;
+                if (!warnedUnread.shouldEmit(pair)) continue;
+                console.warn(
+                    `[ai-chat] usage field ${path} on ${meteringKey} is not read by metering`,
+                );
+                if (++warnings >= MAX_WARNINGS) return;
+                continue;
+            }
+            const entries =
+                levels.length < MAX_DEPTH ? objectEntries(value) : undefined;
+            if (entries) levels.push({ entries, prefix: `${path}.` });
         }
-        if (++visits > MAX_VISITS) return;
-        const [key, value] = next.value;
-        const path = level.prefix + key;
-        if (read.has(path)) continue;
-        if (typeof value === 'number') {
-            if (!Number.isFinite(value) || value === 0) continue;
-            const pair = `${provider}\u0000${path}`;
-            if (warnedUnread.has(pair)) continue;
-            warnedUnread.set(pair, true);
-            console.warn(
-                `[ai-chat] usage field ${path} on ${meteringKey} is not read by metering`,
-            );
-            if (++warnings >= MAX_WARNINGS) return;
-            continue;
-        }
-        const entries =
-            levels.length < MAX_DEPTH ? objectEntries(value) : undefined;
-        if (entries) levels.push({ entries, prefix: `${path}.` });
+    } catch {
+        // A diagnostic: it never fails a completion whose usage is recorded.
     }
 };
 
