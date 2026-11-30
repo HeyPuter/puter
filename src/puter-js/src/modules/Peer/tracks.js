@@ -29,10 +29,10 @@ export class TrackPublisher {
     /**
      * name -> { stream, senders: Map<kind, RTCRtpSender>, tracks: Map<kind, track|null>,
      * streamIds: Map<kind, string>, options, request }
-     * `tracks` is what was last asked of each sender; `request` counts the
-     * publish() calls, so a replacement that fails can tell whether a later
-     * call has made it moot. `streamIds` is the stream each sender was added
-     * with, which is what its m-section carries before it has a mid.
+     * `tracks` is what was last asked of each sender, and `request` counts
+     * publish() calls so a failed replacement can tell a later call made it
+     * moot. `streamIds` is the stream each sender was added with, which its
+     * m-section carries before it has a mid.
      */
     #published = new Map();
     #remoteNames = new Map();

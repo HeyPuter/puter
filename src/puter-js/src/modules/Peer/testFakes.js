@@ -61,10 +61,9 @@ export class FakePeerConnection {
     strictRemoteOffer = false;
     #localOfferApplied = false;
     /**
-     * Set to keep a browser's bookkeeping where a test depends on it. A
-     * section has no mid until a description is applied, and each offer made
-     * before then numbers it anew. The negotiation flag is raised once per
-     * need, and again on each return to `stable` with the need still there.
+     * Set to model a browser's mids (none until a description is applied,
+     * renumbered by each offer before then) and its negotiation flag (raised
+     * once per need, and again at `stable` while the need remains).
      * PerfectNegotiator.browser.test.js holds Chromium to both.
      */
     browserLike = false;

@@ -267,10 +267,9 @@ export class PerfectNegotiator {
     }
 
     /**
-     * The impolite side applies its offer as it makes it. The polite side
-     * only creates one, and sends the one it holds again as it is: every
-     * unapplied offer renumbers its new sections, and a peer that applied
-     * the held one refuses them under another number.
+     * The polite side creates its offer without applying it, and sends a held
+     * one again unchanged: a new offer would renumber its sections, which a
+     * peer that applied the held one refuses.
      *
      * @returns {Promise<RTCSessionDescriptionInit>}
      */
@@ -338,10 +337,9 @@ export class PerfectNegotiator {
     }
 
     /**
-     * The peer answered the offer being held: the offer is applied now, then
-     * the answer. An answer that names another offer settles nothing here.
-     * A failure is reported and nothing is offered in its place: the peer
-     * has applied this offer, and a new one would renumber its sections.
+     * Applies the held offer, then the peer's answer to it. A failure is not
+     * followed by a new offer: the peer has applied this one, and another
+     * would renumber its sections.
      */
     async #applyHeldOffer ( description, names, re ) {
         const { description: offer, generation } = this.#heldOffer;
