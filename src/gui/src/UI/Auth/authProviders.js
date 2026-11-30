@@ -123,9 +123,9 @@ const fetchListing = async (path) => {
  */
 const lookUpProviders = (flow) => {
     let lookup = lookups.get(flow);
-    if ( ! lookup ) {
-        lookup = (async () => await fetchListing('/auth/sso/providers')
-            ?? await fetchListing('/auth/oidc/providers'))();
+    if (!lookup) {
+        const path = window.gui_params?.signInProvidersPath ?? '/auth/oidc/providers';
+        lookup = (async () => await fetchListing(path))();
         lookups.set(flow, lookup);
     }
     return lookup;
@@ -163,7 +163,7 @@ export async function renderProviderButtons ($list, { kind, referrer, flow }) {
         const name = typeof listedLabel === 'string' && listedLabel ? listedLabel : humanizeOidcProviderId(provider);
         const label = known
             ? i18n(known[kind])
-            : i18n(kind === 'login' ? 'sign_in_with_provider' : 'sign_up_with_provider', [html_encode(name)]);
+            : i18n(kind === 'login' ? 'sign_in_with_provider' : 'sign_up_with_provider', [name]);
         const icon = known ? known.icon : OIDC_GENERIC_PROVIDER_ICON;
         h += `<button type="button" class="dashboard-dialog-btn auth-provider-btn oidc-${known ? provider : 'custom'}-btn" data-provider="${html_encode(provider)}">`;
         h += `<span class="auth-provider-icon" aria-hidden="true">${icon}</span><span>${label}</span>`;

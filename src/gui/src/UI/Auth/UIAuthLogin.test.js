@@ -19,6 +19,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reply, resetAuthGlobals, screen, tick } from './authTestSetup.js';
+import { installI18n } from '../../i18n/i18nCore.js';
 
 const gates = vi.hoisted(() => ({ email: vi.fn(), phone: vi.fn(), card: vi.fn() }));
 vi.mock('../UIWindowEmailConfirmationRequired.js', () => ({ default: gates.email }));
@@ -578,18 +579,28 @@ describe('OIDC buttons on the login and signup screens', () => {
         await vi.waitFor(() => expect($('.oidc-apple-btn')).toHaveLength(1));
     });
 
-    it('labels a listed custom provider with its escaped label and keeps a query on its route', async () => {
-        listings({
-            [SSO_PROVIDERS_URL]: () => reply(200, {
-                providers: ['oidc:acme'],
-                details: [{ id: 'oidc:acme', kind: 'oidc', label: 'Acme <b>SSO</b>', startUrl: 'https://puter.test/auth/sso/oidc%3Aacme/start?x=1' }],
-            }),
-        });
-        void UIAuthLogin();
-        await vi.waitFor(() => expect($('.oidc-custom-btn')).toHaveLength(1));
-        expect($('.oidc-custom-btn').text()).toContain('Acme <b>SSO</b>');
-        expect($('.oidc-custom-btn b')).toHaveLength(0);
-        expect(startedAt('.oidc-custom-btn')).toBe('https://puter.test/auth/sso/oidc%3Aacme/start?x=1&flow=login');
+    it('labels a listed custom provider through i18n, escaped once, and keeps a query on its route', async () => {
+        // The real i18n, which escapes its replacements itself.
+        const stub = globalThis.i18n;
+        installI18n({ en: { dictionary: { sign_in_with_provider: 'Sign in with %%' } } });
+        window.gui_params = { signInProvidersPath: '/auth/sso/providers' };
+        try {
+            listings({
+                [SSO_PROVIDERS_URL]: () => reply(200, {
+                    providers: ['oidc:acme'],
+                    details: [{ id: 'oidc:acme', kind: 'oidc', label: 'R&D <b>SSO</b>', startUrl: 'https://puter.test/auth/sso/oidc%3Aacme/start?x=1' }],
+                }),
+            });
+            void UIAuthLogin();
+            await vi.waitFor(() => expect($('.oidc-custom-btn')).toHaveLength(1));
+            expect($('.oidc-custom-btn').text()).toBe('Sign in with R&D <b>SSO</b>');
+            expect($('.oidc-custom-btn b')).toHaveLength(0);
+            expect(startedAt('.oidc-custom-btn')).toBe('https://puter.test/auth/sso/oidc%3Aacme/start?x=1&flow=login');
+        } finally {
+            globalThis.i18n = stub;
+            window.i18n = stub;
+            delete window.gui_params;
+        }
     });
 
     it('offers no providers when neither listing is served', async () => {
