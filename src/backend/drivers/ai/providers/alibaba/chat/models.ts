@@ -211,8 +211,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.6-flash-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 19,
-            completion_tokens: 113,
+            prompt_tokens: 25,
+            completion_tokens: 150,
         },
         max_tokens: 65_536,
     },
@@ -475,8 +475,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.6-35b-a3b-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 24.8,
-            completion_tokens: 148.5,
+            prompt_tokens: 37.5,
+            completion_tokens: 225,
         },
     },
     {
@@ -552,7 +552,11 @@ export const ALIBABA_MODELS: IChatModel[] = [
             tokens: 1_000_000,
             prompt_tokens: 43,
             audio_tokens: 381,
+            image_tokens: 78,
+            video_tokens: 78,
             completion_tokens: 166,
+            // The output rate when the prompt carries image, audio or video.
+            multimodal_output_tokens: 306,
         },
     },
     // -- Translation models -----------------------------------------

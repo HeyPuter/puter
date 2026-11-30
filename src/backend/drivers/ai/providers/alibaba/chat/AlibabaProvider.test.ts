@@ -199,6 +199,8 @@ describe('AlibabaProvider model catalog', () => {
         // No cache discount: cached reads bill at the input rate.
         ['qwen3.7-max-2026-05-17', 250, 750, undefined],
         ['deepseek-v4.1-flash', 30, 120, undefined],
+        ['qwen3.6-flash', 25, 150, undefined],
+        ['qwen3.6-35b-a3b', 37.5, 225, undefined],
     ])('exposes %s at its list price', (id, input, output, cached) => {
         const model = ALIBABA_MODELS.find((m) => m.id === id);
         expect(model?.costs).toMatchObject({
@@ -671,12 +673,139 @@ describe('AlibabaProvider.complete non-stream output', () => {
         expect(overrides).toEqual({
             prompt_tokens: 62 * Number(model.costs.prompt_tokens),
             audio_tokens: 114 * audioRate,
-            completion_tokens: 96 * Number(model.costs.completion_tokens),
+            completion_tokens:
+                96 *
+                Number(
+                    model.costs.multimodal_output_tokens ??
+                        model.costs.completion_tokens,
+                ),
             cached_tokens: 0,
         });
         expect(
             (result as { usageDetails?: unknown }).usageDetails,
         ).toMatchObject({ inputTokens: 176, outputTokens: 96 });
+    });
+
+    it.each([
+        [{ image_tokens: 27, text_tokens: 11 }, { image_tokens: 27 }],
+        [
+            { video_tokens: 130, audio_tokens: 27, text_tokens: 7 },
+            { video_tokens: 130, audio_tokens: 27 },
+        ],
+    ])(
+        'bills prompt media and its output on qwen3-omni-flash at their own rates (%o)',
+        async (details, media) => {
+            const { provider } = makeProvider();
+            const promptTokens = Object.values(details).reduce(
+                (a, b) => a + b,
+                0,
+            );
+            createMock.mockResolvedValueOnce({
+                choices: [
+                    {
+                        message: { content: 'ok', role: 'assistant' },
+                        finish_reason: 'stop',
+                    },
+                ],
+                usage: {
+                    prompt_tokens: promptTokens,
+                    completion_tokens: 30,
+                    prompt_tokens_details: details,
+                    completion_tokens_details: { text_tokens: 30 },
+                },
+            });
+
+            const result = await withTestActor(() =>
+                provider.complete({
+                    model: 'qwen3-omni-flash',
+                    messages: [{ role: 'user', content: 'describe' }],
+                }),
+            );
+
+            const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+            expect(usage).toEqual({
+                prompt_tokens: details.text_tokens,
+                audio_tokens: 0,
+                ...media,
+                completion_tokens: 30,
+                cached_tokens: 0,
+            });
+            const rates = { image_tokens: 78, video_tokens: 78, audio_tokens: 381 };
+            expect(overrides).toEqual({
+                prompt_tokens: details.text_tokens * 43,
+                audio_tokens: 0,
+                ...Object.fromEntries(
+                    Object.entries(media).map(([key, tokens]) => [
+                        key,
+                        tokens * rates[key as keyof typeof rates],
+                    ]),
+                ),
+                completion_tokens: 30 * 306,
+                cached_tokens: 0,
+            });
+            expect(
+                (result as { usageDetails?: unknown }).usageDetails,
+            ).toMatchObject({ inputTokens: promptTokens, outputTokens: 30 });
+        },
+    );
+
+    it('keeps the text output rate on qwen3-omni-flash for a text-only prompt', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: 10,
+                completion_tokens: 30,
+                prompt_tokens_details: { text_tokens: 10 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'qwen3-omni-flash',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        const [, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(overrides).toMatchObject({ completion_tokens: 30 * 166 });
+    });
+
+    it('keeps one input rate for prompt images on a model with no image rate', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: 77,
+                completion_tokens: 30,
+                prompt_tokens_details: { image_tokens: 66, text_tokens: 11 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'qwen3-vl-plus',
+                messages: [{ role: 'user', content: 'describe' }],
+            }),
+        );
+
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage).toEqual({
+            prompt_tokens: 77,
+            completion_tokens: 30,
+            cached_tokens: 0,
+        });
+        expect(overrides).toMatchObject({ completion_tokens: 30 * 160 });
     });
 
     it('bills streamed prompt audio at the audio rate when the live catalog lists the model', async () => {
