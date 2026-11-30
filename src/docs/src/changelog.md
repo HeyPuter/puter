@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## November 30, 2026
+
+- Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.
+
 ## November 29, 2026
 
 - Added the `senderEmail` field to the [`User`](/Objects/user/) object from [`puter.auth.getUser()`](/Auth/getUser/). It's the email address to use when your app sends mail for the user. For an account a team created, it's the user's Puter mail address.
