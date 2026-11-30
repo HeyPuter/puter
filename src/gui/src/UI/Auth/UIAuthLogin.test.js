@@ -549,6 +549,7 @@ describe('OIDC buttons on the login and signup screens', () => {
     });
 
     it('starts at the route the SSO listing names', async () => {
+        window.gui_params.signInProvidersPath = '/auth/sso/providers';
         listings({
             [SSO_PROVIDERS_URL]: () => reply(200, {
                 providers: ['google'],
@@ -561,29 +562,11 @@ describe('OIDC buttons on the login and signup screens', () => {
         expect(fetch.mock.calls.map(([url]) => url)).not.toContain(PROVIDERS_URL);
     });
 
-    it('falls back to the OIDC listing and route when the SSO listing isn\'t served', async () => {
-        listings({ [PROVIDERS_URL]: () => reply(200, { providers: ['google'] }) });
-        void UIAuthLogin();
-        await vi.waitFor(() => expect($('.oidc-google-btn')).toHaveLength(1));
-        expect(fetch.mock.calls.map(([url]) => url)).toEqual([SSO_PROVIDERS_URL, PROVIDERS_URL]);
-        expect(startedAt('.oidc-google-btn')).toBe('https://puter.test/auth/oidc/google/start?flow=login');
-    });
-
-    it.each([
-        ['an error status', () => reply(500, {})],
-        ['a network failure', () => Promise.reject(new Error('offline'))],
-        ['no provider list', () => reply(200, { nope: true })],
-    ])('falls back when the SSO listing gives %s', async (_case, sso) => {
-        listings({ [SSO_PROVIDERS_URL]: sso, [PROVIDERS_URL]: () => reply(200, { providers: ['apple'] }) });
-        void UIAuthLogin();
-        await vi.waitFor(() => expect($('.oidc-apple-btn')).toHaveLength(1));
-    });
-
     it('labels a listed custom provider through i18n, escaped once, and keeps a query on its route', async () => {
         // The real i18n, which escapes its replacements itself.
         const stub = globalThis.i18n;
         installI18n({ en: { dictionary: { sign_in_with_provider: 'Sign in with %%' } } });
-        window.gui_params = { signInProvidersPath: '/auth/sso/providers' };
+        window.gui_params.signInProvidersPath = '/auth/sso/providers';
         try {
             listings({
                 [SSO_PROVIDERS_URL]: () => reply(200, {
@@ -599,14 +582,13 @@ describe('OIDC buttons on the login and signup screens', () => {
         } finally {
             globalThis.i18n = stub;
             window.i18n = stub;
-            delete window.gui_params;
         }
     });
 
-    it('offers no providers when neither listing is served', async () => {
+    it('offers no providers when the listing is not served', async () => {
         listings({});
         void UIAuthLogin();
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
         await tick();
         expect($('.auth-provider-btn')).toHaveLength(0);
     });
