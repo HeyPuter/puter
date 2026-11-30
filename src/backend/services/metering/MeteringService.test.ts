@@ -5039,6 +5039,24 @@ describe('MeteringService', () => {
             expect((await exactAddons()).overdrawn).toBe(0);
         });
 
+        it('grants nothing when concurrent settles each pay off the same debt', async () => {
+            await owing(1500);
+            await target.updateAddonCredit(actor.user.uuid!, 1500);
+            expect(await exactBalance()).toBe(0);
+
+            await Promise.all(
+                Array.from({ length: 10 }, () =>
+                    target.incrementUsage(actor, 'kv:read', 1, 10),
+                ),
+            );
+
+            const addons = await exactAddons();
+            expect(addons.overdrawn).toBeLessThan(0);
+            expect(await exactBalance()).toBe(0);
+            await target.incrementUsage(actor, 'kv:read', 1, 10);
+            expect(await exactBalance()).toBe(0);
+        });
+
         it("keeps a hold's backing when an earlier hold is released after it lapsed", async () => {
             await withBalance(0);
             const headroom = await target.getUsageHeadroom(actor, {
