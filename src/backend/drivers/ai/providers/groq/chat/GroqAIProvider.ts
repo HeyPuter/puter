@@ -26,6 +26,7 @@ import {
     type ChatProviderConfig,
     OpenAICompatProvider,
 } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
+import * as OpenAIUtil from '../../../protocols/openaiCompatible/OpenAIUtil.js';
 import { GROQ_MODELS } from './models.js';
 
 export class GroqAIProvider extends OpenAICompatProvider {
@@ -47,6 +48,14 @@ export class GroqAIProvider extends OpenAICompatProvider {
             usageFromStreamChunk: (chunk: {
                 x_groq?: { usage?: CompletionUsage };
             }) => chunk.x_groq?.usage,
+            usageFields: new Set([
+                ...OpenAIUtil.OPENAI_USAGE_FIELDS,
+                // Seconds spent on the request, not usage.
+                'queue_time',
+                'prompt_time',
+                'completion_time',
+                'total_time',
+            ]),
         });
     }
 

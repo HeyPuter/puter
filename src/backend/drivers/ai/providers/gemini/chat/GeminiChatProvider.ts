@@ -74,6 +74,26 @@ const COMPAT_ONLY_MODELS = GEMINI_MODELS.filter(
     (m) => !GEMINI_NATIVE_MODELS.has(m.id),
 );
 
+/**
+ * The raw usage fields `meteredUsage` reads, in the OpenAI-compatible shape and
+ * the native one, plus the native total, which only sums them.
+ */
+export const GEMINI_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'prompt_tokens',
+    'completion_tokens',
+    'total_tokens',
+    'prompt_tokens_details.cached_tokens',
+    'completion_tokens_details.reasoning_tokens',
+    'promptTokenCount',
+    'candidatesTokenCount',
+    'thoughtsTokenCount',
+    'cachedContentTokenCount',
+    'toolUsePromptTokenCount',
+    'promptTokensDetails',
+    'cacheTokensDetails',
+    'totalTokenCount',
+]);
+
 export class GeminiChatProvider extends OpenAICompatProvider {
     constructor(config: ChatProviderConfig, meteringService: MeteringService) {
         const compat = new OpenAI({
@@ -153,6 +173,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
             // OpenAI-compatible endpoint (bodiless 400) but accepts data URLs;
             // inline for every model rather than maintain a version list.
             inlineImages: 'always',
+            usageFields: GEMINI_USAGE_FIELDS,
         });
     }
 

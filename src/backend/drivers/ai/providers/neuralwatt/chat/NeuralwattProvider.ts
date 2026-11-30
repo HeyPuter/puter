@@ -105,6 +105,9 @@ export class NeuralwattProvider extends OpenAICompatProvider {
                         : {}),
                 };
             },
+            // Billed at the gateway's reported cost, which covers usage
+            // fields the catalog prices don't.
+            usageFields: null,
         });
         this.#apiKey = config.apiKey;
         this.#apiBaseUrl = apiBaseUrl;

@@ -47,6 +47,7 @@ import type { MeteringService } from '../../../../../services/metering/MeteringS
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
+import { unreadWarningsFor } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { costsForRequest, usageCost } from '../../../interfaces/chat/utils/pricing.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { DEEPSEEK_MODELS } from './models.js';
@@ -918,5 +919,42 @@ describe('DeepSeekProvider.checkModeration', () => {
         expect(() => provider.checkModeration('anything')).toThrow(
             /not implemented/i,
         );
+    });
+});
+
+// The vendor's documented usage examples breed no unread-field warning:
+// each extra field only breaks down a count that is already billed.
+describe('DeepSeekProvider documented usage', () => {
+    const unreadWarnings = (model: string, usage: object) =>
+        unreadWarningsFor(createMock, makeProvider().provider, model, usage);
+
+    it('the API reference example (cache hit and miss counts)', async () => {
+        expect(
+            await unreadWarnings('deepseek-flash', {
+                prompt_tokens: 7,
+                completion_tokens: 11,
+                total_tokens: 18,
+                prompt_tokens_details: { cached_tokens: 0 },
+                prompt_cache_hit_tokens: 0,
+                prompt_cache_miss_tokens: 7,
+            }),
+        ).toEqual([]);
+    });
+
+    it('a cache hit with safety-review tokens counted in the completion', async () => {
+        expect(
+            await unreadWarnings('deepseek-v4-pro', {
+                prompt_tokens: 71,
+                completion_tokens: 30,
+                total_tokens: 101,
+                prompt_tokens_details: { cached_tokens: 64 },
+                prompt_cache_hit_tokens: 64,
+                prompt_cache_miss_tokens: 7,
+                completion_tokens_details: {
+                    reasoning_tokens: 10,
+                    safety_tokens: 5,
+                },
+            }),
+        ).toEqual([]);
     });
 });

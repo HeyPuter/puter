@@ -48,6 +48,8 @@ export class OllamaChatProvider extends OpenAICompatProvider {
             // Catalog ids are `ollama:ollama/<name>`; the server knows `<name>`.
             idPrefix: 'ollama:ollama/',
             passthrough: ['temperature'],
+            // Local models are never priced.
+            usageFields: null,
         });
         this.#apiBaseUrl = apiBaseUrl;
     }

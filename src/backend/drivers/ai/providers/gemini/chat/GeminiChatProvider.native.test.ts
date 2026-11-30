@@ -44,6 +44,7 @@ import {
     readStreamResult,
     withTestActor,
 } from '../../../shared/integrationTestUtil.js';
+import { usageReadRecorder } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
 import type { ICompleteArguments, UsageDetails } from '../../../interfaces/chat/types.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';
@@ -53,7 +54,10 @@ import {
     isUpstreamTimeoutError,
     UpstreamDeadlineError,
 } from '../../../../util/upstreamErrors.js';
-import { GeminiChatProvider } from './GeminiChatProvider.js';
+import {
+    GEMINI_USAGE_FIELDS,
+    GeminiChatProvider,
+} from './GeminiChatProvider.js';
 import { geminiNativeClient } from './geminiNative.js';
 import { GEMINI_MODELS } from './models.js';
 
@@ -2303,4 +2307,80 @@ describe('Gemini audio metering', () => {
             );
         },
     );
+});
+
+describe('Gemini usage fields', () => {
+    const compatReply = (usage: object) => ({
+        choices: [
+            {
+                message: { role: 'assistant', content: 'hi' },
+                finish_reason: 'stop',
+            },
+        ],
+        usage,
+    });
+
+    it('reads exactly the usage fields GEMINI_USAGE_FIELDS lists, other than the native total', async () => {
+        const recorder = usageReadRecorder();
+        // gemini-2.5-flash prices audio, so the native details are read too.
+        openAICreate.mockResolvedValueOnce(
+            compatReply(
+                recorder.serve({
+                    promptTokenCount: 110,
+                    candidatesTokenCount: 2,
+                    thoughtsTokenCount: 3,
+                    cachedContentTokenCount: 50,
+                    toolUsePromptTokenCount: 4,
+                    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 100 }],
+                    cacheTokensDetails: [{ modality: 'AUDIO', tokenCount: 50 }],
+                    totalTokenCount: 169,
+                }),
+            ),
+        );
+        openAICreate.mockResolvedValueOnce(
+            compatReply(
+                recorder.serve({
+                    prompt_tokens: 10,
+                    completion_tokens: 4,
+                    total_tokens: 20,
+                    prompt_tokens_details: { cached_tokens: 2 },
+                    // Null so the total is read to infer thoughts.
+                    completion_tokens_details: { reasoning_tokens: null },
+                }),
+            ),
+        );
+
+        await complete({ model: 'gemini-2.5-flash' });
+        await complete({ model: 'gemini-3.7-flash' });
+
+        // Every OpenAI-compatible vendor reads its served speed from these
+        // labels, which are never counts.
+        const speedLabels = ['serviceTier', 'service_tier', 'speed'];
+        expect(
+            recorder.reads().filter((path) => !speedLabels.includes(path)),
+        ).toEqual(
+            [...GEMINI_USAGE_FIELDS]
+                .filter((path) => path !== 'totalTokenCount')
+                .sort(),
+        );
+    });
+
+    it('warns once about a native usage count metering does not read', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const usage = { ...LIVE_USAGE, audioOutputTokenCount: 30 };
+        generateContent
+            .mockResolvedValueOnce(textResponse('OK', usage))
+            .mockResolvedValueOnce(textResponse('OK', usage));
+
+        await complete({});
+        await complete({});
+
+        expect(
+            warn.mock.calls
+                .flat()
+                .filter((line) => String(line).includes('is not read by metering')),
+        ).toEqual([
+            '[ai-chat] usage field audioOutputTokenCount on gemini:gemini-4-argon is not read by metering',
+        ]);
+    });
 });

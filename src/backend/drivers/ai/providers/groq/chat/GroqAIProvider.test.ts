@@ -48,6 +48,7 @@ import type { MeteringService } from '../../../../../services/metering/MeteringS
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
+import { unreadWarningsFor } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { GROQ_MODELS } from './models.js';
 import { GroqAIProvider } from './GroqAIProvider.js';
@@ -642,5 +643,67 @@ describe('GroqAIProvider.checkModeration', () => {
         expect(() => provider.checkModeration('anything')).toThrow(
             /not implemented/i,
         );
+    });
+});
+
+describe('GroqAIProvider documented usage', () => {
+    // Groq reports how long the request took beside the token counts.
+    const usage = {
+        queue_time: 0.037493756,
+        prompt_tokens: 18,
+        prompt_time: 0.000680594,
+        completion_tokens: 556,
+        completion_time: 0.463333333,
+        total_tokens: 574,
+        total_time: 0.464013927,
+    };
+
+    it('logs no unread-field warning for request timings', async () => {
+        expect(
+            await unreadWarningsFor(
+                createMock,
+                makeProvider().provider,
+                'openai/gpt-oss-20b',
+                usage,
+            ),
+        ).toEqual([]);
+    });
+
+    it('logs none for timings on the streamed x_groq usage, and still warns about a new count', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { provider } = makeProvider();
+        createMock.mockReturnValueOnce(
+            asAsyncIterable([
+                { choices: [{ delta: { content: 'hi' } }] },
+                {
+                    choices: [{ delta: {}, finish_reason: 'stop' }],
+                    x_groq: { usage: { ...usage, image_tokens: 3 } },
+                },
+            ]),
+        );
+
+        const result = await withTestActor(() =>
+            provider.complete({
+                model: 'openai/gpt-oss-20b',
+                messages: [{ role: 'user', content: 'hi' }],
+                stream: true,
+            }),
+        );
+        await (
+            result as {
+                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
+            }
+        ).init_chat_stream({
+            chatStream: makeCapturingChatStream().chatStream,
+        });
+
+        expect(
+            warn.mock.calls
+                .flat()
+                .map(String)
+                .filter((line) => line.includes('is not read by metering')),
+        ).toEqual([
+            '[ai-chat] usage field image_tokens on groq:openai/gpt-oss-20b is not read by metering',
+        ]);
     });
 });
