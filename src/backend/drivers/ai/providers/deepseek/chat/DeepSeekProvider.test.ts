@@ -920,3 +920,61 @@ describe('DeepSeekProvider.checkModeration', () => {
         );
     });
 });
+
+// The vendor's documented usage examples breed no unread-field warning:
+// each extra field only breaks down a count that is already billed.
+describe('DeepSeekProvider documented usage', () => {
+    const unreadWarningsFor = async (model: string, usage: object) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage,
+        });
+        const { provider } = makeProvider();
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+        return warn.mock.calls
+            .flat()
+            .map(String)
+            .filter((line) => line.includes('is not read by metering'));
+    };
+
+    it('the API reference example (cache hit and miss counts)', async () => {
+        expect(
+            await unreadWarningsFor('deepseek-flash', {
+                prompt_tokens: 7,
+                completion_tokens: 11,
+                total_tokens: 18,
+                prompt_tokens_details: { cached_tokens: 0 },
+                prompt_cache_hit_tokens: 0,
+                prompt_cache_miss_tokens: 7,
+            }),
+        ).toEqual([]);
+    });
+
+    it('a cache hit with safety-review tokens counted in the completion', async () => {
+        expect(
+            await unreadWarningsFor('deepseek-v4-pro', {
+                prompt_tokens: 71,
+                completion_tokens: 30,
+                total_tokens: 101,
+                prompt_tokens_details: { cached_tokens: 64 },
+                prompt_cache_hit_tokens: 64,
+                prompt_cache_miss_tokens: 7,
+                completion_tokens_details: {
+                    reasoning_tokens: 10,
+                    safety_tokens: 5,
+                },
+            }),
+        ).toEqual([]);
+    });
+});

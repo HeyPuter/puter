@@ -26,6 +26,7 @@ import {
     type ChatProviderConfig,
     OpenAICompatProvider,
 } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
+import * as OpenAIUtil from '../../../protocols/openaiCompatible/OpenAIUtil.js';
 import { DEEPSEEK_MODELS } from './models.js';
 
 // Function calling currently loops unless the tool result is restated as a
@@ -56,6 +57,15 @@ export class DeepSeekProvider extends OpenAICompatProvider {
             meteringPrefix: 'deepseek',
             defaultMaxTokens: 1000,
             passthrough: ['temperature'],
+            usageFields: new Set([
+                ...OpenAIUtil.OPENAI_USAGE_FIELDS,
+                // The prompt tokens that hit or missed the cache, which
+                // `prompt_tokens_details.cached_tokens` repeats for the hits.
+                'prompt_cache_hit_tokens',
+                'prompt_cache_miss_tokens',
+                // Safety-review tokens, already inside `completion_tokens`.
+                'completion_tokens_details.safety_tokens',
+            ]),
         });
     }
 

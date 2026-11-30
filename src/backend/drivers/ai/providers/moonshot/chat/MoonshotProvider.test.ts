@@ -1459,3 +1459,44 @@ describe('Kimi K3.1 Pro', () => {
         },
     );
 });
+
+// The vendor's documented usage examples breed no unread-field warning:
+// each extra field only breaks down a count that is already billed.
+describe('MoonshotProvider documented usage', () => {
+    const unreadWarningsFor = async (model: string, usage: object) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage,
+        });
+        const { provider } = makeProvider();
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+        return warn.mock.calls
+            .flat()
+            .map(String)
+            .filter((line) => line.includes('is not read by metering'));
+    };
+
+    it('a top-level cached_tokens beside the prompt details', async () => {
+        expect(
+            await unreadWarningsFor('kimi-k3', {
+                prompt_tokens: 373,
+                completion_tokens: 112,
+                total_tokens: 485,
+                cached_tokens: 256,
+                prompt_tokens_details: { cached_tokens: 256 },
+                completion_tokens_details: { reasoning_tokens: 90 },
+            }),
+        ).toEqual([]);
+    });
+});

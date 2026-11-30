@@ -1307,3 +1307,55 @@ describe('xAI service speed billing', () => {
         );
     });
 });
+
+// The vendor's documented usage examples breed no unread-field warning:
+// each extra field only breaks down a count that is already billed.
+describe('XAIProvider documented usage', () => {
+    const unreadWarningsFor = async (model: string, usage: object) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage,
+        });
+        const { provider } = makeProvider();
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+        return warn.mock.calls
+            .flat()
+            .map(String)
+            .filter((line) => line.includes('is not read by metering'));
+    };
+
+    it('the API reference example (modality breakdown of the prompt)', async () => {
+        expect(
+            await unreadWarningsFor('grok-4.6', {
+                prompt_tokens: 32,
+                completion_tokens: 9,
+                total_tokens: 151,
+                prompt_tokens_details: {
+                    text_tokens: 32,
+                    audio_tokens: 0,
+                    image_tokens: 0,
+                    cached_tokens: 8,
+                },
+                completion_tokens_details: {
+                    reasoning_tokens: 110,
+                    audio_tokens: 0,
+                    accepted_prediction_tokens: 0,
+                    rejected_prediction_tokens: 0,
+                },
+                num_sources_used: 0,
+                cost_in_usd_ticks: 23_000_000,
+            }),
+        ).toEqual([]);
+    });
+});

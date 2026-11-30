@@ -44,6 +44,8 @@ import { toolsToWire } from '../../../protocols/openaiCompatible/openaiParams.js
 const XAI_USAGE_FIELDS: ReadonlySet<string> = new Set([
     ...OpenAIUtil.OPENAI_USAGE_FIELDS,
     'cost_in_usd_ticks',
+    // The prompt tokens other than audio and image, billed as the prompt.
+    'prompt_tokens_details.text_tokens',
 ]);
 
 export class XAIProvider implements IChatProvider {
