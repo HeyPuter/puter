@@ -136,6 +136,9 @@ function sendFetchResponse(
     const nodeStream = Readable.fromWeb(response.body as never);
     nodeStream.on('error', () => res.destroy());
     nodeStream.pipe(res);
+    // `compression()` holds output until it is flushed, so without this a
+    // streamed body reaches the client only when it ends.
+    nodeStream.on('data', () => (res as { flush?: () => void }).flush?.());
 }
 
 /**

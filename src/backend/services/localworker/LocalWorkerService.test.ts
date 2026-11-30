@@ -329,13 +329,115 @@ describe('LocalWorkerService deploy of a script the runtime rejects', () => {
             'test-authorization',
             'addEventListener("fetch", (e) => {',
         );
-        expect(deployed).toEqual({ success: false, errors: [], url: null });
+        expect(deployed.success).toBe(false);
+        expect(deployed.url).toBeNull();
+        // The runtime's own message, so the developer learns why.
+        expect(deployed.errors).toHaveLength(1);
+        expect(deployed.errors[0]).toContain('SyntaxError');
         // Nothing resident, so a call looks the worker up and finds no row.
         const res = await localWorkers.cfCallLocal(
             name,
             new Request('http://x.localhost/'),
         );
         expect(res.status).toBe(404);
+    }, 60_000);
+
+    it('cuts a long runtime message short', async () => {
+        const deployed = await localWorkers.cfDeployLocal(
+            `lws-loud-${Date.now()}`,
+            'test-authorization',
+            'throw new Error("x".repeat(50000));',
+        );
+        expect(deployed.success).toBe(false);
+        expect(deployed.errors[0]).toContain('xxxx');
+        expect(deployed.errors[0].length).toBeLessThanOrEqual(2000);
+    }, 60_000);
+});
+
+describe('LocalWorkerService.cfCallLocal with a worker that redirects', () => {
+    const name = `lws-redirect-${Date.now()}`;
+    const followed: string[] = [];
+    const target = createServer((req, res) => {
+        followed.push(`${req.method} ${req.url}`);
+        res.end('followed');
+    });
+    let targetPort: number;
+
+    const call = (path: string, init?: RequestInit) =>
+        localWorkers.cfCallLocal(
+            name,
+            new Request(`http://${name}.workers.puter.localhost${path}`, init),
+        );
+
+    beforeAll(async () => {
+        await new Promise<void>((r) => target.listen(0, '127.0.0.1', r));
+        targetPort = (target.address() as AddressInfo).port;
+        await localWorkers.cfDeployLocal(
+            name,
+            'auth',
+            `addEventListener('fetch', (e) => {
+                const redirect = (status, headers) =>
+                    e.respondWith(new Response(null, { status, headers }));
+                const { pathname } = new URL(e.request.url);
+                if (pathname === '/login') {
+                    redirect(302, { Location: '/home', 'Set-Cookie': 'sid=abc; Path=/' });
+                } else if (pathname === '/out') {
+                    redirect(302, { Location: 'http://127.0.0.1:${targetPort}/landing' });
+                } else if (pathname === '/form') {
+                    redirect(307, { Location: '/accept' });
+                } else {
+                    e.respondWith(new Response('followed inside the worker'));
+                }
+            });`,
+        );
+    }, 60_000);
+    afterAll(async () => {
+        await localWorkers.cfDeleteLocal(name);
+        target.close();
+    });
+
+    it('returns a 302 with its Location and Set-Cookie', async () => {
+        const res = await call('/login');
+        expect(res.status).toBe(302);
+        expect(res.headers.get('location')).toBe('/home');
+        expect(res.headers.get('set-cookie')).toBe('sid=abc; Path=/');
+    });
+
+    it('does not fetch the address a redirect points to', async () => {
+        const res = await call('/out');
+        expect(res.status).toBe(302);
+        expect(res.headers.get('location')).toBe(
+            `http://127.0.0.1:${targetPort}/landing`,
+        );
+        expect(followed).toEqual([]);
+    });
+
+    it('returns a 307 that answers a request with a body', async () => {
+        const res = await call('/form', { method: 'POST', body: 'a=1' });
+        expect(res.status).toBe(307);
+        expect(res.headers.get('location')).toBe('/accept');
+    });
+
+    it('does not fetch the address an events worker redirects to', async () => {
+        const eventsName = `${name}-events`;
+        await localWorkers.cfDeployLocalEvents(
+            eventsName,
+            'auth',
+            `addEventListener('fetch', (e) => e.respondWith(new Response(null, {
+                status: 303,
+                headers: { Location: 'http://127.0.0.1:${targetPort}/landing' },
+            })));`,
+        );
+
+        const res = await localWorkers.dispatchEventsWorker(
+            new Request(`http://${eventsName}.events.puter.localhost/`, {
+                method: 'POST',
+                body: '{}',
+            }),
+        );
+
+        expect(res?.status).toBe(303);
+        expect(followed).toEqual([]);
     }, 60_000);
 });
 
@@ -469,6 +571,9 @@ describe('LocalWorkerService.cfDeployLocal', () => {
             // constructor validates eagerly and throws.
             undefined as unknown as string,
         );
-        expect(result).toEqual({ success: false, errors: [], url: null });
+        expect(result.success).toBe(false);
+        expect(result.url).toBeNull();
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).not.toBe('');
     });
 });

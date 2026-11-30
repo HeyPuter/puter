@@ -41,7 +41,9 @@ import {
     type AiMeteringService,
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
+import { sendWithDeadline } from '../sendWithDeadline.js';
 import { textractRates } from './textractPricing.js';
+import { TEXTRACT_UPSTREAM_TIMEOUT_MS } from './textractTimeout.js';
 
 const DEFAULT_TEXTRACT_REGION = 'us-west-2';
 export const TEXTRACT_PAGE_USAGE_TYPE =
@@ -143,8 +145,12 @@ export class TextractOcrProvider implements IOcrProvider {
             const document = s3
                 ? { S3Object: { Bucket: s3.bucket, Name: s3.key } }
                 : { Bytes: (await input.load()).buffer };
-            return client.send(
-                new DetectDocumentTextCommand({ Document: document }),
+            const command = new DetectDocumentTextCommand({
+                Document: document,
+            });
+            return sendWithDeadline(
+                TEXTRACT_UPSTREAM_TIMEOUT_MS,
+                (abortSignal) => client.send(command, { abortSignal }),
             );
         };
 
