@@ -30,7 +30,10 @@ import { PuterServer } from '../../server.js';
 import { DEFAULT_FREE_SUBSCRIPTION } from '../../services/metering/consts.js';
 import { FULL_API_ACCESS } from '../../services/permission/consts.js';
 import { setupTestServer } from '../../testUtil.js';
-import { signFile } from '../../util/fileSigning.js';
+import {
+    NON_OWNER_SIGNATURE_TTL_SECONDS,
+    signFile,
+} from '../../util/fileSigning.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import { SHARE_LIST_LIMIT } from '../share/limits.js';
 import type { LegacyFSController } from './LegacyFSController.js';
@@ -3918,6 +3921,79 @@ describe('LegacyFSController.file (directory listing path)', () => {
             ]);
         } finally {
             if (!sig) delete ctrlCfg.url_signature_secret;
+        }
+    });
+
+    it('signs children to expire no later than the listing signature', async () => {
+        const { actor, userId } = await makeUser();
+        const username = actor.user!.username!;
+        const dir = `/${username}/Documents/lst-ttl`;
+        await withActor(actor, () =>
+            controller.mkdir(
+                makeReq({
+                    body: { path: `${dir}/sub`, create_missing_parents: true },
+                    actor,
+                }),
+                makeRes().res,
+            ),
+        );
+        await server.services.fs.write(userId, {
+            fileMetadata: {
+                path: `${dir}/a.txt`,
+                size: 1,
+                contentType: 'text/plain',
+            },
+            fileContent: Buffer.from('x'),
+        });
+        const dirEntry = await server.stores.fsEntry.getEntryByPath(dir);
+        const ctrlCfg = (
+            controller as unknown as { config: Record<string, unknown> }
+        ).config;
+        const hadSecret = !!ctrlCfg.url_signature_secret;
+        if (!hadSecret) ctrlCfg.url_signature_secret = 'test-secret';
+        try {
+            const helpers = await import('./legacyFsHelpers.js');
+            const cfg = helpers.signingConfigFromAppConfig(ctrlCfg as never);
+            const list = async (signed: {
+                expires: number;
+                signature: string;
+            }) => {
+                const { res, captured } = makeRes();
+                await withActor(actor, () =>
+                    controller.file(
+                        makeReq({
+                            query: {
+                                uid: dirEntry!.uuid,
+                                expires: String(signed.expires),
+                                signature: signed.signature,
+                            },
+                            actor,
+                        }),
+                        res,
+                    ),
+                );
+                return captured.body as Array<{ expires: number }>;
+            };
+
+            const shortLived = helpers.signEntry(dirEntry!, cfg, {
+                ttlSeconds: 120,
+            });
+            const shortChildren = await list(shortLived);
+            expect(shortChildren).toHaveLength(2);
+            for (const child of shortChildren) {
+                expect(child.expires).toBeLessThanOrEqual(shortLived.expires);
+                expect(child.expires).toBeGreaterThan(Date.now() / 1000);
+            }
+
+            const longLived = helpers.signEntry(dirEntry!, cfg);
+            const longChildren = await list(longLived);
+            const hourFromNow =
+                Math.ceil(Date.now() / 1000) + NON_OWNER_SIGNATURE_TTL_SECONDS;
+            for (const child of longChildren) {
+                expect(child.expires).toBeLessThanOrEqual(hourFromNow);
+            }
+        } finally {
+            if (!hadSecret) delete ctrlCfg.url_signature_secret;
         }
     });
 });
