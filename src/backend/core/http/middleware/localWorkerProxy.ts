@@ -95,11 +95,17 @@ function sendFetchResponse(
     for (const name of res.getHeaderNames()) res.removeHeader(name);
 
     res.status(response.status);
+    // Miniflare notes a body it decoded; the length it reports is then the
+    // encoded one and no longer matches.
+    let decoded = false;
+    response.headers.forEach((_value, key) => {
+        if (key.toLowerCase() === 'mf-content-encoding') decoded = true;
+    });
     response.headers.forEach((value, key) => {
-        // Node manages framing headers itself; forwarding them corrupts the
-        // response (double content-length, stale transfer-encoding).
         const lower = key.toLowerCase();
-        if (lower === 'content-length' || lower === 'transfer-encoding') return;
+        // Node writes transfer-encoding itself.
+        if (lower === 'transfer-encoding') return;
+        if (lower === 'content-length' && decoded) return;
         // `MF-*` headers are Miniflare's notes to its caller, not the worker's.
         if (lower.startsWith('mf-')) return;
         res.setHeader(key, value);

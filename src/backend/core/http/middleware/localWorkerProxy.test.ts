@@ -290,8 +290,8 @@ describe('createLocalWorkerProxyMiddleware', () => {
                     201,
                     {
                         'Content-Type': 'text/plain',
-                        // Node owns framing — these must be dropped.
-                        'Content-Length': '999',
+                        'Content-Length': '12',
+                        // Node writes this one itself.
                         'Transfer-Encoding': 'chunked',
                     },
                     'hello worker',
@@ -309,9 +309,32 @@ describe('createLocalWorkerProxyMiddleware', () => {
         expect(await res.text()).toBe('hello worker');
         expect(res.statusCode).toBe(201);
         expect(res.headers['content-type']).toBe('text/plain');
-        expect(res.headers['content-length']).toBeUndefined();
+        expect(res.headers['content-length']).toBe('12');
         expect(res.headers['transfer-encoding']).toBeUndefined();
         expect(next).not.toHaveBeenCalled();
+    });
+
+    it('drops the length of a body Miniflare decoded', async () => {
+        const res = new FakeRes();
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers(() =>
+                makeWorkerResponse(
+                    200,
+                    { 'Content-Length': '32', 'MF-Content-Encoding': 'gzip' },
+                    'hello worker',
+                ),
+            ),
+        );
+
+        await middleware(
+            makeReq({ hostname: 'demo.workers.puter.localhost' }),
+            res as unknown as Response,
+            vi.fn(),
+        );
+
+        expect(await res.text()).toBe('hello worker');
+        expect(res.headers['content-length']).toBeUndefined();
     });
 
     it('sends the worker headers only, not ones set before the proxy or Miniflare notes', async () => {

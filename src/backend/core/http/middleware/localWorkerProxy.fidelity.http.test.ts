@@ -158,4 +158,19 @@ describe('a request and its response on the local worker runtime', () => {
         },
         TEST_TIMEOUT_MS,
     );
+
+    it(
+        "keeps the worker's Content-Length on GET and on HEAD",
+        async () => {
+            const get = await send('GET', '/sized');
+            expect(get.headers['content-length']).toBe('1234');
+            expect(get.headers['transfer-encoding']).toBeUndefined();
+            expect(get.body).toHaveLength(1234);
+
+            const head = await send('HEAD', '/sized');
+            expect(head.status).toBe(200);
+            expect(head.headers['content-length']).toBe('1234');
+        },
+        TEST_TIMEOUT_MS,
+    );
 });
