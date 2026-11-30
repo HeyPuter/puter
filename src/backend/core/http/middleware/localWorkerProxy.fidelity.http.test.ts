@@ -37,6 +37,13 @@ router.get('/echo', ({ request }) => Response.json({
     clientAddress: request.headers.get('cf-connecting-ip'),
     fetchMode: request.headers.get('sec-fetch-mode'),
 }));
+router.get('/cookies', () => {
+    const headers = new Headers();
+    headers.append('set-cookie', 'a=1');
+    headers.append('set-cookie', 'b=2');
+    return new Response('ok', { headers });
+});
+router.get('/away', () => Response.redirect('http://127.0.0.1:9/elsewhere', 302));
 const sized = { 'content-type': 'application/octet-stream', 'x-from-worker': 'yes' };
 router.get('/sized', () => new Response('x'.repeat(1234), { headers: sized }));
 router.custom('HEAD', '/sized', () => new Response(null, {
@@ -193,6 +200,39 @@ describe('a request and its response on the local worker runtime', () => {
 
             expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
             expect(raw).toContain(`"url":"http://${workerHost}/echo?q=1"`);
+        },
+        TEST_TIMEOUT_MS,
+    );
+
+    it(
+        'carries every cookie the worker sets',
+        async () => {
+            const res = await send('GET', '/cookies');
+
+            expect(res.headers['set-cookie']).toEqual(['a=1', 'b=2']);
+        },
+        TEST_TIMEOUT_MS,
+    );
+
+    it(
+        "returns the worker's redirect without following it",
+        async () => {
+            const res = await send('GET', '/away');
+
+            expect(res.status).toBe(302);
+            expect(res.headers.location).toBe('http://127.0.0.1:9/elsewhere');
+        },
+        TEST_TIMEOUT_MS,
+    );
+
+    it(
+        'drops a Miniflare instruction the client sent',
+        async () => {
+            const res = await send('GET', '/echo', {
+                'mf-sec-fetch-mode': 'navigate',
+            });
+
+            expect(JSON.parse(res.body).fetchMode).not.toBe('navigate');
         },
         TEST_TIMEOUT_MS,
     );

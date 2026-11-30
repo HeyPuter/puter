@@ -74,6 +74,8 @@ function toFetchRequest(req: Parameters<RequestHandler>[0]): Request {
 
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {
+        // `MF-*` request headers instruct Miniflare, which only the server does.
+        if (key.toLowerCase().startsWith('mf-')) continue;
         if (Array.isArray(value)) {
             for (const v of value) headers.append(key, v);
         } else if (value != null) {
@@ -112,6 +114,8 @@ function sendFetchResponse(
     response.headers.forEach((_value, key) => {
         if (key.toLowerCase() === 'mf-content-encoding') decoded = true;
     });
+    // Each cookie is an entry of its own, and setting one replaces the last.
+    const cookies: string[] = [];
     response.headers.forEach((value, key) => {
         const lower = key.toLowerCase();
         // Node writes transfer-encoding itself.
@@ -119,8 +123,10 @@ function sendFetchResponse(
         if (lower === 'content-length' && decoded) return;
         // `MF-*` headers are Miniflare's notes to its caller, not the worker's.
         if (lower.startsWith('mf-')) return;
-        res.setHeader(key, value);
+        if (lower === 'set-cookie') cookies.push(value);
+        else res.setHeader(key, value);
     });
+    if (cookies.length > 0) res.setHeader('set-cookie', cookies);
 
     if (!response.body) {
         res.end();
