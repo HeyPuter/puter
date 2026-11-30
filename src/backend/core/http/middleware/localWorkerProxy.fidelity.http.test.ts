@@ -1,0 +1,161 @@
+/*
+ * Copyright (C) 2024-present Puter Technologies Inc.
+ *
+ * This file is part of Puter.
+ *
+ * Puter is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+import http from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Actor } from '../../actor.js';
+import { runWithContext } from '../../context.js';
+import { setupPuterTestEnv, type PuterTestEnv } from '../../../testUtil.js';
+
+const WORKER_NAME = 'fidelity';
+const TEST_TIMEOUT_MS = 60_000;
+
+// `/echo` reports the request as the worker saw it; `/sized` answers with a
+// body of a known length and one header of the worker's own.
+const SOURCE = `
+router.handleCors = false;
+router.get('/echo', ({ request }) => Response.json({
+    url: request.url,
+    host: request.headers.get('host'),
+    clientAddress: request.headers.get('cf-connecting-ip'),
+    fetchMode: request.headers.get('sec-fetch-mode'),
+}));
+const sized = { 'content-type': 'application/octet-stream', 'x-from-worker': 'yes' };
+router.get('/sized', () => new Response('x'.repeat(1234), { headers: sized }));
+router.custom('HEAD', '/sized', () => new Response(null, {
+    headers: { ...sized, 'content-length': '1234' },
+}));
+`;
+
+interface Reply {
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: string;
+}
+
+describe('a request and its response on the local worker runtime', () => {
+    let env: PuterTestEnv;
+    let port: number;
+    let workerHost: string;
+
+    beforeAll(async () => {
+        env = await setupPuterTestEnv({
+            workers: { localServer: true },
+        } as never);
+        port = Number(new URL(env.origin).port);
+        workerHost = `${WORKER_NAME}.workers.puter.localhost:${port}`;
+
+        const server = env.server;
+        const { username, token } = env.users.user;
+        const user = (await server.stores.user.getByUsername(username))!;
+        const actor: Actor = {
+            user: { ...user, email_confirmed: true } as Actor['user'],
+        };
+        const filePath = `/${username}/${WORKER_NAME}.js`;
+        const content = Buffer.from(SOURCE);
+        await runWithContext({ actor }, () =>
+            server.services.fs.write(user.id, {
+                fileMetadata: {
+                    path: filePath,
+                    size: content.length,
+                    overwrite: true,
+                },
+                fileContent: content,
+            }),
+        );
+        const res = await fetch(new URL('/drivers/call', env.apiOrigin), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+                interface: 'workers',
+                driver: 'worker-service',
+                method: 'create',
+                args: {
+                    authorization: token,
+                    filePath,
+                    workerName: WORKER_NAME,
+                },
+            }),
+        });
+        const body = (await res.json()) as { result?: { success?: boolean } };
+        expect(body.result?.success).toBe(true);
+    }, 120_000);
+    afterAll(async () => {
+        await env?.shutdown();
+    });
+
+    const send = (
+        method: string,
+        path: string,
+        headers: Record<string, string> = {},
+    ) =>
+        new Promise<Reply>((resolve, reject) => {
+            const req = http.request(
+                {
+                    host: '127.0.0.1',
+                    port,
+                    method,
+                    path,
+                    agent: false,
+                    headers: { host: workerHost, ...headers },
+                },
+                (res) => {
+                    let body = '';
+                    res.on('data', (chunk) => (body += chunk));
+                    res.on('end', () =>
+                        resolve({
+                            status: res.statusCode ?? 0,
+                            headers: res.headers,
+                            body,
+                        }),
+                    );
+                    res.on('error', reject);
+                },
+            );
+            req.on('error', reject);
+            req.end();
+        });
+
+    it(
+        "carries the worker's own headers and none of Puter's API headers",
+        async () => {
+            const res = await send('GET', '/sized', {
+                origin: 'http://app.example.test',
+            });
+
+            expect(res.status).toBe(200);
+            expect(res.headers['x-from-worker']).toBe('yes');
+            for (const name of [
+                'access-control-allow-origin',
+                'access-control-allow-methods',
+                'access-control-allow-headers',
+                'x-content-type-options',
+                'strict-transport-security',
+                'cross-origin-resource-policy',
+                'mf-content-encoding',
+            ]) {
+                expect(res.headers[name], name).toBeUndefined();
+            }
+        },
+        TEST_TIMEOUT_MS,
+    );
+});

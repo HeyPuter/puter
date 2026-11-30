@@ -3,18 +3,19 @@
  *
  * This file is part of Puter.
  *
- * Puter is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as published
- * by the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
+ * Puter is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU Affero General Public License as published by the Free
+ * Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
  *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
  *
  * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ * along with this program. If not, see
+ * [https://www.gnu.org/licenses/](https://www.gnu.org/licenses/).
  */
 
 import type { Request, Response } from 'express';
@@ -43,6 +44,12 @@ class FakeRes extends PassThrough {
     setHeader(key: string, value: string) {
         this.headers[key.toLowerCase()] = value;
         return this;
+    }
+    getHeaderNames() {
+        return Object.keys(this.headers);
+    }
+    removeHeader(key: string) {
+        delete this.headers[key.toLowerCase()];
     }
     override destroy(err?: Error) {
         this.destroyed_ = true;
@@ -305,6 +312,31 @@ describe('createLocalWorkerProxyMiddleware', () => {
         expect(res.headers['content-length']).toBeUndefined();
         expect(res.headers['transfer-encoding']).toBeUndefined();
         expect(next).not.toHaveBeenCalled();
+    });
+
+    it('sends the worker headers only, not ones set before the proxy or Miniflare notes', async () => {
+        const res = new FakeRes();
+        res.setHeader('access-control-allow-origin', 'http://app.example.test');
+        res.setHeader('x-content-type-options', 'nosniff');
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers(() =>
+                makeWorkerResponse(
+                    200,
+                    { 'X-From-Worker': 'yes', 'MF-Content-Encoding': 'gzip' },
+                    'body',
+                ),
+            ),
+        );
+
+        await middleware(
+            makeReq({ hostname: 'demo.workers.puter.localhost' }),
+            res as unknown as Response,
+            vi.fn(),
+        );
+
+        expect(await res.text()).toBe('body');
+        expect(res.headers).toEqual({ 'x-from-worker': 'yes' });
     });
 
     it('ends the response immediately when the worker returns no body', async () => {

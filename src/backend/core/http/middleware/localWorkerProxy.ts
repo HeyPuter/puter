@@ -90,12 +90,18 @@ function sendFetchResponse(
     res: Parameters<RequestHandler>[1],
     response: FetchResponse,
 ): void {
+    // What Puter's middleware set for its own API (CORS, helmet) is not the
+    // worker's to send: on the edge its response carries its own headers only.
+    for (const name of res.getHeaderNames()) res.removeHeader(name);
+
     res.status(response.status);
     response.headers.forEach((value, key) => {
         // Node manages framing headers itself; forwarding them corrupts the
         // response (double content-length, stale transfer-encoding).
         const lower = key.toLowerCase();
         if (lower === 'content-length' || lower === 'transfer-encoding') return;
+        // `MF-*` headers are Miniflare's notes to its caller, not the worker's.
+        if (lower.startsWith('mf-')) return;
         res.setHeader(key, value);
     });
 
