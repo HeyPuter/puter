@@ -504,6 +504,97 @@ describe('gemini-4-argon text completion', () => {
         expect(costs).toMatchObject({ tool_use_prompt_tokens: 7 * 400 });
     });
 
+    it('derives a missing prompt count from the total', async () => {
+        generateContent.mockResolvedValueOnce(
+            textResponse('OK', {
+                candidatesTokenCount: 5,
+                thoughtsTokenCount: 69,
+                toolUsePromptTokenCount: 7,
+                totalTokenCount: 117,
+            }),
+        );
+        const result = await complete({});
+        expect(recordSpy.mock.calls[0]![0]).toMatchObject({
+            prompt_tokens: 36,
+            completion_tokens: 5,
+            thinking_tokens: 69,
+            tool_use_prompt_tokens: 7,
+        });
+        expect(result.usageDetails).toMatchObject({
+            inputTokens: 43,
+            outputTokens: 74,
+        });
+    });
+
+    it('meters a native response to a non-native model that has no prompt count', async () => {
+        generateContent.mockResolvedValueOnce(
+            textResponse('OK', {
+                candidatesTokenCount: 5,
+                thoughtsTokenCount: 69,
+                totalTokenCount: 110,
+            }),
+        );
+        await complete({
+            model: 'gemini-3.1-pro-preview',
+            serviceSpeed: 'fast',
+            service_tier: 'priority',
+        });
+        expect(openAICreate).not.toHaveBeenCalled();
+        expect(recordSpy.mock.calls[0]![0]).toMatchObject({
+            prompt_tokens: 36,
+            completion_tokens: 5,
+            thinking_tokens: 69,
+        });
+    });
+
+    it('sends a data-URL MIME type without the whitespace around it', async () => {
+        generateContent.mockResolvedValueOnce(textResponse('A dog'));
+        await complete({
+            messages: [
+                {
+                    role: 'user',
+                    content: [
+                        {
+                            type: 'image_url',
+                            image_url: {
+                                url: 'data: image/png;base64,iVBORw0K',
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(requestOf().contents).toEqual([
+            {
+                role: 'user',
+                parts: [
+                    { inlineData: { mimeType: 'image/png', data: 'iVBORw0K' } },
+                ],
+            },
+        ]);
+    });
+
+    it('rejects audio in an image part whose MIME type has leading whitespace', async () => {
+        await expect(
+            complete({
+                messages: [
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'image_url',
+                                image_url: {
+                                    url: 'data: audio/wav;base64,AAAA',
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(generateContent).not.toHaveBeenCalled();
+    });
+
     it('inlines data-URL images as inline data', async () => {
         generateContent.mockResolvedValueOnce(textResponse('A dog'));
         await complete({
@@ -2320,7 +2411,7 @@ describe('Gemini usage fields', () => {
         usage,
     });
 
-    it('reads exactly the usage fields GEMINI_USAGE_FIELDS lists, other than the native total', async () => {
+    it('reads exactly the usage fields GEMINI_USAGE_FIELDS lists', async () => {
         const recorder = usageReadRecorder();
         // gemini-2.5-flash prices audio, so the native details are read too.
         openAICreate.mockResolvedValueOnce(
@@ -2358,11 +2449,7 @@ describe('Gemini usage fields', () => {
         const speedLabels = ['serviceTier', 'service_tier', 'speed'];
         expect(
             recorder.reads().filter((path) => !speedLabels.includes(path)),
-        ).toEqual(
-            [...GEMINI_USAGE_FIELDS]
-                .filter((path) => path !== 'totalTokenCount')
-                .sort(),
-        );
+        ).toEqual([...GEMINI_USAGE_FIELDS].sort());
     });
 
     it('warns once about a native usage count metering does not read', async () => {

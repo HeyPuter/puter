@@ -227,6 +227,26 @@ describe('requiredInputModalities', () => {
         ).toEqual(['image', 'video']);
     });
 
+    it('reads the MIME type of a data URL with whitespace around it', () => {
+        expect(
+            requiredInputModalities([
+                {
+                    content: [
+                        {
+                            type: 'image_url',
+                            image_url: { url: 'data: audio/wav;base64,AAAA' },
+                        },
+                        { image_url: 'data: video/mp4 ;base64,AAAA' },
+                        {
+                            type: 'image_url',
+                            image_url: { url: 'data: image/png;base64,AAAA' },
+                        },
+                    ],
+                },
+            ]),
+        ).toEqual(['audio', 'video', 'image']);
+    });
+
     it('reads audio and video data URLs by their MIME type, whatever part carries them', () => {
         expect(
             requiredInputModalities([
