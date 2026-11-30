@@ -3668,3 +3668,74 @@ describe('ClaudeProvider refusals', () => {
         });
     });
 });
+
+// Warnings dedupe per process, so each test uses a model and usage key no
+// earlier test in this file reports.
+describe('ClaudeProvider usage warnings', () => {
+    const warningsMatching = (text: string) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        return () =>
+            warn.mock.calls
+                .flat()
+                .map(String)
+                .filter((line) => line.includes(text));
+    };
+
+    it('stays quiet about unpriced keys in fast mode, where every fast_* key has a fast rate', async () => {
+        const unpriced = warningsMatching('no rate for usage key');
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                speed: 'fast',
+                cache_creation: {
+                    ephemeral_5m_input_tokens: 7,
+                    ephemeral_1h_input_tokens: 3,
+                },
+                cache_read_input_tokens: 20,
+            },
+        });
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-5',
+                messages: [{ role: 'user', content: 'hi' }],
+                speed: 'fast',
+            } as never),
+        );
+        const [usage] = recordSpy.mock.calls[0]!;
+        expect(usage.fast_input_tokens).toBe(10);
+        expect(unpriced()).toEqual([]);
+    });
+
+    it('stays quiet about unpriced keys for a refusal recorded at no cost', async () => {
+        const unpriced = warningsMatching('no rate for usage key');
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            type: 'message',
+            model: 'claude-opus-4-8',
+            content: [],
+            stop_reason: 'refusal',
+            stop_details: {
+                type: 'refusal',
+                category: 'cyber',
+                explanation: 'declined',
+            },
+            usage: {
+                input_tokens: 900,
+                output_tokens: 0,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        });
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-4-8',
+                messages: [{ role: 'user', content: 'hi' }],
+            } as never),
+        );
+        const [, , , costs] = recordSpy.mock.calls[0]!;
+        expect(costs.web_fetch_requests).toBe(0);
+        expect(unpriced()).toEqual([]);
+    });
+});
