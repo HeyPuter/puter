@@ -4,7 +4,11 @@ import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeActor, type Actor } from '../src/backend/core/actor.ts';
 import { runWithContext } from '../src/backend/core/context.ts';
-import { configContainer } from '../src/backend/exports.ts';
+import {
+    configContainer,
+    servicesContainers,
+    storesContainers,
+} from '../src/backend/exports.ts';
 import { PuterServer } from '../src/backend/server.ts';
 import { setupTestServer } from '../src/backend/testUtil.ts';
 import { handleWhoami } from './whoami.ts';
@@ -133,6 +137,226 @@ describe('whoami extension — handleWhoami', () => {
         });
     });
 
+    describe('the address mail is sent as', () => {
+        // The handler reads stores through extension.import, which resolves
+        // against the containers rather than the server's copy.
+        const stubSeats = (ids: unknown[]) =>
+            installSeatStub(
+                {
+                    stores: storesContainers,
+                    services: servicesContainers,
+                } as never,
+                ids as number[],
+            );
+        const teamStore = () =>
+            storesContainers.team as NonNullable<typeof storesContainers.team>;
+
+        const seed = (
+            fields: {
+                email_confirmed?: boolean;
+                password?: string | null;
+                username?: string;
+            } = {},
+        ) => {
+            const slug = Math.random().toString(36).slice(2, 8);
+            return server.stores.user.create({
+                username: `WSend_${slug}`,
+                uuid: uuidv4(),
+                password: 'hashedpw',
+                email: `${slug}@example.com`,
+                ...fields,
+            });
+        };
+
+        const whoamiAs = async (actor: Actor) => {
+            const { res, captured } = makeRes();
+            await runWithContext({ actor }, () => handleWhoami(makeReq(), res));
+            return captured.body as Record<string, unknown>;
+        };
+
+        const userActor = (user: { uuid: string; id: unknown }) =>
+            makeActor({ user: { uuid: user.uuid, id: user.id as number } });
+
+        const appActorWithEmail = async (user: {
+            uuid: string;
+            id: unknown;
+        }) => {
+            const app = await (
+                server.stores.app.create as unknown as (
+                    fields: Record<string, unknown>,
+                    opts: { ownerUserId: number },
+                ) => Promise<{ uid: string; id: number }>
+            )(
+                {
+                    name: `ws-${uuidv4()}`,
+                    title: 'Sender',
+                    index_url: `https://${uuidv4()}.example/`,
+                },
+                { ownerUserId: user.id as number },
+            );
+            const actor = makeActor({
+                user: { uuid: user.uuid, id: user.id as number },
+                app: { uid: app.uid, id: app.id },
+            });
+            return {
+                actor,
+                grant: () =>
+                    server.services.permission.grantUserAppPermission(
+                        userActor(user),
+                        app.uid,
+                        `user:${user.uuid}:email:read`,
+                    ),
+            };
+        };
+
+        const withTeams = async <T>(run: () => Promise<T>): Promise<T> => {
+            const before = configContainer.teams_enabled;
+            configContainer.teams_enabled = true;
+            try {
+                return await run();
+            } finally {
+                configContainer.teams_enabled = before;
+            }
+        };
+
+        it("is a seat's own Puter mailbox, whatever its email", async () => {
+            const seat = await seed({ email_confirmed: true });
+            stubSeats([seat.id]);
+            const body = await withTeams(() => whoamiAs(userActor(seat)));
+            expect(body.senderEmail).toBe(
+                `${seat.username.toLowerCase()}@puter.email`,
+            );
+            expect(body.email).toBe(seat.email);
+        });
+
+        it("is any other account's email once confirmed, and absent before", async () => {
+            const confirmed = await seed({ email_confirmed: true });
+            const unconfirmed = await seed();
+            stubSeats([]);
+            await withTeams(async () => {
+                expect((await whoamiAs(userActor(confirmed))).senderEmail).toBe(
+                    confirmed.email,
+                );
+                expect(
+                    await whoamiAs(userActor(unconfirmed)),
+                ).not.toHaveProperty('senderEmail');
+            });
+        });
+
+        it("omits an admin's unconfirmed email as a sender", async () => {
+            const admin = await seed({
+                username: 'admin',
+                email_confirmed: false,
+            });
+            const body = await whoamiAs(userActor(admin));
+            expect(body.email_confirmed).toBe(true);
+            expect(body).not.toHaveProperty('senderEmail');
+        });
+
+        it('omits the sender when teams is enabled without a seat store', async () => {
+            const user = await seed({ email_confirmed: true });
+            expect(storesContainers.team).toBeUndefined();
+            const body = await withTeams(() => whoamiAs(userActor(user)));
+            expect(body).not.toHaveProperty('senderEmail');
+        });
+
+        it('reads the linked provider while the seat lookup is pending', async () => {
+            const user = await seed({ password: null });
+            stubSeats([]);
+            const pending = Promise.withResolvers<null>();
+            vi.spyOn(teamStore(), 'getOrgSeat').mockReturnValue(
+                pending.promise,
+            );
+            const provider = vi.spyOn(
+                servicesContainers.oidc,
+                'getLinkedProviderForUser',
+            );
+            const response = withTeams(() => whoamiAs(userActor(user)));
+            try {
+                await vi.waitFor(() =>
+                    expect(provider).toHaveBeenCalledWith(user.id),
+                );
+            } finally {
+                pending.resolve(null);
+                await response;
+                provider.mockRestore();
+            }
+        });
+
+        it('treats nobody as a seat where teams is off', async () => {
+            const seat = await seed();
+            stubSeats([seat.id]);
+            expect(await whoamiAs(userActor(seat))).not.toHaveProperty(
+                'senderEmail',
+            );
+        });
+
+        it('reaches an app with the email grant, and only then reads the seat', async () => {
+            const seat = await seed();
+            stubSeats([seat.id]);
+            const lookup = vi.spyOn(teamStore(), 'getOrgSeat');
+            const { actor, grant } = await appActorWithEmail(seat);
+
+            const before = await withTeams(() => whoamiAs(actor));
+            expect(before).not.toHaveProperty('senderEmail');
+            expect(lookup).not.toHaveBeenCalled();
+
+            await grant();
+            const after = await withTeams(() => whoamiAs(actor));
+            expect(after.senderEmail).toBe(
+                `${seat.username.toLowerCase()}@puter.email`,
+            );
+            // Still not the seat's team.
+            expect(after).not.toHaveProperty('team');
+        });
+
+        it('uses the loaded row for both the grant and seat lookup', async () => {
+            const seat = await seed({ email_confirmed: true });
+            const other = await seed();
+            stubSeats([seat.id]);
+            const lookup = vi.spyOn(teamStore(), 'getOrgSeat');
+            const { actor } = await appActorWithEmail(seat);
+            const check = vi
+                .spyOn(servicesContainers.permission, 'check')
+                .mockImplementation(
+                    async (_actor, key) =>
+                        key === `user:${seat.uuid}:email:read`,
+                );
+            try {
+                await withTeams(async () => {
+                    const denied = await whoamiAs({
+                        ...actor,
+                        user: { uuid: seat.uuid, id: other.id },
+                    });
+                    expect(denied).not.toHaveProperty('email');
+                    expect(denied).not.toHaveProperty('senderEmail');
+                    expect(lookup).not.toHaveBeenCalled();
+                    const permitted = await whoamiAs({
+                        ...actor,
+                        user: { uuid: other.uuid, id: seat.id },
+                    });
+                    expect(permitted.senderEmail).toBe(
+                        `${seat.username.toLowerCase()}@puter.email`,
+                    );
+                });
+            } finally {
+                check.mockRestore();
+            }
+        });
+
+        it('is left out when the seat cannot be read', async () => {
+            const user = await seed({ email_confirmed: true });
+            stubSeats([]);
+            const lookup = vi
+                .spyOn(teamStore(), 'getOrgSeat')
+                .mockRejectedValue(new Error('cache down'));
+            const body = await withTeams(() => whoamiAs(userActor(user)));
+            expect(body).not.toHaveProperty('senderEmail');
+            expect(body.email).toBe(user.email);
+            expect(lookup).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('returns 401 when no actor is on the context', async () => {
         const { res, captured } = makeRes();
 
@@ -186,9 +410,7 @@ describe('whoami extension — handleWhoami', () => {
 
         const whoamiAs = async (actor: Actor) => {
             const { res, captured } = makeRes();
-            await runWithContext({ actor }, () =>
-                handleWhoami(makeReq(), res),
-            );
+            await runWithContext({ actor }, () => handleWhoami(makeReq(), res));
             return captured;
         };
 
