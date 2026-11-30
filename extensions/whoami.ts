@@ -1,5 +1,7 @@
 import { Context } from '@heyputer/backend/src/core';
+import type { OrgSeatRow } from '@heyputer/backend/src/core/teams.js';
 import { extension } from '@heyputer/backend/src/extensions';
+import { puterEmailAddressesOf } from '@heyputer/backend/src/services/email/mailbox.js';
 import {
     buildUserDetails,
     scrubSensitive,
@@ -25,6 +27,35 @@ const APP_VISIBLE_LISTENER_KEYS: ReadonlySet<string> = new Set([
     'paid_storage',
 ]);
 
+/**
+ * The account's team seat; null when teams is off, undefined when the read
+ * failed.
+ */
+const readOrgSeat = async (
+    userId: number,
+): Promise<OrgSeatRow | null | undefined> => {
+    if (extension.config.teams_enabled !== true || !stores.team) return null;
+    try {
+        return await stores.team.getOrgSeat(userId);
+    } catch {
+        return undefined;
+    }
+};
+
+/**
+ * The address mail sent in the account's name should use. A seat's email is its
+ * team's claim, so a seat sends as its own Puter mailbox; any other account as
+ * its email, once confirmed.
+ */
+const senderEmailOf = (
+    user: UserRow,
+    emailConfirmed: boolean,
+    seat: OrgSeatRow | null,
+): string | null => {
+    if (seat) return puterEmailAddressesOf(user.username)[0];
+    return emailConfirmed && user.email ? user.email : null;
+};
+
 export const handleWhoami = async (
     req: Request,
     res: Response,
@@ -48,6 +79,12 @@ export const handleWhoami = async (
     };
     // Started beside the row read: the actor carries the row's uuid.
     const emailCheck = isUser ? null : canReadEmail(actor.user.uuid);
+    // senderEmail ships with the email, so an app's seat read waits on that
+    // grant; most app calls hold none and never make it.
+    const userId = actor.user.id;
+    const seatRead = emailCheck
+        ? emailCheck.then((readable) => (readable ? readOrgSeat(userId) : null))
+        : readOrgSeat(userId);
     // Token auth loaded this request's row already; `hasPassword` marks an
     // actor built from it.
     const user =
@@ -59,11 +96,20 @@ export const handleWhoami = async (
         return;
     }
 
+    const seat = await seatRead;
     const details = await buildUserDetails(
         user,
         { config: extension.config, clients, stores, services },
-        { isUser },
+        { isUser, ...(isUser && seat !== undefined ? { orgSeat: seat } : {}) },
     );
+    if (seat !== undefined) {
+        const senderEmail = senderEmailOf(
+            user,
+            Boolean(details.email_confirmed),
+            seat,
+        );
+        if (senderEmail) details.senderEmail = senderEmail;
+    }
     details.human_readable_age = user.timestamp
         ? timeago.format(new Date(user.timestamp as string))
         : null;
@@ -76,6 +122,7 @@ export const handleWhoami = async (
         if (!emailReadable) {
             delete details.email;
             delete details.unconfirmed_email;
+            delete details.senderEmail;
         }
         delete details.human_readable_age;
         delete details.created_ts;
@@ -114,7 +161,8 @@ export const handleWhoami = async (
     }
 
     const subscription = details.subscription as
-        { offering?: Record<string, unknown> } | undefined;
+        | { offering?: Record<string, unknown> }
+        | undefined;
     if (subscription?.offering) {
         delete subscription.offering.group;
         delete subscription.offering.benefits;

@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## November 29, 2026
+
+- Added the `senderEmail` field to the [`User`](/Objects/user/) object from [`puter.auth.getUser()`](/Auth/getUser/). It's the email address to use when your app sends mail for the user. For an account a team created, it's the user's Puter mail address.
+
 ## November 26, 2026
 
 - Changed Puter.js on a website to open the [`puter.auth.signIn()`](/Auth/signIn/) window when a call is rejected with `phone_verification_required` or `card_verification_required` because the user's account has a verification pending. The call is retried once the user completes it, and rejects with the same error if the user closes the window.
