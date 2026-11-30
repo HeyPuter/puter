@@ -117,15 +117,16 @@ const fetchListing = async (path) => {
 /**
  * The configured providers, looked up once per auth flow so moving between
  * its screens draws them straight away instead of after another round trip.
- * The SSO listing wins; the core OIDC one is the fallback while it isn't served.
+ * Asks the listing the server names in `gui_params.signInProvidersPath`, else
+ * core's.
  *
  * @param {import('./authFlow.js').AuthFlow} flow
  */
 const lookUpProviders = (flow) => {
     let lookup = lookups.get(flow);
-    if (!lookup) {
+    if ( ! lookup ) {
         const path = window.gui_params?.signInProvidersPath ?? '/auth/oidc/providers';
-        lookup = (async () => await fetchListing(path))();
+        lookup = fetchListing(path);
         lookups.set(flow, lookup);
     }
     return lookup;
