@@ -27,6 +27,10 @@ import { ancestorsAllowGuiEmbed, canFrameGuiEmbed, showPopupFrame } from '../lib
  * @property {string} [referral_code] The user's referral code.
  * @property {boolean | number} [requires_email_confirmation] Whether the user's
  *   account needs email confirmation.
+ * @property {string} [senderEmail] The address to use when your app sends mail
+ *   for the user. An account a team created uses its Puter mail address, and
+ *   any other account its email once confirmed. Apps get it only with access
+ *   to the user's email.
  * @property {boolean} [subscribed] Whether the user is subscribed.
  */
 
@@ -54,6 +58,7 @@ import { ancestorsAllowGuiEmbed, canFrameGuiEmbed, showPopupFrame } from '../lib
  * @property {number} monthUsageAllowance Total resource allowance for the
  *   month.
  * @property {number} remaining The remaining allowance that can be used.
+ *   Negative when the account has spent more than it had.
  * @property {string} [unit] 'credits' when the server already scaled every
  *   monetary field to display credits; absent for raw amounts.
  */

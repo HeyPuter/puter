@@ -178,6 +178,11 @@ export default suite('auth', {
         t.assert.equal(user.username, t.env.users.user.username);
     },
 
+    'getUser names no senderEmail for an account without an email': async (t) => {
+        const user = await t.puter.auth.getUser();
+        t.assert.equal(user.senderEmail, undefined);
+    },
+
     'whoami matches getUser': async (t) => {
         const whoami = await t.puter.auth.whoami();
         const user = await t.puter.auth.getUser();

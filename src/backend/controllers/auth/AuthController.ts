@@ -3999,6 +3999,39 @@ export class AuthController extends PuterController {
         res.json({});
     }
 
+    // -- Email preferences -------------------------------------------
+
+    /**
+     * Turns notification and marketing emails on or off. Off is the same
+     * opt-out the unsubscribe link in those emails records.
+     */
+    @Post('/auth/email-notifications', {
+        subdomain: 'api',
+        requireUserActor: true,
+        allowUnconfirmed: true,
+        rateLimit: {
+            scope: 'email-notifications',
+            limit: 30,
+            window: 60_000,
+            key: 'user',
+        },
+    })
+    async handleSetEmailNotifications(
+        req: Request,
+        res: Response,
+    ): Promise<void> {
+        const { enabled } = (req.body ?? {}) as { enabled?: unknown };
+        if (typeof enabled !== 'boolean') {
+            throw new HttpError(400, '`enabled` must be a boolean', {
+                legacyCode: 'bad_request',
+            });
+        }
+        await this.stores.user.update(req.actor!.user.id!, {
+            unsubscribed: !enabled,
+        });
+        res.json({ email_notifications: enabled });
+    }
+
     // -- Dev app permissions -----------------------------------------
 
     @Post('/auth/grant-dev-app', {

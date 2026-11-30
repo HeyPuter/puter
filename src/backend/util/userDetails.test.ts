@@ -128,7 +128,21 @@ describe('buildUserDetails', () => {
             isUser: false,
         });
         expect(details).not.toHaveProperty('directories');
+        expect(details.email_notifications).toBeUndefined();
         expect(details.card_fallback_available).toBe(false);
+    });
+
+    it('reports notification emails off for an account that unsubscribed', async () => {
+        const user = await makeUser();
+        expect(
+            (await buildUserDetails(user, deps(), { isUser: true }))
+                .email_notifications,
+        ).toBe(true);
+        const unsubscribed = { ...user, unsubscribed: 1 } as UserRow;
+        expect(
+            (await buildUserDetails(unsubscribed, deps(), { isUser: true }))
+                .email_notifications,
+        ).toBe(false);
     });
 });
 

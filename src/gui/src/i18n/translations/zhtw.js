@@ -29,8 +29,6 @@ const zhtw = {
         add_app: '新增應用程式',
         add_app_ai: '使用 AI 建立應用程式',
         add_app_ai_desc: '描述您想要的應用程式，AI 會為您建立！',
-        add_app_browse: '尋找應用程式',
-        add_app_browse_desc: '瀏覽應用程式中心，安裝您需要的應用程式',
         add_app_request: '提出應用程式需求',
         add_app_request_c2a: '告訴我們您希望 Puter 提供哪種應用程式；您的需求會直接送交我們的團隊。',
         add_app_request_desc: '告訴我們接下來該開發什麼',
