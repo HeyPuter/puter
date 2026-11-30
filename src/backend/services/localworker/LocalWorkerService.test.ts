@@ -341,6 +341,17 @@ describe('LocalWorkerService deploy of a script the runtime rejects', () => {
         );
         expect(res.status).toBe(404);
     }, 60_000);
+
+    it('cuts a long runtime message short', async () => {
+        const deployed = await localWorkers.cfDeployLocal(
+            `lws-loud-${Date.now()}`,
+            'test-authorization',
+            'throw new Error("x".repeat(50000));',
+        );
+        expect(deployed.success).toBe(false);
+        expect(deployed.errors[0]).toContain('xxxx');
+        expect(deployed.errors[0].length).toBeLessThanOrEqual(2000);
+    }, 60_000);
 });
 
 describe('LocalWorkerService.cfDeleteLocal', () => {

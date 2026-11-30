@@ -15,6 +15,8 @@ import { FINAL_FLUSH_TIMEOUT_MS } from '../../util/gracefulShutdown.js';
 import { PuterService } from '../types';
 
 const MAX_SOURCE_SIZE = 10 * 1024 * 1024; // 10 MB
+// A deploy error carries the runtime's output, which the script controls.
+const MAX_DEPLOY_ERROR_LENGTH = 2000;
 
 // Each Miniflare instance holds a dedicated loopback port, so we can't keep
 // every deployed worker resident indefinitely. Dispose a worker after this
@@ -140,9 +142,10 @@ export class LocalWorkerService extends PuterService {
             };
         } catch (err) {
             // The runtime's message names what is wrong with the script.
+            const message = err instanceof Error ? err.message : String(err);
             return {
                 success: false,
-                errors: [err instanceof Error ? err.message : String(err)],
+                errors: [message.slice(0, MAX_DEPLOY_ERROR_LENGTH)],
                 url: null,
             };
         }
