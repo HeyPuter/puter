@@ -342,18 +342,8 @@ const priceUsage = (
 };
 
 /**
- * The usage keys `buildCostsOverride` bills at a base rate because the model
- * lists no rate for them: the cue that a vendor reports usage the catalog
- * doesn't price yet.
- */
-export const unpricedUsageKeys = (
-    trackedUsage: Record<string, number>,
-    model: IChatModel,
-    now?: Date,
-): UnpricedUsageKey[] => priceUsage(trackedUsage, model, now).unpriced;
-
-/**
- * Prices a tracked-usage object against a model's cost table.
+ * Prices a tracked-usage object against a model's cost table. `unpriced` lists
+ * the keys billed at a base rate: usage the catalog has no rate for yet.
  *
  * A usage key the model doesn't price falls back to the model's output rate
  * when it is output-denominated and its input rate otherwise — never to zero.
@@ -363,12 +353,12 @@ export const unpricedUsageKeys = (
  * resolution behind the reported `usd_cents`, so the ledger and the figure
  * quoted to the caller agree.
  */
-export const buildCostsOverride = (
+export const priceTrackedUsage = (
     trackedUsage: Record<string, number>,
     model: IChatModel,
     now?: Date,
-): Record<string, number> => {
-    const { priced } = priceUsage(trackedUsage, model, now);
+): { costs: Record<string, number>; unpriced: UnpricedUsageKey[] } => {
+    const { priced, unpriced } = priceUsage(trackedUsage, model, now);
     const overrides: Record<string, number> = {};
     for (const key of Object.keys(trackedUsage)) {
         // `tokens` is a scale descriptor ("costs expressed per N tokens"),
@@ -377,8 +367,15 @@ export const buildCostsOverride = (
         if (priced[key] !== undefined) overrides[key] = priced[key];
         else if (trackedUsage[key] === 0) overrides[key] = 0;
     }
-    return overrides;
+    return { costs: overrides, unpriced };
 };
+
+/** The µ¢ each usage key costs: `priceTrackedUsage` without the unpriced keys. */
+export const buildCostsOverride = (
+    trackedUsage: Record<string, number>,
+    model: IChatModel,
+    now?: Date,
+): Record<string, number> => priceTrackedUsage(trackedUsage, model, now).costs;
 
 /**
  * What a usage object costs in µ¢, split into its input and output sides.

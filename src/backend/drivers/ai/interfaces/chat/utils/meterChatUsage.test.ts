@@ -269,6 +269,20 @@ describe('unpriced usage keys', () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
+    it('records and returns the charge when the warning itself throws', () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {
+            throw new Error('log sink closed');
+        });
+        const { calls, metering } = recordingMetering();
+        const usage = { prompt_tokens: 10, cached_tokens: 4 };
+
+        const metered = meterChatUsage(metering, actor, 'p:throws', model, usage);
+
+        const costs = { prompt_tokens: 30, cached_tokens: 12 };
+        expect(metered).toEqual({ usage, costs });
+        expect(calls).toEqual([[usage, 'p:throws', costs]]);
+    });
+
     it('stays quiet when the upstream bill is authoritative', () => {
         const warn = warnings();
         const { metering } = recordingMetering();

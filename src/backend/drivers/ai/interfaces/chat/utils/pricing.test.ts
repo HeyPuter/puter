@@ -26,10 +26,10 @@ import {
     isOutputCostKey,
     listedCosts,
     longContextMultipliers,
+    priceTrackedUsage,
     scheduledChangeTimes,
     trackedInputTokens,
     trackedOutputTokens,
-    unpricedUsageKeys,
     usageCost,
     usageDetailsFromUsage,
     usdPerMToken,
@@ -181,8 +181,12 @@ describe('buildCostsOverride', () => {
     });
 });
 
-describe('unpricedUsageKeys', () => {
+describe('priceTrackedUsage unpriced keys', () => {
     const rates = model({ prompt_tokens: 110, completion_tokens: 440 });
+    const unpricedUsageKeys = (
+        usage: Record<string, number>,
+        priced: IChatModel,
+    ) => priceTrackedUsage(usage, priced).unpriced;
 
     it('reports a key billed at the input rate because the model has no rate for it', () => {
         expect(
@@ -258,6 +262,9 @@ describe('unpricedUsageKeys', () => {
         expect(unpricedUsageKeys(usage, withCache)).toEqual([
             { key: 'grounding_requests', fallsBackTo: 'input' },
         ]);
+        expect(priceTrackedUsage(usage, withCache).costs).toEqual(
+            buildCostsOverride(usage, withCache),
+        );
         expect(buildCostsOverride(usage, withCache)).toEqual({
             prompt_tokens: 3702,
             completion_tokens: 8505,

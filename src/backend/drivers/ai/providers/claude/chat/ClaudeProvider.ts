@@ -45,7 +45,11 @@ import {
     toolChoiceFromWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
 import { warnUnpricedUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
-import { buildCostsOverride } from '../../../interfaces/chat/utils/pricing.js';
+import {
+    buildCostsOverride,
+    priceTrackedUsage,
+    type UnpricedUsageKey,
+} from '../../../interfaces/chat/utils/pricing.js';
 import { serviceSpeedCosts } from '../../../interfaces/chat/utils/serviceSpeed.js';
 import type {
     AIChatStream,
@@ -1437,6 +1441,7 @@ export class ClaudeProvider implements IChatProvider {
             usage,
             costs,
             advisorModel,
+            unpriced,
         }: {
             usage: {
                 executor: Record<string, number>;
@@ -1447,6 +1452,7 @@ export class ClaudeProvider implements IChatProvider {
                 advisor?: Record<string, number>;
             };
             advisorModel?: IChatModel;
+            unpriced: UnpricedUsageKey[];
         },
         modelUsed: IChatModel,
         actor: Parameters<MeteringService['utilRecordUsageObject']>[1],
@@ -1465,6 +1471,7 @@ export class ClaudeProvider implements IChatProvider {
                 costs.advisor,
             );
         }
+        warnUnpricedUsage(this.meteringModelKey(modelUsed.id), unpriced);
     }
 
     #meter(
@@ -1487,6 +1494,8 @@ export class ClaudeProvider implements IChatProvider {
          * priciest-fallback).
          */
         advisorModel?: IChatModel;
+        /** Executor keys billed at a base rate; none for an unbilled refusal. */
+        unpriced: UnpricedUsageKey[];
     } {
         raw = raw ?? {};
         // Reported as upstream sent it; the folded totals below are for billing.
@@ -1607,17 +1616,14 @@ export class ClaudeProvider implements IChatProvider {
         const billed =
             stop.reason !== 'refusal' ||
             isRefusalBilled(stop.details, exec.output_tokens);
-        const executorCosts = billed
-            ? buildCostsOverride(executorUsage, billingModel)
+        const pricedExecutor = billed
+            ? priceTrackedUsage(executorUsage, billingModel)
+            : undefined;
+        const executorCosts = pricedExecutor
+            ? pricedExecutor.costs
             : Object.fromEntries(
                   Object.keys(executorUsage).map((key) => [key, 0]),
               );
-        if (billed)
-            warnUnpricedUsage(
-                this.meteringModelKey(modelUsed.id),
-                billingModel,
-                executorUsage,
-            );
 
         let advisorUsage: Record<string, number> | undefined;
         let advisorCosts: Record<string, number> | undefined;
@@ -1699,6 +1705,7 @@ export class ClaudeProvider implements IChatProvider {
             },
             details,
             advisorModel,
+            unpriced: pricedExecutor?.unpriced ?? [],
         };
     }
 

@@ -22,7 +22,7 @@ import type { MeteringService } from '../../../../../services/metering/MeteringS
 import { BoundedTtlMap } from '../../../../../util/boundedTtlMap.js';
 import type { IChatModel, ServiceSpeed } from '../types.js';
 import { serviceSpeedBillingModel } from './serviceSpeed.js';
-import { buildCostsOverride, unpricedUsageKeys } from './pricing.js';
+import { priceTrackedUsage, type UnpricedUsageKey } from './pricing.js';
 
 /** Microcents per US dollar. */
 const MICROCENTS_PER_USD = 100_000_000;
@@ -53,22 +53,20 @@ const warnedUnpriced = new BoundedTtlMap<string, true>({ maxEntries: 10_000 });
  */
 export const warnUnpricedUsage = (
     meteringKey: string,
-    model: IChatModel,
-    usage: Record<string, number>,
-    pricingTime?: Date,
+    unpriced: UnpricedUsageKey[],
     costOverrides?: Record<string, number>,
 ): void => {
-    for (const { key, fallsBackTo } of unpricedUsageKeys(
-        usage,
-        model,
-        pricingTime,
-    )) {
-        if (costOverrides && Object.hasOwn(costOverrides, key)) continue;
-        const pair = `${meteringKey}\u0000${key}`;
-        if (!warnedUnpriced.shouldEmit(pair)) continue;
-        console.warn(
-            `[ai-chat] no rate for usage key ${key} on ${meteringKey}; billed at the model's ${fallsBackTo} rate`,
-        );
+    try {
+        for (const { key, fallsBackTo } of unpriced) {
+            if (costOverrides && Object.hasOwn(costOverrides, key)) continue;
+            const pair = `${meteringKey}\u0000${key}`;
+            if (!warnedUnpriced.shouldEmit(pair)) continue;
+            console.warn(
+                `[ai-chat] no rate for usage key ${key} on ${meteringKey}; billed at the model's ${fallsBackTo} rate`,
+            );
+        }
+    } catch {
+        // A diagnostic: it never fails a completion whose usage is recorded.
     }
 };
 
@@ -117,10 +115,12 @@ export const meterChatUsage = (
     }: MeterChatUsageOptions = {},
 ): { usage: Record<string, number>; costs: Record<string, number> } => {
     const billingModel = serviceSpeedBillingModel(model, serviceSpeed);
-    const priced = {
-        ...buildCostsOverride(usage, billingModel, pricingTime),
-        ...costOverrides,
-    };
+    const { costs, unpriced } = priceTrackedUsage(
+        usage,
+        billingModel,
+        pricingTime,
+    );
+    const priced = { ...costs, ...costOverrides };
     if (authoritativeUsd !== undefined) {
         const billed = { ...usage, billedUsage: 1 };
         const recorded: Record<string, number> = Object.fromEntries(
@@ -138,12 +138,6 @@ export const meterChatUsage = (
         };
     }
     metering.utilRecordUsageObject(usage, actor!, meteringKey, priced);
-    warnUnpricedUsage(
-        meteringKey,
-        billingModel,
-        usage,
-        pricingTime,
-        costOverrides,
-    );
+    warnUnpricedUsage(meteringKey, unpriced, costOverrides);
     return { usage, costs: priced };
 };

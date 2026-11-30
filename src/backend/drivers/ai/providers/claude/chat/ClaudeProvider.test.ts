@@ -3684,6 +3684,37 @@ describe('ClaudeProvider usage warnings', () => {
                 .filter((line) => line.includes(text));
     };
 
+    it('warns about an unpriced key after the charge is recorded, and a failing warning leaves the completion alone', async () => {
+        const isUnpriced = (line: unknown) =>
+            String(line).includes(' on claude:claude-opus-4-7;');
+        const warn = vi.spyOn(console, 'warn').mockImplementation((line) => {
+            if (isUnpriced(line)) throw new Error('log sink closed');
+        });
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-4-7',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        const warned = warn.mock.calls.findIndex(([line]) => isUnpriced(line));
+        expect(warned).toBeGreaterThanOrEqual(0);
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        expect(recordSpy.mock.invocationCallOrder[0]).toBeLessThan(
+            warn.mock.invocationCallOrder[warned],
+        );
+    });
+
     it('stays quiet about unpriced keys in fast mode, where every fast_* key has a fast rate', async () => {
         const unpriced = warningsMatching(' on claude:claude-opus-5;');
         const { provider } = makeProvider();
