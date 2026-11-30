@@ -1,4 +1,6 @@
 import { Miniflare, RequestInit as MiniflareRequestInit } from 'miniflare';
+import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 import { puterServices } from '..';
 import { makeActor } from '../../core';
 import { loadFileInput } from '../../drivers/util/fileInput';
@@ -46,6 +48,56 @@ const eventsKey = (workerName: string): string =>
  * opt-in via `workers.allowLanAccess`.
  */
 const LINK_LOCAL_RANGE = '169.254.0.0/16';
+
+// In verbose mode the runtime writes a script's console calls and uncaught
+// errors to stderr as info lines of its own. Every runtime line names a level.
+const RUNTIME_LINE = /^[^\s:]+:\d+: (\w+): /;
+const CONSOLE_LINE = /: info: console\.log\(\); message\(\) = (.*)$/;
+const UNCAUGHT_LINE =
+    /: info: uncaught exception; source = (.*?); stack = (.*)$/;
+
+/** The arguments of one console call, as the runtime's JSON array of them. */
+const formatConsoleArgs = (text: string): string => {
+    try {
+        return (JSON.parse(text) as unknown[])
+            .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))
+            .join(' ');
+    } catch {
+        return text;
+    }
+};
+
+/**
+ * Prints a worker's console output and uncaught errors on the server console,
+ * and drops the runtime's other info lines.
+ */
+const printWorkerOutput = (
+    workerName: string,
+    stdout: Readable,
+    stderr: Readable,
+): void => {
+    const tag = `[worker:${workerName}]`;
+    createInterface(stdout).on('line', (line) => console.log(tag, line));
+    // Whether lines that follow belong to something printed: an error's stack.
+    let printing = true;
+    createInterface(stderr).on('line', (line) => {
+        const header = RUNTIME_LINE.exec(line);
+        if (header) printing = header[1] !== 'info';
+        const logged = CONSOLE_LINE.exec(line);
+        if (logged) {
+            printing = true;
+            console.log(tag, formatConsoleArgs(logged[1]));
+            return;
+        }
+        const uncaught = UNCAUGHT_LINE.exec(line);
+        if (uncaught) {
+            printing = true;
+            console.error(tag, uncaught[1], uncaught[2]);
+            return;
+        }
+        if (printing) console.error(tag, line);
+    });
+};
 
 export class LocalWorkerService extends PuterService {
     declare protected stores: LayerInstances<typeof puterStores>;
@@ -115,6 +167,9 @@ export class LocalWorkerService extends PuterService {
                     puter_endpoint: this.config.api_base_url,
                 },
                 script: code,
+                verbose: true,
+                handleRuntimeStdio: (stdout: Readable, stderr: Readable) =>
+                    printWorkerOutput(workerName, stdout, stderr),
             } as WorkerOptions);
             // Registered before the old instance goes, so a request never
             // finds the key empty mid-redeploy.
