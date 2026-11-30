@@ -41,10 +41,10 @@
  * the catalogs free of it is what lets the next reader trust that an alias
  * exists because something needs it.
  *
- * Add new static catalogs to CATALOGS below — the last test in this file fails
- * if one is missing, since a catalog nobody registered is a catalog none of
- * this checks. (Its scan keys on filenames containing "model"; see the note on
- * that test.)
+ * Add new static catalogs to CATALOGS below — the CATALOGS test fails if one is
+ * missing, since a catalog nobody registered is a catalog none of this checks.
+ * (Its scan keys on filenames containing "model"; see the note on that test.)
+ * Each one also needs an entry in VENDOR_TIER_THRESHOLDS.
  */
 
 import { existsSync, readdirSync } from 'node:fs';
@@ -302,3 +302,342 @@ it.each([
         });
     },
 );
+
+// -- Long-prompt pricing tiers ---------------------------------------
+
+// A model whose window passes its vendor's long-prompt threshold but declares
+// no tier bills every long prompt at the short-prompt rate, and nothing fails.
+// Thresholds and exemptions come only from the vendor's price page in `source`.
+type TierPolicy =
+    /**
+     * Prompts above `threshold` (or at it, when `inclusive`) cost more. The
+     * lowest threshold the vendor publishes, so every model that can reach a
+     * tier needs a decision.
+     */
+    | { kind: 'tier'; threshold: number; inclusive?: true; source: string }
+    /** The vendor lists one rate per model whatever the prompt size. */
+    | { kind: 'noTier'; source: string }
+    /** The entries carry no price; a live feed supplies prices and tiers. */
+    | { kind: 'livePricing'; source: string }
+    /** The vendor's page could not be read to confirm either way. */
+    | { kind: 'unverified'; reason: string };
+
+interface TierExemption {
+    reason: string;
+    source: string;
+}
+
+const ANTHROPIC_PRICING =
+    'https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing';
+const BYTEPLUS_PRICING = 'https://docs.byteplus.com/en/docs/ModelArk/1544106';
+const GEMINI_PRICING = 'https://ai.google.dev/gemini-api/docs/pricing';
+const META_PRICING = 'https://dev.meta.ai/docs/pricing-rate-limits';
+const MINIMAX_PRICING = 'https://platform.minimax.io/docs/guides/pricing-paygo';
+const OPENAI_PRICING = 'https://developers.openai.com/api/docs/pricing';
+const XAI_PRICING = 'https://docs.x.ai/docs/models';
+
+// Keyed by CATALOGS row; the first test below fails for a row with no entry.
+const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
+    ALIBABA_MODELS: {
+        kind: 'unverified',
+        reason:
+            'Model Studio tiers some models by input length; not yet checked ' +
+            'against https://www.alibabacloud.com/help/en/model-studio/model-pricing',
+    },
+    // Billed at the mirrored vendor's list price (providers/azure/chat/
+    // models.ts). xAI's tier at 200K is lower than OpenAI's above 272K.
+    AZURE_MODELS: {
+        kind: 'tier',
+        threshold: 200_000,
+        inclusive: true,
+        source: XAI_PRICING,
+    },
+    BYTEPLUS_MODELS: {
+        kind: 'tier',
+        threshold: 128_000,
+        source: BYTEPLUS_PRICING,
+    },
+    CLAUDE_MODELS: {
+        kind: 'tier',
+        threshold: 100_000,
+        source: ANTHROPIC_PRICING,
+    },
+    DEEPSEEK_MODELS: {
+        kind: 'noTier',
+        source: 'https://api-docs.deepseek.com/quick_start/pricing',
+    },
+    GEMINI_MODELS: {
+        kind: 'tier',
+        threshold: 200_000,
+        source: GEMINI_PRICING,
+    },
+    GROQ_MODELS: {
+        kind: 'noTier',
+        source: 'https://console.groq.com/docs/models',
+    },
+    HOONIFY_MODELS: {
+        kind: 'noTier',
+        source: 'https://hoonify.ai/catalog?mode=inference',
+    },
+    META_MODELS: { kind: 'tier', threshold: 200_000, source: META_PRICING },
+    MINIMAX_MODELS: {
+        kind: 'tier',
+        threshold: 512_000,
+        source: MINIMAX_PRICING,
+    },
+    MISTRAL_MODELS: {
+        kind: 'noTier',
+        source: 'https://docs.mistral.ai/inference/pricing',
+    },
+    MOONSHOT_MODELS: {
+        kind: 'noTier',
+        source: 'https://platform.moonshot.ai/docs/pricing/chat',
+    },
+    OPEN_AI_MODELS: {
+        kind: 'tier',
+        threshold: 272_000,
+        source: OPENAI_PRICING,
+    },
+    OPEN_ROUTER_MODEL_OVERRIDES: {
+        kind: 'livePricing',
+        source: 'min_prompt_tokens in the OpenRouter feed, see openrouter/chat/pricing.ts',
+    },
+    XAI_MODELS: {
+        kind: 'tier',
+        threshold: 200_000,
+        inclusive: true,
+        source: XAI_PRICING,
+    },
+    ZAI_MODELS: {
+        kind: 'noTier',
+        source: 'https://docs.z.ai/guides/overview/pricing',
+    },
+};
+
+const OPENAI_FLAT: TierExemption = {
+    reason: 'one rate row, no short/long context split',
+    source: OPENAI_PRICING,
+};
+const CLAUDE_FLAT: TierExemption = {
+    reason: 'Claude 4.6 and later, except Haiku 5.5, bill the full 1M window at standard pricing',
+    source: ANTHROPIC_PRICING,
+};
+const CLAUDE_4_5_FLAT: TierExemption = {
+    reason: 'one price row; only Haiku 5.5 is priced by prompt length',
+    source: ANTHROPIC_PRICING,
+};
+const GEMINI_FLAT: TierExemption = {
+    reason: 'one rate, no prompts > 200k row',
+    source: GEMINI_PRICING,
+};
+const BYTEPLUS_FLAT: TierExemption = {
+    reason: 'priced by peak/off-peak hours or flat, prompt length "Not applicable"',
+    source: BYTEPLUS_PRICING,
+};
+
+// Models the vendor bills flat although their window passes the threshold.
+const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
+    AZURE_MODELS: {
+        'gpt-5.4-mini': OPENAI_FLAT,
+        'gpt-5.4-nano': OPENAI_FLAT,
+    },
+    BYTEPLUS_MODELS: {
+        'dola-seed-2-1-turbo-260628': {
+            reason: 'one band, [0, 256] K tokens',
+            source: BYTEPLUS_PRICING,
+        },
+        'deepseek-v4-1-flash-261017': BYTEPLUS_FLAT,
+        'deepseek-v4-1-flash-economy-261017': BYTEPLUS_FLAT,
+        'deepseek-v4-1-flash-260910': BYTEPLUS_FLAT,
+        'deepseek-v4-pro-ga-260813': BYTEPLUS_FLAT,
+        'deepseek-v4-flash-ga-260731': BYTEPLUS_FLAT,
+        'deepseek-v4-pro-260425': BYTEPLUS_FLAT,
+        'deepseek-v4-flash-260425': BYTEPLUS_FLAT,
+        'glm-5-3-flash-260828': BYTEPLUS_FLAT,
+        'glm-5-2-260617': BYTEPLUS_FLAT,
+    },
+    CLAUDE_MODELS: {
+        'claude-fable-5-2': CLAUDE_FLAT,
+        'claude-fable-5-1': CLAUDE_FLAT,
+        'claude-fable-5': CLAUDE_FLAT,
+        'claude-sonnet-5-5': CLAUDE_FLAT,
+        'claude-sonnet-5': CLAUDE_FLAT,
+        'claude-opus-5-5': CLAUDE_FLAT,
+        'claude-opus-5': CLAUDE_FLAT,
+        'claude-opus-4-8': CLAUDE_FLAT,
+        'claude-opus-4-7': CLAUDE_FLAT,
+        'claude-sonnet-4-6': CLAUDE_FLAT,
+        'claude-opus-4-6': CLAUDE_FLAT,
+        'claude-opus-4-5-20251101': CLAUDE_4_5_FLAT,
+        'claude-haiku-4-5-20251001': CLAUDE_4_5_FLAT,
+    },
+    GEMINI_MODELS: {
+        'gemini-4-argon': GEMINI_FLAT,
+        'gemini-4-carbon': GEMINI_FLAT,
+        'gemini-4-hydrogen': GEMINI_FLAT,
+        'gemini-4-neon': GEMINI_FLAT,
+        'gemini-3.8-flash': GEMINI_FLAT,
+        'gemini-3.6-flash': GEMINI_FLAT,
+        'gemini-3.5-flash-lite': GEMINI_FLAT,
+        'gemini-3.1-flash-lite': GEMINI_FLAT,
+        'gemini-3-flash-preview': GEMINI_FLAT,
+        'gemini-2.5-flash': GEMINI_FLAT,
+        'gemini-2.5-flash-lite': GEMINI_FLAT,
+        'gemini-3.5-flash': {
+            reason: 'served and billed as gemini-3.6-flash, which has one rate',
+            source: GEMINI_PRICING,
+        },
+        'gemini-3.7-flash': {
+            reason: 'served and billed as gemini-3.8-flash, which has one rate',
+            source: GEMINI_PRICING,
+        },
+        'gemma-4-31b-it': {
+            reason: 'Gemma 4 is free tier only',
+            source: GEMINI_PRICING,
+        },
+        'gemma-4-26b-a4b-it': {
+            reason: 'Gemma 4 is free tier only',
+            source: GEMINI_PRICING,
+        },
+    },
+    META_MODELS: {
+        'muse-spark-1.3': {
+            reason: 'no long-context premium on Muse Spark',
+            source: META_PRICING,
+        },
+        'muse-spark-1.2': {
+            reason: 'no long-context premium on Muse Spark',
+            source: META_PRICING,
+        },
+        'muse-spark-1.1': {
+            reason: 'no long-context premium on Muse Spark',
+            source: META_PRICING,
+        },
+    },
+    MINIMAX_MODELS: {
+        'minimax-m3.1-flash': {
+            reason: 'one rate row; only MiniMax-M3 has the 512k split',
+            source: MINIMAX_PRICING,
+        },
+    },
+    OPEN_AI_MODELS: {
+        'gpt-5.4-mini': OPENAI_FLAT,
+        'gpt-5.4-nano': OPENAI_FLAT,
+        'gpt-4.1': OPENAI_FLAT,
+        'gpt-4.1-mini': OPENAI_FLAT,
+        'chat-latest': OPENAI_FLAT,
+    },
+};
+
+const BYTEPLUS_SEED_TIER: TierExemption = {
+    reason: 'BytePlus bills (128, 256] K-token prompts at 2x; catalog has the base band only',
+    source: BYTEPLUS_PRICING,
+};
+const XAI_GROK_4_1_FAST_TIER: TierExemption = {
+    reason: "xAI's last list price doubled input and output above 128K prompt tokens; catalog is flat",
+    source: 'https://web.archive.org/web/20251208160216/https://docs.x.ai/docs/models',
+};
+
+// TEMPORARY: the vendor bills a tier these entries lack, so long prompts are
+// undercharged today. The stale check fails once the catalog gains the tier.
+const KNOWN_TIER_GAPS: Record<string, Record<string, TierExemption>> = {
+    AZURE_MODELS: {
+        'grok-4-1-fast-non-reasoning': XAI_GROK_4_1_FAST_TIER,
+        'grok-4-1-fast-reasoning': XAI_GROK_4_1_FAST_TIER,
+    },
+    BYTEPLUS_MODELS: {
+        'seed-2-0-lite-260428': BYTEPLUS_SEED_TIER,
+        'seed-2-0-mini-260428': BYTEPLUS_SEED_TIER,
+        'seed-2-0-pro-260328': BYTEPLUS_SEED_TIER,
+        'seed-2-0-code-preview-260328': BYTEPLUS_SEED_TIER,
+    },
+};
+
+const declaresTier = (model: IChatModel) =>
+    model.long_context_pricing !== undefined ||
+    (model.pricingOverrides ?? []).some(
+        (override) => override.minPromptTokens !== undefined,
+    );
+
+const reachesTier = (
+    context: number,
+    policy: Extract<TierPolicy, { kind: 'tier' }>,
+) =>
+    policy.inclusive ? context >= policy.threshold : context > policy.threshold;
+
+const tieredCatalogs = CATALOGS.flatMap(([name, models]) => {
+    const policy = VENDOR_TIER_THRESHOLDS[name];
+    return policy?.kind === 'tier' ? [[name, models, policy] as const] : [];
+});
+
+describe('long-prompt pricing tiers', () => {
+    it('has a tier policy for exactly the catalogs in CATALOGS', () => {
+        expect(Object.keys(VENDOR_TIER_THRESHOLDS).sort()).toEqual(
+            CATALOGS.map(([name]) => name).sort(),
+        );
+        // Guards the per-catalog test from passing vacuously.
+        expect(tieredCatalogs.length).toBeGreaterThan(0);
+    });
+
+    it.each(tieredCatalogs)(
+        '%s declares the tier on every model past the vendor threshold',
+        (name, models, policy) => {
+            const missing = models.flatMap((m) => {
+                if (m.context === undefined) {
+                    return [`${name} / ${m.id}: no context to check`];
+                }
+                if (!reachesTier(m.context, policy) || declaresTier(m)) {
+                    return [];
+                }
+                if (TIER_EXEMPTIONS[name]?.[m.id]) return [];
+                if (KNOWN_TIER_GAPS[name]?.[m.id]) return [];
+                return [
+                    `${name} / ${m.id}: context ${m.context} ` +
+                        `${policy.inclusive ? '>=' : '>'} threshold ` +
+                        `${policy.threshold} (${policy.source}) but no ` +
+                        'long-prompt tier and no exemption',
+                ];
+            });
+
+            expect(missing, missing.join('\n')).toEqual([]);
+        },
+    );
+
+    it('has no stale exemptions or known gaps', () => {
+        const catalogs = new Map(CATALOGS);
+        const stale: string[] = [];
+        const tables = [
+            ['TIER_EXEMPTIONS', TIER_EXEMPTIONS],
+            ['KNOWN_TIER_GAPS', KNOWN_TIER_GAPS],
+        ] as const;
+
+        for (const [table, byCatalog] of tables) {
+            for (const [name, byId] of Object.entries(byCatalog)) {
+                const policy = VENDOR_TIER_THRESHOLDS[name];
+                for (const id of Object.keys(byId)) {
+                    const where = `${table}: ${name} / ${id}`;
+                    const model = catalogs.get(name)?.find((m) => m.id === id);
+                    if (!model) {
+                        stale.push(`${where}: no such model`);
+                    } else if (policy?.kind !== 'tier') {
+                        stale.push(`${where}: catalog has no tier threshold`);
+                    } else if (declaresTier(model)) {
+                        stale.push(`${where}: model now declares the tier`);
+                    } else if (!reachesTier(model.context ?? 0, policy)) {
+                        stale.push(
+                            `${where}: context ${model.context} no longer ` +
+                                `passes threshold ${policy.threshold}`,
+                        );
+                    } else if (
+                        table === 'TIER_EXEMPTIONS' &&
+                        KNOWN_TIER_GAPS[name]?.[id]
+                    ) {
+                        stale.push(`${where}: also listed as a known gap`);
+                    }
+                }
+            }
+        }
+
+        expect(stale, stale.join('\n')).toEqual([]);
+    });
+});
