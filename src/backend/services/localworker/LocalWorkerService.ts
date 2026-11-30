@@ -138,8 +138,13 @@ export class LocalWorkerService extends PuterService {
                 errors: [],
                 url: this.#localWorkerUrl(workerName),
             };
-        } catch (_e) {
-            return { success: false, errors: [], url: null };
+        } catch (err) {
+            // The runtime's message names what is wrong with the script.
+            return {
+                success: false,
+                errors: [err instanceof Error ? err.message : String(err)],
+                url: null,
+            };
         }
     }
 
