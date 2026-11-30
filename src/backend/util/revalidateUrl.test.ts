@@ -83,6 +83,17 @@ describe('resolveRevalidateUrl', () => {
         expect(linkedProvider).not.toHaveBeenCalled();
     });
 
+    it('returns null rather than a relative URL when no origin is configured', async () => {
+        const linked = vi.fn(async () => 'google');
+        const url = await resolveRevalidateUrl(user, {
+            ...deps(linked),
+            config: {} as IConfig,
+        });
+
+        expect(url).toBeNull();
+        expect(linked).not.toHaveBeenCalled();
+    });
+
     it('builds the core OIDC URL when no listener supplies one', async () => {
         listen(() => {});
 

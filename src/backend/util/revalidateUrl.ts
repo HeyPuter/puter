@@ -47,6 +47,10 @@ export async function resolveRevalidateUrl(
         return event.revalidateUrl;
     }
 
+    // Without an origin the URL would be relative to whatever page opens it.
+    const origin = (deps.config.origin ?? '').replace(/\/$/, '');
+    if (!origin) return null;
+
     let provider: string | null;
     try {
         provider = await deps.oidc.getLinkedProviderForUser(user.id);
@@ -55,6 +59,5 @@ export async function resolveRevalidateUrl(
         return null;
     }
     if (!provider) return null;
-    const origin = (deps.config.origin ?? '').replace(/\/$/, '');
     return `${origin}/auth/oidc/${provider}/start?flow=revalidate&user_uuid=${encodeURIComponent(user.uuid)}`;
 }

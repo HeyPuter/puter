@@ -183,7 +183,12 @@ describe('buildUserDetails lookups', () => {
             user,
             {
                 ...d,
-                config: { ...d.config, teams_enabled: true },
+                // A revalidate URL is only built against a configured origin.
+                config: {
+                    ...d.config,
+                    origin: 'https://puter.test',
+                    teams_enabled: true,
+                },
                 services: {
                     oidc: {
                         getLinkedProviderForUser: () =>
