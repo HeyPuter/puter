@@ -309,7 +309,8 @@ it.each([
 
 // A model whose window passes its vendor's long-prompt threshold but bills a
 // long prompt at the short-prompt rate undercharges, and nothing fails. The
-// checks bill prompts around the threshold through the real pricing code.
+// checks bill prompts around the threshold and at the full window through the
+// real pricing code, on every side of the bill the model prices.
 // Thresholds and exemptions come only from the vendor's price page in `source`.
 // A `context` set below the real window can hide a missing tier; out of scope.
 
@@ -325,6 +326,12 @@ interface TierBoundary {
     source: string;
     /** Limits the boundary to one mirrored vendor's models. */
     puterIdPrefix?: string;
+    /**
+     * Pins the boundary to these model ids, for models the vendor tiers below
+     * the vendor's other boundary. It then wins over the boundaries without
+     * ids.
+     */
+    modelIds?: readonly string[];
 }
 
 type TierPolicy =
@@ -343,7 +350,16 @@ type TierFault =
     | 'long rate under the threshold'
     | 'no higher rate past the threshold'
     | 'short rate at an inclusive threshold'
-    | 'long rate at an exclusive threshold';
+    | 'long rate at an exclusive threshold'
+    | 'short rate at the full window';
+
+/** A part of the bill that carries its own rate. */
+type TierSide = 'input' | 'output' | 'thinking' | 'cached';
+
+interface TierProblem {
+    side: TierSide;
+    fault: TierFault;
+}
 
 interface TierExemption {
     reason: string;
@@ -372,6 +388,16 @@ const XAI_BOUNDARY = {
     inclusive: true,
     source: XAI_PRICING,
 };
+const XAI_GROK_4_1_FAST_ARCHIVE =
+    'https://web.archive.org/web/20251208160216/https://docs.x.ai/docs/models';
+// The archived page's longContextThreshold is the field the current page uses
+// for a tier that starts at the threshold itself.
+const AZURE_GROK_4_1_FAST_BOUNDARY: TierBoundary = {
+    threshold: 128_000,
+    inclusive: true,
+    source: XAI_GROK_4_1_FAST_ARCHIVE,
+    modelIds: ['grok-4-1-fast-non-reasoning', 'grok-4-1-fast-reasoning'],
+};
 const OPENAI_BOUNDARY = {
     threshold: 272_000,
     inclusive: false,
@@ -391,6 +417,7 @@ const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
     AZURE_MODELS: {
         kind: 'tier',
         boundaries: [
+            AZURE_GROK_4_1_FAST_BOUNDARY,
             { ...XAI_BOUNDARY, puterIdPrefix: 'azure:x-ai/' },
             { ...OPENAI_BOUNDARY, puterIdPrefix: 'azure:openai/' },
         ],
@@ -589,8 +616,8 @@ const BYTEPLUS_SEED_TIER: KnownTierGap = {
 };
 const XAI_GROK_4_1_FAST_TIER: KnownTierGap = {
     fault: 'no higher rate past the threshold',
-    reason: "xAI's last list price doubled input and output above 128K prompt tokens; catalog is flat",
-    source: 'https://web.archive.org/web/20251208160216/https://docs.x.ai/docs/models',
+    reason: "xAI's last list price doubled input and output from 128K prompt tokens; catalog is flat",
+    source: XAI_GROK_4_1_FAST_ARCHIVE,
 };
 const AZURE_XAI_BOUNDARY: KnownTierGap = {
     fault: 'short rate at an inclusive threshold',
@@ -631,44 +658,124 @@ const exemptionInForce = (exemption: TierExemption | undefined) =>
 const boundariesFor = (
     model: IChatModel,
     policy: Extract<TierPolicy, { kind: 'tier' }>,
-) =>
-    policy.boundaries.filter(
-        (b) =>
-            b.puterIdPrefix === undefined ||
-            model.puterId?.startsWith(b.puterIdPrefix),
+) => {
+    const pinned = policy.boundaries.filter((b) =>
+        b.modelIds?.includes(model.id),
     );
+    if (pinned.length) return pinned;
+    return policy.boundaries.filter(
+        (b) =>
+            b.modelIds === undefined &&
+            (b.puterIdPrefix === undefined ||
+                model.puterId?.startsWith(b.puterIdPrefix)),
+    );
+};
 
 const reachesTier = (context: number, boundary: TierBoundary) =>
     boundary.inclusive
         ? context >= boundary.threshold
         : context > boundary.threshold;
 
+/**
+ * The token rates a model prices: input and output, plus thinking and cached
+ * reads when listed.
+ */
+const tierSides = (model: IChatModel) => {
+    const { inputKey, outputKey } = costKeys(model);
+    const priced = (key: string) => typeof model.costs?.[key] === 'number';
+    const cachedKey = Object.keys(model.costs ?? {}).find((key) =>
+        /cache.*read|cached_tokens/.test(key),
+    );
+    const sides: { side: TierSide; key: string }[] = [
+        { side: 'input', key: inputKey },
+    ];
+    if (priced(outputKey)) sides.push({ side: 'output', key: outputKey });
+    if (priced('thinking_tokens') && outputKey !== 'thinking_tokens') {
+        sides.push({ side: 'thinking', key: 'thinking_tokens' });
+    }
+    if (cachedKey !== undefined && cachedKey !== inputKey) {
+        sides.push({ side: 'cached', key: cachedKey });
+    }
+    return sides;
+};
+
+// Tokens carried on each non-input side of a probe bill.
+const CARRIED_TOKENS = 1_000;
+
 const tierFaults = (
     model: IChatModel,
     { threshold, inclusive }: TierBoundary,
-): TierFault[] => {
-    const { inputKey } = costKeys(model);
-    const bill = (promptTokens: number) =>
-        buildCostsOverride({ [inputKey]: promptTokens }, model, NOW)[inputKey];
-    // A one-token prompt's rate, so a time-of-day rate is the baseline too.
-    const shortRate = bill(1);
-    if (!Number.isFinite(shortRate)) return ['no input rate'];
-    const billsShortRate = (promptTokens: number) =>
-        bill(promptTokens) === promptTokens * shortRate;
+): TierProblem[] => {
+    const sides = tierSides(model);
+    // A cached read counts toward the prompt, so the input side makes room for it.
+    const cachedTokens = sides.some((s) => s.side === 'cached')
+        ? CARRIED_TOKENS
+        : 0;
+    const bill = (inputTokens: number, otherTokens: number) => {
+        const usage: Record<string, number> = {};
+        for (const { side, key } of sides) {
+            usage[key] = side === 'input' ? inputTokens : otherTokens;
+        }
+        const billed = buildCostsOverride(usage, model, NOW);
+        return sides.map(({ key }) => billed[key]);
+    };
+    // One token per side, so each side's rate comes out exactly and a
+    // time-of-day rate is the baseline too.
+    const rates = bill(1, 1);
+    if (!Number.isFinite(rates[0]))
+        return [{ side: 'input', fault: 'no input rate' }];
 
-    const faults: TierFault[] = [];
-    if (!billsShortRate(threshold - 1)) {
-        faults.push('long rate under the threshold');
+    const probe = (promptTokens: number) => {
+        const inputTokens = promptTokens - cachedTokens;
+        const billed = bill(inputTokens, CARRIED_TOKENS);
+        return sides.map(({ side }, i) => {
+            const shortBill =
+                (side === 'input' ? inputTokens : CARRIED_TOKENS) * rates[i];
+            return {
+                side,
+                isShort: billed[i] === shortBill,
+                isHigher: billed[i] > shortBill,
+            };
+        });
+    };
+
+    const faults: TierProblem[] = [];
+    const flag = (side: TierSide, fault: TierFault) =>
+        faults.push({ side, fault });
+    for (const { side, isShort } of probe(threshold - 1)) {
+        if (!isShort) flag(side, 'long rate under the threshold');
     }
-    if (!(bill(threshold + 1) > (threshold + 1) * shortRate)) {
-        faults.push('no higher rate past the threshold');
-    } else if (inclusive && billsShortRate(threshold)) {
-        faults.push('short rate at an inclusive threshold');
-    } else if (!inclusive && !billsShortRate(threshold)) {
-        faults.push('long rate at an exclusive threshold');
-    }
+    const atThreshold = probe(threshold);
+    const pastThreshold = probe(threshold + 1);
+    // The window is the largest prompt a request can send, so a later override
+    // that restores the short rate shows only here.
+    const atWindow =
+        model.context !== undefined && model.context > threshold + 1
+            ? probe(model.context)
+            : undefined;
+    pastThreshold.forEach(({ side, isHigher }, i) => {
+        if (!isHigher) {
+            flag(side, 'no higher rate past the threshold');
+        } else if (inclusive && atThreshold[i].isShort) {
+            flag(side, 'short rate at an inclusive threshold');
+        } else if (!inclusive && !atThreshold[i].isShort) {
+            flag(side, 'long rate at an exclusive threshold');
+        } else if (atWindow && !atWindow[i].isHigher) {
+            flag(side, 'short rate at the full window');
+        }
+    });
     return faults;
 };
+
+/** Whether `fault` shows on every side the model prices. */
+const faultOnEverySide = (
+    model: IChatModel,
+    problems: TierProblem[],
+    fault: TierFault,
+) =>
+    tierSides(model).every(({ side }) =>
+        problems.some((p) => p.side === side && p.fault === fault),
+    );
 
 const tieredCatalogs = CATALOGS.flatMap(([name, models]) => {
     const policy = VENDOR_TIER_THRESHOLDS[name];
@@ -711,10 +818,10 @@ describe('long-prompt pricing tiers', () => {
                 if (exemptionInForce(TIER_EXEMPTIONS[name]?.[m.id])) continue;
 
                 const accepted = KNOWN_TIER_GAPS[name]?.[m.id]?.fault;
-                for (const fault of tierFaults(m, boundary)) {
+                for (const { side, fault } of tierFaults(m, boundary)) {
                     if (fault === accepted) continue;
                     problems.push(
-                        `${where}: ${fault} (context ${m.context}, vendor ` +
+                        `${where}: ${fault} on the ${side} side (context ${m.context}, vendor ` +
                             `threshold ${boundary.threshold}` +
                             `${boundary.inclusive ? ' inclusive' : ''}, ` +
                             `${boundary.source})`,
@@ -723,6 +830,14 @@ describe('long-prompt pricing tiers', () => {
             }
 
             for (const b of policy.boundaries) {
+                for (const id of b.modelIds ?? []) {
+                    if (!models.some((m) => m.id === id)) {
+                        problems.push(
+                            `${name}: the ${b.threshold} boundary names ` +
+                                `${id}, which is not in the catalog`,
+                        );
+                    }
+                }
                 if (!matched.has(b)) {
                     problems.push(
                         `${name}: the ${b.threshold} boundary for ` +
@@ -769,14 +884,24 @@ describe('long-prompt pricing tiers', () => {
                         );
                     } else if (table === 'KNOWN_TIER_GAPS') {
                         const { fault } = KNOWN_TIER_GAPS[name][id];
-                        if (!tierFaults(model, boundary).includes(fault)) {
-                            stale.push(`${where}: no longer ${fault}`);
+                        if (
+                            !faultOnEverySide(
+                                model,
+                                tierFaults(model, boundary),
+                                fault,
+                            )
+                        ) {
+                            stale.push(
+                                `${where}: no longer ${fault} on every side`,
+                            );
                         }
                     } else if (KNOWN_TIER_GAPS[name]?.[id]) {
                         stale.push(`${where}: also listed as a known gap`);
                     } else if (
                         exemptionInForce(TIER_EXEMPTIONS[name][id]) &&
-                        !tierFaults(model, boundary).includes(
+                        !faultOnEverySide(
+                            model,
+                            tierFaults(model, boundary),
                             'no higher rate past the threshold',
                         )
                     ) {
