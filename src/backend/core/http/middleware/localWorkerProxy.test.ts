@@ -44,6 +44,12 @@ class FakeRes extends PassThrough {
         this.headers[key.toLowerCase()] = value;
         return this;
     }
+    getHeaderNames() {
+        return Object.keys(this.headers);
+    }
+    removeHeader(key: string) {
+        delete this.headers[key.toLowerCase()];
+    }
     override destroy(err?: Error) {
         this.destroyed_ = true;
         return super.destroy(err);
@@ -57,6 +63,7 @@ class FakeRes extends PassThrough {
 
 interface ReqInit {
     hostname?: string | null;
+    ip?: string;
     method?: string;
     originalUrl?: string;
     headers?: Record<string, string | string[] | undefined>;
@@ -67,6 +74,7 @@ const makeReq = (init: ReqInit = {}): Request => {
     const stream = Readable.from([Buffer.from(init.body ?? '')]);
     return Object.assign(stream, {
         hostname: init.hostname,
+        ip: init.ip,
         method: init.method ?? 'GET',
         originalUrl: init.originalUrl ?? '/',
         headers: init.headers ?? { host: init.hostname ?? '' },
@@ -225,6 +233,62 @@ describe('createLocalWorkerProxyMiddleware', () => {
         expect(await fetchRequest.text()).toBe('payload');
     });
 
+    it('reads the path and query from an absolute-form request target', async () => {
+        let received: Request | undefined;
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers((_name, request) => {
+                received = request;
+                return makeWorkerResponse(204, {}, null);
+            }),
+        );
+
+        await middleware(
+            makeReq({
+                hostname: 'demo.workers.puter.localhost',
+                originalUrl:
+                    'http://demo.workers.puter.localhost/api/thing?x=1',
+                headers: { host: 'demo.workers.puter.localhost' },
+            }),
+            new FakeRes() as unknown as Response,
+            vi.fn(),
+        );
+
+        expect((received as unknown as globalThis.Request).url).toBe(
+            'http://demo.workers.puter.localhost/api/thing?x=1',
+        );
+    });
+
+    it('names the client address itself, over one the client sent', async () => {
+        let received: Request | undefined;
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers((_name, request) => {
+                received = request;
+                return makeWorkerResponse(204, {}, null);
+            }),
+        );
+
+        await middleware(
+            makeReq({
+                hostname: 'demo.workers.puter.localhost',
+                ip: '::ffff:10.1.2.3',
+                headers: {
+                    host: 'demo.workers.puter.localhost',
+                    'cf-connecting-ip': '203.0.113.9',
+                },
+            }),
+            new FakeRes() as unknown as Response,
+            vi.fn(),
+        );
+
+        expect(
+            (received as unknown as globalThis.Request).headers.get(
+                'cf-connecting-ip',
+            ),
+        ).toBe('10.1.2.3');
+    });
+
     it('sends no request body for GET and HEAD', async () => {
         const bodies: (ReadableStream | null)[] = [];
         const middleware = createLocalWorkerProxyMiddleware(
@@ -283,8 +347,8 @@ describe('createLocalWorkerProxyMiddleware', () => {
                     201,
                     {
                         'Content-Type': 'text/plain',
-                        // Node owns framing — these must be dropped.
-                        'Content-Length': '999',
+                        'Content-Length': '12',
+                        // Node writes this one itself.
                         'Transfer-Encoding': 'chunked',
                     },
                     'hello worker',
@@ -302,9 +366,57 @@ describe('createLocalWorkerProxyMiddleware', () => {
         expect(await res.text()).toBe('hello worker');
         expect(res.statusCode).toBe(201);
         expect(res.headers['content-type']).toBe('text/plain');
-        expect(res.headers['content-length']).toBeUndefined();
+        expect(res.headers['content-length']).toBe('12');
         expect(res.headers['transfer-encoding']).toBeUndefined();
         expect(next).not.toHaveBeenCalled();
+    });
+
+    it('drops the length of a body Miniflare decoded', async () => {
+        const res = new FakeRes();
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers(() =>
+                makeWorkerResponse(
+                    200,
+                    { 'Content-Length': '32', 'MF-Content-Encoding': 'gzip' },
+                    'hello worker',
+                ),
+            ),
+        );
+
+        await middleware(
+            makeReq({ hostname: 'demo.workers.puter.localhost' }),
+            res as unknown as Response,
+            vi.fn(),
+        );
+
+        expect(await res.text()).toBe('hello worker');
+        expect(res.headers['content-length']).toBeUndefined();
+    });
+
+    it('sends the worker headers only, not ones set before the proxy or Miniflare notes', async () => {
+        const res = new FakeRes();
+        res.setHeader('access-control-allow-origin', 'http://app.example.test');
+        res.setHeader('x-content-type-options', 'nosniff');
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers(() =>
+                makeWorkerResponse(
+                    200,
+                    { 'X-From-Worker': 'yes', 'MF-Content-Encoding': 'gzip' },
+                    'body',
+                ),
+            ),
+        );
+
+        await middleware(
+            makeReq({ hostname: 'demo.workers.puter.localhost' }),
+            res as unknown as Response,
+            vi.fn(),
+        );
+
+        expect(await res.text()).toBe('body');
+        expect(res.headers).toEqual({ 'x-from-worker': 'yes' });
     });
 
     it('ends the response immediately when the worker returns no body', async () => {

@@ -1,4 +1,5 @@
 import { Miniflare, RequestInit as MiniflareRequestInit } from 'miniflare';
+import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
 import { puterServices } from '..';
@@ -52,6 +53,10 @@ const eventsKey = (workerName: string): string =>
  * opt-in via `workers.allowLanAccess`.
  */
 const LINK_LOCAL_RANGE = '169.254.0.0/16';
+
+// Miniflare gives the worker the Host of the URL it was asked for only on a
+// request that carries this secret; without it the worker sees a loopback port.
+const PROXY_SHARED_SECRET = randomBytes(16).toString('hex');
 
 // In verbose mode the runtime writes a script's console calls and uncaught
 // errors to stderr as info lines of its own. Every runtime line names a level.
@@ -174,6 +179,7 @@ export class LocalWorkerService extends PuterService {
                     puter_endpoint: this.config.api_base_url,
                 },
                 script: code,
+                unsafeProxySharedSecret: PROXY_SHARED_SECRET,
                 verbose: true,
                 handleRuntimeStdio: (stdout: Readable, stderr: Readable) =>
                     printWorkerOutput(workerName, stdout, stderr),
@@ -261,6 +267,11 @@ export class LocalWorkerService extends PuterService {
         // runtime. Puter's own response applies the client's encoding.
         const headers = new Headers(request.headers);
         headers.set('accept-encoding', 'identity');
+        headers.set('MF-Proxy-Shared-Secret', PROXY_SHARED_SECRET);
+        // The fetch into the runtime sets a mode of its own; Miniflare puts
+        // the client's back from this header.
+        const fetchMode = request.headers.get('sec-fetch-mode');
+        if (fetchMode) headers.set('MF-Sec-Fetch-Mode', fetchMode);
         return mf.dispatchFetch(request.url, {
             method: request.method,
             headers: [...headers] as [string, string][],
