@@ -18,6 +18,7 @@
  */
 
 import http from 'node:http';
+import { connect } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Actor } from '../../actor.js';
 import { runWithContext } from '../../context.js';
@@ -170,6 +171,28 @@ describe('a request and its response on the local worker runtime', () => {
             const head = await send('HEAD', '/sized');
             expect(head.status).toBe(200);
             expect(head.headers['content-length']).toBe('1234');
+        },
+        TEST_TIMEOUT_MS,
+    );
+
+    it(
+        'answers a request whose target is in absolute form',
+        async () => {
+            const raw = await new Promise<string>((resolve, reject) => {
+                const socket = connect(port, '127.0.0.1', () => {
+                    socket.write(
+                        `GET http://${workerHost}/echo?q=1 HTTP/1.1\r\n` +
+                            `Host: ${workerHost}\r\nConnection: close\r\n\r\n`,
+                    );
+                });
+                let text = '';
+                socket.on('data', (chunk) => (text += chunk));
+                socket.on('end', () => resolve(text));
+                socket.on('error', reject);
+            });
+
+            expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
+            expect(raw).toContain(`"url":"http://${workerHost}/echo?q=1"`);
         },
         TEST_TIMEOUT_MS,
     );

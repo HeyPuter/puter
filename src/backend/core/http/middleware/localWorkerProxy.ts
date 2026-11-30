@@ -58,11 +58,19 @@ function workerNameFromHost(host: string): string | null {
 export const isLocalWorkerHost = (hostName: string): boolean =>
     workerNameFromHost(hostName) !== null;
 
+// `/path?query` of a request target, which a client may send in absolute form
+// (`GET http://host/path?query`).
+function originForm(target: string): string {
+    if (!/^https?:\/\//i.test(target)) return target;
+    const { pathname, search } = new URL(target);
+    return pathname + search;
+}
+
 // Express (Node) request → WHATWG Request the Worker's `fetch(request)` sees.
 // Must run BEFORE any body-parsing middleware so `req` is still an unconsumed
 // stream; otherwise the Worker gets an empty body on POST/PUT.
 function toFetchRequest(req: Parameters<RequestHandler>[0]): Request {
-    const url = `http://${req.headers.host ?? WORKER_HOST_SUFFIX}${req.originalUrl}`;
+    const url = `http://${req.headers.host ?? WORKER_HOST_SUFFIX}${originForm(req.originalUrl)}`;
 
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {

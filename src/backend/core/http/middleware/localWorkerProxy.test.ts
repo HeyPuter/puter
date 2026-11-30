@@ -232,6 +232,32 @@ describe('createLocalWorkerProxyMiddleware', () => {
         expect(await fetchRequest.text()).toBe('payload');
     });
 
+    it('reads the path and query from an absolute-form request target', async () => {
+        let received: Request | undefined;
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers((_name, request) => {
+                received = request;
+                return makeWorkerResponse(204, {}, null);
+            }),
+        );
+
+        await middleware(
+            makeReq({
+                hostname: 'demo.workers.puter.localhost',
+                originalUrl:
+                    'http://demo.workers.puter.localhost/api/thing?x=1',
+                headers: { host: 'demo.workers.puter.localhost' },
+            }),
+            new FakeRes() as unknown as Response,
+            vi.fn(),
+        );
+
+        expect((received as unknown as globalThis.Request).url).toBe(
+            'http://demo.workers.puter.localhost/api/thing?x=1',
+        );
+    });
+
     it('sends no request body for GET and HEAD', async () => {
         const bodies: (ReadableStream | null)[] = [];
         const middleware = createLocalWorkerProxyMiddleware(
