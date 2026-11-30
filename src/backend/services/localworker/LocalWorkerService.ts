@@ -199,9 +199,13 @@ export class LocalWorkerService extends PuterService {
         // `request` is a WHATWG Request built by the local-worker proxy
         // middleware. Miniflare's `dispatchFetch(input, init)` needs us to coerce this
         const hasBody = request.body != null;
+        // Compressing on the loopback hop buffers a streamed body inside the
+        // runtime. Puter's own response applies the client's encoding.
+        const headers = new Headers(request.headers);
+        headers.set('accept-encoding', 'identity');
         return mf.dispatchFetch(request.url, {
             method: request.method,
-            headers: [...request.headers] as [string, string][],
+            headers: [...headers] as [string, string][],
             body: hasBody ? (request.body as unknown as BodyInit) : undefined,
             // `duplex: 'half'` is required by undici when body is a stream.
             ...(hasBody ? { duplex: 'half' } : {}),
