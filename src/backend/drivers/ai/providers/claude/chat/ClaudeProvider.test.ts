@@ -2527,6 +2527,44 @@ describe('ClaudeProvider metering', () => {
         expect(overrides.web_search_requests).toBe(2 * 1_000_000);
     });
 
+    // Warnings dedupe per process, so this pair is used by this test alone.
+    it('warns once that web_fetch_requests has no rate and bills it at the input rate', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { provider } = makeProvider();
+        const response = {
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        };
+        messagesCreateMock
+            .mockResolvedValueOnce(response)
+            .mockResolvedValueOnce(response);
+
+        for (let i = 0; i < 2; i++) {
+            await withTestActor(() =>
+                provider.complete({
+                    model: 'claude-opus-4-6',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            );
+        }
+
+        expect(
+            warn.mock.calls.flat().filter((line) =>
+                String(line).includes(
+                    'no rate for usage key web_fetch_requests on claude:claude-opus-4-6;',
+                ),
+            ),
+        ).toEqual([
+            "[ai-chat] no rate for usage key web_fetch_requests on claude:claude-opus-4-6; billed at the model's input rate",
+        ]);
+        const [, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(overrides.web_fetch_requests).toBe(500);
+    });
+
     it('records advisor iterations separately, under the advisor model\'s own rates', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({
@@ -3631,5 +3669,109 @@ describe('ClaudeProvider refusals', () => {
                 'claude-opus-5-5',
             );
         });
+    });
+});
+
+// Warnings dedupe per process, so each test uses a model and usage key of its
+// own and looks only at that model's warning lines.
+describe('ClaudeProvider usage warnings', () => {
+    const warningsMatching = (text: string) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        return () =>
+            warn.mock.calls
+                .flat()
+                .map(String)
+                .filter((line) => line.includes(text));
+    };
+
+    it('warns about an unpriced key after the charge is recorded, and a failing warning leaves the completion alone', async () => {
+        const isUnpriced = (line: unknown) =>
+            String(line).includes(' on claude:claude-opus-4-7;');
+        const warn = vi.spyOn(console, 'warn').mockImplementation((line) => {
+            if (isUnpriced(line)) throw new Error('log sink closed');
+        });
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-4-7',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        const warned = warn.mock.calls.findIndex(([line]) => isUnpriced(line));
+        expect(warned).toBeGreaterThanOrEqual(0);
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        expect(recordSpy.mock.invocationCallOrder[0]).toBeLessThan(
+            warn.mock.invocationCallOrder[warned],
+        );
+    });
+
+    it('stays quiet about unpriced keys in fast mode, where every fast_* key has a fast rate', async () => {
+        const unpriced = warningsMatching(' on claude:claude-opus-5;');
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                speed: 'fast',
+                cache_creation: {
+                    ephemeral_5m_input_tokens: 7,
+                    ephemeral_1h_input_tokens: 3,
+                },
+                cache_read_input_tokens: 20,
+            },
+        });
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-5',
+                messages: [{ role: 'user', content: 'hi' }],
+                speed: 'fast',
+            } as never),
+        );
+        const [usage] = recordSpy.mock.calls[0]!;
+        expect(usage.fast_input_tokens).toBe(10);
+        expect(unpriced()).toEqual([]);
+    });
+
+    it('stays quiet about unpriced keys for a refusal recorded at no cost', async () => {
+        const unpriced = warningsMatching(
+            'no rate for usage key web_fetch_requests on claude:claude-sonnet-5;',
+        );
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            type: 'message',
+            model: 'claude-sonnet-5',
+            content: [],
+            stop_reason: 'refusal',
+            stop_details: {
+                type: 'refusal',
+                category: 'cyber',
+                explanation: 'declined',
+            },
+            usage: {
+                input_tokens: 900,
+                output_tokens: 0,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        });
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-sonnet-5',
+                messages: [{ role: 'user', content: 'hi' }],
+            } as never),
+        );
+        const [, , , costs] = recordSpy.mock.calls[0]!;
+        expect(costs.web_fetch_requests).toBe(0);
+        expect(unpriced()).toEqual([]);
     });
 });
