@@ -99,6 +99,39 @@ describe('fileSigning round-trip', () => {
         const q = queryFromUrl(signed.read_url);
         expect(isSignatureValid(q, 'write', CONFIG, OWNER_ID)).toBe(false);
     });
+
+    it('caps the expiry at notAfter however late it signs', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(100_000);
+            const notAfter = 120;
+            expect(
+                signFile(makeEntry(), CONFIG, { ttlSeconds: 3600, notAfter })
+                    .expires,
+            ).toBe(notAfter);
+            vi.setSystemTime(115_500);
+            const later = signFile(makeEntry(), CONFIG, {
+                ttlSeconds: 3600,
+                notAfter,
+            });
+            expect(later.expires).toBe(notAfter);
+            expect(
+                isSignatureValid(
+                    queryFromUrl(later.read_url),
+                    'read',
+                    CONFIG,
+                    OWNER_ID,
+                ),
+            ).toBe(true);
+            // A shorter TTL still wins.
+            expect(
+                signFile(makeEntry(), CONFIG, { ttlSeconds: 2, notAfter })
+                    .expires,
+            ).toBe(118);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe('fileSigning rejection paths', () => {

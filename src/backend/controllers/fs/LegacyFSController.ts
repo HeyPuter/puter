@@ -1724,17 +1724,11 @@ export class LegacyFSController extends PuterController {
         if (entry.isDir) {
             // A child's signature expires no later than the listing's own, so
             // listing level by level can't extend access.
-            const childTtlSeconds = Math.max(
-                0,
-                Math.min(
-                    NON_OWNER_SIGNATURE_TTL_SECONDS,
-                    Math.floor(Number(query.expires)) -
-                        Math.ceil(Date.now() / 1000),
-                ),
-            );
+            const notAfter = Math.floor(Number(query.expires));
             const signChild = (child: FSEntry) => {
                 const { write_url: _, ...rest } = signEntry(child, signingCfg, {
-                    ttlSeconds: childTtlSeconds,
+                    ttlSeconds: NON_OWNER_SIGNATURE_TTL_SECONDS,
+                    notAfter,
                 });
                 return { ...rest, path: maskEntryPath(child) };
             };
