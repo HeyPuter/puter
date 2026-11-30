@@ -5039,6 +5039,63 @@ describe('MeteringService', () => {
             expect((await exactAddons()).overdrawn).toBe(0);
         });
 
+        /** A payoff that ran twice: consumption past purchased credit, `overdrawn` below zero by as much. */
+        const withDoublePayoff = async () => {
+            await withBalance(0);
+            await target.updateAddonCredit(actor.user.uuid!, 1000);
+            await Promise.all([
+                server.stores.kv.incr({
+                    key: `${POLICY_PREFIX}:actor:${actor.user.uuid}:addonsConsumed`,
+                    pathAndAmountMap: { consumedPurchaseCredits: 2000 },
+                }),
+                server.stores.kv.incr({
+                    key: `${POLICY_PREFIX}:actor:${actor.user.uuid}:addons`,
+                    pathAndAmountMap: { overdrawn: -1000 },
+                }),
+            ]);
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await exactBalance()).toBe(0);
+        };
+
+        it('grants nothing when concurrent settles each pay off the same debt', async () => {
+            await owing(1500);
+            await target.updateAddonCredit(actor.user.uuid!, 1500);
+            expect(await exactBalance()).toBe(0);
+
+            await Promise.all(
+                Array.from({ length: 10 }, () =>
+                    target.incrementUsage(actor, 'kv:read', 1, 10),
+                ),
+            );
+            expect((await exactAddons()).overdrawn).toBeLessThan(0);
+            expect(await exactBalance()).toBe(0);
+
+            // The next settle writes the double payoff off both counters.
+            await target.incrementUsage(actor, 'kv:read', 1, 10);
+            const addons = await exactAddons();
+            expect(addons.overdrawn).toBe(0);
+            expect(addons.consumedPurchaseCredits).toBe(1500);
+            expect(await exactBalance()).toBe(0);
+        });
+
+        it('owes new spend in full after a double payoff', async () => {
+            await withDoublePayoff();
+            const hold = await backedHold(250);
+            await target.incrementUsage(actor, 'kv:read', 1, 250);
+            await (hold as CreditHold).release();
+
+            expect((await exactAddons()).overdrawn).toBe(250);
+            expect(await exactBalance()).toBe(-250);
+            expect(await backedHold(OVERDRAFT - 250 + 1)).toBeNull();
+        });
+
+        it('counts a double payoff against consumption once purchased credit is taken back', async () => {
+            await withDoublePayoff();
+            await target.updateAddonCredit(actor.user.uuid!, -1000);
+
+            expect(await exactBalance()).toBe(0);
+        });
+
         it("keeps a hold's backing when an earlier hold is released after it lapsed", async () => {
             await withBalance(0);
             const headroom = await target.getUsageHeadroom(actor, {

@@ -676,7 +676,6 @@ export function replacedByMove(
     return target && moved.name === name ? target : null;
 }
 
-
 // -- Signing ---------------------------------------------------------
 
 /**
@@ -726,7 +725,7 @@ export function signEntry(
         userId: number;
     },
     config: SigningConfig,
-    opts: { actorUserId?: number; ttlSeconds?: number } = {},
+    opts: { actorUserId?: number; ttlSeconds?: number; notAfter?: number } = {},
 ): SignedFile {
     const isForeign =
         typeof opts.actorUserId === 'number' &&
@@ -737,5 +736,6 @@ export function signEntry(
         (isForeign ? NON_OWNER_SIGNATURE_TTL_SECONDS : undefined);
     return signFile(entry as Parameters<typeof signFile>[0], config, {
         ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+        ...(opts.notAfter === undefined ? {} : { notAfter: opts.notAfter }),
     });
 }

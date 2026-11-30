@@ -824,7 +824,8 @@ export class MeteringService extends PuterService {
                         ...actorAddons,
                         consumedPurchaseCredits:
                             (actorAddons.consumedPurchaseCredits || 0) +
-                            settled.repaid +
+                            settled.repaid -
+                            settled.paired +
                             (forcingExact ? 0 : settled.drawn),
                         // Moves with `allowanceUsed` and `repaid`.
                         overdrawn: settled.overdrawn,
@@ -2093,16 +2094,34 @@ export class MeteringService extends PuterService {
             0,
             (monthUsageAllowance || 0) - (allowanceUsed || 0),
         );
-        const remainingPurchasedCredits = Math.max(
-            0,
+        const { unspent, refund, owed } =
+            MeteringService.creditBalanceFrom(addons);
+        return remainingAllowance + unspent + refund - owed;
+    }
+
+    /**
+     * Purchased credit left, credit from `overdrawn` below zero, and what is
+     * owed. A payoff that runs more than once drives `overdrawn` below zero and
+     * consumption past purchased credit by the same amount; `paired` is that
+     * amount, which cancels out rather than counting as either.
+     */
+    private static creditBalanceFrom(addons: UsageAddons | null | undefined): {
+        unspent: number;
+        refund: number;
+        owed: number;
+        paired: number;
+    } {
+        const credit =
             (addons?.purchasedCredits || 0) -
-                (addons?.consumedPurchaseCredits || 0),
-        );
-        return (
-            remainingAllowance +
-            remainingPurchasedCredits -
-            (addons?.overdrawn || 0)
-        );
+            (addons?.consumedPurchaseCredits || 0);
+        const overdrawn = addons?.overdrawn || 0;
+        const paired = Math.min(Math.max(0, -credit), Math.max(0, -overdrawn));
+        return {
+            unspent: Math.max(0, credit),
+            refund: Math.max(0, -overdrawn) - paired,
+            owed: Math.max(0, overdrawn),
+            paired,
+        };
     }
 
     async hasEnoughCredits(actor: Actor, amount: number): Promise<boolean> {
@@ -2639,13 +2658,12 @@ export class MeteringService extends PuterService {
         const addons = await this.getActorAddons(actor, { consistentRead });
         if (!uuid) return addons;
         this.#spentAddons.delete(uuid);
-        const creditLeft =
-            (addons.purchasedCredits || 0) -
-            (addons.consumedPurchaseCredits || 0);
+        const { unspent, refund, paired } =
+            MeteringService.creditBalanceFrom(addons);
         // Right after a credits change the store can still return the record
         // from before it, so nothing is held until that window ends.
         if (
-            creditLeft > 0 ||
+            unspent + refund + paired > 0 ||
             drops !== this.#spentAddonsDrops ||
             this.#isForcingExactReads(uuid)
         )
@@ -2675,8 +2693,10 @@ export class MeteringService extends PuterService {
             consistentRead,
         });
         const addons = { ...((purchased ?? {}) as UsageAddons) };
-        // Consumption is only ever written against purchased credit.
-        if (!(addons.purchasedCredits > 0)) return addons;
+        // Consumption is only ever written against purchased credit, and
+        // cancels `overdrawn` below zero (see `creditBalanceFrom`).
+        if (!(addons.purchasedCredits > 0) && !((addons.overdrawn ?? 0) < 0))
+            return addons;
         const { res: consumed } = await this.stores.kv.get({
             key: addonsConsumedKey(actor.user.uuid),
             consistentRead,
@@ -3277,6 +3297,8 @@ export class MeteringService extends PuterService {
         /** What purchased credit paid of this spend, and of what was owed. */
         drawn: number;
         repaid: number;
+        /** Written off consumption and `overdrawn`; see `creditBalanceFrom`. */
+        paired: number;
         overdrawn: number;
     }> {
         const { monthUsageAllowance } = subscription;
@@ -3290,6 +3312,7 @@ export class MeteringService extends PuterService {
                 overage: 0,
                 drawn: 0,
                 repaid: 0,
+                paired: 0,
                 overdrawn: overdrawnBefore,
             };
         }
@@ -3317,13 +3340,14 @@ export class MeteringService extends PuterService {
         }
 
         // Purchased credit pays what is owed first, then the month's allowance.
-        const unspent = Math.max(
-            0,
-            (addons?.purchasedCredits || 0) -
-                (addons?.consumedPurchaseCredits || 0),
-        );
-        const repaid = Math.min(Math.max(0, overdrawnBefore), unspent);
-        const owed = Math.max(0, overdrawnBefore) - repaid;
+        const {
+            unspent,
+            refund,
+            owed: owedBefore,
+            paired,
+        } = MeteringService.creditBalanceFrom(addons);
+        const repaid = Math.min(owedBefore, unspent);
+        const owed = owedBefore - repaid;
         let headroom = Math.max(0, monthUsageAllowance - usedBefore);
         let paidOff = 0;
         if (owed > 0 && headroom > 0 && !usageRecord.overdraftSettledClaim) {
@@ -3378,22 +3402,22 @@ export class MeteringService extends PuterService {
         }
 
         const drawn = Math.min(overage, unspent - repaid);
-        if (drawn + repaid > 0) {
-            writes.push(
-                this.stores.kv.incr({
-                    key: addonsConsumedKey(userId),
-                    pathAndAmountMap: {
-                        consumedPurchaseCredits: drawn + repaid,
-                    },
-                }),
-            );
-        }
+        // A paired amount is written off both counters, so spend owed from
+        // here on isn't cancelled by it.
+        const consumedChange = drawn + repaid - paired;
+        const consumedWrite =
+            consumedChange !== 0
+                ? this.stores.kv.incr({
+                      key: addonsConsumedKey(userId),
+                      pathAndAmountMap: {
+                          consumedPurchaseCredits: consumedChange,
+                      },
+                  })
+                : null;
+        if (consumedWrite) writes.push(consumedWrite);
 
         // A counter below zero is credit: a payoff that raced and ran twice.
-        const fromCredit = Math.min(
-            overage - drawn,
-            Math.max(0, -overdrawnBefore),
-        );
+        const fromCredit = Math.min(overage - drawn, refund);
         const unpaid = overage - drawn - fromCredit;
         const overdraft =
             addons && unpaid > 0 ? this.#liveOverdraft(userId) : 0;
@@ -3401,13 +3425,19 @@ export class MeteringService extends PuterService {
             0,
             Math.min(unpaid, overdraft - (owed - paidOff)),
         );
-        const overdrawnChange = newlyOwed + fromCredit - paidOff - repaid;
+        const overdrawnChange =
+            newlyOwed + fromCredit + paired - paidOff - repaid;
         if (overdrawnChange !== 0) {
             writes.push(
-                this.stores.kv.incr({
-                    key: addonsKey(userId),
-                    pathAndAmountMap: { overdrawn: overdrawnChange },
-                }),
+                (async () => {
+                    // A balance read takes `overdrawn` before consumption, so
+                    // the debt shrinks only once the credit that paid it shows.
+                    if (repaid > 0) await consumedWrite;
+                    await this.stores.kv.incr({
+                        key: addonsKey(userId),
+                        pathAndAmountMap: { overdrawn: overdrawnChange },
+                    });
+                })(),
             );
         }
         await Promise.all(writes);
@@ -3436,6 +3466,7 @@ export class MeteringService extends PuterService {
             overage,
             drawn,
             repaid,
+            paired,
             overdrawn,
         };
     }
