@@ -32,6 +32,10 @@ const SCRIPT = `addEventListener('fetch', (e) => {
         console.error('it went wrong');
         return e.respondWith(new Response('ok'));
     }
+    if (pathname === '/lines') {
+        console.log('line one\\nline two');
+        return e.respondWith(new Response('ok'));
+    }
     if (pathname === '/throw') {
         throw new Error('thrown in the handler');
     }
@@ -92,6 +96,17 @@ describe('LocalWorkerService and what a worker logs', () => {
                 `${TAG} hello from the worker {"a":1} 42`,
             );
             expect(printed(log)).toContain(`${TAG} it went wrong`);
+        });
+    }, 60_000);
+
+    it('prints every line of a multi-line message under its name', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        expect(await (await call('/lines')).text()).toBe('ok');
+
+        await vi.waitFor(() => {
+            expect(printed(log)).toContain(`${TAG} line one`);
+            expect(printed(log)).toContain(`${TAG} line two`);
         });
     }, 60_000);
 

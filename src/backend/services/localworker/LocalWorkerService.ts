@@ -86,7 +86,10 @@ const printWorkerOutput = (
         const logged = CONSOLE_LINE.exec(line);
         if (logged) {
             printing = true;
-            console.log(tag, formatConsoleArgs(logged[1]));
+            // Each line of a multi-line message carries the worker's name.
+            for (const part of formatConsoleArgs(logged[1]).split('\n')) {
+                console.log(tag, part);
+            }
             return;
         }
         const uncaught = UNCAUGHT_LINE.exec(line);
