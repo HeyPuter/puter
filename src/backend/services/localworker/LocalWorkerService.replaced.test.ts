@@ -106,6 +106,29 @@ describe('LocalWorkerService and the instance a deploy replaces', () => {
         expect(fastInstance.dispose).not.toHaveBeenCalled();
     });
 
+    it('serves from none of them when two overlapping redeploys both fail', async () => {
+        const serving = await deployed('two-failures');
+        const first = deploy('two-failures');
+        const firstInstance = instances.at(-1)!;
+        const second = deploy('two-failures');
+        const secondInstance = instances.at(-1)!;
+
+        firstInstance.fail(new Error('script does not load'));
+        expect((await first).success).toBe(false);
+        secondInstance.fail(new Error('script does not load'));
+        expect((await second).success).toBe(false);
+
+        expect(serving.dispose).toHaveBeenCalledTimes(1);
+        expect(firstInstance.dispose).toHaveBeenCalled();
+        expect(secondInstance.dispose).toHaveBeenCalled();
+        // Nothing resident: the call looks the worker up and finds no row.
+        const res = await service().cfCallLocal(
+            'two-failures',
+            new Request('http://two-failures.workers.puter.localhost/'),
+        );
+        expect(res.status).toBe(404);
+    });
+
     it('keeps it when the redeploy fails and it goes back to serving', async () => {
         const serving = await deployed('failed-redeploy');
         const redeploy = deploy('failed-redeploy');
