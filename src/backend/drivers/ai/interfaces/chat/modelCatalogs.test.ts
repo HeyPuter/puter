@@ -307,12 +307,8 @@ it.each([
 
 // -- Long-prompt pricing tiers ---------------------------------------
 
-// A model whose window passes its vendor's long-prompt threshold but bills a
-// long prompt at the short-prompt rate undercharges, and nothing fails. The
-// checks bill prompts around the threshold and at the full window through the
-// real pricing code, on every side of the bill the model prices.
-// Thresholds and exemptions come only from the vendor's price page in `source`.
-// A `context` set below the real window can hide a missing tier; out of scope.
+// A model whose window passes its vendor's long-prompt threshold must bill long
+// prompts at a higher rate. Thresholds come from the vendor's page in `source`.
 
 /** Where a vendor's long-prompt rate starts. */
 interface TierBoundary {
@@ -346,7 +342,7 @@ type TierPolicy =
 
 /** How a model's bills disagree with its vendor's boundary. */
 type TierFault =
-    | 'no input rate'
+    | 'no rate'
     | 'long rate under the threshold'
     | 'no higher rate past the threshold'
     | 'short rate at an inclusive threshold'
@@ -677,8 +673,8 @@ const reachesTier = (context: number, boundary: TierBoundary) =>
         : context > boundary.threshold;
 
 /**
- * The token rates a model prices: input and output, plus thinking and cached
- * reads when listed.
+ * The sides of a bill that are checked: input and output always, plus thinking
+ * and cached reads when the model lists a rate for them.
  */
 const tierSides = (model: IChatModel) => {
     const { inputKey, outputKey } = costKeys(model);
@@ -688,8 +684,8 @@ const tierSides = (model: IChatModel) => {
     );
     const sides: { side: TierSide; key: string }[] = [
         { side: 'input', key: inputKey },
+        { side: 'output', key: outputKey },
     ];
-    if (priced(outputKey)) sides.push({ side: 'output', key: outputKey });
     if (priced('thinking_tokens') && outputKey !== 'thinking_tokens') {
         sides.push({ side: 'thinking', key: 'thinking_tokens' });
     }
@@ -722,8 +718,9 @@ const tierFaults = (
     // One token per side, so each side's rate comes out exactly and a
     // time-of-day rate is the baseline too.
     const rates = bill(1, 1);
-    if (!Number.isFinite(rates[0]))
-        return [{ side: 'input', fault: 'no input rate' }];
+    const unpriced = sides.filter((_, i) => !Number.isFinite(rates[i]));
+    if (unpriced.length)
+        return unpriced.map(({ side }) => ({ side, fault: 'no rate' }));
 
     const probe = (promptTokens: number) => {
         const inputTokens = promptTokens - cachedTokens;
@@ -754,13 +751,18 @@ const tierFaults = (
             ? probe(model.context)
             : undefined;
     pastThreshold.forEach(({ side, isHigher }, i) => {
+        // Without a tier, the boundary and the window show the same gap.
         if (!isHigher) {
             flag(side, 'no higher rate past the threshold');
-        } else if (inclusive && atThreshold[i].isShort) {
+            return;
+        }
+        if (inclusive && atThreshold[i].isShort) {
             flag(side, 'short rate at an inclusive threshold');
-        } else if (!inclusive && !atThreshold[i].isShort) {
+        }
+        if (!inclusive && !atThreshold[i].isShort) {
             flag(side, 'long rate at an exclusive threshold');
-        } else if (atWindow && !atWindow[i].isHigher) {
+        }
+        if (atWindow && !atWindow[i].isHigher) {
             flag(side, 'short rate at the full window');
         }
     });
@@ -793,6 +795,43 @@ describe('long-prompt pricing tiers', () => {
         expect(tieredCatalogs.length).toBeGreaterThan(0);
     });
 
+    describe('the checker', () => {
+        const boundary: TierBoundary = {
+            threshold: 200_000,
+            inclusive: true,
+            source: 'test',
+        };
+        const short = { prompt_tokens: 100, completion_tokens: 400 };
+        const long = { prompt_tokens: 200, completion_tokens: 600 };
+        const model = (costs: Record<string, number>): IChatModel =>
+            ({
+                id: 'tiered',
+                context: 1_000_000,
+                input_cost_key: 'prompt_tokens',
+                output_cost_key: 'completion_tokens',
+                costs: { tokens: 1_000_000, ...costs },
+                pricingOverrides: [
+                    { minPromptTokens: 200_000, costs: long },
+                    { minPromptTokens: 500_000, costs: short },
+                ],
+            }) as IChatModel;
+
+        it('reports a boundary gap and a full-window gap on the same side', () => {
+            expect(tierFaults(model(short), boundary)).toEqual(
+                (['input', 'output'] as const).flatMap((side) => [
+                    { side, fault: 'short rate at an inclusive threshold' },
+                    { side, fault: 'short rate at the full window' },
+                ]),
+            );
+        });
+
+        it('reports a model that lists no output rate', () => {
+            expect(
+                tierFaults(model({ prompt_tokens: 100 }), boundary),
+            ).toEqual([{ side: 'output', fault: 'no rate' }]);
+        });
+    });
+
     it.each(tieredCatalogs)(
         '%s bills the long-prompt rate from the vendor threshold',
         (name, models, policy) => {
@@ -804,7 +843,8 @@ describe('long-prompt pricing tiers', () => {
                 const boundaries = boundariesFor(m, policy);
                 if (boundaries.length !== 1) {
                     problems.push(
-                        `${where}: matches ${boundaries.length} tier boundaries`,
+                        `${where}: matches ${boundaries.length} tier boundaries ` +
+                            `in VENDOR_TIER_THRESHOLDS.${name}, needs exactly one`,
                     );
                     continue;
                 }
@@ -846,7 +886,14 @@ describe('long-prompt pricing tiers', () => {
                 }
             }
 
-            expect(problems, problems.join('\n')).toEqual([]);
+            expect(
+                problems,
+                `${problems.join('\n')}\nTo resolve: give the model the ` +
+                    "vendor's long-prompt rates. If the vendor bills it one " +
+                    `rate, add it to TIER_EXEMPTIONS.${name} with the price ` +
+                    'page. If the threshold is wrong, fix ' +
+                    `VENDOR_TIER_THRESHOLDS.${name}`,
+            ).toEqual([]);
         },
     );
 
