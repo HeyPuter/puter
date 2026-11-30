@@ -196,4 +196,16 @@ describe('a request and its response on the local worker runtime', () => {
         },
         TEST_TIMEOUT_MS,
     );
+
+    it(
+        'tells the worker the address the client connected from',
+        async () => {
+            const res = await send('GET', '/echo', {
+                'cf-connecting-ip': '203.0.113.9',
+            });
+
+            expect(JSON.parse(res.body).clientAddress).toBe('127.0.0.1');
+        },
+        TEST_TIMEOUT_MS,
+    );
 });

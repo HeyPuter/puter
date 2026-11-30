@@ -81,6 +81,9 @@ function toFetchRequest(req: Parameters<RequestHandler>[0]): Request {
         }
     }
 
+    // The edge names the client itself, so a value the client sent is replaced.
+    if (req.ip) headers.set('cf-connecting-ip', req.ip.replace(/^::ffff:/, ''));
+
     const method = (req.method ?? 'GET').toUpperCase();
     const hasBody = method !== 'GET' && method !== 'HEAD';
 
