@@ -2527,6 +2527,41 @@ describe('ClaudeProvider metering', () => {
         expect(overrides.web_search_requests).toBe(2 * 1_000_000);
     });
 
+    it('warns once that web_fetch_requests has no rate and bills it at the input rate', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { provider } = makeProvider();
+        const response = {
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        };
+        messagesCreateMock
+            .mockResolvedValueOnce(response)
+            .mockResolvedValueOnce(response);
+
+        for (let i = 0; i < 2; i++) {
+            await withTestActor(() =>
+                provider.complete({
+                    model: 'claude-haiku-4-5-20251001',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            );
+        }
+
+        expect(
+            warn.mock.calls.flat().filter((line) =>
+                String(line).includes('no rate for usage key'),
+            ),
+        ).toEqual([
+            "[ai-chat] no rate for usage key web_fetch_requests on claude:claude-haiku-4-5-20251001; billed at the model's input rate",
+        ]);
+        const [, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(overrides.web_fetch_requests).toBe(100);
+    });
+
     it('records advisor iterations separately, under the advisor model\'s own rates', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({

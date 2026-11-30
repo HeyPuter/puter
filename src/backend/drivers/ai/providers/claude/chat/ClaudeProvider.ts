@@ -44,6 +44,7 @@ import {
     isToolChoice,
     toolChoiceFromWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
+import { warnUnpricedUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
 import { buildCostsOverride } from '../../../interfaces/chat/utils/pricing.js';
 import { serviceSpeedCosts } from '../../../interfaces/chat/utils/serviceSpeed.js';
 import type {
@@ -1611,6 +1612,12 @@ export class ClaudeProvider implements IChatProvider {
             : Object.fromEntries(
                   Object.keys(executorUsage).map((key) => [key, 0]),
               );
+        if (billed)
+            warnUnpricedUsage(
+                this.meteringModelKey(modelUsed.id),
+                billingModel,
+                executorUsage,
+            );
 
         let advisorUsage: Record<string, number> | undefined;
         let advisorCosts: Record<string, number> | undefined;
