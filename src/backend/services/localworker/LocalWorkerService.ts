@@ -1,4 +1,8 @@
-import { Miniflare, RequestInit as MiniflareRequestInit } from 'miniflare';
+import {
+    Miniflare,
+    RequestInit as MiniflareRequestInit,
+    Response as MiniflareResponse,
+} from 'miniflare';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
@@ -26,6 +30,8 @@ const MAX_DEPLOY_ERROR_LENGTH = 2000;
 // much inactivity; the next request lazily re-deploys it via cfCallLocal.
 const WORKER_IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const IDLE_SWEEP_INTERVAL_MS = 60 * 1000; // sweep cadence
+// A replaced instance keeps the requests it is serving for at most this long.
+const REPLACED_INSTANCE_DRAIN_MS = 30 * 1000;
 
 const activeWorkers = new Map<string, Miniflare>();
 // Registry key -> last dispatch/deploy time (ms). Drives the idle sweep.
@@ -35,6 +41,35 @@ const inflightColdStarts = new Map<string, Promise<boolean>>();
 let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
 // Instances already disposed, which a failed redeploy must not put back.
 const disposed = new WeakSet<Miniflare>();
+// Instance -> requests it is still serving, response body included.
+const inFlight = new Map<Miniflare, number>();
+// Replaced instances still serving requests -> dispose that instance now.
+const draining = new Map<Miniflare, () => Promise<void>>();
+
+/** `body`, calling `done` once it is read to the end, cancelled or failed. */
+const whenBodySettles = (
+    body: ReadableStream<Uint8Array>,
+    done: () => void,
+): ReadableStream<Uint8Array> => {
+    const reader = body.getReader();
+    return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            try {
+                const { done: ended, value } = await reader.read();
+                if (!ended) return controller.enqueue(value);
+                done();
+                controller.close();
+            } catch (err) {
+                done();
+                controller.error(err);
+            }
+        },
+        cancel(reason) {
+            done();
+            return reader.cancel(reason);
+        },
+    });
+};
 
 /**
  * Events workers are deployed under this prefix on the same maps ordinary
@@ -201,13 +236,13 @@ export class LocalWorkerService extends PuterService {
                     }
                 } else {
                     // Replaced or deleted while it started, so nothing put
-                    // `previous` back: it is serving nothing and goes too.
-                    await this.#disposeInstance(previous);
+                    // `previous` back: it takes no new requests and goes too.
+                    await this.#disposeReplaced(previous);
                 }
                 await this.#disposeInstance(mf);
                 throw err;
             }
-            await this.#disposeInstance(previous);
+            await this.#disposeReplaced(previous);
             return {
                 success: true,
                 errors: [],
@@ -260,27 +295,53 @@ export class LocalWorkerService extends PuterService {
         }
         // Mark activity so the idle sweep keeps this worker resident.
         this.#touch(workerName);
-        // `request` is a WHATWG Request built by the local-worker proxy
-        // middleware. Miniflare's `dispatchFetch(input, init)` needs us to coerce this
-        const hasBody = request.body != null;
-        // Compressing on the loopback hop buffers a streamed body inside the
-        // runtime. Puter's own response applies the client's encoding.
-        const headers = new Headers(request.headers);
-        headers.set('accept-encoding', 'identity');
-        headers.set('MF-Proxy-Shared-Secret', PROXY_SHARED_SECRET);
-        // The fetch into the runtime sets a mode of its own; Miniflare puts
-        // the client's back from this header.
-        const fetchMode = request.headers.get('sec-fetch-mode');
-        if (fetchMode) headers.set('MF-Sec-Fetch-Mode', fetchMode);
-        return mf.dispatchFetch(request.url, {
-            method: request.method,
-            headers: [...headers] as [string, string][],
-            body: hasBody ? (request.body as unknown as BodyInit) : undefined,
-            // `duplex: 'half'` is required by undici when body is a stream.
-            ...(hasBody ? { duplex: 'half' } : {}),
-            // The client follows a worker's redirect, as it does on the edge.
-            redirect: 'manual',
-        } as unknown as MiniflareRequestInit);
+        const release = this.#hold(workerName, mf);
+        try {
+            // `request` is a WHATWG Request built by the local-worker proxy
+            // middleware. Miniflare's `dispatchFetch(input, init)` needs us to coerce this
+            const hasBody = request.body != null;
+            // Compressing on the loopback hop buffers a streamed body inside
+            // the runtime. Puter's own response applies the client's encoding.
+            const headers = new Headers(request.headers);
+            headers.set('accept-encoding', 'identity');
+            headers.set('MF-Proxy-Shared-Secret', PROXY_SHARED_SECRET);
+            // The fetch into the runtime sets a mode of its own; Miniflare
+            // puts the client's back from this header.
+            const fetchMode = request.headers.get('sec-fetch-mode');
+            if (fetchMode) headers.set('MF-Sec-Fetch-Mode', fetchMode);
+            const response = await mf.dispatchFetch(request.url, {
+                method: request.method,
+                headers: [...headers] as [string, string][],
+                body: hasBody
+                    ? (request.body as unknown as BodyInit)
+                    : undefined,
+                // `duplex: 'half'` is required by undici when body is a stream.
+                ...(hasBody ? { duplex: 'half' } : {}),
+                // The client follows a worker's redirect, as it does on the edge.
+                redirect: 'manual',
+            } as unknown as MiniflareRequestInit);
+            if (!response.body) {
+                release();
+                return response;
+            }
+            // The request is in flight until its body has been read.
+            return new MiniflareResponse(
+                whenBodySettles(
+                    response.body as unknown as ReadableStream<Uint8Array>,
+                    release,
+                ) as unknown as ConstructorParameters<
+                    typeof MiniflareResponse
+                >[0],
+                {
+                    status: response.status,
+                    statusText: response.statusText,
+                    headers: response.headers,
+                },
+            );
+        } catch (err) {
+            release();
+            throw err;
+        }
     }
     /**
      * Deploys a worker from its subdomain row, if it has one to serve. False
@@ -342,6 +403,46 @@ export class LocalWorkerService extends PuterService {
 
     // -- Idle lifecycle stuff
 
+    /**
+     * Counts a request against its instance. The returned release ends it,
+     * once: the idle clock restarts and a replaced instance that has drained is
+     * disposed.
+     */
+    #hold(key: string, mf: Miniflare): () => void {
+        inFlight.set(mf, (inFlight.get(mf) ?? 0) + 1);
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            const left = (inFlight.get(mf) ?? 1) - 1;
+            if (left > 0) {
+                inFlight.set(mf, left);
+                return;
+            }
+            inFlight.delete(mf);
+            if (activeWorkers.get(key) === mf) lastAccess.set(key, Date.now());
+            void draining.get(mf)?.();
+        };
+    }
+
+    /** A replaced instance finishes the requests it has, then is disposed. */
+    async #disposeReplaced(mf: Miniflare | undefined): Promise<void> {
+        if (mf && inFlight.has(mf)) return this.#disposeWhenDrained(mf);
+        await this.#disposeInstance(mf);
+    }
+
+    /** Disposes a replaced instance when its requests end, or at the deadline. */
+    #disposeWhenDrained(mf: Miniflare): void {
+        const disposeNow = () => {
+            clearTimeout(deadline);
+            draining.delete(mf);
+            return this.#disposeInstance(mf);
+        };
+        const deadline = setTimeout(disposeNow, REPLACED_INSTANCE_DRAIN_MS);
+        deadline.unref?.();
+        draining.set(mf, disposeNow);
+    }
+
     #touch(workerName: string): void {
         lastAccess.set(workerName, Date.now());
         this.#ensureIdleSweep();
@@ -371,6 +472,8 @@ export class LocalWorkerService extends PuterService {
         idleSweepTimer = setInterval(() => {
             const now = Date.now();
             for (const [name, ts] of [...lastAccess]) {
+                const mf = activeWorkers.get(name);
+                if (mf && inFlight.has(mf)) continue;
                 if (now - ts > WORKER_IDLE_TIMEOUT_MS) {
                     void this.#disposeWorker(name);
                 }
@@ -389,9 +492,12 @@ export class LocalWorkerService extends PuterService {
             clearInterval(idleSweepTimer);
             idleSweepTimer = null;
         }
-        const work = Promise.allSettled(
-            [...activeWorkers.keys()].map((name) => this.#disposeWorker(name)),
-        );
+        const work = Promise.allSettled([
+            ...[...activeWorkers.keys()].map((name) =>
+                this.#disposeWorker(name),
+            ),
+            ...[...draining.values()].map((disposeNow) => disposeNow()),
+        ]);
         if (!(await settleWithin(work, FINAL_FLUSH_TIMEOUT_MS))) {
             console.warn('[localworker] final flush timed out');
         }

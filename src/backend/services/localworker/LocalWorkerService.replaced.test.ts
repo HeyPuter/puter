@@ -27,6 +27,8 @@ interface FakeInstance {
     start: () => void;
     /** Fails the start, as a broken script or a dispose during startup does. */
     fail: (err: Error) => void;
+    /** Answers the request the instance is serving. */
+    respond: (response: Response) => void;
 }
 
 const { instances } = vi.hoisted(() => ({
@@ -39,6 +41,11 @@ vi.mock('miniflare', () => ({
         ready: Promise<void>;
         start!: () => void;
         fail!: (err: Error) => void;
+        respond!: (response: Response) => void;
+        dispatchFetch = () =>
+            new Promise<Response>((resolve) => {
+                this.respond = resolve;
+            });
         constructor() {
             this.ready = new Promise<void>((resolve, reject) => {
                 this.start = resolve;
@@ -104,6 +111,27 @@ describe('LocalWorkerService and the instance a deploy replaces', () => {
         expect((await slow).success).toBe(false);
         expect(serving.dispose).toHaveBeenCalledTimes(1);
         expect(fastInstance.dispose).not.toHaveBeenCalled();
+    });
+
+    it('lets it finish the request it is serving when the redeploy that replaced it fails after a later one', async () => {
+        const serving = await deployed('busy-two-deploys');
+        const call = service().cfCallLocal(
+            'busy-two-deploys',
+            new Request('http://busy-two-deploys.workers.puter.localhost/'),
+        );
+        const slow = deploy('busy-two-deploys');
+        const slowInstance = instances.at(-1)!;
+        const fast = deploy('busy-two-deploys');
+        instances.at(-1)!.start();
+        expect((await fast).success).toBe(true);
+        slowInstance.fail(new Error('disposed while starting'));
+
+        expect((await slow).success).toBe(false);
+        expect(serving.dispose).not.toHaveBeenCalled();
+
+        serving.respond(new Response(null, { status: 204 }));
+        expect((await call).status).toBe(204);
+        expect(serving.dispose).toHaveBeenCalledTimes(1);
     });
 
     it('serves from none of them when two overlapping redeploys both fail', async () => {

@@ -463,6 +463,34 @@ describe('createLocalWorkerProxyMiddleware', () => {
         expect(res.destroyed_).toBe(true);
     });
 
+    it('cancels the worker body when the client closes the response', async () => {
+        const res = new FakeRes();
+        const cancel = vi.fn();
+        const open = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(new TextEncoder().encode('first'));
+            },
+            cancel,
+        });
+        const middleware = createLocalWorkerProxyMiddleware(
+            ENABLED,
+            makeLayers(() => ({
+                status: 200,
+                headers: { forEach: () => undefined },
+                body: open,
+            })),
+        );
+
+        await middleware(
+            makeReq({ hostname: 'demo.workers.puter.localhost' }),
+            res as unknown as Response,
+            vi.fn(),
+        );
+        res.destroy();
+
+        await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    });
+
     it('forwards a dispatch failure to the error handler', async () => {
         const next = vi.fn();
         const failure = new Error('miniflare is down');
