@@ -233,6 +233,8 @@ export class LocalWorkerService extends PuterService {
             body: hasBody ? (request.body as unknown as BodyInit) : undefined,
             // `duplex: 'half'` is required by undici when body is a stream.
             ...(hasBody ? { duplex: 'half' } : {}),
+            // The caller gets the redirect itself; nothing here follows it.
+            redirect: 'manual',
         } as unknown as MiniflareRequestInit)) as unknown as Response;
     }
 

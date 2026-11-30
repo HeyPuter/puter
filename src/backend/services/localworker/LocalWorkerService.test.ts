@@ -402,6 +402,28 @@ describe('LocalWorkerService.cfCallLocal with a worker that redirects', () => {
         expect(res.status).toBe(307);
         expect(res.headers.get('location')).toBe('/accept');
     });
+
+    it('does not fetch the address an events worker redirects to', async () => {
+        const eventsName = `${name}-events`;
+        await localWorkers.cfDeployLocalEvents(
+            eventsName,
+            'auth',
+            `addEventListener('fetch', (e) => e.respondWith(new Response(null, {
+                status: 303,
+                headers: { Location: 'http://127.0.0.1:${targetPort}/landing' },
+            })));`,
+        );
+
+        const res = await localWorkers.dispatchEventsWorker(
+            new Request(`http://${eventsName}.events.puter.localhost/`, {
+                method: 'POST',
+                body: '{}',
+            }),
+        );
+
+        expect(res?.status).toBe(303);
+        expect(followed).toEqual([]);
+    }, 60_000);
 });
 
 describe('LocalWorkerService.cfDeleteLocal', () => {
