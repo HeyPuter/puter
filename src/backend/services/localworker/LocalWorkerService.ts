@@ -128,6 +128,10 @@ export class LocalWorkerService extends PuterService {
                 if (activeWorkers.get(key) === mf) {
                     if (previous) activeWorkers.set(key, previous);
                     else activeWorkers.delete(key);
+                } else {
+                    // Replaced or deleted while it started, so nothing put
+                    // `previous` back: it is serving nothing and goes too.
+                    await this.#disposeInstance(previous);
                 }
                 await this.#disposeInstance(mf);
                 throw err;
