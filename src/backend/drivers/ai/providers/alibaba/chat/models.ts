@@ -232,9 +232,9 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.7-plus-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 50,
-            completion_tokens: 300,
-            cached_tokens: 5,
+            prompt_tokens: 40,
+            completion_tokens: 160,
+            cached_tokens: 8,
         },
         max_tokens: 65_536,
     },
@@ -845,7 +845,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             tokens: 1_000_000,
             prompt_tokens: 3,
             completion_tokens: 13,
-            cached_tokens: 0.3,
+            cached_tokens: 0.6,
         },
     },
     // No vendor-documented release date; omitted rather than guessed.
