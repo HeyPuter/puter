@@ -137,6 +137,7 @@ describe('XAIImageProvider construction', () => {
             apiKey: 'test-key',
             fetch: expect.any(Function),
             baseURL: 'https://api.x.ai/v1',
+            maxRetries: 0,
         });
     });
 

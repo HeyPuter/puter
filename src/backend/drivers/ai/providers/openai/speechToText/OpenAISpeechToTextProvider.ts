@@ -77,7 +77,11 @@ export class OpenAISpeechToTextProvider extends SpeechToTextProvider {
     constructor(deps: ISpeechToTextDeps, config: { apiKey?: string }) {
         super(deps);
         this.#openai = config.apiKey
-            ? new OpenAI({ apiKey: config.apiKey, fetch: jsonCheckedFetch })
+            ? new OpenAI({
+                  apiKey: config.apiKey,
+                  fetch: jsonCheckedFetch,
+                  maxRetries: 0,
+              })
             : null;
     }
 

@@ -71,6 +71,7 @@ export class XAIImageProvider implements IImageProvider {
             apiKey: config.apiKey,
             fetch: jsonCheckedFetch,
             baseURL: 'https://api.x.ai/v1',
+            maxRetries: 0,
         });
         this.#catalog = cachedRemoteCatalog({
             name: 'xAI image pricing',

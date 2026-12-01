@@ -99,6 +99,7 @@ export class BytePlusImageProvider implements IImageProvider {
             baseURL:
                 config.apiBaseUrl ??
                 'https://ark.ap-southeast.bytepluses.com/api/v3',
+            maxRetries: 0,
         });
     }
 

@@ -84,6 +84,7 @@ export class TogetherImageProvider implements IImageProvider {
         this.#client = new Together({
             apiKey: config.apiKey,
             fetch: jsonCheckedFetch,
+            maxRetries: 0,
         });
     }
 

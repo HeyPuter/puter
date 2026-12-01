@@ -105,6 +105,7 @@ export class OpenAiImageProvider implements IImageProvider {
         this.#openai = new openai.OpenAI({
             apiKey: config.apiKey,
             fetch: jsonCheckedFetch,
+            maxRetries: 0,
         });
     }
 
