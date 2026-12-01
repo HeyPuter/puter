@@ -455,29 +455,18 @@ async function UIItem (options) {
             // items as argument
             //--------------------------------------------------------
             if ( options.associated_app_name ) {
-                // an array that hold the items to sign
-                const items_to_open = [];
-
-                // prepare items to sign
-                for ( let i = 0; i < items_to_move.length; i++ ) {
-                    items_to_open.push({
-                        name: $(items_to_move[i]).attr('data-name'),
-                        uid: $(items_to_move[i]).attr('data-uid'),
-                        action: 'write',
-                        path: $(items_to_move[i]).attr('data-path'),
-                    });
-                }
-
-                // open each item
-                for ( let i = 0; i < items_to_open.length; i++ ) {
-                    const item = items_to_open[i];
+                // Each item opens the app in a new browser tab, opened before
+                // any await so the drop still counts as the user's gesture. A
+                // tab the popup blocker refuses opens in-page instead.
+                for ( const el_dropped of items_to_move ) {
+                    // Without 'noopener': the app asks this tab for its token (see launch_app).
+                    const newTab = window.open('', '_blank');
                     launch_app({
                         name: options.associated_app_name,
-                        file_path: item.path,
-                        // app_obj: open_item_meta.suggested_apps[0],
-                        window_title: item.name,
-                        file_uid: item.uid,
-                        file_signature: item,
+                        file_path: $(el_dropped).attr('data-path'),
+                        file_uid: $(el_dropped).attr('data-uid'),
+                        window_title: $(el_dropped).attr('data-name'),
+                        ...(newTab ? { newTab } : {}),
                         trigger: 'file_drop',
                     });
                 }
