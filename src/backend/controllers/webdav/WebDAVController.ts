@@ -619,13 +619,14 @@ export class WebDAVController extends PuterController {
             });
 
         const modified = entry.modified ?? entry.created ?? 0;
+        const etag = entryEtag(entry.uuid, modified);
         const size = entry.size ?? 0;
 
         res.set({
             'Accept-Ranges': 'bytes',
             'Content-Length': String(size),
             'Last-Modified': entryDate(modified).toUTCString(),
-            ETag: currentEtag(entry),
+            ETag: etag,
         });
 
         if (headOnly) {
@@ -981,7 +982,7 @@ export class WebDAVController extends PuterController {
         const modified = fe.modified ?? fe.created ?? 0;
         res.status(existing ? 204 : 201)
             .set({
-                ETag: currentEtag(fe),
+                ETag: entryEtag(fe.uuid, modified),
                 'Last-Modified': entryDate(modified).toUTCString(),
             })
             .end();
@@ -1369,7 +1370,8 @@ function sendDavError(res: Response, err: unknown): void {
 }
 
 function assertPreconditions(req: Request, entry: FSEntry | null): void {
-    if (preconditionsHold(req.headers, entry && currentEtag(entry))) return;
+    const targetEtag = entry && entryEtag(entry.uuid, entry.modified);
+    if (preconditionsHold(req.headers, targetEtag)) return;
     throw new HttpError(412, 'Precondition Failed', {
         legacyCode: 'conflict',
     });
@@ -1421,10 +1423,6 @@ function entryDate(ts: number | string): Date {
  */
 function entryEtag(uid: string, ts: number | string): string {
     return `"${uid}-${toEpochSeconds(ts)}"`;
-}
-
-function currentEtag(entry: FSEntry): string {
-    return entryEtag(entry.uuid, entry.modified ?? entry.created ?? 0);
 }
 
 /**

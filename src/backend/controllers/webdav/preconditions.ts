@@ -38,33 +38,31 @@ function parseEntityTagList(header: string): EntityTagList {
 
 function anyMatches(
     list: EntityTagList,
-    current: string | null,
+    targetEtag: string | null,
     strong: boolean,
 ): boolean {
-    if (current === null) return false;
+    if (targetEtag === null) return false;
     if (list === '*') return true;
-    return list.some((tag) => tag.opaque === current && !(strong && tag.weak));
+    return list.some(
+        (tag) => tag.opaque === targetEtag && !(strong && tag.weak),
+    );
 }
 
-/**
- * Whether `If-Match` and `If-None-Match` both hold for a resource whose current
- * strong entity tag is `current`, or `null` when nothing is at the target.
- * Steps 1 and 3 of https://www.rfc-editor.org/rfc/rfc9110#section-13.2.2.
- */
+/** Steps 1 and 3 of https://www.rfc-editor.org/rfc/rfc9110#section-13.2.2. */
 export function preconditionsHold(
     headers: Pick<IncomingHttpHeaders, 'if-match' | 'if-none-match'>,
-    current: string | null,
+    targetEtag: string | null,
 ): boolean {
     const ifMatch = headers['if-match'];
     if (
         ifMatch !== undefined &&
-        !anyMatches(parseEntityTagList(ifMatch), current, true)
+        !anyMatches(parseEntityTagList(ifMatch), targetEtag, true)
     ) {
         return false;
     }
     const ifNoneMatch = headers['if-none-match'];
     return (
         ifNoneMatch === undefined ||
-        !anyMatches(parseEntityTagList(ifNoneMatch), current, false)
+        !anyMatches(parseEntityTagList(ifNoneMatch), targetEtag, false)
     );
 }

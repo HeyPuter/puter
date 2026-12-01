@@ -39,30 +39,34 @@ describe('WebDAV If-Match / If-None-Match', () => {
         await env?.shutdown();
     });
 
+    const url = (path: string) =>
+        `http://dav.puter.localhost:${new URL(env.apiOrigin).port}${encodeURI(path)}`;
+
     const dav = (
         method: string,
         path: string,
         headers: Record<string, string> = {},
         body?: string,
     ) => {
-        const port = new URL(env.apiOrigin).port;
         const auth = Buffer.from(
             `${TEST_USER_CREDENTIALS.username}:${TEST_USER_CREDENTIALS.password}`,
         ).toString('base64');
-        return fetch(`http://dav.puter.localhost:${port}${encodeURI(path)}`, {
+        return fetch(url(path), {
             method,
             body,
             headers: { Authorization: `Basic ${auth}`, ...headers },
         });
     };
 
-    const destination = (path: string) =>
-        `http://dav.puter.localhost:${new URL(env.apiOrigin).port}${encodeURI(path)}`;
-
     const fresh = () => `${dir}/${randomUUID()}.txt`;
 
     const put = (path: string, body: string, headers = {}) =>
-        dav('PUT', path, { 'Content-Length': String(body.length), ...headers }, body);
+        dav(
+            'PUT',
+            path,
+            { 'Content-Length': String(body.length), ...headers },
+            body,
+        );
 
     const content = async (path: string) => {
         const res = await dav('GET', path);
@@ -114,7 +118,10 @@ describe('WebDAV If-Match / If-None-Match', () => {
 
         it('a stale If-Match is refused and the file is unchanged', async () => {
             const { path, etag } = await created();
-            const stale = etag.replace(/-(\d+)"$/, (_, s) => `-${Number(s) - 60}"`);
+            const stale = etag.replace(
+                /-(\d+)"$/,
+                (_, s) => `-${Number(s) - 60}"`,
+            );
             const res = await put(path, 'abc', { 'If-Match': stale });
             expect(res.status).toBe(412);
             expect(await content(path)).toBe('original');
@@ -145,7 +152,9 @@ describe('WebDAV If-Match / If-None-Match', () => {
 
         it('If-Match fails when no tag in the list matches', async () => {
             const { path } = await created();
-            const res = await put(path, 'listed', { 'If-Match': '"one", "two"' });
+            const res = await put(path, 'listed', {
+                'If-Match': '"one", "two"',
+            });
             expect(res.status).toBe(412);
             expect(await content(path)).toBe('original');
         });
@@ -159,14 +168,18 @@ describe('WebDAV If-Match / If-None-Match', () => {
 
         it('If-None-Match compares weakly, so a weak tag of the current file fails', async () => {
             const { path, etag } = await created();
-            const res = await put(path, 'weak', { 'If-None-Match': `W/${etag}` });
+            const res = await put(path, 'weak', {
+                'If-None-Match': `W/${etag}`,
+            });
             expect(res.status).toBe(412);
             expect(await content(path)).toBe('original');
         });
 
         it('If-None-Match with a different tag overwrites', async () => {
             const { path } = await created();
-            const res = await put(path, 'other', { 'If-None-Match': '"other"' });
+            const res = await put(path, 'other', {
+                'If-None-Match': '"other"',
+            });
             expect(res.status).toBe(204);
             expect(await content(path)).toBe('other');
         });
@@ -188,7 +201,9 @@ describe('WebDAV If-Match / If-None-Match', () => {
 
         it('a matching If-Match works alongside a held lock token', async () => {
             const { path, etag } = await created();
-            const lock = await dav('LOCK', path, { 'Content-Type': 'application/xml' });
+            const lock = await dav('LOCK', path, {
+                'Content-Type': 'application/xml',
+            });
             expect(lock.status).toBe(200);
             const token = lock.headers.get('lock-token')!;
             const refused = await put(path, 'locked', {
@@ -196,7 +211,10 @@ describe('WebDAV If-Match / If-None-Match', () => {
                 'If-Match': '"stale"',
             });
             expect(refused.status).toBe(412);
-            const res = await put(path, 'locked', { If: `(${token})`, 'If-Match': etag });
+            const res = await put(path, 'locked', {
+                If: `(${token})`,
+                'If-Match': etag,
+            });
             expect(res.status).toBe(204);
             expect(await content(path)).toBe('locked');
         });
@@ -223,7 +241,7 @@ describe('WebDAV If-Match / If-None-Match', () => {
             const { path } = await created();
             const dest = fresh();
             const res = await dav('MOVE', path, {
-                Destination: destination(dest),
+                Destination: url(dest),
                 'If-Match': '"stale"',
             });
             expect(res.status).toBe(412);
@@ -235,7 +253,7 @@ describe('WebDAV If-Match / If-None-Match', () => {
             const { path, etag } = await created();
             const dest = fresh();
             const res = await dav('MOVE', path, {
-                Destination: destination(dest),
+                Destination: url(dest),
                 'If-Match': etag,
             });
             expect(res.status).toBe(201);
@@ -246,7 +264,7 @@ describe('WebDAV If-Match / If-None-Match', () => {
             const { path } = await created();
             const dest = fresh();
             const res = await dav('COPY', path, {
-                Destination: destination(dest),
+                Destination: url(dest),
                 'If-Match': '"stale"',
             });
             expect(res.status).toBe(412);
