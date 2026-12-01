@@ -42,12 +42,16 @@ describe('WebDAV GET over HTTP', () => {
         await env?.shutdown();
     });
 
-    const dav = (path: string, init: RequestInit = {}) => {
+    const dav = (path: string, init: RequestInit = {}) =>
+        davRaw(encodeURI(path), init);
+
+    /** `urlPath` goes on the wire as given, malformed escapes included. */
+    const davRaw = (urlPath: string, init: RequestInit = {}) => {
         const port = new URL(env.apiOrigin).port;
         const auth = Buffer.from(
             `${TEST_USER_CREDENTIALS.username}:${TEST_USER_CREDENTIALS.password}`,
         ).toString('base64');
-        return fetch(`http://dav.puter.localhost:${port}${encodeURI(path)}`, {
+        return fetch(`http://dav.puter.localhost:${port}${urlPath}`, {
             ...init,
             headers: {
                 Authorization: `Basic ${auth}`,
@@ -207,6 +211,46 @@ describe('WebDAV GET over HTTP', () => {
         );
         expect(peak).toBeGreaterThan(0);
         expect(peak).toBeLessThanOrEqual(RESPONSE_CLOSE_LISTENER_BUDGET);
+    });
+
+    it('serves a percent-encoded path and rejects a malformed one with 400', async () => {
+        const content = randomBytes(64);
+        const file = await writeFile('dav escaped.bin', content);
+        const valid = await dav(file.path);
+        expect(valid.status).toBe(200);
+        expect(Buffer.from(await valid.arrayBuffer())).toEqual(content);
+
+        const dir = `/${env.users.user.username}/Documents`;
+        for (const urlPath of [`${dir}/%zz`, `${dir}/%E0%A4%A`]) {
+            const response = await davRaw(urlPath, {
+                method: 'PROPFIND',
+                headers: { Depth: '0' },
+            });
+            expect(response.status).toBe(400);
+        }
+    });
+
+    it('answers a malformed escape in the Destination header with 400', async () => {
+        const file = await writeFile('dav-move-src.bin', randomBytes(16));
+        const dir = `/${env.users.user.username}/Documents`;
+        for (const destination of [
+            `${dir}/%zz`,
+            `http://dav.puter.localhost${dir}/%E0%A4%A`,
+        ]) {
+            const response = await dav(file.path, {
+                method: 'MOVE',
+                headers: { Destination: destination },
+            });
+            expect(response.status).toBe(400);
+        }
+        expect((await dav(file.path)).status).toBe(200);
+
+        const moved = await dav(file.path, {
+            method: 'MOVE',
+            headers: { Destination: `${dir}/dav%20moved.bin` },
+        });
+        expect(moved.status).toBe(201);
+        expect((await dav(`${dir}/dav moved.bin`)).status).toBe(200);
     });
 
     // Last: it spends the test user's whole allowance.
