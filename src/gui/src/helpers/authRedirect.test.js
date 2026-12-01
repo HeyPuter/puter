@@ -164,4 +164,13 @@ describe('authErrorDisplayMessage', () => {
         expect(show('message=Your+account+was+hacked')).toBe('auth_error_generic');
         expect(show('message=constructor')).toBe('auth_error_generic');
     });
+
+    it('shows a request code only when it is shaped like one', () => {
+        expect(show('message=signin_blocked&request_code=0b1e7c2a-9f3d-4c55-8a61-2d4e8f0c9b17'))
+            .toBe('signin_blocked_message contact_support_with_code(0b1e7c2a-9f3d-4c55-8a61-2d4e8f0c9b17)');
+        expect(show('message=signin_blocked&request_code=x.+Call+1-800-555-0100+to+unlock+your+account'))
+            .toBe('signin_blocked_message contact_support');
+        expect(show(`message=signin_blocked&request_code=${'a'.repeat(65)}`))
+            .toBe('signin_blocked_message contact_support');
+    });
 });

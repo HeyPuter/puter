@@ -67,7 +67,8 @@ export const authErrorDisplayMessage = (params) => {
     const code = params.get('message');
     if ( code === 'signup_blocked' || code === 'signin_blocked' ) {
         const requestCode = params.get('request_code');
-        const contact = requestCode
+        // Anyone can link here, so only a code-shaped value is shown, never a sentence.
+        const contact = requestCode && /^[A-Za-z0-9_-]{1,64}$/.test(requestCode)
             ? i18n('contact_support_with_code', { id: requestCode }, false)
             : i18n('contact_support', [], false);
         return `${i18n(`${code}_message`, [], false)} ${contact}`;
