@@ -21,7 +21,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import type { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PuterHomepageService } from './PuterHomepageService.js';
 
@@ -853,6 +853,27 @@ describe('PuterHomepageService — signed-out homepage cache', () => {
         expect(plain.headers['Content-Encoding']).toBeUndefined();
         expect(plain.body).toContain('<p>render 1</p>');
     });
+
+    it.each([
+        ['gzip, deflate, br, zstd', 'gzip'],
+        ['br, gzip;q=0.5', undefined],
+        ['identity;q=1, gzip;q=0.1', undefined],
+        ['', undefined],
+    ])(
+        'negotiates Accept-Encoding %j to %s',
+        async (acceptEncoding, encoding) => {
+            const real = Object.create(express.request) as Request;
+            real.headers = { 'accept-encoding': acceptEncoding };
+            const service = makeService({}, addonBody());
+            const sent = await sendHome(
+                service,
+                homeReq({
+                    acceptsEncodings: real.acceptsEncodings.bind(real),
+                }),
+            );
+            expect(sent.headers['Content-Encoding']).toBe(encoding);
+        },
+    );
 
     it('renders concurrent first visits once', async () => {
         const emit = addonBody();

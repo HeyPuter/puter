@@ -375,7 +375,10 @@ export class PuterHomepageService extends PuterService {
         ) {
             const page = await this.#anonymousHomePage(req, meta);
             res.vary('Accept-Encoding').type('html');
-            if (req.acceptsEncodings('gzip', 'identity') === 'gzip') {
+            // Listed first, gzip wins ties, so the browsers that send
+            // `gzip, deflate, br` get the stored copy; one preferring br or
+            // identity gets HTML for the middleware to encode.
+            if (req.acceptsEncodings('gzip', 'br', 'identity') === 'gzip') {
                 // Already encoded, so the compression middleware passes it through.
                 res.setHeader('Content-Encoding', 'gzip');
                 res.send(page.gzip);
