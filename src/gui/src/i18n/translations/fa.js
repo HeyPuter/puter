@@ -79,7 +79,6 @@ const fa = {
         delete_account: 'حذف حساب کاربری',
         delete_permanently: 'حذف دائمی',
         deleting_file: 'در حال حذف %%',
-        deploy_as_app: 'نصب به عنوان برنامه',
         descending: 'نزولی',
         desktop: 'دسکتاپ',
         developers: 'تولیدکنندگان نرم افزار',

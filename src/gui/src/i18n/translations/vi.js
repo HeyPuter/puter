@@ -70,7 +70,6 @@ const vi = {
         delete_account: 'Xóa tài khoản',
         delete_permanently: 'Xóa vĩnh viễn',
         deleting_file: 'Đang xóa %%',
-        deploy_as_app: 'Triển khai như ứng dụng',
         descending: 'Giảm dần',
         desktop: 'Màn hình chính',
         developers: 'Nhà phát triển',

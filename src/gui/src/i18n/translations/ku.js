@@ -75,7 +75,6 @@ const ku = {
         delete_account: 'سڕینەوەی هەژمار',
         delete_permanently: 'هەمی سڕینەوە',
         deleting_file: 'سڕینەوەی %%',
-        deploy_as_app: 'دابەشکردن وەک ئەپ',
         descending: 'نزەندەی',
         desktop: 'سەروروومیزی',
         developers: 'پەرەپێدانەران',

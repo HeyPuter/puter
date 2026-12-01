@@ -29,7 +29,6 @@ import { isWeblinkName, weblinkChangeIconMenuItem } from '../helpers/weblink.js'
 import { is_owned_by_me } from '../helpers/pathOwner.js';
 import { can_rename, can_restructure, invalidate_shared_roots } from '../helpers/sharedAccess.js';
 import build_open_with_items from '../helpers/openWithItems.js';
-import openWithAI from '../helpers/openWithAI.js';
 import refresh_item_container from '../helpers/refreshItemContainer.js';
 
 async function UIItem (options) {
@@ -1064,18 +1063,6 @@ async function UIItem (options) {
                 });
 
                 // -------------------------------------------
-                // Open with AI
-                // -------------------------------------------
-                if ( ! is_trash ) {
-                    menu_items.push({
-                        html: i18n('open_with_ai'),
-                        onClick: function () {
-                            openWithAI(el_item);
-                        },
-                    });
-                }
-
-                // -------------------------------------------
                 // -
                 // -------------------------------------------
                 if ( options.associated_app_name || is_trash )
@@ -1109,27 +1096,6 @@ async function UIItem (options) {
                 menu_items.push('-');
             }
 
-            // -------------------------------------------
-            // Deploy As App
-            // -------------------------------------------
-            if ( !is_trashed && !is_trash && options.is_dir ) {
-                menu_items.push({
-                    html: i18n('deploy_as_app'),
-                    disabled: !options.is_dir,
-                    onClick: async function () {
-                        launch_app({
-                            name: 'dev-center',
-                            file_path: $(el_item).attr('data-path'),
-                            file_uid: $(el_item).attr('data-uid'),
-                            params: {
-                                source_path: $(el_item).attr('data-path'),
-                            },
-                        });
-                    },
-                });
-
-                menu_items.push('-');
-            }
             // -------------------------------------------
             // Empty Trash
             // -------------------------------------------

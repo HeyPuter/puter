@@ -70,7 +70,6 @@ const sv = {
         delete_account: 'Ta bort kontot',
         delete_permanently: 'Radera permanent',
         deleting_file: 'Tar bort %%',
-        deploy_as_app: 'Distribuera som app',
         descending: 'Fallande',
         desktop: 'Skrivbord',
         developers: 'Utvecklare',

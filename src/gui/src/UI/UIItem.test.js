@@ -29,7 +29,6 @@ vi.mock('./UIContextMenu.js', () => ({ default: vi.fn() }));
 vi.mock('./UIAlert.js', () => ({ default: vi.fn() }));
 vi.mock('../helpers/launchApp.js', () => ({ default: vi.fn() }));
 vi.mock('../helpers/openItem.js', () => ({ default: vi.fn() }));
-vi.mock('../helpers/openWithAI.js', () => ({ default: vi.fn() }));
 vi.mock('../helpers/refreshItemContainer.js', () => ({ default: vi.fn() }));
 
 globalThis.$ = jQuery;
@@ -223,7 +222,7 @@ describe('UIItem Publish as Website', () => {
             shared_by: undefined,
         });
         expect(labels).not.toContain('publish_as_website');
-        expect(labels).toContain('deploy_as_app');
+        expect(labels).toContain('open');
     });
 });
 

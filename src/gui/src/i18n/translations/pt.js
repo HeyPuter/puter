@@ -71,7 +71,6 @@ const pt = {
         delete_account: 'Apagar Conta',
         delete_permanently: 'Apagar Permanentemente',
         deleting_file: 'A Eliminar %%',
-        deploy_as_app: 'Publicar como aplicativo',
         descending: 'Descendente',
         desktop: 'Desktop',
         developers: 'Desenvolvedores',
