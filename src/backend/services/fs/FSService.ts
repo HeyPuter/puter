@@ -259,6 +259,15 @@ const moveIntoItselfError = (): HttpError =>
         legacyCode: 'cannot_move_directory_into_itself',
     });
 
+const unreachableDestinationError = (): HttpError =>
+    new HttpError(
+        409,
+        'Destination folder is not reachable from its home folder',
+        {
+            legacyCode: 'conflict',
+        },
+    );
+
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
     if (session.status === 'pending') return;
@@ -5324,12 +5333,7 @@ export class FSService extends PuterService {
         this.#dispatchEvents(name, entry, { movedFrom });
     }
 
-    /**
-     * Move an entry to a new parent (and optionally rename in the same op).
-     * Works for files and directories. Updates descendant paths when moving a
-     * directory.
-     */
-    async #undoMoveThatLoops(
+    async #undoMoveThatBreaksTree(
         source: FSEntry,
         destinationParent: FSEntry,
         metadataPatched: boolean,
@@ -5337,7 +5341,8 @@ export class FSService extends PuterService {
         const chain = await this.stores.fsEntry.getAncestorUuidsFromPrimary(
             destinationParent.uuid,
         );
-        if (chain.complete && !chain.uuids.includes(source.uuid)) return;
+        const loops = chain.uuids.includes(source.uuid);
+        if (chain.complete && !loops) return;
         await this.stores.fsEntry.updateEntry(source.uuid, {
             name: source.name,
             path: source.path,
@@ -5347,9 +5352,14 @@ export class FSService extends PuterService {
             modified: source.modified,
             ...(metadataPatched ? { metadata: source.metadata } : {}),
         });
-        throw moveIntoItselfError();
+        throw loops ? moveIntoItselfError() : unreachableDestinationError();
     }
 
+    /**
+     * Move an entry to a new parent (and optionally rename in the same op).
+     * Works for files and directories. Updates descendant paths when moving a
+     * directory.
+     */
     async move(
         userId: number,
         input: {
@@ -5500,7 +5510,7 @@ export class FSService extends PuterService {
             updated = await applyMove(name);
         }
         if (source.isDir) {
-            await this.#undoMoveThatLoops(
+            await this.#undoMoveThatBreaksTree(
                 source,
                 destinationParent,
                 metadataPatch !== undefined,

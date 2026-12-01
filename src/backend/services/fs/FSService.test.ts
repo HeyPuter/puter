@@ -4642,6 +4642,10 @@ describe('FSService move', () => {
     it('refuses a folder move into a destination that is now inside it, even through a stale destination', async () => {
         const { base, a, b } = await makeFolderPair(user, 'stale-dest');
         await fs.move(user.userId, { source: b, destinationParent: a });
+        await server.clients.db.write(
+            'UPDATE fsentries SET modified = modified - 100 WHERE uuid = ?',
+            [a.uuid],
+        );
         const before = await primaryEntry(a.uuid);
 
         const error = await caught(() =>
@@ -4671,7 +4675,10 @@ describe('FSService move', () => {
             }),
         );
 
-        expect(error.legacyCode).toBe('cannot_move_directory_into_itself');
+        expect(error.statusCode).toBe(409);
+        expect(error.message).toBe(
+            'Destination folder is not reachable from its home folder',
+        );
         expect((await primaryEntry(mover.uuid)).path).toBe(mover.path);
     });
 
