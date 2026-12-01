@@ -262,7 +262,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             completion_tokens: 160,
             cached_tokens: 8,
         },
-        pricingOverrides: [longPromptRates(256_000, 120, 480, 12)],
+        pricingOverrides: [longPromptRates(256_000, 120, 480, 24)],
         max_tokens: 65_536,
     },
     {
@@ -888,8 +888,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
             cached_tokens: 0.6,
         },
         pricingOverrides: [
-            longPromptRates(32_000, 10, 40, 1),
-            longPromptRates(256_000, 20, 80, 2),
+            longPromptRates(32_000, 10, 40, 2),
+            longPromptRates(256_000, 20, 80, 4),
         ],
     },
     // No vendor-documented release date; omitted rather than guessed.
