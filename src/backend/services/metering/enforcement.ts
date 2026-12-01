@@ -21,7 +21,7 @@ import type { Request, Response } from 'express';
 import type { EventClient } from '../../clients/event/EventClient';
 import type { EventMap } from '../../clients/event/types';
 import type { Actor } from '../../core/actor';
-import { isSystemActor } from '../../core/actor';
+import { isSystemActor, viaWorkerOf } from '../../core/actor';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { IConfig } from '../../types';
 import { DEFAULT_STORAGE_RESERVE_SHARE, isFreeSubscription } from './consts.js';
@@ -165,9 +165,9 @@ export const actorCanUseStorage = async (
     );
     if (hasCredits) return true;
     if ((await creditRelief(events, actor)).refilled) return true;
-    // Only a marked request's usage is charged to the reserve, and a worker's
-    // usage never is, so neither may run on it.
-    if (!hasStorageReserve || !req || actor!.session?.kind === 'worker') {
+    // Only a marked request's usage is charged to the reserve, and usage by a
+    // worker or an events handler never is, so neither may run on it.
+    if (!hasStorageReserve || !req || viaWorkerOf(actor)) {
         return false;
     }
     req.storageReserveUser = actor!.user.uuid;

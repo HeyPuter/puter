@@ -339,6 +339,23 @@ describe('actorCanUseStorage', () => {
         expect(req.headers.size).toBe(0);
     });
 
+    it('refuses on the reserve an app token an events handler minted', async () => {
+        const req = request();
+        await expect(
+            actorCanUseStorage(
+                onReserve(),
+                userActor({
+                    session: { uid: 'session-uid', kind: 'app' },
+                    handlerDepth: 1,
+                }),
+                config(),
+                { req: req as never },
+            ),
+        ).resolves.toBe(false);
+        expect(req.storageReserveUser).toBeUndefined();
+        expect(req.headers.size).toBe(0);
+    });
+
     it('refuses once the reserve is gone too', async () => {
         const req = request();
         await expect(
