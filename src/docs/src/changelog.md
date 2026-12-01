@@ -5,6 +5,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 1, 2026
 
 - Fixed calls such as [`puter.kv.set()`](/KV/set/) and [`puter.ai.chat()`](/AI/chat/) rejecting with a `ReferenceError` instead of asking the user to complete a pending account verification when the call is rejected with `phone_verification_required` or `card_verification_required`.
+- Fixed streamed responses from the OpenAI-compatible `/puterai/openai/v1/chat/completions` endpoint leaving out the assistant `role` in the first chunk. The official OpenAI SDK's stream helpers, such as `chat.completions.stream()` and `finalChatCompletion()`, failed with `missing role for choice 0`.
 
 ## November 30, 2026
 
