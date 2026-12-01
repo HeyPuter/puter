@@ -139,6 +139,10 @@ import {
 import type { ReauthReason } from '../../services/auth/AuthService';
 import { normalizeAbsolutePath } from '../../services/fs/resolveNode.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
+import {
+    PreludeRequestError,
+    type PreludeRefusal,
+} from '../../clients/prelude/PreludeClient.js';
 import { PuterController } from '../types.js';
 import type { SignInInput } from '../../services/auth/SignInService.js';
 import { claimOnce } from '../../util/kvClaim.js';
@@ -345,6 +349,30 @@ const OTP_LOGIN_TOKEN_USED_WINDOW_MS = 10 * 60_000;
 // How long a failed-SMS-send record stays readable by its error_id — long
 // enough to cover the typical support round-trip.
 const SMS_SEND_ERROR_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** How a send answers a Prelude refusal; any other Prelude error is a 502. */
+const PRELUDE_REFUSAL_RESPONSES: Record<
+    PreludeRefusal,
+    { status: number; message: string; legacyCode: string }
+> = {
+    rate_limited: {
+        status: 429,
+        message:
+            'Too many codes were requested for this number. Wait a few minutes and try again.',
+        legacyCode: 'too_many_requests',
+    },
+    country: {
+        status: 400,
+        message: 'Phone verification is not available for this country.',
+        legacyCode: 'phone_country_not_supported',
+    },
+    number: {
+        status: 400,
+        message:
+            "Codes can't be sent to this number. Check it, or use a different mobile number.",
+        legacyCode: 'bad_request',
+    },
+};
 
 /**
  * Auth controller — login/logout, permission grants/revokes, session
@@ -1685,6 +1713,21 @@ export class AuthController extends PuterController {
             }
         } catch (e) {
             if (e instanceof HttpError) throw e;
+            if (e instanceof PreludeRequestError && e.refusal) {
+                const answer = PRELUDE_REFUSAL_RESPONSES[e.refusal];
+                throw await this.smsSendError(
+                    answer.status,
+                    answer.message,
+                    `prelude_${e.code}`,
+                    {
+                        userId: user.id,
+                        userUid: user.uuid,
+                        country: parsed.country,
+                        detail: e,
+                    },
+                    { legacyCode: answer.legacyCode, fields: fallbackFields },
+                );
+            }
             throw await this.smsSendError(
                 502,
                 'Could not send verification code.',
@@ -1797,6 +1840,15 @@ export class AuthController extends PuterController {
                 String(code),
             ));
         } catch (e) {
+            if (
+                e instanceof PreludeRequestError &&
+                e.refusal === 'rate_limited'
+            )
+                throw new HttpError(
+                    429,
+                    'Too many attempts for this code. Request a new code.',
+                    { legacyCode: 'too_many_requests' },
+                );
             console.warn('[confirm-phone] checkVerification failed:', e);
             throw new HttpError(502, 'Could not verify code.', {
                 legacyCode: 'upstream_error' as never,

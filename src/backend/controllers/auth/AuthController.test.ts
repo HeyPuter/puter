@@ -36,6 +36,7 @@ import { TOTP } from 'otpauth';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EventClient } from '../../clients/event/EventClient.js';
+import { PreludeRequestError } from '../../clients/prelude/PreludeClient.js';
 import { RedisClient } from '../../clients/redis/RedisClient.js';
 import { makeActor, type Actor } from '../../core/actor.js';
 import { Context, runWithContext } from '../../core/context.js';
@@ -5006,6 +5007,73 @@ describe('AuthController.handleSendConfirmPhone validation', () => {
         );
     });
 
+    it.each([
+        ['region_blocked_by_customer', 400, 'phone_country_not_supported'],
+        ['premature_retry', 429, 'too_many_requests'],
+        ['invalid_phone_number', 400, 'bad_request'],
+    ])(
+        'answers a Prelude %s refusal with %i instead of 502',
+        async (code, status, legacyCode) => {
+            const { actor } = await makeUserAndActor();
+            await withPrelude(
+                stubPrelude({
+                    createVerification: vi.fn(async () => {
+                        throw new PreludeRequestError(
+                            status,
+                            code,
+                            `Prelude /verification failed: ${status}`,
+                        );
+                    }),
+                }),
+                async () => {
+                    let thrown: HttpError | undefined;
+                    try {
+                        await controller.handleSendConfirmPhone(
+                            makeReq({ phone: '+14155550123' }, { actor }),
+                            makeRes(),
+                        );
+                    } catch (e) {
+                        thrown = e as HttpError;
+                    }
+                    expect(thrown).toMatchObject({
+                        statusCode: status,
+                        legacyCode,
+                    });
+                    const { res: record } = await server.stores.kv.get({
+                        key: `sms-send-error:${thrown!.fields!.error_id}`,
+                    });
+                    expect(record).toMatchObject({
+                        reason: `prelude_${code}`,
+                        status,
+                    });
+                },
+            );
+        },
+    );
+
+    it('answers 502 when Prelude refuses for a reason about the Prelude account', async () => {
+        const { actor } = await makeUserAndActor();
+        await withPrelude(
+            stubPrelude({
+                createVerification: vi.fn(async () => {
+                    throw new PreludeRequestError(
+                        402,
+                        'insufficient_balance',
+                        'Prelude /verification failed: 402',
+                    );
+                }),
+            }),
+            async () => {
+                await expect(
+                    controller.handleSendConfirmPhone(
+                        makeReq({ phone: '+14155550123' }, { actor }),
+                        makeRes(),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 502 });
+            },
+        );
+    });
+
     it('persists the send failure to KV under the error_id with a 7-day expiry', async () => {
         const { user, actor } = await makeUserAndActor();
         const kvSet = vi.spyOn(server.stores.kv, 'set');
@@ -5459,6 +5527,35 @@ describe('AuthController.handleConfirmPhone', () => {
                         makeRes(),
                     ),
                 ).rejects.toMatchObject({ statusCode: 503 });
+            },
+        );
+    });
+
+    it('answers 429 when Prelude refuses more checks of the code', async () => {
+        const { actor } = await makeUserAndActor({
+            requires_phone_verification: 1,
+            phone: '+14155550123',
+        });
+        await withPrelude(
+            stubPrelude({
+                checkVerification: vi.fn(async () => {
+                    throw new PreludeRequestError(
+                        429,
+                        'too_many_checks',
+                        'Prelude /verification/check failed: 429',
+                    );
+                }),
+            }),
+            async () => {
+                await expect(
+                    controller.handleConfirmPhone(
+                        makeReq({ code: '123456' }, { actor }),
+                        makeRes(),
+                    ),
+                ).rejects.toMatchObject({
+                    statusCode: 429,
+                    legacyCode: 'too_many_requests',
+                });
             },
         );
     });
