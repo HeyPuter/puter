@@ -4575,6 +4575,128 @@ describe('FSService move', () => {
         user = await makeUser();
     });
 
+    describe('folders moved into each other at the same time', () => {
+        const withDbLatency = (ms: number) => {
+            const db = server.clients.db;
+            const spies = (['read', 'pread', 'write', 'batchWrite'] as const).map(
+                (method) => {
+                    const original = (
+                        db[method] as (...args: unknown[]) => Promise<unknown>
+                    ).bind(db);
+                    return vi.spyOn(db, method).mockImplementation((async (
+                        ...args: unknown[]
+                    ) => {
+                        await new Promise((resolve) => setTimeout(resolve, ms));
+                        return original(...args);
+                    }) as never);
+                },
+            );
+            return () => spies.forEach((spy) => spy.mockRestore());
+        };
+
+        const parentChainFromPrimary = async (uuid: string) => {
+            const chain: string[] = [];
+            let cursor: string | null = uuid;
+            while (cursor && chain.length < 16) {
+                const row =
+                    await server.stores.fsEntry.getEntryByUuidFromPrimary(
+                        cursor,
+                    );
+                cursor = row?.parentUid ?? null;
+                if (cursor) chain.push(cursor);
+            }
+            return chain;
+        };
+
+        const makeFolders = async (name: string) => {
+            const base = await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/${name}`,
+            });
+            const a = await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/${name}/A`,
+            });
+            const b = await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/${name}/B`,
+            });
+            await writeFile(user, `${user.home}/Documents/${name}/A/in-a.txt`, 'a');
+            return { base, a, b };
+        };
+
+        it('never leaves two folders inside each other', async () => {
+            for (let round = 0; round < 3; round++) {
+                const { base, a, b } = await makeFolders(`cross-${round}`);
+
+                const restore = withDbLatency(2);
+                try {
+                    await Promise.allSettled([
+                        fs.move(user.userId, { source: a, destinationParent: b }),
+                        fs.move(user.userId, { source: b, destinationParent: a }),
+                    ]);
+                } finally {
+                    restore();
+                }
+
+                expect(await parentChainFromPrimary(a.uuid)).toContain(
+                    base.uuid,
+                );
+                expect(await parentChainFromPrimary(b.uuid)).toContain(
+                    base.uuid,
+                );
+            }
+        });
+
+        const plantLoop = async (a: FSEntry, b: FSEntry) => {
+            await server.clients.db.write(
+                'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
+                [b.uuid, b.id, a.uuid],
+            );
+            await server.clients.db.write(
+                'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
+                [a.uuid, a.id, b.uuid],
+            );
+        };
+
+        it('removes a folder caught in a loop instead of walking it forever', async () => {
+            const { a, b } = await makeFolders('loop-remove');
+            await plantLoop(a, b);
+
+            await fs.remove(user.userId, {
+                entry: (await server.stores.fsEntry.getEntryByUuidFromPrimary(
+                    a.uuid,
+                ))!,
+                recursive: true,
+            });
+
+            expect(
+                await server.stores.fsEntry.getEntryByUuidFromPrimary(a.uuid),
+            ).toBeNull();
+            expect(
+                await server.stores.fsEntry.getEntryByUuidFromPrimary(b.uuid),
+            ).toBeNull();
+        }, 10_000);
+
+        it('copies a folder caught in a loop once instead of following the loop', async () => {
+            const { a, b } = await makeFolders('loop-copy');
+            await plantLoop(a, b);
+
+            const copy = await fs.copy(user.userId, {
+                source: (await server.stores.fsEntry.getEntryByUuidFromPrimary(
+                    a.uuid,
+                ))!,
+                destinationParent: (await entryAt(user, '/Desktop'))!,
+            });
+
+            const copiedChildren =
+                await server.stores.fsEntry.listChildrenOfParents([copy], {
+                    limit: 100,
+                });
+            expect(copiedChildren.map((entry) => entry.name).sort()).toEqual([
+                'B',
+                'in-a.txt',
+            ]);
+        }, 10_000);
+    });
+
     it('moves a file into another directory', async () => {
         const entry = await writeFile(
             user,
