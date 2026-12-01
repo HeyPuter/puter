@@ -254,6 +254,9 @@ const UPLOAD_NOT_RECEIVED = 'Upload content was not received';
 const uploadNotReceivedError = (): HttpError =>
     new HttpError(400, UPLOAD_NOT_RECEIVED, { legacyCode: 'bad_request' });
 
+const uploadTargetMovedError = (): HttpError =>
+    new HttpError(409, 'Upload target has moved', { legacyCode: 'conflict' });
+
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
     if (session.status === 'pending') return;
@@ -997,12 +1000,6 @@ export class FSService extends PuterService {
                 overwrittenUids.add(existingEntry.uuid);
             }
 
-            // An overwrite reuses the entry's uuid as the object key, so the
-            // bytes must land in the bucket the entry already lives in —
-            // resolved the same way reads resolve it. Uploading to this
-            // server's bucket instead would repoint the row and strand the
-            // old object in the old bucket: a storage leak, and the replaced
-            // content survives there unreferenced.
             if (existingEntry?.bucket) {
                 normalizedInput = {
                     ...normalizedInput,
@@ -1029,11 +1026,11 @@ export class FSService extends PuterService {
 
     #toCreateInput(
         normalizedInput: NormalizedWriteInput,
-        objectKey: string,
+        uuid: string,
     ): FSEntryCreateInput {
         return {
             userId: normalizedInput.userId,
-            uuid: objectKey,
+            uuid,
             path: normalizedInput.path,
             size: normalizedInput.size,
             contentType: normalizedInput.contentType,
@@ -1800,33 +1797,21 @@ export class FSService extends PuterService {
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
     ): Promise<void> {
-        const cleanupTargets = uploadedItems
-            .map((uploadedItem) => {
-                const preparedItem = preparedBatch.itemsByIndex.get(
-                    uploadedItem.index,
-                );
-                if (
-                    !preparedItem ||
-                    uploadedItem.objectKey === preparedItem.existingEntry?.uuid
-                ) {
-                    return null;
-                }
-
-                return {
-                    bucket: preparedItem.normalizedInput.bucket,
-                    bucketRegion: preparedItem.normalizedInput.bucketRegion,
-                    objectKey: uploadedItem.objectKey,
-                };
-            })
-            .filter(
-                (
-                    target,
-                ): target is {
-                    bucket: string;
-                    bucketRegion: string;
-                    objectKey: string;
-                } => Boolean(target),
+        const cleanupTargets = uploadedItems.flatMap((uploadedItem) => {
+            const preparedItem = preparedBatch.itemsByIndex.get(
+                uploadedItem.index,
             );
+            return preparedItem
+                ? [
+                      {
+                          bucket: preparedItem.normalizedInput.bucket,
+                          bucketRegion:
+                              preparedItem.normalizedInput.bucketRegion,
+                          objectKey: preparedItem.objectKey,
+                      },
+                  ]
+                : [];
+        });
 
         if (cleanupTargets.length === 0) {
             return;
@@ -2243,7 +2228,7 @@ export class FSService extends PuterService {
                 uploadedItemMap.set(uploadedItem.index, uploadedItem);
             }
 
-            const createInputs = preparedBatch.items.map((item) => {
+            const uploads = preparedBatch.items.map((item) => {
                 const uploadedItem = uploadedItemMap.get(item.index);
                 if (!uploadedItem) {
                     throw new HttpError(
@@ -2253,13 +2238,16 @@ export class FSService extends PuterService {
                     );
                 }
                 item.normalizedInput.size = uploadedItem.uploadedSize;
-                return this.#toCreateInput(
-                    item.normalizedInput,
-                    uploadedItem.objectKey,
-                );
+                return {
+                    input: this.#toCreateInput(
+                        item.normalizedInput,
+                        item.existingEntry?.uuid ?? uploadedItem.objectKey,
+                    ),
+                    objectKey: uploadedItem.objectKey,
+                };
             });
 
-            const fsEntries = await this.#createUploadedEntries(createInputs);
+            const fsEntries = await this.#createUploadedEntries(uploads);
             return preparedBatch.items.map((item, index) => {
                 const fsEntry = fsEntries[index];
                 if (!fsEntry) {
@@ -3180,9 +3168,7 @@ export class FSService extends PuterService {
         const target =
             await this.stores.fsEntry.getEntryByUuidFromPrimary(liveKey);
         if (!target || !entryNamesMatch(target.path, session.targetPath)) {
-            throw new HttpError(409, 'Upload target has moved', {
-                legacyCode: 'conflict',
-            });
+            throw uploadTargetMovedError();
         }
         await this.#moveObjectOntoKey(
             session.objectKey,
@@ -3222,11 +3208,79 @@ export class FSService extends PuterService {
         }
     }
 
+    async #createUploadedEntries(
+        uploads: Array<{ input: FSEntryCreateInput; objectKey: string }>,
+    ): Promise<Array<FSEntry | undefined>> {
+        const overwrites = uploads.flatMap((upload, index) =>
+            upload.input.uuid === upload.objectKey
+                ? []
+                : [{ ...upload, index }],
+        );
+        const landings = await runWithConcurrencyLimitSettled(
+            overwrites,
+            8,
+            ({ input, objectKey }) => this.#landOverwrite(input, objectKey),
+        );
+        const failed = landings.find(
+            (landing) => landing.status === 'rejected',
+        );
+        if (failed?.status === 'rejected') throw failed.reason;
+
+        const entries: Array<FSEntry | undefined> = [];
+        landings.forEach((landing, i) => {
+            if (landing.status === 'fulfilled') {
+                entries[overwrites[i]!.index] = landing.value;
+            }
+        });
+        const creates = uploads.flatMap((upload, index) =>
+            upload.input.uuid === upload.objectKey
+                ? [{ input: upload.input, index }]
+                : [],
+        );
+        if (creates.length > 0) {
+            const created = await this.#createEntriesForUploads(
+                creates.map(({ input }) => input),
+            );
+            creates.forEach(({ index }, i) => {
+                entries[index] = created[i];
+            });
+        }
+        return entries;
+    }
+
+    async #landOverwrite(
+        input: FSEntryCreateInput,
+        objectKey: string,
+    ): Promise<FSEntry> {
+        const [entry] = await this.stores.fsEntry.batchCreateEntries(
+            [input],
+            true,
+        );
+        if (
+            !entry ||
+            entry.uuid !== input.uuid ||
+            !entryNamesMatch(entry.path, input.path)
+        ) {
+            throw uploadTargetMovedError();
+        }
+        await this.#moveObjectOntoKey(
+            objectKey,
+            entry.uuid,
+            {
+                bucket: this.stores.s3Object.resolveBucket(input.bucket),
+                region: this.stores.s3Object.resolveRegion(input.bucketRegion),
+                size: input.size,
+            },
+            input.contentType,
+        );
+        return entry;
+    }
+
     /**
      * Creates the rows for objects already uploaded. A row another writer
      * created first keeps its uuid, so those bytes move onto that key.
      */
-    async #createUploadedEntries(
+    async #createEntriesForUploads(
         inputs: FSEntryCreateInput[],
     ): Promise<FSEntry[]> {
         const entries = await this.stores.fsEntry.batchCreateEntries(
@@ -3241,16 +3295,8 @@ export class FSService extends PuterService {
         });
         if (raced.length === 0) return entries;
 
-        const adopted = await this.stores.fsEntry.batchCreateEntries(
-            raced.map(({ input, liveKey }) => ({ ...input, uuid: liveKey })),
-            true,
-        );
-        const landed = raced.flatMap((race, i) => {
-            const entry = adopted[i];
-            return entry?.uuid === race.liveKey ? [{ ...race, entry }] : [];
-        });
         await Promise.all(
-            landed.map(({ input, liveKey }) =>
+            raced.map(({ input, liveKey }) =>
                 this.#moveObjectOntoKey(
                     input.uuid,
                     liveKey,
@@ -3267,12 +3313,19 @@ export class FSService extends PuterService {
                 ),
             ),
         );
-        if (landed.length !== raced.length) {
-            throw new HttpError(409, 'Write target changed mid-write', {
-                legacyCode: 'conflict',
-            });
-        }
-        for (const { index, entry } of landed) entries[index] = entry;
+        const adopted = await this.stores.fsEntry.batchCreateEntries(
+            raced.map(({ input, liveKey }) => ({ ...input, uuid: liveKey })),
+            true,
+        );
+        raced.forEach(({ index, liveKey }, i) => {
+            const entry = adopted[i];
+            if (entry?.uuid !== liveKey) {
+                throw new HttpError(409, 'Write target changed mid-write', {
+                    legacyCode: 'conflict',
+                });
+            }
+            entries[index] = entry;
+        });
         return entries;
     }
 
@@ -3840,8 +3893,13 @@ export class FSService extends PuterService {
                 ? uploadBody.finalizeContentHashSha256()
                 : uploadBody.contentHashSha256;
 
-            const createInput = this.#toCreateInput(normalizedInput, objectKey);
-            [fsEntry] = await this.#createUploadedEntries([createInput]);
+            const createInput = this.#toCreateInput(
+                normalizedInput,
+                existingEntry?.uuid ?? objectKey,
+            );
+            [fsEntry] = await this.#createUploadedEntries([
+                { input: createInput, objectKey },
+            ]);
             if (!fsEntry) {
                 throw new Error('Failed to create entry');
             }
