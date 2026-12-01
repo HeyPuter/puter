@@ -8,6 +8,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## November 30, 2026
 
+- Fixed the OpenAI-compatible Responses endpoint, `/puterai/openai/v1/responses`, reporting a reply that `max_output_tokens` cut off as `completed`. The response has `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`, and a streamed one ends with a `response.incomplete` event.
 - Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.
 
 ## November 29, 2026

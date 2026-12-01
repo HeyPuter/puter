@@ -764,6 +764,7 @@ export class PuterAIController extends PuterController {
 
             let sequenceNumber = 0;
             let usage: Record<string, unknown> | null = null;
+            let finishReason: string | undefined;
             let messageItem: {
                 id: string;
                 type: string;
@@ -980,6 +981,7 @@ export class PuterAIController extends PuterController {
                         usage = responsesUsage(
                             ev.usageDetails as UsageDetails | undefined,
                         );
+                        finishReason = ev.finish_reason as string | undefined;
                     } else if (ev.type === 'error') {
                         sendEvent({
                             type: 'error',
@@ -995,8 +997,9 @@ export class PuterAIController extends PuterController {
                 },
                 {
                     onEnd: () => {
+                        const ending = responseEnding(finishReason);
                         if (messageItem) {
-                            messageItem.status = 'completed';
+                            messageItem.status = ending.status;
                             sendEvent({
                                 type: 'response.output_text.done',
                                 output_index: messageOutputIndex,
@@ -1019,7 +1022,7 @@ export class PuterAIController extends PuterController {
                             });
                         }
                         sendEvent({
-                            type: 'response.completed',
+                            type: `response.${ending.status}`,
                             response: createResponseShell({
                                 responseId,
                                 createdAt,
@@ -1027,7 +1030,7 @@ export class PuterAIController extends PuterController {
                                 body,
                                 output,
                                 usage,
-                                status: 'completed',
+                                ...ending,
                             }),
                         });
                         res.write('data: [DONE]\n\n');
@@ -1057,7 +1060,11 @@ export class PuterAIController extends PuterController {
             (messageResult as unknown as { usageDetails?: UsageDetails })
                 .usageDetails,
         );
-        const outputItems = responseOutputFromResult(messageResult);
+        const ending = responseEnding(wireFinishReason(messageResult));
+        const outputItems = responseOutputFromResult(
+            messageResult,
+            ending.status,
+        );
 
         res.json(
             createResponseShell({
@@ -1067,7 +1074,7 @@ export class PuterAIController extends PuterController {
                 body,
                 output: outputItems,
                 usage,
-                status: 'completed',
+                ...ending,
             }),
         );
     };
@@ -1626,6 +1633,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
 
 const responseOutputFromResult = (
     result: Extract<IChatCompleteResult, { message?: unknown }>,
+    messageStatus: ResponseEnding['status'],
 ): unknown[] => {
     const output: unknown[] = [];
     const message = (result.message ?? {}) as Record<string, unknown>;
@@ -1649,7 +1657,7 @@ const responseOutputFromResult = (
             id: generateId('msg'),
             type: 'message',
             role: 'assistant',
-            status: 'completed',
+            status: messageStatus,
             content: [{ type: 'output_text', text: content, annotations: [] }],
         });
     }
@@ -1682,6 +1690,15 @@ const responseOutputFromResult = (
     return output;
 };
 
+type ResponseEnding =
+    | { status: 'completed'; incompleteReason: null }
+    | { status: 'incomplete'; incompleteReason: 'max_output_tokens' };
+
+const responseEnding = (finishReason: string | undefined): ResponseEnding =>
+    finishReason === 'length'
+        ? { status: 'incomplete', incompleteReason: 'max_output_tokens' }
+        : { status: 'completed', incompleteReason: null };
+
 interface ResponseShellParams {
     responseId: string;
     createdAt: number;
@@ -1689,7 +1706,8 @@ interface ResponseShellParams {
     body: Record<string, unknown>;
     output: unknown[];
     usage?: Record<string, unknown> | null;
-    status: string;
+    status: 'in_progress' | ResponseEnding['status'];
+    incompleteReason?: ResponseEnding['incompleteReason'];
 }
 
 const createResponseShell = ({
@@ -1700,13 +1718,14 @@ const createResponseShell = ({
     output,
     usage,
     status,
+    incompleteReason,
 }: ResponseShellParams): Record<string, unknown> => ({
     id: responseId,
     object: 'response',
     created_at: createdAt,
     status,
     error: null,
-    incomplete_details: null,
+    incomplete_details: incompleteReason ? { reason: incompleteReason } : null,
     instructions: body.instructions ?? null,
     metadata: body.metadata ?? null,
     model,
