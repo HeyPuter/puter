@@ -782,7 +782,8 @@ describe('PuterHomepageService — signed-out homepage cache', () => {
     const homeReq = (over: Record<string, unknown> = {}) =>
         makeReq({
             method: 'GET',
-            acceptsEncodings: (enc: string) => enc,
+            originalUrl: '/',
+            acceptsEncodings: (...encodings: string[]) => encodings[0],
             ...over,
         } as never);
 
@@ -847,7 +848,7 @@ describe('PuterHomepageService — signed-out homepage cache', () => {
         await sendHome(service);
         const plain = await sendHome(
             service,
-            homeReq({ acceptsEncodings: () => false }),
+            homeReq({ acceptsEncodings: () => 'identity' }),
         );
         expect(plain.headers['Content-Encoding']).toBeUndefined();
         expect(plain.body).toContain('<p>render 1</p>');
@@ -864,7 +865,15 @@ describe('PuterHomepageService — signed-out homepage cache', () => {
         ['a signed-in visitor', {}, { actor: { user: { id: 1 } } }],
         ['a session cookie', {}, { guiTokenDigest: undefined }],
         ['a popup embed', {}, { popupFrame: { hostOrigin: null } }],
-        ['a query string', { query: { embedded_in_popup: 'true' } }, {}],
+        [
+            'a query string',
+            {
+                originalUrl: '/?embedded_in_popup=true',
+                query: { embedded_in_popup: 'true' },
+            },
+            {},
+        ],
+        ['an empty query string', { originalUrl: '/?&' }, {}],
         ['another path', { path: '/settings' }, {}],
         ['a HEAD request', { method: 'HEAD' }, {}],
     ])('renders every time for %s', async (_label, reqOver, ctx) => {
@@ -880,6 +889,60 @@ describe('PuterHomepageService — signed-out homepage cache', () => {
                 popupFrame as never,
             );
         }
+        expect(emit).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't keep a page an addon failed to render into", async () => {
+        let renders = 0;
+        const emit = vi.fn(
+            async (
+                _key: string,
+                event: unknown,
+                meta: { listener_failed?: boolean },
+            ) => {
+                if (++renders === 1) {
+                    meta.listener_failed = true;
+                    return;
+                }
+                (event as { bodyContent: string }).bodyContent +=
+                    '<p>addon</p>';
+            },
+        );
+        const service = makeService({}, emit as never);
+
+        const first = await sendHome(service);
+        const second = await sendHome(service);
+        const third = await sendHome(service);
+
+        expect(emit).toHaveBeenCalledTimes(2);
+        const html = (sent: { body?: string | Buffer }) =>
+            gunzipSync(sent.body as Buffer).toString('utf8');
+        expect(html(first)).not.toContain('<p>addon</p>');
+        expect(html(second)).toContain('<p>addon</p>');
+        expect(third.body).toBe(second.body);
+    });
+
+    it('a failed render that outlived its entry leaves the newer page cached', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        let failFirst!: (e: Error) => void;
+        let renders = 0;
+        const emit = vi.fn(async () => {
+            if (++renders === 1)
+                await new Promise((_resolve, reject) => {
+                    failFirst = reject;
+                });
+        });
+        const service = makeService({}, emit as never);
+
+        const slow = sendHome(service);
+        await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(1));
+        vi.setSystemTime(Date.now() + 60_001);
+        await sendHome(service);
+        // The emit failure is caught, so the stale render still answers.
+        failFirst(new Error('listener exploded'));
+        await slow;
+        await sendHome(service);
+
         expect(emit).toHaveBeenCalledTimes(2);
     });
 

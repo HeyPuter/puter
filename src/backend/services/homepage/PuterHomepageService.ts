@@ -22,6 +22,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { Request, Response } from 'express';
+import type { EventMetadata } from '../../clients/event/types.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { PuterService } from '../types.js';
 import { notificationsFoldInEnabled } from '../notification/notificationSocket.js';
@@ -370,11 +371,11 @@ export class PuterHomepageService extends PuterService {
             !actor &&
             guiTokenDigest === null &&
             !popupFrame &&
-            Object.keys(req.query ?? {}).length === 0
+            !req.originalUrl.includes('?')
         ) {
             const page = await this.#anonymousHomePage(req, meta);
             res.vary('Accept-Encoding').type('html');
-            if (req.acceptsEncodings('gzip')) {
+            if (req.acceptsEncodings('gzip', 'identity') === 'gzip') {
                 // Already encoded, so the compression middleware passes it through.
                 res.setHeader('Content-Encoding', 'gzip');
                 res.send(page.gzip);
@@ -384,7 +385,7 @@ export class PuterHomepageService extends PuterService {
             return;
         }
 
-        const html = await this.#renderShell(
+        const { html } = await this.#renderShell(
             { req, actor: actor ?? null, guiTokenDigest },
             meta,
             popupFrame,
@@ -394,20 +395,28 @@ export class PuterHomepageService extends PuterService {
 
     // -- Internals ----------------------------------------------------
 
-    /** One render per host at a time; a failed render isn't kept. */
+    /**
+     * One render per host at a time. A failed render, or one missing an addon's
+     * markup, is served to the requests already waiting on it and not kept.
+     */
     #anonymousHomePage(req: Request, meta: PageMeta): Promise<CachedShell> {
         const key = `${req.protocol}://${req.hostname}`;
         const cached = this.#anonymousHome.get(key);
         if (cached) return cached;
-        const rendering = (async () => {
+        const forget = () => {
+            if (this.#anonymousHome.get(key) === rendering)
+                this.#anonymousHome.delete(key);
+        };
+        const rendering: Promise<CachedShell> = (async () => {
             try {
-                const html = await this.#renderShell(
+                const { html, complete } = await this.#renderShell(
                     { req, actor: null, guiTokenDigest: null },
                     meta,
                 );
+                if (!complete) forget();
                 return { html, gzip: gzipSync(html) };
             } catch (e) {
-                this.#anonymousHome.delete(key);
+                forget();
                 throw e;
             }
         })();
@@ -421,7 +430,7 @@ export class PuterHomepageService extends PuterService {
         },
         meta: PageMeta,
         popupFrame?: PopupFrame,
-    ): Promise<string> {
+    ): Promise<{ html: string; complete: boolean }> {
         const { req, actor, guiTokenDigest } = ctx;
         const env = this.config.env ?? 'prod';
         const bundled = env !== 'dev' || this.config.use_bundled_gui === true;
@@ -488,17 +497,26 @@ export class PuterHomepageService extends PuterService {
             prependBodyContent: '',
         };
 
+        // Set when a listener throws, so the page is missing its markup.
+        const emitMeta: EventMetadata = {};
+        let complete = true;
         try {
             // emitAndWait — extensions mutate `bodyContent` / `headContent` /
             // `prependHeadContent` / `prependBodyContent` on `event`, and
             // `#buildHtml` reads those fields below. Plain `emit` would
             // return before the listeners ran.
-            await this.clients.event.emitAndWait('puter.gui.addons', event, {});
+            await this.clients.event.emitAndWait(
+                'puter.gui.addons',
+                event,
+                emitMeta,
+            );
+            complete = emitMeta.listener_failed !== true;
         } catch (e) {
+            complete = false;
             console.warn('[homepage] puter.gui.addons emit failed:', e);
         }
 
-        return this.#buildHtml({
+        const html = this.#buildHtml({
             meta,
             assetDir,
             bundled,
@@ -506,6 +524,7 @@ export class PuterHomepageService extends PuterService {
             event,
             guiParams,
         });
+        return { html, complete };
     }
 
     #buildHtml(args: {
