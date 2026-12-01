@@ -320,10 +320,15 @@ export class WebDAVController extends PuterController {
         // Expand `~`/`~/...` against the authenticated actor's username.
         // WebDAV doesn't standardize `~`, but some clients do — and the
         // pre-existing behaviour silently expanded it via the FS store.
-        const davPath = await resolveSharePath(
-            this.stores.fsEntry,
-            actor,
-            expandTildePath(decodeURIComponent(req.path), actor.user.username),
+        const davPath = withoutTrailingSlash(
+            await resolveSharePath(
+                this.stores.fsEntry,
+                actor,
+                expandTildePath(
+                    decodeURIComponent(req.path),
+                    actor.user.username,
+                ),
+            ),
         );
 
         return {
@@ -1309,8 +1314,22 @@ export class WebDAVController extends PuterController {
         }
         // The destination is addressed the same way as the request path, so a
         // client that browsed into a share names its target the same way too.
-        return resolveSharePath(this.stores.fsEntry, Context.get('actor'), raw);
+        return withoutTrailingSlash(
+            await resolveSharePath(
+                this.stores.fsEntry,
+                Context.get('actor'),
+                raw,
+            ),
+        );
     }
+}
+
+/**
+ * Clients address collections as `/dir/` or `/dir` interchangeably; locks are
+ * keyed by path, so both must name the same one.
+ */
+function withoutTrailingSlash(path: string): string {
+    return path.replace(/(?<=.)\/+$/u, '');
 }
 
 // -- Middleware helpers -----------------------------------------------
