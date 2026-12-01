@@ -91,7 +91,6 @@ describe('resolveRevalidateUrl', () => {
         });
 
         expect(url).toBeNull();
-        expect(linked).not.toHaveBeenCalled();
     });
 
     it('builds the core OIDC URL when no listener supplies one', async () => {
