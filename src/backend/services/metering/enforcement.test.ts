@@ -35,6 +35,7 @@ import {
     creditEnforcementExempt,
     creditRelief,
     enforcementEnabled,
+    onStorageReserve,
     storageAdmission,
     subscriptionEnforcementEnabled,
     subscriptionSatisfies,
@@ -255,6 +256,10 @@ describe('storageAdmission', () => {
         };
     };
 
+    /** The request a gate marks, carrying the response it stamps. */
+    const requestFor = (res: ReturnType<typeof response>) =>
+        ({ res }) as { res: typeof res; storageReserveUser?: string };
+
     const refilling = () => ({
         emitAndWait: vi.fn(
             async (_key: string, refusal: { refilled: boolean }) => {
@@ -264,23 +269,27 @@ describe('storageAdmission', () => {
     });
     const listenerRefusing = () => ({ emitAndWait: vi.fn(async () => {}) });
 
-    it('runs on credits, unstamped, while the account has some', async () => {
+    it('runs on credits, unmarked and unstamped, while the account has some', async () => {
         const res = response();
+        const req = requestFor(res);
         await expect(
             storageAdmission(funded(), userActor(), config(), {
-                res: res as never,
+                req: req as never,
             }),
         ).resolves.toBe('credits');
         expect(res.headers.size).toBe(0);
+        expect(req.storageReserveUser).toBeUndefined();
     });
 
-    it('runs on the reserve once credits are gone, and stamps the response', async () => {
+    it('runs on the reserve once credits are gone, marks the request and stamps the response', async () => {
         const res = response();
+        const req = requestFor(res);
         await expect(
             storageAdmission(onReserve(), userActor(), config(), {
-                res: res as never,
+                req: req as never,
             }),
         ).resolves.toBe('storageReserve');
+        expect(req.storageReserveUser).toBe('user-uuid');
         expect(res.headers.get(USAGE_HEADER)).toBe(USAGE_EXHAUSTED);
         expect(res.headers.get('Access-Control-Expose-Headers')).toBe(
             USAGE_HEADER,
@@ -290,10 +299,10 @@ describe('storageAdmission', () => {
     it('adds to the headers a host already exposes, once', async () => {
         const res = response({ 'Access-Control-Expose-Headers': 'DAV, ETag' });
         await storageAdmission(onReserve(), userActor(), config(), {
-            res: res as never,
+            req: requestFor(res) as never,
         });
         await storageAdmission(onReserve(), userActor(), config(), {
-            res: res as never,
+            req: requestFor(res) as never,
         });
         expect(res.headers.get('Access-Control-Expose-Headers')).toEqual([
             'DAV, ETag',
@@ -305,7 +314,7 @@ describe('storageAdmission', () => {
         const res = { ...response(), headersSent: true };
         await expect(
             storageAdmission(onReserve(), userActor(), config(), {
-                res: res as never,
+                req: requestFor(res) as never,
             }),
         ).resolves.toBe('storageReserve');
         expect(res.setHeader).not.toHaveBeenCalled();
@@ -327,14 +336,16 @@ describe('storageAdmission', () => {
     it('asks for relief before drawing on the reserve', async () => {
         const events = refilling();
         const res = response();
+        const req = requestFor(res);
         await expect(
             storageAdmission(onReserve(), userActor(), config(), {
                 events: events as never,
-                res: res as never,
+                req: req as never,
             }),
         ).resolves.toBe('credits');
         expect(events.emitAndWait).toHaveBeenCalledTimes(1);
         expect(res.headers.size).toBe(0);
+        expect(req.storageReserveUser).toBeUndefined();
     });
 
     it('falls back to the reserve when relief adds nothing', async () => {
@@ -348,7 +359,7 @@ describe('storageAdmission', () => {
     });
 
     it('asks no listener without events', async () => {
-        // KV and WebDAV pass none, so running out never triggers a charge.
+        // KV and `/token-read` pass none, so running out never triggers a charge.
         await expect(
             storageAdmission(spent(), userActor(), config()),
         ).resolves.toBeNull();
@@ -366,9 +377,13 @@ describe('storageAdmission', () => {
         await expect(
             storageAdmission(undefined, userActor(), config()),
         ).resolves.toBe('credits');
+        const workerReq = requestFor(response());
         await expect(
-            storageAdmission(metering, workerActor(), config()),
+            storageAdmission(metering, workerActor(), config(), {
+                req: workerReq as never,
+            }),
         ).resolves.toBe('credits');
+        expect(workerReq.storageReserveUser).toBeUndefined();
         expect(metering.creditStateCached).not.toHaveBeenCalled();
     });
 
@@ -394,6 +409,22 @@ describe('storageAdmission', () => {
             assertActorHasCredits(metering, userActor(), config()),
         ).rejects.toMatchObject({ statusCode: 402 });
         expect(metering.creditStateCached).not.toHaveBeenCalled();
+    });
+});
+
+describe('onStorageReserve', () => {
+    const user = (uuid: string) => ({ user: { uuid } }) as Actor;
+
+    it('holds only for the account the request was admitted for', () => {
+        const req = { storageReserveUser: 'u-1' };
+        expect(onStorageReserve(req, user('u-1'))).toBe(true);
+        // A hosted site bills its owner, who was never admitted.
+        expect(onStorageReserve(req, user('u-2'))).toBe(false);
+    });
+
+    it('does not hold for a request nothing admitted on the reserve', () => {
+        expect(onStorageReserve({}, user('u-1'))).toBe(false);
+        expect(onStorageReserve(undefined, user('u-1'))).toBe(false);
     });
 });
 

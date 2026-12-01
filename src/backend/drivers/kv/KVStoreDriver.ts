@@ -44,6 +44,7 @@ import {
 import { KV_SHARE_HANDLE_WIDTHS } from '../../stores/events/columnWidths.js';
 import {
     assertActorCanUseStorage,
+    onStorageReserve,
     storageAdmission,
 } from '../../services/metering/enforcement.js';
 import { isKvHandleId } from '../../services/events/subjects.js';
@@ -428,7 +429,7 @@ export class KVStoreDriver extends PuterDriver {
                 this.services.metering,
                 actor,
                 this.config,
-                { res: Context.get('req')?.res },
+                { req: Context.get('req') },
             );
         }
 
@@ -795,13 +796,18 @@ export class KVStoreDriver extends PuterDriver {
         const actor = opts.actor;
         if (!actor) return;
         const metering = this.services.metering;
+        // Only a call admitted on the storage reserve may draw on it.
+        const onReserve = onStorageReserve(Context.get('req'), actor);
+        const reserveCost = (cost: number) => (onReserve ? cost : undefined);
         if (usage.read > 0) {
+            const cost = KV_COSTS['kv:read'] * usage.read;
             void metering
                 .incrementUsage(
                     actor,
                     'kv:read',
                     usage.read,
-                    KV_COSTS['kv:read'] * usage.read,
+                    cost,
+                    reserveCost(cost),
                 )
                 .catch((e) =>
                     console.warn(
@@ -815,21 +821,25 @@ export class KVStoreDriver extends PuterDriver {
             // call would cost more than the call records, which would undo the
             // saving the cache exists for. Buffered in with the actor's other
             // sub-microcent usage and written once for all of it.
+            const cost = KV_COSTS['kv:read:cached'] * usage.cachedRead;
             metering.bufferIncrementUsages(actor, [
                 {
                     usageType: 'kv:read:cached',
                     usageAmount: usage.cachedRead,
-                    costOverride: KV_COSTS['kv:read:cached'] * usage.cachedRead,
+                    costOverride: cost,
+                    storageReserveCost: reserveCost(cost),
                 },
             ]);
         }
         if (usage.write > 0) {
+            const cost = KV_COSTS['kv:write'] * usage.write;
             void metering
                 .incrementUsage(
                     actor,
                     'kv:write',
                     usage.write,
-                    KV_COSTS['kv:write'] * usage.write,
+                    cost,
+                    reserveCost(cost),
                 )
                 .catch((e) =>
                     console.warn(
@@ -1037,7 +1047,7 @@ export class KVStoreDriver extends PuterDriver {
                 this.services.metering,
                 opts.actor,
                 this.config,
-                { res: Context.get('req')?.res },
+                { req: Context.get('req') },
             );
         }
         const handlePrefix = opts.handlePrefix;
@@ -1240,7 +1250,7 @@ export class KVStoreDriver extends PuterDriver {
                 this.services.metering,
                 opts.actor,
                 this.config,
-                { res: Context.get('req')?.res },
+                { req: Context.get('req') },
             )) === null
         ) {
             return null;

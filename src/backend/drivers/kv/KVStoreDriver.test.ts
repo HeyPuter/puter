@@ -14,6 +14,7 @@ import { PuterServer } from '../../server.ts';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_STORAGE_RESERVE_SHARE,
+    METRICS_V2_PREFIX,
 } from '../../services/metering/consts.ts';
 import {
     APP_DATA_KV_METHOD_OPS,
@@ -2074,12 +2075,27 @@ describe('KVStoreDriver', () => {
         ) => {
             const sub =
                 await server.services.metering.getActorSubscription(spender);
+            const cost =
+                sub.monthUsageAllowance + (reserve ? reserveSize() : 0);
+            // Only usage of a call admitted on the reserve may draw on it.
             await server.services.metering.incrementUsage(
                 spender,
                 'kv:read',
                 1,
-                sub.monthUsageAllowance + (reserve ? reserveSize() : 0),
+                cost,
+                reserve ? cost : undefined,
             );
+        };
+
+        const monthRecord = async (a: Actor) => {
+            const month = new Date().toISOString().slice(0, 7);
+            const { res } = await server.stores.meteringBuffer.readExact({
+                key: `${METRICS_V2_PREFIX}:actor:${a.user.uuid}:${month}`,
+            });
+            return res as {
+                total?: number;
+                storageReserveUsed?: number;
+            } | null;
         };
 
         /** A response the driver can stamp, reached as `req.res`. */
@@ -2134,6 +2150,76 @@ describe('KVStoreDriver', () => {
             expect(listing.headers.get('access-control-expose-headers')).toBe(
                 'X-Puter-Usage',
             );
+        });
+
+        it('charges what a call admitted on the reserve writes to the reserve', async () => {
+            await exhaust(actor, { reserve: false });
+            const increment = vi.spyOn(
+                server.services.metering,
+                'incrementUsage',
+            );
+            let cost: number | undefined;
+            try {
+                await inRequest(
+                    () => target.set({ key: 'k', value: 'v' }),
+                    fakeResponse().res,
+                );
+                const write = increment.mock.calls.find(
+                    ([, type]) => type === 'kv:write',
+                );
+                cost = write![3];
+                expect(cost).toBeGreaterThan(0);
+                expect(write![4]).toBe(cost);
+            } finally {
+                increment.mockRestore();
+            }
+            await vi.waitFor(async () =>
+                expect((await monthRecord(actor))?.storageReserveUsed).toBe(
+                    cost,
+                ),
+            );
+        });
+
+        it('leaves a call on credits, and a worker session, off the reserve', async () => {
+            const worker = makeActor({
+                session: { uid: 'worker-session', kind: 'worker' },
+            });
+            await exhaust(worker, { reserve: false });
+            const increment = vi.spyOn(
+                server.services.metering,
+                'incrementUsage',
+            );
+            try {
+                await inRequest(
+                    () => target.set({ key: 'k', value: 'v' }),
+                    fakeResponse().res,
+                );
+                await runWithContext(
+                    {
+                        actor: worker,
+                        req: { res: fakeResponse().res } as unknown as Request,
+                    },
+                    () => target.set({ key: 'k', value: 'v' }),
+                );
+                const writes = increment.mock.calls.filter(
+                    ([, type]) => type === 'kv:write',
+                );
+                expect(writes).toHaveLength(2);
+                for (const call of writes) expect(call[4]).toBeUndefined();
+            } finally {
+                increment.mockRestore();
+            }
+            // The worker's write has settled, past its spent allowance.
+            const { monthUsageAllowance } =
+                await server.services.metering.getActorSubscription(worker);
+            await vi.waitFor(async () =>
+                expect((await monthRecord(worker))?.total).toBeGreaterThan(
+                    monthUsageAllowance,
+                ),
+            );
+            expect(
+                (await monthRecord(worker))?.storageReserveUsed,
+            ).toBeUndefined();
         });
 
         it('leaves a response unstamped while the allowance lasts', async () => {

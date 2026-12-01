@@ -43,6 +43,11 @@ export interface UsageInput {
     usageType: string;
     usageAmount: number;
     costOverride?: number;
+    /**
+     * The part of `costOverride` run up by requests admitted on the storage
+     * reserve; nothing else may draw on it. Never recorded.
+     */
+    storageReserveCost?: number;
 }
 
 export type UsageByType = {

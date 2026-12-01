@@ -26,6 +26,7 @@ import {
     type PuterTestEnv,
 } from '../../testUtil.js';
 import { METRICS_V2_PREFIX } from './consts.js';
+import type { UsageInput } from './types.js';
 
 /**
  * What an account that has spent its whole allowance can and cannot still do,
@@ -52,10 +53,7 @@ describe('metering enforcement over HTTP', () => {
         return { user: user! } as Actor;
     };
 
-    /**
-     * Spend the account's whole monthly allowance, leaving the storage reserve.
-     * A second call spends more than the reserve holds.
-     */
+    /** Spend the account's whole monthly allowance, leaving the storage reserve. */
     const exhaust = async (actor: Actor): Promise<void> => {
         const metering = env.server.services.metering;
         const sub = await metering.getActorSubscription(actor);
@@ -66,6 +64,66 @@ describe('metering enforcement over HTTP', () => {
             sub.monthUsageAllowance,
         );
         expect(await metering.hasAnyUsageCached(actor)).toBe(false);
+    };
+
+    /** Spend more than the reserve holds, as requests admitted on it would. */
+    const spendReserve = async (actor: Actor): Promise<void> => {
+        const metering = env.server.services.metering;
+        const { monthUsageAllowance } =
+            await metering.getActorSubscription(actor);
+        await metering.incrementUsage(
+            actor,
+            'egress:bytes',
+            1,
+            monthUsageAllowance,
+            monthUsageAllowance,
+        );
+        expect(await metering.creditStateCached(actor)).toEqual({
+            hasCredits: false,
+            storageReserve: false,
+        });
+    };
+
+    const reserveUsed = async (actor: Actor) => {
+        const now = new Date();
+        const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+        const { res } = await env.server.stores.meteringBuffer.readExact({
+            key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${month}`,
+        });
+        return (res as { storageReserveUsed?: number } | null)
+            ?.storageReserveUsed;
+    };
+
+    /**
+     * The usages buffered for `actor` while `act` runs, once its responses have
+     * closed, and how much of the reserve settling them drew.
+     */
+    const bufferedFor = async (
+        actor: Actor,
+        act: () => Promise<unknown>,
+        expectTypes: string[],
+    ) => {
+        const metering = env.server.services.metering;
+        await metering.flushBufferedUsages();
+        const before = (await reserveUsed(actor)) ?? 0;
+        const buffered = vi.spyOn(metering, 'bufferIncrementUsages');
+        const usages: UsageInput[] = [];
+        try {
+            await act();
+            await vi.waitFor(() => {
+                usages.length = 0;
+                for (const [a, list] of buffered.mock.calls) {
+                    if (a.user?.uuid === actor.user.uuid) usages.push(...list);
+                }
+                for (const type of expectTypes) {
+                    expect(usages.map((u) => u.usageType)).toContain(type);
+                }
+            });
+        } finally {
+            buffered.mockRestore();
+        }
+        await metering.flushBufferedUsages();
+        return { usages, drawn: ((await reserveUsed(actor)) ?? 0) - before };
     };
 
     /** Counts the `metering.out-of-credits` asks made from here on. */
@@ -163,7 +221,7 @@ describe('metering enforcement over HTTP', () => {
         expect(written.status).toBe(200);
         expectOnReserve(written);
 
-        await exhaust(actor);
+        await spendReserve(actor);
 
         await expectRefused(await fetch(readUrl, { headers: auth }));
 
@@ -214,7 +272,7 @@ describe('metering enforcement over HTTP', () => {
         expect(reserveSet.status).toBe(200);
         expectOnReserve(reserveSet);
 
-        await exhaust(actor);
+        await spendReserve(actor);
 
         await expectRefused(await driverCall(token, 'get', { key: 'k' }));
         expect(relief.count()).toBe(0);
@@ -265,7 +323,7 @@ describe('metering enforcement over HTTP', () => {
         expect(onReserve.status).toBe(200);
         expectOnReserve(onReserve);
 
-        await exhaust(actor);
+        await spendReserve(actor);
 
         await expectRefused(await fetch(url));
         expect(relief.count()).toBe(0);
@@ -326,16 +384,9 @@ describe('metering enforcement over HTTP', () => {
             'kv:write',
             1,
             100,
+            100,
         );
-        const now = new Date();
-        const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-        const { res: stored } =
-            await env.server.stores.meteringBuffer.readExact({
-                key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${month}`,
-            });
-        expect(
-            (stored as { storageReserveUsed?: number }).storageReserveUsed,
-        ).toBeGreaterThan(0);
+        expect(await reserveUsed(actor)).toBe(100);
 
         const res = await fetch(new URL('/metering/usage', env.apiOrigin), {
             headers: { Authorization: `Bearer ${token}` },
@@ -346,8 +397,47 @@ describe('metering enforcement over HTTP', () => {
         expect(JSON.parse(body).allowanceInfo.remaining).toBe(0);
     });
 
-    it('keeps serving a hosted site whose owner is out of budget', async () => {
-        const { username } = env.users.user;
+    it('charges a read admitted on the reserve for its storage op and egress, and a stat nothing', async () => {
+        const { username, token } = await freshUser('reserve-read');
+        const actor = await actorFor(username);
+        const path = `/${username}/Desktop/reserve-read.txt`;
+        await writeFile(actor, path, Buffer.from('contents'));
+        await exhaust(actor);
+        const auth = { Authorization: `Bearer ${token}` };
+
+        const readUrl = new URL('/fs/read', env.apiOrigin);
+        readUrl.searchParams.set('path', path);
+        const read = await bufferedFor(actor, async () => {
+            const res = await fetch(readUrl, { headers: auth });
+            expect(res.status).toBe(200);
+            expectOnReserve(res);
+            await res.text();
+        }, ['egress:bytes', 'storage:read:ops']);
+        for (const usage of read.usages) {
+            expect(usage.storageReserveCost).toBe(usage.costOverride);
+        }
+        const cost = read.usages.reduce((n, u) => n + (u.costOverride ?? 0), 0);
+        expect(cost).toBeGreaterThan(0);
+        expect(read.drawn).toBeCloseTo(cost, 6);
+
+        // Describing a file was never gated, so its egress isn't the reserve's.
+        const stat = await bufferedFor(actor, async () => {
+            const res = await fetch(new URL('/fs/stat', env.apiOrigin), {
+                method: 'POST',
+                headers: { ...auth, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path }),
+            });
+            expect(res.status).toBe(200);
+            await res.text();
+        }, ['egress:bytes']);
+        for (const usage of stat.usages) {
+            expect(usage.storageReserveCost).toBeUndefined();
+        }
+        expect(stat.drawn).toBe(0);
+    });
+
+    it('keeps serving a hosted site whose owner is out of budget, off the reserve', async () => {
+        const { username } = await freshUser('reserve-site');
         const actor = await actorFor(username);
         const home = await env.server.stores.fsEntry.getEntryByPath(
             `/${username}`,
@@ -367,12 +457,19 @@ describe('metering enforcement over HTTP', () => {
         await exhaust(actor);
 
         const port = new URL(env.origin).port;
-        const site = await fetch(
-            `http://${subdomain}.site.puter.localhost:${port}/index.html`,
-        );
-        // Visitors have no say in the owner's balance, so hosting is metered
-        // and never gated.
-        expect(site.status).toBe(200);
-        expect(await site.text()).toContain('hosted');
+        const served = await bufferedFor(actor, async () => {
+            const site = await fetch(
+                `http://${subdomain}.site.puter.localhost:${port}/index.html`,
+            );
+            // Visitors have no say in the owner's balance, so hosting is
+            // metered and never gated.
+            expect(site.status).toBe(200);
+            expect(site.headers.get('x-puter-usage')).toBeNull();
+            expect(await site.text()).toContain('hosted');
+        }, ['egress:bytes']);
+        for (const usage of served.usages) {
+            expect(usage.storageReserveCost).toBeUndefined();
+        }
+        expect(served.drawn).toBe(0);
     });
 });

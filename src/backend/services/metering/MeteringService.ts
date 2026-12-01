@@ -165,6 +165,15 @@ function actorLabel(actor: Actor): string {
     );
 }
 
+/** The part of `cost` a usage may draw from the storage reserve. */
+const reserveShareOf = (
+    storageReserveCost: number | undefined,
+    cost: number,
+): number =>
+    Number.isFinite(storageReserveCost) && (storageReserveCost as number) > 0
+        ? Math.min(cost, storageReserveCost as number)
+        : 0;
+
 /**
  * A group of usage types as one `incr` path map, `detailPathOf` plus its
  * fields.
@@ -458,7 +467,11 @@ export class MeteringService extends PuterService {
         string,
         {
             actor: Actor;
-            amounts: Map<string, { units: number; cost: number }>;
+            /** `reserveCost` is the part of `cost` that may draw on the reserve. */
+            amounts: Map<
+                string,
+                { units: number; cost: number; reserveCost: number }
+            >;
         }
     >();
 
@@ -659,9 +672,10 @@ export class MeteringService extends PuterService {
         usageType: string,
         usageAmount: number,
         costOverride?: number,
+        storageReserveCost?: number,
     ): Promise<UsageByType> {
         return this.batchIncrementUsages(actor, [
-            { usageType, usageAmount, costOverride },
+            { usageType, usageAmount, costOverride, storageReserveCost },
         ]);
     }
 
@@ -686,11 +700,13 @@ export class MeteringService extends PuterService {
                 { units: number; cost: number; count: number }
             > = {};
             let totalBatchCost = 0;
+            let reserveEligibleCost = 0;
 
             for (const {
                 usageType,
                 usageAmount: usageAmountRaw,
                 costOverride: costOverrideRaw,
+                storageReserveCost,
             } of usages) {
                 const usageAmount =
                     !Number.isFinite(usageAmountRaw) || usageAmountRaw < 0
@@ -725,6 +741,10 @@ export class MeteringService extends PuterService {
 
                 const totalCost = costOverride ?? 0;
                 totalBatchCost += totalCost;
+                reserveEligibleCost += reserveShareOf(
+                    storageReserveCost,
+                    totalCost,
+                );
 
                 const escaped = String(usageType).replace(/\./g, PERIOD_ESCAPE);
                 const byTypeEntry = byType[escaped] ?? {
@@ -797,6 +817,7 @@ export class MeteringService extends PuterService {
                 actorSubscription,
                 readAddons ?? null,
                 totalBatchCost,
+                reserveEligibleCost,
             );
             // Before any hold this usage stands for is released.
             await this.stores.creditHold.bump(userId);
@@ -1230,7 +1251,12 @@ export class MeteringService extends PuterService {
             this.usageBuffer.set(key, bucket);
         }
 
-        for (const { usageType, usageAmount, costOverride } of usages) {
+        for (const {
+            usageType,
+            usageAmount,
+            costOverride,
+            storageReserveCost,
+        } of usages) {
             if (!usageType) continue;
             if (!Number.isFinite(usageAmount) || usageAmount <= 0) continue;
             const cost =
@@ -1241,9 +1267,11 @@ export class MeteringService extends PuterService {
             const amount = bucket.amounts.get(usageType) ?? {
                 units: 0,
                 cost: 0,
+                reserveCost: 0,
             };
             amount.units += usageAmount;
             amount.cost += cost;
+            amount.reserveCost += reserveShareOf(storageReserveCost, cost);
             bucket.amounts.set(usageType, amount);
         }
 
@@ -1281,11 +1309,16 @@ export class MeteringService extends PuterService {
             ({ actor, amounts }) =>
                 this.batchIncrementUsages(
                     actor,
-                    [...amounts].map(([usageType, { units, cost }]) => ({
-                        usageType,
-                        usageAmount: units,
-                        costOverride: cost,
-                    })),
+                    [...amounts].map(
+                        ([usageType, { units, cost, reserveCost }]) => ({
+                            usageType,
+                            usageAmount: units,
+                            costOverride: cost,
+                            ...(reserveCost > 0
+                                ? { storageReserveCost: reserveCost }
+                                : {}),
+                        }),
+                    ),
                 ),
         )
             .then((): void => undefined)
@@ -3347,8 +3380,9 @@ export class MeteringService extends PuterService {
      *
      * Spend neither pool covers is owed while a hold taken on an overdraft is
      * live, up to the overdraft. What is owed is paid before the increment, by
-     * purchased credit and then, once a month, the allowance. The rest draws on
-     * the storage reserve, whatever its type, and past that is dropped. Racing
+     * purchased credit and then, once a month, the allowance. Of the rest, up
+     * to `reserveEligibleCost` (what requests admitted on the storage reserve
+     * ran up) draws on the reserve, and the remainder is dropped. Racing
      * settles may overshoot the reserve, as they may `allowanceUsed`.
      *
      * `allowanceUsed` is the month's allowance-charged spend as of after this
@@ -3364,6 +3398,7 @@ export class MeteringService extends PuterService {
         subscription: SubscriptionPolicy,
         addons: UsageAddons | null,
         incrementCost: number,
+        reserveEligibleCost = 0,
     ): Promise<{
         allowanceUsed: number;
         storageReserveUsed: number;
@@ -3452,15 +3487,18 @@ export class MeteringService extends PuterService {
             Math.min(unpaid, overdraft - (owed - paidOff)),
         );
         // Against an unread balance `unpaid` may be credit that wasn't read.
-        const reserveCharge = addons
-            ? Math.min(
-                  Math.max(0, unpaid - newlyOwed),
-                  Math.max(
-                      0,
-                      this.#storageReserveFor(subscription) - reserveUsedBefore,
-                  ),
-              )
-            : 0;
+        const reserveCharge =
+            addons && reserveEligibleCost > 0
+                ? Math.min(
+                      Math.max(0, unpaid - newlyOwed),
+                      reserveEligibleCost,
+                      Math.max(
+                          0,
+                          this.#storageReserveFor(subscription) -
+                              reserveUsedBefore,
+                      ),
+                  )
+                : 0;
 
         const writes: Promise<unknown>[] = [];
         // Recorded, so a later plan with an allowance doesn't count this spend.

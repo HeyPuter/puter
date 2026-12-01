@@ -26,6 +26,7 @@ import {
     STORAGE_OP_COSTS,
     STORAGE_OP_USAGE_TYPES,
 } from '../../../services/metering/costs.js';
+import { onStorageReserve } from '../../../services/metering/enforcement.js';
 import type { UsageInput } from '../../../services/metering/types';
 import { activeSubdomain } from '../../../util/subdomains';
 import '../expressAugmentation';
@@ -213,6 +214,12 @@ export const createEgressMeteringMiddleware = (
                 }
                 if (usages.length === 0) return;
 
+                // Only a request admitted on the storage reserve may draw on it.
+                if (onStorageReserve(req, actor)) {
+                    for (const usage of usages) {
+                        usage.storageReserveCost = usage.costOverride;
+                    }
+                }
                 metering.bufferIncrementUsages!(actor, usages);
             } catch (e) {
                 // Metering is never worth failing a request that already

@@ -625,9 +625,9 @@
     // the separate question of surfaces reserved for paid plans (the
     // vendor-compatible AI endpoints): turn it off on a deployment with no
     // paid plans, or every account is refused them. `storageReserve` is the
-    // share of the free plan's monthly allowance that KV and file operations
-    // may still spend each month once allowance and purchased credit are gone;
-    // 0 refuses them as soon as the rest is spent.
+    // share of the free plan's monthly allowance that KV calls and the file API
+    // (not WebDAV) may still spend each month once allowance and purchased
+    // credit are gone; 0 refuses them as soon as the rest is spent.
     // "meteringEnforcement": { "enabled": true, "workers": false, "subscriptions": true, "storageReserve": 0.1 },
 
     // Fleet-wide spend rate, in micro-cents per minute, past which metering

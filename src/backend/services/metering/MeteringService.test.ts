@@ -6296,17 +6296,20 @@ describe('MeteringService', () => {
         };
         const allowanceOf = async (a: Actor) =>
             (await target.getActorSubscription(a)).monthUsageAllowance;
+        /** Spend as a request admitted on the reserve would. */
+        const spend = (a: Actor, cost: number) =>
+            target.incrementUsage(a, 'kv:write', 1, cost, cost);
 
         it('is drawn only once the allowance and purchased credit are spent', async () => {
             const allowance = await allowanceOf(actor);
             await target.updateAddonCredit(actor.user.uuid!, 1000);
-            await target.incrementUsage(actor, 'kv:read', 1, allowance + 600);
+            await spend(actor, allowance + 600);
             expect(await reserveUsed(actor)).toBeUndefined();
             expect((await target.creditStateCached(actor)).hasCredits).toBe(
                 true,
             );
 
-            await target.incrementUsage(actor, 'kv:read', 1, 500);
+            await spend(actor, 500);
             // 400 of credit was left, so the reserve covers the other 100.
             expect(await reserveUsed(actor)).toBe(100);
             // Right after a purchase the increment's own answer leaves the
@@ -6323,18 +6326,13 @@ describe('MeteringService', () => {
 
         it('stops at its size', async () => {
             const allowance = await allowanceOf(actor);
-            await target.incrementUsage(
-                actor,
-                'kv:read',
-                1,
-                allowance + reserveSize() - 1,
-            );
+            await spend(actor, allowance + reserveSize() - 1);
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
                 storageReserve: true,
             });
 
-            await target.incrementUsage(actor, 'kv:read', 1, 1000);
+            await spend(actor, 1000);
             expect(await reserveUsed(actor)).toBe(reserveSize());
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
@@ -6349,13 +6347,65 @@ describe('MeteringService', () => {
                 monthlyStorageAllowance: 0,
             });
             target.registerSubscriptionResolver(() => 'reserve-paid');
-            await target.incrementUsage(
-                actor,
-                'kv:read',
-                1,
-                toMicroCents(10) + reserveSize() * 3,
-            );
+            await spend(actor, toMicroCents(10) + reserveSize() * 3);
             expect(await reserveUsed(actor)).toBe(reserveSize());
+        });
+
+        it('is not drawn by usage no request admitted on it ran up', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'ai:chat', 1, allowance + 500);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                storageReserve: true,
+            });
+        });
+
+        it('draws only the part of a batch admitted requests ran up', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'ai:chat', 1, allowance);
+            await target.batchIncrementUsages(actor, [
+                { usageType: 'ai:chat', usageAmount: 1, costOverride: 300 },
+                {
+                    usageType: 'kv:write',
+                    usageAmount: 1,
+                    costOverride: 200,
+                    storageReserveCost: 200,
+                },
+            ]);
+            expect(await reserveUsed(actor)).toBe(200);
+        });
+
+        it('draws only the admitted part of a flush that mixes requests', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'ai:chat', 1, allowance);
+            target.bufferIncrementUsages(actor, [
+                {
+                    usageType: 'egress:bytes',
+                    usageAmount: 10,
+                    costOverride: 300,
+                },
+            ]);
+            target.bufferIncrementUsages(actor, [
+                {
+                    usageType: 'egress:bytes',
+                    usageAmount: 10,
+                    costOverride: 200,
+                    storageReserveCost: 200,
+                },
+            ]);
+            await target.flushBufferedUsages();
+            expect(await reserveUsed(actor)).toBe(200);
+
+            // Still one usage type, written once for the flush.
+            await server.stores.meteringBuffer.flushCycle();
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage['egress:bytes']).toEqual({
+                units: 20,
+                cost: 500,
+                count: 1,
+            });
         });
 
         it('draws nothing against a balance it could not read', async () => {
@@ -6373,12 +6423,7 @@ describe('MeteringService', () => {
                     },
                 );
             try {
-                await target.incrementUsage(
-                    actor,
-                    'kv:read',
-                    1,
-                    allowance + 500,
-                );
+                await spend(actor, allowance + 500);
             } finally {
                 get.mockRestore();
             }
@@ -6392,7 +6437,7 @@ describe('MeteringService', () => {
                 monthlyStorageAllowance: 0,
             });
             target.registerSubscriptionResolver(() => 'reserve-unmetered');
-            await target.incrementUsage(actor, 'kv:read', 1, 5000);
+            await spend(actor, 5000);
             expect(await reserveUsed(actor)).toBeUndefined();
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: true,
@@ -6408,7 +6453,7 @@ describe('MeteringService', () => {
                 noAllowance: true,
             });
             target.registerSubscriptionResolver(() => 'reserve-none');
-            await target.incrementUsage(actor, 'kv:read', 1, 100);
+            await spend(actor, 100);
             expect(await reserveUsed(actor)).toBeUndefined();
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
@@ -6421,12 +6466,7 @@ describe('MeteringService', () => {
             try {
                 vi.setSystemTime(SEPTEMBER_MONTH_ISO);
                 const allowance = await allowanceOf(actor);
-                await target.incrementUsage(
-                    actor,
-                    'kv:read',
-                    1,
-                    allowance + reserveSize(),
-                );
+                await spend(actor, allowance + reserveSize());
                 expect(await target.creditStateCached(actor)).toEqual({
                     hasCredits: false,
                     storageReserve: false,
@@ -6434,7 +6474,7 @@ describe('MeteringService', () => {
 
                 vi.setSystemTime(OCTOBER_MONTH_ISO);
                 target.invalidateActorCredits(actor.user.uuid!);
-                await target.incrementUsage(actor, 'kv:read', 1, allowance + 1);
+                await spend(actor, allowance + 1);
                 expect(await target.creditStateCached(actor)).toEqual({
                     hasCredits: false,
                     storageReserve: true,
@@ -6446,12 +6486,7 @@ describe('MeteringService', () => {
 
         it('is read back on a refresh with nothing cached', async () => {
             const allowance = await allowanceOf(actor);
-            await target.incrementUsage(
-                actor,
-                'kv:read',
-                1,
-                allowance + reserveSize(),
-            );
+            await spend(actor, allowance + reserveSize());
             target.invalidateActorCredits(actor.user.uuid!);
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
@@ -6461,7 +6496,7 @@ describe('MeteringService', () => {
 
         it('is assumed absent for a refresh that fails, which admits on credits', async () => {
             const allowance = await allowanceOf(actor);
-            await target.incrementUsage(actor, 'kv:read', 1, allowance + 1);
+            await spend(actor, allowance + 1);
             target.invalidateActorCredits(actor.user.uuid!);
             const read = vi
                 .spyOn(server.stores.meteringBuffer, 'get')
@@ -6481,12 +6516,7 @@ describe('MeteringService', () => {
             const emit = vi.spyOn(server.clients.event, 'emit');
             let charged: Awaited<ReturnType<typeof target.incrementUsage>>;
             try {
-                charged = await target.incrementUsage(
-                    actor,
-                    'kv:read',
-                    1,
-                    allowance + 100,
-                );
+                charged = await spend(actor, allowance + 100);
                 expect(emit).toHaveBeenCalledWith(
                     'metering.balance',
                     expect.objectContaining({
@@ -6556,6 +6586,7 @@ describe('MeteringService storage reserve size', () => {
                 actor,
                 'kv:read',
                 1,
+                monthUsageAllowance * 3,
                 monthUsageAllowance * 3,
             );
             const { res } = await server.stores.meteringBuffer.readExact({

@@ -125,18 +125,18 @@ export type StorageMetering = Pick<MeteringService, 'creditStateCached'>;
 /** What a KV or file operation runs on, or null when it is refused. */
 export type StorageAdmission = 'credits' | 'storageReserve' | null;
 
-type UsageStampTarget = Pick<
-    Response,
-    'headersSent' | 'getHeader' | 'setHeader' | 'append'
->;
+type ReserveRequest = Pick<Request, 'storageReserveUser'> & {
+    res?: Pick<Response, 'headersSent' | 'getHeader' | 'setHeader' | 'append'>;
+};
 
 export interface StorageAdmissionOptions {
     events?: Pick<EventClient, 'emitAndWait'>;
-    res?: UsageStampTarget;
+    /** The request to mark, and whose response to stamp, when admitted on it. */
+    req?: ReserveRequest;
 }
 
 /** Once per response, and only while its headers can still change. */
-const markUsageExhausted = (res: UsageStampTarget | undefined): void => {
+const markUsageExhausted = (res: ReserveRequest['res']): void => {
     if (!res || res.headersSent || res.getHeader(USAGE_HEADER)) return;
     res.setHeader(USAGE_HEADER, USAGE_EXHAUSTED);
     res.append('Access-Control-Expose-Headers', USAGE_HEADER);
@@ -144,14 +144,15 @@ const markUsageExhausted = (res: UsageStampTarget | undefined): void => {
 
 /**
  * Whether a KV or file operation may run, and on what. With `events`, listeners
- * are asked for relief before the reserve is drawn on; a request admitted on
- * the reserve has `res` stamped with {@link USAGE_HEADER}.
+ * are asked for relief before the reserve is drawn on. A request admitted on
+ * the reserve is marked for {@link onStorageReserve} and its response stamped
+ * with {@link USAGE_HEADER}.
  */
 export const storageAdmission = async (
     metering: StorageMetering | undefined,
     actor: Actor | undefined,
     config: EnforcementConfig,
-    { events, res }: StorageAdmissionOptions = {},
+    { events, req }: StorageAdmissionOptions = {},
 ): Promise<StorageAdmission> => {
     if (!metering) return 'credits';
     if (!enforcementEnabled(config)) return 'credits';
@@ -162,9 +163,23 @@ export const storageAdmission = async (
     if (hasCredits) return 'credits';
     if ((await creditRelief(events, actor)).refilled) return 'credits';
     if (!storageReserve) return null;
-    markUsageExhausted(res);
+    if (req) {
+        req.storageReserveUser = actor!.user.uuid;
+        markUsageExhausted(req.res);
+    }
     return 'storageReserve';
 };
+
+/**
+ * Whether usage billed to `actor` for serving `req` may draw on the storage
+ * reserve: only a request admitted on it, and only for the account admitted.
+ */
+export const onStorageReserve = (
+    req: Pick<Request, 'storageReserveUser'> | undefined,
+    actor: Actor,
+): boolean =>
+    req?.storageReserveUser !== undefined &&
+    req.storageReserveUser === actor.user?.uuid;
 
 /**
  * {@link assertActorHasCredits} for KV and file operations, which may also run

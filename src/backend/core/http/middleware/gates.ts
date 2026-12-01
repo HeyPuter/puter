@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { NextFunction, Request, RequestHandler } from 'express';
 import {
     assertActorCanUseStorage,
     assertActorHasCredits,
@@ -89,12 +89,12 @@ const rejectAuth = (req: Request): unknown => {
  * synchronously.
  */
 export const gate = (
-    check: (req: Request, res: Response) => void | Promise<void>,
+    check: (req: Request) => void | Promise<void>,
 ): RequestHandler => {
-    return (req, res, next) => {
+    return (req, _res, next) => {
         let pending: void | Promise<void>;
         try {
-            pending = check(req, res);
+            pending = check(req);
         } catch (err) {
             next(err);
             return;
@@ -554,11 +554,11 @@ export const requireCreditsGate = (
     events?: Pick<EventClient, 'emitAndWait'>,
     { storageReserve = false }: { storageReserve?: boolean } = {},
 ): RequestHandler =>
-    gate((req, res) =>
+    gate((req) =>
         storageReserve
             ? assertActorCanUseStorage(metering, req.actor, config, {
                   events,
-                  res,
+                  req,
               })
             : assertActorHasCredits(metering, req.actor, config, events),
     );

@@ -1309,7 +1309,7 @@ export class LegacyFSController extends PuterController {
             this.services.metering,
             req.actor,
             this.config,
-            { res },
+            { req },
         );
 
         // Forward back to regular read after setting actor
