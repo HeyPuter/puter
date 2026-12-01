@@ -20,6 +20,7 @@
 import { Context } from '../../../core/context.js';
 import { HttpError } from '../../../core/http/HttpError.js';
 import type { CreditHold } from '../../../services/metering/types.js';
+import { settleWithin } from '../../../util/concurrency.js';
 import {
     CONTENT_FILTER_PATTERN,
     isTransientUpstreamError,
@@ -42,6 +43,13 @@ export const VIDEO_HOLD_TTL_MS = VIDEO_POLL_WINDOW_MS + 5 * 60 * 1000;
  */
 export const LATE_JOB_WINDOW_MS = 60 * 60 * 1000;
 const LATE_HOLD_RENEW_MS = 5 * 60 * 1000;
+
+/**
+ * Before the stop deadline: when jobs get their last poll, and when it must
+ * answer by.
+ */
+const LAST_POLL_LEAD_MS = 2_000;
+const LAST_ANSWER_LEAD_MS = 500;
 
 // Provider wording for input the model does not accept, including Together's
 // camelCase codes (`invalidDuration`, `missingFrameImagesForImageToVideoModel`).
@@ -118,6 +126,76 @@ export const abortableDelay = (
         signal?.addEventListener('abort', done, { once: true });
     });
 
+const UNANSWERED = Symbol('unanswered');
+
+/**
+ * When a stopped job's last poll must have answered; set by
+ * {@link stopFollowingJobs}.
+ */
+let lastAnswerBy = 0;
+
+/**
+ * `work`'s outcome, or `UNANSWERED` if `stop` aborts and `lastAnswerBy` passes
+ * first.
+ */
+const answerInTime = <R>(
+    work: Promise<R>,
+    stop: AbortSignal,
+): Promise<R | typeof UNANSWERED> =>
+    new Promise((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const giveUp = () => {
+            timer = setTimeout(
+                () => resolve(UNANSWERED),
+                lastAnswerBy - Date.now(),
+            );
+        };
+        if (stop.aborted) giveUp();
+        else stop.addEventListener('abort', giveUp, { once: true });
+        void work.then(resolve, reject).finally(() => {
+            clearTimeout(timer);
+            stop.removeEventListener('abort', giveUp);
+        });
+    });
+
+/** Every job this process is following, with the controller that stops it. */
+const followedJobs = new Map<Promise<void>, AbortController>();
+
+/** Runs `follow` as a job {@link stopFollowingJobs} can stop. */
+const track = <R>(follow: (stop: AbortSignal) => Promise<R>): Promise<R> => {
+    const stop = new AbortController();
+    const running = follow(stop.signal);
+    const finished = running.then(
+        () => undefined,
+        () => undefined,
+    );
+    followedJobs.set(finished, stop);
+    void finished.then(() => followedJobs.delete(finished));
+    return running;
+};
+
+/**
+ * Stops every job this process is following, for a process about to exit by
+ * `deadline`. Jobs are polled as usual until shortly before it, then each gets
+ * a last poll and meters itself: at what the provider reports if that poll
+ * shows it settled, as given up on otherwise. Resolves once all are metered.
+ */
+export const stopFollowingJobs = async (deadline: number): Promise<void> => {
+    lastAnswerBy = deadline - LAST_ANSWER_LEAD_MS;
+    const lastPollAt = deadline - LAST_POLL_LEAD_MS;
+    // Re-read because a job handing off to its late follow registers again.
+    while (followedJobs.size > 0 && Date.now() < lastPollAt) {
+        await settleWithin(
+            Promise.all(followedJobs.keys()),
+            lastPollAt - Date.now(),
+        );
+    }
+    while (followedJobs.size > 0) {
+        for (const stop of followedJobs.values()) stop.abort();
+        await Promise.all(followedJobs.keys());
+    }
+};
+
 /**
  * A job's credit hold. Released when the request ends, unless a job that
  * outlived the window took it over; that job releases it once it settles.
@@ -168,9 +246,17 @@ export interface PollOptions<T> {
  * failure is a missed poll, not a failed job. A client disconnect doesn't stop
  * it: the provider bills the job either way. When the window closes the caller
  * gets a 504 carrying the last poll error, and the job is followed in the
- * background, holding its credit and concurrency slot, until it settles.
+ * background, holding its credit and concurrency slot, until it settles. A job
+ * still followed when the process stops gets a last poll, then is metered at
+ * what that poll shows, as one given up on if it is still pending.
  */
-export const pollUntilSettled = async <T>(opts: PollOptions<T>): Promise<T> => {
+export const pollUntilSettled = <T>(opts: PollOptions<T>): Promise<T> =>
+    track((stop) => pollWithinWindow(opts, stop));
+
+const pollWithinWindow = async <T>(
+    opts: PollOptions<T>,
+    stop: AbortSignal,
+): Promise<T> => {
     const windowMs = opts.windowMs ?? VIDEO_POLL_WINDOW_MS;
     const start = Date.now();
     let job = opts.initial;
@@ -182,8 +268,20 @@ export const pollUntilSettled = async <T>(opts: PollOptions<T>): Promise<T> => {
             await opts.meter(job, true);
             return job;
         }
+        if (stop.aborted) {
+            // The process is exiting and has already cut the caller off.
+            await meterGivenUp(opts, job);
+            throw pollTimeoutError(
+                opts.provider,
+                opts.providerLabel,
+                lastError,
+                opts.noun,
+            );
+        }
         if (Date.now() - start > windowMs) {
-            const late = followLateJob(opts, job, opts.hold.take());
+            const late = track((stopLate) =>
+                followLateJob(opts, job, opts.hold.take(), stopLate),
+            );
             Context.get('keepConcurrencySlot')?.(late);
             throw pollTimeoutError(
                 opts.provider,
@@ -192,30 +290,39 @@ export const pollUntilSettled = async <T>(opts: PollOptions<T>): Promise<T> => {
                 opts.noun,
             );
         }
-        if (!firstFetch) await abortableDelay(opts.intervalMs);
+        if (!firstFetch) await abortableDelay(opts.intervalMs, stop);
         firstFetch = false;
         try {
-            job = await opts.fetch(job);
-            lastError = undefined;
+            const fetched = await answerInTime(opts.fetch(job), stop);
+            if (fetched !== UNANSWERED) {
+                job = fetched;
+                lastError = undefined;
+            }
         } catch (err) {
             if (isTransientUpstreamError(err)) {
                 lastError = err;
                 continue;
             }
-            if (!isJobVerdict(err)) {
-                // Lost track of a job the provider still runs: charged as
-                // one that never settled, the same as after the window.
-                try {
-                    await opts.meter(job, false);
-                } catch (meterErr) {
-                    console.error(
-                        `[${opts.provider}] metering a lost job failed:`,
-                        meterErr,
-                    );
-                }
-            }
+            // Lost track of a job the provider still runs: charged as one
+            // that never settled, the same as after the window.
+            if (!isJobVerdict(err)) await meterGivenUp(opts, job);
             throw err;
         }
+    }
+};
+
+/** Meters a job given up on while it still runs; a failure is logged. */
+const meterGivenUp = async <T>(
+    opts: PollOptions<T>,
+    job: T | undefined,
+): Promise<void> => {
+    try {
+        await opts.meter(job, false);
+    } catch (meterErr) {
+        console.error(
+            `[${opts.provider}] metering a job given up on failed:`,
+            meterErr,
+        );
     }
 };
 
@@ -239,6 +346,7 @@ const followLateJob = async <T>(
     opts: PollOptions<T>,
     initial: T | undefined,
     hold: CreditHold,
+    stop: AbortSignal,
 ): Promise<void> => {
     const extend = async () => {
         try {
@@ -255,10 +363,11 @@ const followLateJob = async <T>(
     try {
         const deadline = Date.now() + LATE_JOB_WINDOW_MS;
         while (job === undefined || opts.isPending(job)) {
-            if (Date.now() > deadline) break;
-            await abortableDelay(opts.intervalMs);
+            if (stop.aborted || Date.now() > deadline) break;
+            await abortableDelay(opts.intervalMs, stop);
             try {
-                job = await opts.fetch(job);
+                const fetched = await answerInTime(opts.fetch(job), stop);
+                if (fetched !== UNANSWERED) job = fetched;
             } catch (err) {
                 if (isTransientUpstreamError(err)) continue;
                 // A refusal is a failure the provider doesn't bill.
