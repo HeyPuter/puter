@@ -605,11 +605,6 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
     },
 };
 
-const BYTEPLUS_SEED_TIER: KnownTierGap = {
-    fault: 'no higher rate past the threshold',
-    reason: 'BytePlus bills (128, 256] K-token prompts at 2x; catalog has the base band only',
-    source: BYTEPLUS_PRICING,
-};
 const XAI_GROK_4_1_FAST_TIER: KnownTierGap = {
     fault: 'no higher rate past the threshold',
     reason: "xAI's last list price doubled input and output from 128K prompt tokens; catalog is flat",
@@ -633,12 +628,6 @@ const KNOWN_TIER_GAPS: Record<string, Record<string, KnownTierGap>> = {
         'grok-4.3': AZURE_XAI_BOUNDARY,
         'grok-4-20-non-reasoning': AZURE_XAI_BOUNDARY,
         'grok-4-20-reasoning': AZURE_XAI_BOUNDARY,
-    },
-    BYTEPLUS_MODELS: {
-        'seed-2-0-lite-260428': BYTEPLUS_SEED_TIER,
-        'seed-2-0-mini-260428': BYTEPLUS_SEED_TIER,
-        'seed-2-0-pro-260328': BYTEPLUS_SEED_TIER,
-        'seed-2-0-code-preview-260328': BYTEPLUS_SEED_TIER,
     },
 };
 
