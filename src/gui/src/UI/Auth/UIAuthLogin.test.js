@@ -585,6 +585,24 @@ describe('OIDC buttons on the login and signup screens', () => {
         }
     });
 
+    it("falls back to core's listing and routes when the named listing isn't served", async () => {
+        window.gui_params.signInProvidersPath = '/auth/sso/providers';
+        listings({ [PROVIDERS_URL]: () => reply(200, { providers: ['google'] }) });
+        void UIAuthLogin();
+        await vi.waitFor(() => expect($('.oidc-google-btn')).toHaveLength(1));
+        expect(fetch.mock.calls.map(([url]) => url)).toEqual([SSO_PROVIDERS_URL, PROVIDERS_URL]);
+        expect(startedAt('.oidc-google-btn')).toBe('https://puter.test/auth/oidc/google/start?flow=login');
+    });
+
+    it('offers no providers when neither listing is served', async () => {
+        window.gui_params.signInProvidersPath = '/auth/sso/providers';
+        listings({});
+        void UIAuthLogin();
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+        await tick();
+        expect($('.auth-provider-btn')).toHaveLength(0);
+    });
+
     it('offers no providers when the listing is not served', async () => {
         listings({});
         void UIAuthLogin();

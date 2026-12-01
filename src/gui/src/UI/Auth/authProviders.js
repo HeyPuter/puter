@@ -114,19 +114,23 @@ const fetchListing = async (path) => {
     }
 };
 
+const CORE_PROVIDERS_PATH = '/auth/oidc/providers';
+
 /**
  * The configured providers, looked up once per auth flow so moving between
  * its screens draws them straight away instead of after another round trip.
- * Asks the listing the server names in `gui_params.signInProvidersPath`, else
- * core's.
+ * Asks the listing the server names in `gui_params.signInProvidersPath`, and
+ * core's when the server names none or the named one isn't served.
  *
  * @param {import('./authFlow.js').AuthFlow} flow
  */
 const lookUpProviders = (flow) => {
     let lookup = lookups.get(flow);
     if ( ! lookup ) {
-        const path = window.gui_params?.signInProvidersPath ?? '/auth/oidc/providers';
-        lookup = fetchListing(path);
+        const named = window.gui_params?.signInProvidersPath;
+        lookup = named && named !== CORE_PROVIDERS_PATH
+            ? (async () => await fetchListing(named) ?? await fetchListing(CORE_PROVIDERS_PATH))()
+            : fetchListing(CORE_PROVIDERS_PATH);
         lookups.set(flow, lookup);
     }
     return lookup;
