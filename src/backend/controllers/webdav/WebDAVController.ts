@@ -74,6 +74,7 @@ import {
     parseLockTimeout,
     refreshLock,
 } from './locks.js';
+import { preconditionsHold } from './preconditions.js';
 import {
     DAV_AUTH_FAILURE_IP_LIMIT,
     DAV_AUTH_FAILURE_LIMIT,
@@ -219,7 +220,7 @@ export class WebDAVController extends PuterController {
 
     @Delete(DAV_ROUTE, DAV_ROUTE_OPTIONS)
     delete(req: Request, res: Response): Promise<void> {
-        return this.#serve(req, res, (ctx) => this.#delete(res, ctx));
+        return this.#serve(req, res, (ctx) => this.#delete(req, res, ctx));
     }
 
     @Copy(DAV_ROUTE, DAV_ROUTE_OPTIONS)
@@ -618,14 +619,13 @@ export class WebDAVController extends PuterController {
             });
 
         const modified = entry.modified ?? entry.created ?? 0;
-        const etag = entryEtag(entry.uuid, modified);
         const size = entry.size ?? 0;
 
         res.set({
             'Accept-Ranges': 'bytes',
             'Content-Length': String(size),
             'Last-Modified': entryDate(modified).toUTCString(),
-            ETag: etag,
+            ETag: currentEtag(entry),
         });
 
         if (headOnly) {
@@ -953,6 +953,7 @@ export class WebDAVController extends PuterController {
             throw new HttpError(400, 'Missing Content-Length', {
                 legacyCode: 'bad_request',
             });
+        assertPreconditions(req, existing);
 
         // Expect: 100-continue
         if (req.headers.expect === '100-continue') {
@@ -980,7 +981,7 @@ export class WebDAVController extends PuterController {
         const modified = fe.modified ?? fe.created ?? 0;
         res.status(existing ? 204 : 201)
             .set({
-                ETag: entryEtag(fe.uuid, modified),
+                ETag: currentEtag(fe),
                 'Last-Modified': entryDate(modified).toUTCString(),
             })
             .end();
@@ -989,6 +990,7 @@ export class WebDAVController extends PuterController {
     // -- DELETE -------------------------------------------------------
 
     async #delete(
+        req: Request,
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
@@ -1001,6 +1003,7 @@ export class WebDAVController extends PuterController {
         const entry = await this.stores.fsEntry.getEntryByPath(davPath);
         if (!entry) throw davNotFound();
         await this.#assertAccess(actor, entry.path, 'write');
+        assertPreconditions(req, entry);
 
         await this.services.fs.remove(userId, { entry, recursive: true });
         this.#emitGuiEvent('outer.gui.item.removed', entry);
@@ -1050,6 +1053,7 @@ export class WebDAVController extends PuterController {
                 'Destination parent missing or not a directory',
                 { legacyCode: 'dest_is_not_a_directory' },
             );
+        assertPreconditions(req, source);
 
         const transfer = {
             source,
@@ -1364,6 +1368,13 @@ function sendDavError(res: Response, err: unknown): void {
     res.status(500).send('Internal Server Error');
 }
 
+function assertPreconditions(req: Request, entry: FSEntry | null): void {
+    if (preconditionsHold(req.headers, entry && currentEtag(entry))) return;
+    throw new HttpError(412, 'Precondition Failed', {
+        legacyCode: 'conflict',
+    });
+}
+
 /** Nothing there — or nothing the caller may know is there; they read alike. */
 function davNotFound(): HttpError {
     return new HttpError(404, 'Not Found', { legacyCode: 'not_found' });
@@ -1410,6 +1421,10 @@ function entryDate(ts: number | string): Date {
  */
 function entryEtag(uid: string, ts: number | string): string {
     return `"${uid}-${toEpochSeconds(ts)}"`;
+}
+
+function currentEtag(entry: FSEntry): string {
+    return entryEtag(entry.uuid, entry.modified ?? entry.created ?? 0);
 }
 
 /**

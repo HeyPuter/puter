@@ -100,6 +100,18 @@ describe('WebDAV If-Match / If-None-Match', () => {
             expect(await content(path)).toBe('updated');
         });
 
+        it('the ETag PROPFIND reports matches as If-Match', async () => {
+            const { path } = await created();
+            const listing = await dav('PROPFIND', path, { Depth: '0' });
+            const etag = (await listing.text()).match(
+                /<D:getetag>(.+?)<\/D:getetag>/,
+            )?.[1];
+            expect(etag).toBeDefined();
+            const res = await put(path, 'synced', { 'If-Match': etag! });
+            expect(res.status).toBe(204);
+            expect(await content(path)).toBe('synced');
+        });
+
         it('a stale If-Match is refused and the file is unchanged', async () => {
             const { path, etag } = await created();
             const stale = etag.replace(/-(\d+)"$/, (_, s) => `-${Number(s) - 60}"`);
