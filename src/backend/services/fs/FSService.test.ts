@@ -704,6 +704,219 @@ describe('FSService overwrite and dedupe resolution', () => {
         expect(created.path).toBe(`${user.home}/Documents/made/deep/a.txt`);
         expect((await entryAt(user, '/Documents/made/deep'))?.isDir).toBe(true);
     });
+
+    describe('a direct overwrite that fails leaves the previous file intact', () => {
+        const OLD = 'OLD-CONTENT';
+        const NEW = 'NEW-CONTENT-THAT-IS-LONGER';
+
+        const liveSize = (entry: FSEntry) =>
+            server.stores.s3Object.headObjectSize(
+                entry.bucket!,
+                entry.uuid,
+                entry.bucketRegion!,
+            );
+
+        const failNextEntryWrite = (size: number) => {
+            const db = server.clients.db;
+            const original = db.write.bind(db);
+            let armed = true;
+            return vi.spyOn(db, 'write').mockImplementation((async (
+                sql: string,
+                params?: unknown[],
+            ) => {
+                if (
+                    armed &&
+                    /UPDATE\s+`?fsentries`?\s+SET/i.test(sql) &&
+                    (params ?? []).includes(size)
+                ) {
+                    armed = false;
+                    throw Object.assign(
+                        new Error(
+                            'Connection lost: The server closed the connection.',
+                        ),
+                        { code: 'PROTOCOL_CONNECTION_LOST' },
+                    );
+                }
+                return original(sql as never, params as never);
+            }) as never);
+        };
+
+        const gatedBody = (head: string, tail: string) => {
+            let release!: () => void;
+            const released = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            let markStarted!: () => void;
+            const started = new Promise<void>((resolve) => {
+                markStarted = resolve;
+            });
+            let step = 0;
+            const body = new Readable({
+                read() {
+                    if (step === 0) {
+                        step = 1;
+                        this.push(head);
+                        markStarted();
+                    } else if (step === 1) {
+                        step = 2;
+                        void released.then(() => {
+                            this.push(tail);
+                            this.push(null);
+                        });
+                    }
+                },
+            });
+            return { body, started, release };
+        };
+
+        const captureUploadKeys = () => {
+            const client = server.clients.s3.get(
+                server.stores.s3Object.resolveRegion(null),
+            );
+            const original = client.send.bind(client);
+            const keys: string[] = [];
+            const spy = vi.spyOn(client, 'send').mockImplementation((async (
+                command: unknown,
+            ) => {
+                if (command instanceof PutObjectCommand && command.input.Key) {
+                    keys.push(command.input.Key);
+                }
+                return original(command as never);
+            }) as never);
+            return { keys, spy };
+        };
+
+        const objectExists = (entry: FSEntry, key: string) =>
+            server.stores.s3Object
+                .headObjectSize(entry.bucket!, key, entry.bucketRegion!)
+                .then(
+                    () => true,
+                    () => false,
+                );
+
+        const expectPrevious = async (relativePath: string, uuid: string) => {
+            const after = (await entryAt(user, relativePath))!;
+            expect(after.uuid).toBe(uuid);
+            expect(after.size).toBe(OLD.length);
+            expect(await liveSize(after)).toBe(OLD.length);
+            expect(await readBack(after)).toBe(OLD);
+        };
+
+        it('replaces content and size, under the same uuid, when it succeeds', async () => {
+            const path = `${user.home}/Documents/overwrite-ok.txt`;
+            const existing = await writeFile(user, path, OLD);
+
+            const upload = captureUploadKeys();
+            let written: FSEntry;
+            try {
+                written = await writeFile(user, path, NEW, {
+                    overwrite: true,
+                });
+            } finally {
+                upload.spy.mockRestore();
+            }
+
+            expect(written.uuid).toBe(existing.uuid);
+            expect(written.size).toBe(NEW.length);
+            expect(await liveSize(written)).toBe(NEW.length);
+            expect(await readBack(written)).toBe(NEW);
+            const [staged] = upload.keys;
+            expect(staged).toBeDefined();
+            expect(staged).not.toBe(existing.uuid);
+            expect(await objectExists(written, staged!)).toBe(false);
+        });
+
+        it('keeps the previous content when the write cannot be recorded', async () => {
+            const path = `${user.home}/Documents/overwrite-db-error.txt`;
+            const existing = await writeFile(user, path, OLD);
+
+            const upload = captureUploadKeys();
+            const write = failNextEntryWrite(NEW.length);
+            try {
+                const error = await writeFile(user, path, NEW, {
+                    overwrite: true,
+                }).then(
+                    () => null,
+                    (e: unknown) => e,
+                );
+                expect(error).toBeInstanceOf(Error);
+            } finally {
+                write.mockRestore();
+                upload.spy.mockRestore();
+            }
+
+            await expectPrevious('/Documents/overwrite-db-error.txt', existing.uuid);
+            const [staged] = upload.keys;
+            expect(staged).toBeDefined();
+            expect(await objectExists(existing, staged!)).toBe(false);
+        });
+
+        it('keeps the previous content when its folder moves away mid-upload', async () => {
+            const folder = await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/held`,
+            });
+            const path = `${user.home}/Documents/held/doc.txt`;
+            const existing = await writeFile(user, path, OLD);
+            const gate = gatedBody(NEW.slice(0, 8), NEW.slice(8));
+
+            const outcome = fs
+                .write(user.userId, {
+                    fileMetadata: {
+                        path,
+                        size: NEW.length,
+                        contentType: 'text/plain',
+                        overwrite: true,
+                    },
+                    fileContent: gate.body,
+                })
+                .then(
+                    () => null,
+                    (e: unknown) => e,
+                );
+            await gate.started;
+            await fs.move(user.userId, {
+                source: folder,
+                destinationParent: (await entryAt(user, '/Desktop'))!,
+            });
+            gate.release();
+
+            expect(await outcome).toBeInstanceOf(HttpError);
+            await expectPrevious('/Desktop/held/doc.txt', existing.uuid);
+        });
+
+        it('keeps the previous content when a batch overwrite cannot be recorded', async () => {
+            const path = `${user.home}/Documents/overwrite-batch-db-error.txt`;
+            const existing = await writeFile(user, path, OLD);
+
+            const write = failNextEntryWrite(NEW.length);
+            try {
+                const error = await fs
+                    .batchWrites(user.userId, [
+                        {
+                            fileMetadata: {
+                                path,
+                                size: NEW.length,
+                                contentType: 'text/plain',
+                                overwrite: true,
+                            },
+                            fileContent: NEW,
+                        },
+                    ])
+                    .then(
+                        () => null,
+                        (e: unknown) => e,
+                    );
+                expect(error).toBeInstanceOf(Error);
+            } finally {
+                write.mockRestore();
+            }
+
+            await expectPrevious(
+                '/Documents/overwrite-batch-db-error.txt',
+                existing.uuid,
+            );
+        });
+    });
 });
 
 describe('FSService storage allowance', () => {
