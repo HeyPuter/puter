@@ -337,6 +337,23 @@ describe('StaticPagesController GET /confirm-email-by-token', () => {
         expect(Boolean(refreshed?.email_confirmed)).toBe(false);
     });
 
+    it('rejects any token when the user has no pending token', async () => {
+        const user = await makeUser({ email_confirmed: 0 });
+        await server.stores.user.update(user.id, { email_confirm_token: null });
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/confirm-email-by-token',
+            makeReq({
+                query: { user_uuid: user.uuid, token: 'anything' },
+            }),
+            res,
+        );
+        expect(String(captured.body)).toContain('invalid token');
+        const refreshed = await server.stores.user.getById(user.id);
+        expect(Boolean(refreshed?.email_confirmed)).toBe(false);
+    });
+
     it('reports already-confirmed without re-writing', async () => {
         const user = await makeUser({ email_confirmed: 1 });
         const { res, captured } = makeRes();

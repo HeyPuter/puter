@@ -20,6 +20,7 @@
 import { PuterController } from '../types.js';
 import type { PuterRouter } from '../../core/http/PuterRouter';
 import { HttpError } from '../../core/http/HttpError.js';
+import { secretsEqual } from '../../util/secureCompare.js';
 
 /**
  * One-off user-facing pages.
@@ -282,7 +283,10 @@ export class StaticPagesController extends PuterController {
                     res.send(ok('Email already confirmed.'));
                     return;
                 }
-                if (user.email_confirm_token !== token) {
+                if (
+                    !user.email_confirm_token ||
+                    !secretsEqual(user.email_confirm_token, token)
+                ) {
                     res.send(err('invalid token.'));
                     return;
                 }
