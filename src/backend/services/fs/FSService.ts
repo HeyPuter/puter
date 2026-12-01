@@ -254,6 +254,11 @@ const UPLOAD_NOT_RECEIVED = 'Upload content was not received';
 const uploadNotReceivedError = (): HttpError =>
     new HttpError(400, UPLOAD_NOT_RECEIVED, { legacyCode: 'bad_request' });
 
+const moveIntoItselfError = (): HttpError =>
+    new HttpError(400, 'Cannot move a directory into itself', {
+        legacyCode: 'cannot_move_directory_into_itself',
+    });
+
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
     if (session.status === 'pending') return;
@@ -3949,18 +3954,17 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map(
-            (update): PromiseSettledResult<FSEntry> =>
-                isValid(update)
-                    ? stored[next++]
-                    : {
-                          status: 'rejected',
-                          reason: new HttpError(
-                              400,
-                              'Invalid file entry identifier for thumbnail update',
-                              { legacyCode: 'bad_request' },
-                          ),
-                      },
+        return updates.map((update): PromiseSettledResult<FSEntry> =>
+            isValid(update)
+                ? stored[next++]
+                : {
+                      status: 'rejected',
+                      reason: new HttpError(
+                          400,
+                          'Invalid file entry identifier for thumbnail update',
+                          { legacyCode: 'bad_request' },
+                      ),
+                  },
         );
     }
 
@@ -5003,21 +5007,25 @@ export class FSService extends PuterService {
             after?: FSEntry;
             done: boolean;
         }> = [{ dirs: [root], done: false }];
+        const openDirs = new Set([root.uuid]);
         while (stack.length > 0) {
             const frame = stack[stack.length - 1]!;
             if (frame.done) {
                 stack.pop();
+                for (const dir of frame.dirs) openDirs.delete(dir.uuid);
                 // The root itself is the caller's.
                 if (stack.length > 0) await leave(frame.dirs);
                 continue;
             }
-            const page = await this.stores.fsEntry.listChildrenOfParents(
+            const listed = await this.stores.fsEntry.listChildrenOfParents(
                 frame.dirs,
                 { limit, after: frame.after },
             );
-            frame.done = page.length < limit;
+            frame.done = listed.length < limit;
+            if (listed.length === 0) continue;
+            frame.after = listed[listed.length - 1];
+            const page = listed.filter((entry) => !openDirs.has(entry.uuid));
             if (page.length === 0) continue;
-            frame.after = page[page.length - 1];
             const dirs = await visit(page);
             let batches: FSEntry[][] = [];
             for (let i = 0; i < dirs.length; i += batchSize) {
@@ -5037,8 +5045,10 @@ export class FSService extends PuterService {
                 if (empty.length > 0) await leave(empty.flat());
                 batches = batches.filter((_, i) => probes[i]?.length);
             }
-            for (const batch of batches)
+            for (const batch of batches) {
+                for (const dir of batch) openDirs.add(dir.uuid);
                 stack.push({ dirs: batch, done: false });
+            }
         }
     }
 
@@ -5365,9 +5375,7 @@ export class FSService extends PuterService {
             (destinationParent.uuid === source.uuid ||
                 destinationParent.path.startsWith(`${source.path}/`))
         ) {
-            throw new HttpError(400, 'Cannot move a directory into itself', {
-                legacyCode: 'cannot_move_directory_into_itself',
-            });
+            throw moveIntoItselfError();
         }
 
         // Authorized without write there, so a collision must not answer.
@@ -5470,6 +5478,25 @@ export class FSService extends PuterService {
                 );
             }
             updated = await applyMove(name);
+        }
+        if (
+            source.isDir &&
+            (await this.stores.fsEntry.hasAncestorFromPrimary(
+                destinationParent.uuid,
+                source.uuid,
+            ))
+        ) {
+            await this.stores.fsEntry.updateEntry(source.uuid, {
+                name: source.name,
+                path: source.path,
+                userId: source.userId,
+                parentId: source.parentId,
+                parentUid: source.parentUid,
+                ...(metadataPatch !== undefined
+                    ? { metadata: source.metadata }
+                    : {}),
+            });
+            throw moveIntoItselfError();
         }
         const finalPath = pathIn(name);
 

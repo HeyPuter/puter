@@ -1452,36 +1452,20 @@ export class FSEntryStore extends PuterStore {
         return this.getEntryByUuidFromPrimary(targetUuid);
     }
 
+    /** Whether `ancestorUuid` is `uuid` or above it, read off the primary. */
+    async hasAncestorFromPrimary(
+        uuid: string,
+        ancestorUuid: string,
+    ): Promise<boolean> {
+        const rows = await this.#primaryAncestorRows(uuid);
+        return rows.some((row) => row.uuid === ancestorUuid);
+    }
+
     /** The primary's chain from the home row to `uuid`; null if broken. */
     async #primaryLineageOf(
         uuid: string,
     ): Promise<{ rows: LineageRow[]; names: string[] } | null> {
-        const sql = `
-            WITH RECURSIVE
-              ancestors(id, uuid, parent_uid, name, path, depth) AS (
-                SELECT id, uuid, parent_uid, name, path, 0
-                FROM fsentries
-                WHERE uuid = ?
-
-                UNION ALL
-
-                SELECT f.id, f.uuid, f.parent_uid, f.name, f.path, a.depth + 1
-                FROM fsentries f
-                INNER JOIN ancestors a ON f.uuid = a.parent_uid
-                WHERE a.depth < ${LINEAGE_MAX_DEPTH}
-              )
-            SELECT id, uuid, parent_uid, name, path, depth
-            FROM ancestors
-            ORDER BY depth ASC
-        `;
-        const rows = (await this.clients.db.pread(sql, [uuid])) as Array<{
-            id: number | string;
-            uuid: string;
-            parent_uid: string | null;
-            name: string;
-            path: string | null;
-            depth: number | string;
-        }>;
+        const rows = await this.#primaryAncestorRows(uuid);
         if (rows.length === 0) return null;
 
         // Highest-depth row should be the home (parent_uid IS NULL). If it
@@ -1501,6 +1485,35 @@ export class FSEntryStore extends PuterStore {
             })),
             names: ordered.map((r) => r.name),
         };
+    }
+
+    async #primaryAncestorRows(uuid: string) {
+        const sql = `
+            WITH RECURSIVE
+              ancestors(id, uuid, parent_uid, name, path, depth) AS (
+                SELECT id, uuid, parent_uid, name, path, 0
+                FROM fsentries
+                WHERE uuid = ?
+
+                UNION ALL
+
+                SELECT f.id, f.uuid, f.parent_uid, f.name, f.path, a.depth + 1
+                FROM fsentries f
+                INNER JOIN ancestors a ON f.uuid = a.parent_uid
+                WHERE a.depth < ${LINEAGE_MAX_DEPTH}
+              )
+            SELECT id, uuid, parent_uid, name, path, depth
+            FROM ancestors
+            ORDER BY depth ASC
+        `;
+        return (await this.clients.db.pread(sql, [uuid])) as Array<{
+            id: number | string;
+            uuid: string;
+            parent_uid: string | null;
+            name: string;
+            path: string | null;
+            depth: number | string;
+        }>;
     }
 
     /**
