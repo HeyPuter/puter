@@ -26,6 +26,9 @@ import type { IConfig } from '../../../types';
 import type { UserStore, UserRow } from '../../../stores/user/UserStore';
 import type { OIDCService } from '../../../services/auth/OIDCService';
 import type { TokenService } from '../../../services/auth/TokenService';
+import type { EventClient } from '../../../clients/event/EventClient';
+import { sessionCookieFlags } from '../../../util/cookieFlags.js';
+import { resolveRevalidateUrl } from '../../../util/revalidateUrl.js';
 import { isTemporaryAccount } from '../../../util/userDetails.js';
 
 /**
@@ -55,11 +58,48 @@ import { isTemporaryAccount } from '../../../util/userDetails.js';
  *    bounded whether or not it declares a limit of its own.
  */
 
-const REVALIDATION_COOKIE_NAME = 'puter_revalidation';
+export const REVALIDATION_COOKIE_NAME = 'puter_revalidation';
+const REVALIDATION_EXPIRY_SEC = 300;
+const REVALIDATION_TOKEN_SCOPE = 'oidc-state';
+const REVALIDATION_PURPOSE = 'revalidate';
 
 interface RevalidationPayload {
     user_uuid: string;
     purpose: string;
+}
+
+/** A proof, accepted by this gate, that `userUuid` just re-proved who they are. */
+export function signRevalidation(
+    token: TokenService,
+    userUuid: string,
+): string {
+    return token.sign(
+        REVALIDATION_TOKEN_SCOPE,
+        { user_uuid: userUuid, purpose: REVALIDATION_PURPOSE },
+        { expiresIn: REVALIDATION_EXPIRY_SEC },
+    );
+}
+
+/**
+ * Set the revalidation cookie this gate checks. Call only after an identity
+ * provider re-confirmed the account behind `userUuid`.
+ */
+export function issueRevalidation(
+    res: Response,
+    userUuid: string,
+    deps: { config: IConfig; token: TokenService },
+): void {
+    res.cookie(
+        REVALIDATION_COOKIE_NAME,
+        signRevalidation(deps.token, userUuid),
+        {
+            // Same-site only: `lax` even on HTTPS.
+            ...sessionCookieFlags(deps.config, { crossSite: false }),
+            httpOnly: true,
+            maxAge: REVALIDATION_EXPIRY_SEC * 1000,
+            path: '/',
+        },
+    );
 }
 
 export interface UserProtectedGateDeps {
@@ -67,6 +107,7 @@ export interface UserProtectedGateDeps {
     userStore: UserStore;
     oidcService: OIDCService;
     tokenService: TokenService;
+    eventClient: Pick<EventClient, 'emitAndWait'>;
 }
 
 /**
@@ -129,17 +170,15 @@ declare module 'express-serve-static-core' {
 }
 
 async function buildRevalidateFields(
-    config: IConfig,
-    oidcService: OIDCService,
+    deps: UserProtectedGateDeps,
     user: UserRow,
 ): Promise<Record<string, string> | undefined> {
-    const origin = (config.origin ?? '').replace(/\/$/, '');
-    if (!origin) return undefined;
-    const provider = await oidcService.getLinkedProviderForUser(user.id);
-    if (!provider) return undefined;
-    return {
-        revalidate_url: `${origin}/auth/oidc/${provider}/start?flow=revalidate&user_uuid=${encodeURIComponent(user.uuid)}`,
-    };
+    const url = await resolveRevalidateUrl(user, {
+        config: deps.config,
+        event: deps.eventClient,
+        oidc: deps.oidcService,
+    });
+    return url ? { revalidate_url: url } : undefined;
 }
 
 /** Password checks per account per route per hour, as the siblings bound. */
@@ -151,7 +190,7 @@ export const createUserProtectedGate = (
     deps: UserProtectedGateDeps,
     options: UserProtectedGateOptions = {},
 ): RequestHandler[] => {
-    const { config, userStore, oidcService, tokenService } = deps;
+    const { config, userStore, tokenService } = deps;
     const allowTemp = !!options.allowTempUsers;
 
     // 1. Session cookie only. Shared with the standalone cookie-only gate.
@@ -218,11 +257,7 @@ export const createUserProtectedGate = (
             typeof req.body?.password === 'string' ? req.body.password : null;
         if (bodyPassword) {
             if (user.password === null) {
-                const fields = await buildRevalidateFields(
-                    config,
-                    oidcService,
-                    user,
-                );
+                const fields = await buildRevalidateFields(deps, user);
                 throw new HttpError(403, 'OIDC revalidation required', {
                     legacyCode: 'oidc_revalidation_required',
                     fields,
@@ -265,11 +300,11 @@ export const createUserProtectedGate = (
         if (cookieValue) {
             try {
                 const payload = tokenService.verify<RevalidationPayload>(
-                    'oidc-state',
+                    REVALIDATION_TOKEN_SCOPE,
                     cookieValue,
                 );
                 if (
-                    payload?.purpose === 'revalidate' &&
+                    payload?.purpose === REVALIDATION_PURPOSE &&
                     payload.user_uuid === user.uuid
                 ) {
                     return next();
@@ -280,11 +315,7 @@ export const createUserProtectedGate = (
         }
 
         if (user.password === null) {
-            const fields = await buildRevalidateFields(
-                config,
-                oidcService,
-                user,
-            );
+            const fields = await buildRevalidateFields(deps, user);
             throw new HttpError(403, 'OIDC revalidation required', {
                 legacyCode: 'oidc_revalidation_required',
                 fields,

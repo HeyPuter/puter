@@ -28,7 +28,11 @@ import { PuterServer } from '../../../server';
 import type { UserStore } from '../../../stores/user/UserStore';
 import { setupTestServer } from '../../../testUtil';
 import type { IConfig } from '../../../types';
-import { createUserProtectedGate } from './userProtected';
+import {
+    createUserProtectedGate,
+    issueRevalidation,
+    REVALIDATION_COOKIE_NAME,
+} from './userProtected';
 
 // ── Server-backed harness ───────────────────────────────────────────
 //
@@ -69,6 +73,7 @@ const buildGate = (opts: { allowTempUsers?: boolean } = {}) =>
             userStore,
             oidcService,
             tokenService,
+            eventClient: server.clients.event,
         },
         opts,
     );
@@ -188,6 +193,7 @@ describe('userProtected — requireSessionCookie (step 1)', () => {
             userStore,
             oidcService,
             tokenService,
+            eventClient: server.clients.event,
         });
         const arg = await run(gates[0], {
             cookies: { custom_session: 'tok' },
@@ -367,6 +373,26 @@ describe('userProtected — verifyIdentity (step 3)', () => {
         expect(arg).toBeUndefined();
     });
 
+    it('accepts the cookie issueRevalidation sets', async () => {
+        const user = await makeUserWithPassword('hunter2');
+        const set: Record<string, { value: string; opts: Record<string, unknown> }> = {};
+        const res = {
+            cookie: (name: string, value: string, opts: Record<string, unknown>) => {
+                set[name] = { value, opts };
+            },
+        } as unknown as Response;
+        issueRevalidation(res, user.uuid, { config: baseConfig, token: tokenService });
+
+        const issued = set[REVALIDATION_COOKIE_NAME];
+        expect(issued.opts).toMatchObject({ httpOnly: true, path: '/', maxAge: 300_000 });
+        const [, , verifyIdentity] = buildGate();
+        const arg = await run(
+            verifyIdentity,
+            withUser(user, { cookies: { [REVALIDATION_COOKIE_NAME]: issued.value } }),
+        );
+        expect(arg).toBeUndefined();
+    });
+
     it("rejects a revalidation cookie whose user_uuid doesn't match the actor", async () => {
         // Critical: a leaked / replayed revalidation cookie from user A
         // must NOT let an attacker bypass identity check on user B's
@@ -501,5 +527,41 @@ describe('userProtected — OIDC-only accounts', () => {
         expect((arg as HttpError).legacyCode).toBe(
             'oidc_revalidation_required',
         );
+    });
+
+    it("hands back an auth.reauth.options listener's revalidate URL", async () => {
+        const user = await makeUserWithPassword('seed-then-null');
+        await server.clients.db.write(
+            'UPDATE user SET password = NULL WHERE id = ?',
+            [user.id],
+        );
+        const refreshed = (await userStore.getByProperty('id', user.id, {
+            force: true,
+        }))!;
+        const listener = (
+            _key: unknown,
+            data: { userUuid: string; revalidateUrl: string | null },
+        ) => {
+            if (data.userUuid === user.uuid) {
+                data.revalidateUrl = 'https://test.local/auth/sso/revalidate';
+            }
+        };
+        server.clients.event.on('auth.reauth.options', listener);
+        try {
+            const [, , verifyIdentity] = buildGate();
+            const arg = await run(verifyIdentity, {
+                userProtected: { user: refreshed },
+                body: {},
+                cookies: {},
+            });
+            expect((arg as HttpError).legacyCode).toBe(
+                'oidc_revalidation_required',
+            );
+            expect((arg as HttpError).fields).toEqual({
+                revalidate_url: 'https://test.local/auth/sso/revalidate',
+            });
+        } finally {
+            server.clients.event.off('auth.reauth.options', listener);
+        }
     });
 });
