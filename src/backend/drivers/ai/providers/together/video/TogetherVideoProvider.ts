@@ -374,7 +374,9 @@ export class TogetherVideoProvider extends VideoProvider {
                 );
             };
 
-            const job = await this.#client.videos.create(createPayload);
+            const job = await this.#client.videos.create(createPayload, {
+                maxRetries: 0,
+            });
             if (typeof job?.id !== 'string' || !job.id) {
                 throw malformedUpstreamResponse('together', 'Together AI');
             }

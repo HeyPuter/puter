@@ -35,6 +35,7 @@ import { BytePlusImageProvider } from '../providers/byteplus/image/BytePlusImage
 import { OpenAiImageProvider } from '../providers/openai/image/OpenAiImageProvider.js';
 import { OpenAISpeechToTextProvider } from '../providers/openai/speechToText/OpenAISpeechToTextProvider.js';
 import { TogetherImageProvider } from '../providers/together/image/TogetherImageProvider.js';
+import { TogetherVideoProvider } from '../providers/together/video/TogetherVideoProvider.js';
 import { XAIImageProvider } from '../providers/xai/image/XAIImageProvider.js';
 import { withTestActor } from '../shared/integrationTestUtil.js';
 
@@ -99,6 +100,7 @@ interface MediaCreate {
     origin: string;
     createPath: string;
     accepted: Answer;
+    poll?: Answer;
     run: () => Promise<unknown>;
 }
 
@@ -172,6 +174,23 @@ const CREATES: MediaCreate[] = [
                 { apiKey: 'test-key' },
             ).transcribe({ file: AUDIO }),
     },
+    {
+        name: 'Together video generation',
+        origin: 'https://api.together.xyz',
+        createPath: '/v2/videos',
+        accepted: answer({ id: 'job-1', status: 'queued' }),
+        poll: answer({
+            id: 'job-1',
+            status: 'completed',
+            outputs: { video_url: 'https://together.test/out.mp4' },
+        }),
+        run: () =>
+            new TogetherVideoProvider(
+                { apiKey: 'test-key' },
+                metering('ai-video'),
+                { stores: server.stores, fs: server.services.fs },
+            ).generate({ prompt: 'a red ball' }),
+    },
 ];
 
 const stubVendor = (target: MediaCreate, creates: Answer[]) => {
@@ -191,6 +210,7 @@ const stubVendor = (target: MediaCreate, creates: Answer[]) => {
                 if (!next) throw new Error(`unexpected create #${sent}`);
                 return next();
             }
+            if (method === 'GET' && target.poll) return target.poll();
             throw new Error(`unexpected ${method} ${url.pathname}`);
         },
     );
