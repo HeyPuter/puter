@@ -589,7 +589,7 @@ describe('OIDCController login callback', () => {
         );
         expect(captured.redirectStatus).toBe(302);
         expect(captured.redirectUrl).toContain('auth_error=1');
-        expect(captured.redirectUrl).toContain('action=login');
+        expect(captured.redirectUrl).toContain('/action/login?');
     });
 
     it('redirects with auth_error=1 when code or state is missing', async () => {
@@ -725,7 +725,7 @@ describe('OIDCController login callback', () => {
         );
         expect(captured.redirectStatus).toBe(302);
         expect(captured.redirectUrl).toContain('auth_error=1');
-        expect(captured.redirectUrl).toContain('action=login');
+        expect(captured.redirectUrl).toContain('/action/login?');
     });
 
     it('redirects with auth_error when userinfo fetch fails', async () => {
@@ -767,6 +767,78 @@ describe('OIDCController login callback', () => {
         );
         expect(captured.redirectStatus).toBe(302);
         expect(captured.redirectUrl).toContain('auth_error=1');
+    });
+
+    it('lands a failed sign-in from the root page on /action/login, not the root', async () => {
+        const state = oidc().signState({
+            provider: 'custom',
+            redirect_uri: TEST_ORIGIN,
+        });
+        vi.spyOn(oidc(), 'exchangeCodeForTokens').mockResolvedValue(null);
+
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/auth/oidc/callback/login',
+            makeReq({ query: { code: 'c', state } }),
+            res,
+        );
+        const url = new URL(captured.redirectUrl ?? '');
+        expect(url.origin + url.pathname).toBe(`${TEST_ORIGIN}/action/login`);
+        expect(url.searchParams.get('auth_error')).toBe('1');
+        expect(url.searchParams.get('message')).toBe('unauthorized');
+        expect(url.searchParams.has('action')).toBe(false);
+    });
+
+    it('keeps an /app/<name> landing when the token exchange fails', async () => {
+        const state = oidc().signState({
+            provider: 'custom',
+            redirect_uri: `${TEST_ORIGIN}/app/some-app`,
+        });
+        vi.spyOn(oidc(), 'exchangeCodeForTokens').mockResolvedValue(null);
+
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/auth/oidc/callback/login',
+            makeReq({ query: { code: 'c', state } }),
+            res,
+        );
+        const url = new URL(captured.redirectUrl ?? '');
+        expect(url.pathname).toBe('/app/some-app');
+        expect(url.searchParams.get('action')).toBe('login');
+        expect(url.searchParams.get('auth_error')).toBe('1');
+    });
+
+    it('returns a sign-in cancelled at the provider to its popup', async () => {
+        const state = oidc().signState({
+            provider: 'custom',
+            redirect_uri: `${TEST_ORIGIN}/action/sign-in?embedded_in_popup=true&msg_id=msg-cancel`,
+            embedded_in_popup: true,
+            msg_id: 'msg-cancel',
+            opener_origin: 'http://opener.test',
+        });
+        const exchangeSpy = vi.spyOn(oidc(), 'exchangeCodeForTokens');
+
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/auth/oidc/callback/login',
+            // What a provider sends back when the user declines.
+            makeReq({ query: { error: 'access_denied', state } }),
+            res,
+        );
+        expect(exchangeSpy).not.toHaveBeenCalled();
+        const url = new URL(captured.redirectUrl ?? '');
+        expect(url.searchParams.get('embedded_in_popup')).toBe('true');
+        expect(url.searchParams.get('msg_id')).toBe('msg-cancel');
+        expect(url.searchParams.get('opener_origin')).toBe('http://opener.test');
+        expect(url.searchParams.get('auth_error')).toBe('1');
+        const proof = oidc().verifyPopupReturn(
+            url.searchParams.get('opener_state')!,
+        );
+        expect(proof?.msg_id).toBe('msg-cancel');
+        expect(proof?.action).toBe(url.searchParams.get('action'));
     });
 
     it('parses code/state from the POST body (Apple form_post)', async () => {
@@ -1401,7 +1473,7 @@ describe('OIDCController signup veto (abuse harness)', () => {
 
         expect(captured.redirectStatus).toBe(302);
         expect(captured.redirectUrl).toContain('auth_error=1');
-        expect(captured.redirectUrl).toContain('action=login');
+        expect(captured.redirectUrl).toContain('/action/login?');
         expect(captured.redirectUrl).toContain('message=signup_blocked');
         expect(captured.redirectUrl).toContain('request_code=trail-login-1');
         expect(captured.cookies).toHaveLength(0);
@@ -1426,7 +1498,7 @@ describe('OIDCController signup veto (abuse harness)', () => {
 
         expect(captured.redirectStatus).toBe(302);
         expect(captured.redirectUrl).toContain('auth_error=1');
-        expect(captured.redirectUrl).toContain('action=signup');
+        expect(captured.redirectUrl).toContain('/action/signup?');
         expect(captured.redirectUrl).toContain('message=signup_blocked');
         expect(captured.redirectUrl).toContain('request_code=trail-signup-1');
         expect(captured.cookies).toHaveLength(0);
@@ -1548,7 +1620,7 @@ describe('OIDCController sign-in validate', () => {
                 account: { oidc_linked: true },
             });
             expect(captured.redirectStatus).toBe(302);
-            expect(captured.redirectUrl).toContain('action=login');
+            expect(captured.redirectUrl).toContain('/action/login?');
             expect(captured.redirectUrl).toContain('message=signin_blocked');
             expect(captured.redirectUrl).toContain('request_code=trail-oidc-1');
             expect(captured.cookies).toHaveLength(0);
@@ -1605,8 +1677,7 @@ describe('OIDCController sign-in validate', () => {
         expect(captured.redirectStatus).toBe(302);
         expect(
             new URL(String(captured.redirectUrl), TEST_ORIGIN).pathname,
-        ).toBe('/');
-        expect(captured.redirectUrl).toContain('action=login');
+        ).toBe('/action/login');
         expect(captured.redirectUrl).toContain('message=unauthorized');
         expect(captured.cookies).toHaveLength(0);
         expect(await sessions()).toBe(before);
@@ -1798,6 +1869,30 @@ describe('OIDCController browser binding', () => {
         expect(exchangeSpy).not.toHaveBeenCalled();
     });
 
+    it("doesn't return a sign-in that fails the browser check to the state's popup", async () => {
+        const state = oidc().signState({
+            provider: 'custom',
+            redirect_uri: `${TEST_ORIGIN}/action/sign-in?embedded_in_popup=true&msg_id=msg-other`,
+            embedded_in_popup: true,
+            msg_id: 'msg-other',
+            opener_origin: 'http://opener.test',
+            nonce: 'expected-nonce',
+        });
+
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/auth/oidc/callback/login',
+            makeReq({ query: { code: 'c', state }, cookies: {} }),
+            res,
+        );
+
+        const url = new URL(captured.redirectUrl ?? '');
+        expect(url.pathname).toBe('/action/login');
+        expect(url.searchParams.has('msg_id')).toBe(false);
+        expect(url.searchParams.has('opener_state')).toBe(false);
+    });
+
     it('rejects the revalidate callback (400) when the nonce cookie is missing', async () => {
         const state = oidc().signState({
             provider: 'custom',
@@ -1859,7 +1954,7 @@ describe('OIDCController signup callback', () => {
         );
         expect(captured.redirectStatus).toBe(302);
         expect(captured.redirectUrl).toContain('auth_error=1');
-        expect(captured.redirectUrl).toContain('action=signup');
+        expect(captured.redirectUrl).toContain('/action/signup?');
     });
 
     it('creates a fresh user on first signup', async () => {
@@ -1964,7 +2059,7 @@ describe('OIDCController signup callback', () => {
             res,
         );
         expect(captured.redirectStatus).toBe(302);
-        expect(captured.redirectUrl).toContain('action=signup');
+        expect(captured.redirectUrl).toContain('/action/signup?');
         expect(captured.redirectUrl).toContain('auth_error=1');
         expect(captured.cookies).toHaveLength(0);
     });
@@ -2004,7 +2099,7 @@ describe('OIDCController signup callback', () => {
             res,
         );
         expect(captured.redirectStatus).toBe(302);
-        expect(captured.redirectUrl).toContain('action=signup');
+        expect(captured.redirectUrl).toContain('/action/signup?');
         expect(captured.redirectUrl).toContain('message=account_suspended');
         expect(captured.cookies).toHaveLength(0);
     });

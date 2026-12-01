@@ -261,6 +261,11 @@ function buildErrorRedirectUrl(
                 }),
             );
         }
+    } else if (pagePath === '/' && sharedPaths.length === 0) {
+        // A signed-out visit to the bare root can get a landing page drawn
+        // over the GUI, which hides the error. The action page always shows it.
+        pagePath = `/action/${targetFlow}`;
+        params = new URLSearchParams({ auth_error: '1', message: clamped });
     } else {
         params = new URLSearchParams({
             action: targetFlow,
@@ -572,6 +577,9 @@ export class OIDCController extends PuterController {
                         'login',
                         'other',
                         result.error,
+                        result.stateDecoded,
+                        undefined,
+                        (p) => this.#mintPopupReturn(res, p),
                     ),
                 );
             }
@@ -646,6 +654,9 @@ export class OIDCController extends PuterController {
                         'signup',
                         'other',
                         'unauthorized',
+                        result.stateDecoded,
+                        undefined,
+                        (p) => this.#mintPopupReturn(res, p),
                     ),
                 );
             }
@@ -923,7 +934,9 @@ if (window.opener) {
         res: Response,
         flow: string,
     ): Promise<
-        | { error: string }
+        // `stateDecoded` is set once the state is verified for this browser,
+        // so the error page can return to where the flow started.
+        | { error: string; stateDecoded?: Record<string, unknown> }
         | {
               provider: string;
               userinfo: { sub: string; [k: string]: unknown };
@@ -938,7 +951,7 @@ if (window.opener) {
         const state = String(
             Array.isArray(src.state) ? src.state[0] : (src.state ?? ''),
         );
-        if (!code || !state) return { error: 'Missing code or state.' };
+        if (!state) return { error: 'Missing code or state.' };
 
         const stateDecoded = this.services.oidc.verifyState(state);
         if (!stateDecoded || !stateDecoded.provider)
@@ -966,9 +979,13 @@ if (window.opener) {
             }
         }
 
+        // A provider that declines (the user cancelled) returns the state
+        // without a code.
+        if (!code) return { error: 'Missing code or state.', stateDecoded };
+
         const provider = String(stateDecoded.provider);
         const callbackUrl = this.services.oidc.getCallbackUrl(flow);
-        if (!callbackUrl) return { error: 'Invalid flow.' };
+        if (!callbackUrl) return { error: 'Invalid flow.', stateDecoded };
 
         try {
             const tokens = await this.services.oidc.exchangeCodeForTokens(
@@ -977,7 +994,7 @@ if (window.opener) {
                 callbackUrl,
             );
             if (!tokens || !tokens.access_token)
-                return { error: 'Token exchange failed.' };
+                return { error: 'Token exchange failed.', stateDecoded };
 
             const userinfo = await this.services.oidc.getUserInfo(
                 provider,
@@ -987,7 +1004,7 @@ if (window.opener) {
                     : undefined,
             );
             if (!userinfo || !userinfo.sub)
-                return { error: 'Could not get user info.' };
+                return { error: 'Could not get user info.', stateDecoded };
 
             return { provider, userinfo, stateDecoded };
         } catch (e) {
@@ -995,6 +1012,7 @@ if (window.opener) {
             console.warn(`[oidc] ${provider} request failed`, e);
             return {
                 error: 'Could not reach the sign-in provider. Please try again.',
+                stateDecoded,
             };
         }
     }
