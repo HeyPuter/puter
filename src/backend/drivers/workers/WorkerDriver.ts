@@ -121,6 +121,13 @@ export const INTERNAL_DEPLOY_TARGET = Symbol('workers.internalDeployTarget');
 /** Operator teardown key; a symbol keeps it off the `/drivers/call` surface. */
 export const INTERNAL_ADMIN_DESTROY = Symbol('workers.internalAdminDestroy');
 
+/**
+ * Set on a failed `create()` result when the deploy backend rejected the script
+ * itself, so deploying the same source again fails the same way. A symbol so it
+ * stays out of the JSON response.
+ */
+export const DEPLOY_SCRIPT_REJECTED = Symbol('workers.deployScriptRejected');
+
 /** What the operator teardown reports back, for the caller's audit trail. */
 export interface AdminDestroyResult {
     subdomain: string;
@@ -146,6 +153,17 @@ export class WorkerTakedownRefusedError extends Error {
 const CF_DELETE_TIMEOUT_MS = 15_000;
 // Cloudflare Workers API code 10007: Worker or workers.dev subdomain not found.
 const CF_SCRIPT_NOT_FOUND_CODE = 10007;
+// Upload errors caused by the script: unparseable, too large, no handlers or
+// unsupported ones. 10021 is any validation error, so only its startup
+// exceptions count.
+const CF_SCRIPT_ERROR_CODES = new Set([10006, 10027, 10068, 10069]);
+const CF_VALIDATION_ERROR_CODE = 10021;
+
+const isCfScriptError = (e: { code?: unknown; message?: unknown }): boolean =>
+    CF_SCRIPT_ERROR_CODES.has(Number(e.code)) ||
+    (Number(e.code) === CF_VALIDATION_ERROR_CODE &&
+        typeof e.message === 'string' &&
+        /^(Uncaught |Script startup)/.test(e.message));
 
 // What `fetch` rejects with when the edge never answered: timeout, transport.
 const isEdgeTransportError = (err: unknown): boolean =>
@@ -1065,7 +1083,7 @@ export class WorkerDriver extends PuterDriver {
         );
         const json = (await res.json()) as {
             success?: boolean;
-            errors?: Array<{ message: string }>;
+            errors?: Array<{ code?: unknown; message: string }>;
         };
 
         if (json.success) {
@@ -1097,7 +1115,14 @@ export class WorkerDriver extends PuterDriver {
             });
             return `${header}\n${adjusted.join('\n')}`;
         });
-        return { success: false, errors, url: null };
+        return {
+            success: false,
+            errors,
+            url: null,
+            ...((json.errors ?? []).some(isCfScriptError)
+                ? { [DEPLOY_SCRIPT_REJECTED]: true }
+                : {}),
+        };
     }
 
     /** Edge delete: success or code 10007 resolves, anything else refuses. */

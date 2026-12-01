@@ -867,6 +867,52 @@ describe('WorkerDriver.create with a configured deploy backend', () => {
         expect(result.errors[0]).toContain('SyntaxError: bad');
     });
 
+    it.each([
+        [10021, 'Uncaught ReferenceError: require is not defined', true],
+        [10021, 'Script startup exceeded CPU time limit.', true],
+        [10006, 'Could not parse your Worker', true],
+        [10027, 'The uploaded Worker exceeded the size limit', true],
+        [10068, 'No event handlers were registered', true],
+        [10021, 'could not read content for part metadata', false],
+        [10000, 'Internal error', false],
+        [undefined, 'Rate limited', false],
+    ])(
+        'marks edge error %s "%s" as script-rejected: %s',
+        async (code, message, rejected) => {
+            const { DEPLOY_SCRIPT_REJECTED } = await import(
+                './WorkerDriver.js'
+            );
+            const { user, actor } = await makeUser();
+            const path = `/${user.username}/worker.js`;
+            await writeSource(actor, user.id, path, 'boom');
+            fetchSpy.mockResolvedValueOnce(
+                edgeResponse(
+                    { success: false, errors: [{ code, message }] },
+                    400,
+                ),
+            );
+
+            const result = (await inCtx(actor, () =>
+                target.create({
+                    appId: '',
+                    workerName: `rej-${user.username}`,
+                    filePath: path,
+                }),
+            )) as Record<string | symbol, unknown>;
+
+            expect(result.success).toBe(false);
+            expect(result[DEPLOY_SCRIPT_REJECTED] === true).toBe(rejected);
+            // The flag is for in-process callers, never the API response.
+            expect(JSON.parse(JSON.stringify(result))).toEqual({
+                success: false,
+                errors: [expect.stringContaining(message)],
+                url: null,
+                app_uid: null,
+                app_name: null,
+            });
+        },
+    );
+
     it('returns 500 when the acting user row no longer exists', async () => {
         const ghost: Actor = {
             user: {
