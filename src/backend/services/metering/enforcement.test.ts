@@ -322,9 +322,33 @@ describe('storageAdmission', () => {
     });
 
     it('admits on the reserve with no response to stamp', async () => {
+        const req = {} as { storageReserveUser?: string };
+        await expect(
+            storageAdmission(onReserve(), userActor(), config(), {
+                req: req as never,
+            }),
+        ).resolves.toBe('storageReserve');
+        expect(req.storageReserveUser).toBe('user-uuid');
+    });
+
+    it('refuses on the reserve a call with no request to charge it to', async () => {
         await expect(
             storageAdmission(onReserve(), userActor(), config()),
-        ).resolves.toBe('storageReserve');
+        ).resolves.toBeNull();
+    });
+
+    it('refuses on the reserve an enforced worker, whose usage bills the normal way', async () => {
+        const req = requestFor(response());
+        await expect(
+            storageAdmission(
+                onReserve(),
+                workerActor(),
+                config({ meteringEnforcement: { workers: true } }),
+                { req: req as never },
+            ),
+        ).resolves.toBeNull();
+        expect(req.storageReserveUser).toBeUndefined();
+        expect(req.res.headers.size).toBe(0);
     });
 
     it('refuses once the reserve is gone too', async () => {
@@ -353,6 +377,7 @@ describe('storageAdmission', () => {
         await expect(
             storageAdmission(onReserve(), userActor(), config(), {
                 events: events as never,
+                req: requestFor(response()) as never,
             }),
         ).resolves.toBe('storageReserve');
         expect(events.emitAndWait).toHaveBeenCalledTimes(1);
@@ -389,7 +414,9 @@ describe('storageAdmission', () => {
 
     it('is a 402 through assertActorCanUseStorage only when refused', async () => {
         await expect(
-            assertActorCanUseStorage(onReserve(), userActor(), config()),
+            assertActorCanUseStorage(onReserve(), userActor(), config(), {
+                req: requestFor(response()) as never,
+            }),
         ).resolves.toBeUndefined();
         await expect(
             assertActorCanUseStorage(spent(), userActor(), config()),

@@ -163,10 +163,11 @@ export const storageAdmission = async (
     if (hasCredits) return 'credits';
     if ((await creditRelief(events, actor)).refilled) return 'credits';
     if (!storageReserve) return null;
-    if (req) {
-        req.storageReserveUser = actor!.user.uuid;
-        markUsageExhausted(req.res);
-    }
+    // Only a marked request's usage is charged to the reserve, and a worker's
+    // usage never is, so neither may run on it.
+    if (!req || actor!.session?.kind === 'worker') return null;
+    req.storageReserveUser = actor!.user.uuid;
+    markUsageExhausted(req.res);
     return 'storageReserve';
 };
 

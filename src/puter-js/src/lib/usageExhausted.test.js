@@ -226,6 +226,30 @@ describe('noteUsageExhausted', () => {
         expect(setItem).toHaveBeenCalledWith(KEY, String(NOW));
     });
 
+    it('ignores a stamp from a server the API redirected to', () => {
+        const redirected = { ...response(), responseURL: 'https://elsewhere.example/file' };
+        usage.noteUsageExhausted(redirected, `${API}/fs/read`, sdk('web'));
+        vi.runAllTimers();
+        expect(promptUsageExhausted).not.toHaveBeenCalled();
+    });
+
+    it('schedules one check for a burst, and none during the cooldown', () => {
+        const storage = memoryStorage();
+        const getItem = vi.spyOn(storage, 'getItem');
+        vi.stubGlobal('sessionStorage', storage);
+        const puter = sdk('web');
+        for ( let i = 0; i < 50; i++ ) usage.noteUsageExhausted(response(), `${API}/drivers/call`, puter);
+        expect(vi.getTimerCount()).toBe(1);
+        vi.runAllTimers();
+        expect(getItem).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(MINUTE);
+        usage.noteUsageExhausted(response(), `${API}/drivers/call`, puter);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(getItem).toHaveBeenCalledTimes(1);
+        expect(promptUsageExhausted).toHaveBeenCalledTimes(1);
+    });
+
     it('ignores a stamp when the instance has no API origin', () => {
         usage.noteUsageExhausted(response(), `${API}/drivers/call`, { env: 'web' });
         vi.runAllTimers();

@@ -110,13 +110,9 @@ const messageFor = (reason, error, context) => {
 };
 
 /**
- * Show the upgrade prompt for `reason`. Inside an app the desktop's upgrade
- * flow is asked for (and not awaited: it never answers). On a website the
- * SDK's own dialog shows it; `inDesktop` shows that dialog everywhere else
- * too, for prompts the desktop leans on the SDK for. On a first-party page
- * its Upgrade button shows the upgrade in a frame over the page. For an
- * account with a plan that ran out of credit, the dialog leads with Add
- * Credits, which shows the top-up.
+ * Show the upgrade prompt for `reason`: the desktop's upgrade flow inside an
+ * app (not awaited, it never answers), the SDK's dialog on a website, and with
+ * `inDesktop` the SDK's dialog in the desktop too.
  *
  * @param {UpgradeReason} reason
  * @param {string} message One sentence saying what happened.

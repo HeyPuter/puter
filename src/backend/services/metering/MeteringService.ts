@@ -3380,10 +3380,9 @@ export class MeteringService extends PuterService {
      *
      * Spend neither pool covers is owed while a hold taken on an overdraft is
      * live, up to the overdraft. What is owed is paid before the increment, by
-     * purchased credit and then, once a month, the allowance. Of the rest, up
-     * to `reserveEligibleCost` (what requests admitted on the storage reserve
-     * ran up) draws on the reserve, and the remainder is dropped. Racing
-     * settles may overshoot the reserve, as they may `allowanceUsed`.
+     * purchased credit and then, once a month, the allowance. The rest draws on
+     * the storage reserve up to `reserveEligibleCost`, and past that is
+     * dropped.
      *
      * `allowanceUsed` is the month's allowance-charged spend as of after this
      * settle — `usageRecord` itself predates the write, so callers deciding on

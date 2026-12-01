@@ -15,6 +15,7 @@ const USAGE_HEADER_LINE = /^x-puter-usage[ \t]*:([^\r\n]*)/gim;
 
 /** When this tab last prompted, for runtimes whose session storage is missing or refused. */
 let promptedAt = NaN;
+let promptCheckPending = false;
 
 /**
  * Whether a completed request's response carries the out-of-usage stamp.
@@ -84,8 +85,16 @@ export const noteUsageExhausted = (xhr, url, puter = globalThis.puter) => {
         if ( ! carriesUsageExhausted(xhr) ) return;
         // Only the Puter API's stamp counts, not one a third-party server sends.
         if ( typeof puter?.APIOrigin !== 'string' ) return;
-        if ( new URL(url).origin !== new URL(puter.APIOrigin).origin ) return;
+        // After a redirect, the server that answered is the one at `responseURL`.
+        const answeredBy = typeof xhr.responseURL === 'string' && xhr.responseURL !== '' ? xhr.responseURL : url;
+        if ( new URL(answeredBy).origin !== new URL(puter.APIOrigin).origin ) return;
+        // One pending check at a time, and none while this tab's cooldown runs.
+        const now = Date.now();
+        if ( promptCheckPending ) return;
+        if ( Number.isFinite(promptedAt) && now >= promptedAt && now - promptedAt < PROMPT_INTERVAL_MS ) return;
+        promptCheckPending = true;
         setTimeout(() => {
+            promptCheckPending = false;
             try {
                 // Claimed here, so the call's own handlers never wait on session storage.
                 if ( claimUsagePrompt() ) promptUsageExhausted(puter);
