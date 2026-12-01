@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 1, 2026
 
+- Changed links from [`puter.fs.getShareLink()`](/FS/getShareLink/) to open Files on Puter with the file selected, instead of opening the app with the file. A `https://puter.com/app/<name>` link opens the Puter dashboard without opening the app.
 - Fixed calls such as [`puter.kv.set()`](/KV/set/) and [`puter.ai.chat()`](/AI/chat/) rejecting with a `ReferenceError` instead of asking the user to complete a pending account verification when the call is rejected with `phone_verification_required` or `card_verification_required`.
 
 ## November 30, 2026
