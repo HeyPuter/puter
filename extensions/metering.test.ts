@@ -310,13 +310,20 @@ describe('metering extension — handleMeteringAllCosts', () => {
         expect(costsA).toBe(costsB);
     });
 
+    // The handler's cache outlives a test, so these run on a clock ahead of
+    // the real one, where whatever an earlier test cached has expired.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const nextUtcMidnight = () =>
+        (Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS;
+
     it('refreshes a warm catalogue at the UTC price boundary', async () => {
+        const midnight = nextUtcMidnight();
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(new Date('2026-11-30T23:59:59Z'));
+            vi.setSystemTime(midnight - 1000);
             const before = makeRes();
             await handleMeteringAllCosts(makeReq(), before.res);
-            vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+            vi.setSystemTime(midnight);
             const after = makeRes();
             await handleMeteringAllCosts(makeReq(), after.res);
             expect(
@@ -329,9 +336,10 @@ describe('metering extension — handleMeteringAllCosts', () => {
 
     // A scheduled price change has to reach the catalogue without a restart.
     it('collects the catalogue again once the cache expires', async () => {
+        const start = nextUtcMidnight() + DAY_MS;
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(new Date('2026-12-02T00:00:00Z'));
+            vi.setSystemTime(start);
             const a = makeRes();
             const b = makeRes();
             await handleMeteringAllCosts(makeReq(), a.res);
