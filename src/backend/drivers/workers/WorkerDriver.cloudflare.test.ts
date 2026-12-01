@@ -874,21 +874,23 @@ describe('WorkerDriver.create with a configured deploy backend', () => {
         [10027, 'The uploaded Worker exceeded the size limit', true],
         [10068, 'No event handlers were registered', true],
         [10021, 'could not read content for part metadata', false],
+        [10021, 'Uncaught Error: internal error; reference = abc123', false],
         [10000, 'Internal error', false],
         [undefined, 'Rate limited', false],
+        [10021, 'Uncaught ReferenceError: require is not defined', false, 429],
+        [10021, 'Uncaught ReferenceError: require is not defined', false, 503],
     ])(
-        'marks edge error %s "%s" as script-rejected: %s',
-        async (code, message, rejected) => {
-            const { DEPLOY_SCRIPT_REJECTED } = await import(
-                './WorkerDriver.js'
-            );
+        'marks edge error %s "%s" as script-rejected: %s (HTTP %s)',
+        async (code, message, rejected, status = 400) => {
+            const { DEPLOY_SCRIPT_REJECTED } =
+                await import('./WorkerDriver.js');
             const { user, actor } = await makeUser();
             const path = `/${user.username}/worker.js`;
             await writeSource(actor, user.id, path, 'boom');
             fetchSpy.mockResolvedValueOnce(
                 edgeResponse(
                     { success: false, errors: [{ code, message }] },
-                    400,
+                    status,
                 ),
             );
 
@@ -912,6 +914,36 @@ describe('WorkerDriver.create with a configured deploy backend', () => {
             });
         },
     );
+
+    it('leaves a refusal unmarked when one of its errors is not the script', async () => {
+        const { DEPLOY_SCRIPT_REJECTED } = await import('./WorkerDriver.js');
+        const { user, actor } = await makeUser();
+        const path = `/${user.username}/worker.js`;
+        await writeSource(actor, user.id, path, 'boom');
+        fetchSpy.mockResolvedValueOnce(
+            edgeResponse(
+                {
+                    success: false,
+                    errors: [
+                        { code: 10068, message: 'No event handlers' },
+                        { code: 10000, message: 'Internal error' },
+                    ],
+                },
+                400,
+            ),
+        );
+
+        const result = (await inCtx(actor, () =>
+            target.create({
+                appId: '',
+                workerName: `mix-${user.username}`,
+                filePath: path,
+            }),
+        )) as Record<string | symbol, unknown>;
+
+        expect(result.success).toBe(false);
+        expect(result[DEPLOY_SCRIPT_REJECTED]).toBeUndefined();
+    });
 
     it('returns 500 when the acting user row no longer exists', async () => {
         const ghost: Actor = {

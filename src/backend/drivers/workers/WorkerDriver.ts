@@ -155,15 +155,32 @@ const CF_DELETE_TIMEOUT_MS = 15_000;
 const CF_SCRIPT_NOT_FOUND_CODE = 10007;
 // Upload errors caused by the script: unparseable, too large, no handlers or
 // unsupported ones. 10021 is any validation error, so only its startup
-// exceptions count.
+// exceptions count. The edge also reports its own failures as an uncaught
+// "internal error; reference = …", which a retry can get past.
 const CF_SCRIPT_ERROR_CODES = new Set([10006, 10027, 10068, 10069]);
 const CF_VALIDATION_ERROR_CODE = 10021;
 
-const isCfScriptError = (e: { code?: unknown; message?: unknown }): boolean =>
-    CF_SCRIPT_ERROR_CODES.has(Number(e.code)) ||
-    (Number(e.code) === CF_VALIDATION_ERROR_CODE &&
-        typeof e.message === 'string' &&
-        /^(Uncaught |Script startup)/.test(e.message));
+const isCfScriptError = (e: { code?: unknown; message?: unknown }): boolean => {
+    const message = typeof e.message === 'string' ? e.message : '';
+    if (/internal error/i.test(message)) return false;
+    return (
+        CF_SCRIPT_ERROR_CODES.has(Number(e.code)) ||
+        (Number(e.code) === CF_VALIDATION_ERROR_CODE &&
+            /^(Uncaught |Script startup)/.test(message))
+    );
+};
+
+/** Only a plain refusal where every error is the script's own. */
+const isScriptRejection = (
+    status: number,
+    errors: Array<{ code?: unknown; message?: unknown }>,
+): boolean =>
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429 &&
+    errors.length > 0 &&
+    errors.every(isCfScriptError);
 
 // What `fetch` rejects with when the edge never answered: timeout, transport.
 const isEdgeTransportError = (err: unknown): boolean =>
@@ -1119,7 +1136,7 @@ export class WorkerDriver extends PuterDriver {
             success: false,
             errors,
             url: null,
-            ...((json.errors ?? []).some(isCfScriptError)
+            ...(isScriptRejection(res.status, json.errors ?? [])
                 ? { [DEPLOY_SCRIPT_REJECTED]: true }
                 : {}),
         };
