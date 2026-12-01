@@ -953,6 +953,22 @@ export class PuterAIController extends PuterController {
                                 item,
                             });
                         }
+                    } else if (
+                        ev.type === 'reasoning_detail' &&
+                        isReplayableReasoningItem(ev.detail)
+                    ) {
+                        const outputIndex = output.length;
+                        output.push(ev.detail);
+                        sendEvent({
+                            type: 'response.output_item.added',
+                            output_index: outputIndex,
+                            item: ev.detail,
+                        });
+                        sendEvent({
+                            type: 'response.output_item.done',
+                            output_index: outputIndex,
+                            item: ev.detail,
+                        });
                     } else if (ev.type === 'compaction') {
                         // Native shape in the final `output[]`, plus the
                         // canonical SSE event shared with the Anthropic surface.
@@ -1556,6 +1572,16 @@ const normalizeMessageContent = (content: unknown): unknown => {
     return [normalizeContentPart(content)];
 };
 
+const isReasoningItem = (item: unknown): item is Record<string, unknown> =>
+    !!item &&
+    typeof item === 'object' &&
+    (item as Record<string, unknown>).type === 'reasoning';
+
+const isReplayableReasoningItem = (
+    item: unknown,
+): item is Record<string, unknown> =>
+    isReasoningItem(item) && typeof item.encrypted_content === 'string';
+
 const responseInputToMessages = (input: unknown): unknown[] => {
     if (input === undefined || input === null) return [];
     if (typeof input === 'string') return [{ role: 'user', content: input }];
@@ -1566,9 +1592,22 @@ const responseInputToMessages = (input: unknown): unknown[] => {
     }
 
     const messages: unknown[] = [];
+    let reasoningDetails: Record<string, unknown>[] = [];
+    const push = (message: Record<string, unknown>): void => {
+        messages.push(
+            reasoningDetails.length
+                ? { ...message, reasoning_details: reasoningDetails }
+                : message,
+        );
+        reasoningDetails = [];
+    };
     for (const item of input) {
+        if (isReasoningItem(item)) {
+            reasoningDetails.push(item);
+            continue;
+        }
         if (typeof item === 'string') {
-            messages.push({ role: 'user', content: item });
+            push({ role: 'user', content: item });
             continue;
         }
         if (!item || typeof item !== 'object') continue;
@@ -1578,7 +1617,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             // Round-tripped compaction artifact: preserve it as a bare item so
             // `normalize_single_message` wraps it into an internal compaction
             // content block (providers map it back to their native input shape).
-            messages.push({
+            push({
                 type: 'compaction',
                 ...(it.id !== undefined ? { id: it.id } : {}),
                 encrypted_content: it.encrypted_content,
@@ -1586,7 +1625,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             continue;
         }
         if (it.type === 'function_call_output') {
-            messages.push({
+            push({
                 role: 'tool',
                 tool_call_id: it.call_id,
                 content:
@@ -1597,7 +1636,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             continue;
         }
         if (it.type === 'function_call') {
-            messages.push({
+            push({
                 role: 'assistant',
                 content: [
                     {
@@ -1615,7 +1654,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             continue;
         }
         if (it.type === 'message' || it.role) {
-            messages.push({
+            push({
                 role:
                     it.role === 'developer'
                         ? 'system'
@@ -1624,7 +1663,14 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             });
             continue;
         }
-        messages.push({ role: 'user', content: normalizeMessageContent(it) });
+        push({ role: 'user', content: normalizeMessageContent(it) });
+    }
+    if (reasoningDetails.length) {
+        throw new HttpError(
+            400,
+            'a `reasoning` item in `input` must be followed by another item',
+            { legacyCode: 'bad_request' },
+        );
     }
     return messages;
 };
@@ -1635,8 +1681,10 @@ const responseOutputFromResult = (
     result: Extract<IChatCompleteResult, { message?: unknown }>,
     messageStatus: ResponseEnding['status'],
 ): unknown[] => {
-    const output: unknown[] = [];
     const message = (result.message ?? {}) as Record<string, unknown>;
+    const output: unknown[] = (
+        (message.reasoning_details as unknown[] | undefined) ?? []
+    ).filter(isReplayableReasoningItem);
     const content =
         typeof message.content === 'string'
             ? message.content
