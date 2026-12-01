@@ -1805,7 +1805,10 @@ export class FSService extends PuterService {
                 const preparedItem = preparedBatch.itemsByIndex.get(
                     uploadedItem.index,
                 );
-                if (!preparedItem || preparedItem.wasOverwrite) {
+                if (
+                    !preparedItem ||
+                    uploadedItem.objectKey === preparedItem.existingEntry?.uuid
+                ) {
                     return null;
                 }
 
@@ -2063,7 +2066,7 @@ export class FSService extends PuterService {
             index: item.index,
             normalizedInput: item.normalizedInput,
             existingEntry: item.existingEntry,
-            objectKey: item.existingEntry?.uuid ?? uuidv4(),
+            objectKey: uuidv4(),
             wasOverwrite: item.wasOverwrite,
             requestedThumbnail: item.requestedThumbnail,
             guiMetadata: item.guiMetadata,
@@ -3238,8 +3241,16 @@ export class FSService extends PuterService {
         });
         if (raced.length === 0) return entries;
 
+        const adopted = await this.stores.fsEntry.batchCreateEntries(
+            raced.map(({ input, liveKey }) => ({ ...input, uuid: liveKey })),
+            true,
+        );
+        const landed = raced.flatMap((race, i) => {
+            const entry = adopted[i];
+            return entry?.uuid === race.liveKey ? [{ ...race, entry }] : [];
+        });
         await Promise.all(
-            raced.map(({ input, liveKey }) =>
+            landed.map(({ input, liveKey }) =>
                 this.#moveObjectOntoKey(
                     input.uuid,
                     liveKey,
@@ -3256,19 +3267,12 @@ export class FSService extends PuterService {
                 ),
             ),
         );
-        const adopted = await this.stores.fsEntry.batchCreateEntries(
-            raced.map(({ input, liveKey }) => ({ ...input, uuid: liveKey })),
-            true,
-        );
-        raced.forEach(({ index, liveKey }, i) => {
-            const entry = adopted[i];
-            if (entry?.uuid !== liveKey) {
-                throw new HttpError(409, 'Write target changed mid-write', {
-                    legacyCode: 'conflict',
-                });
-            }
-            entries[index] = entry;
-        });
+        if (landed.length !== raced.length) {
+            throw new HttpError(409, 'Write target changed mid-write', {
+                legacyCode: 'conflict',
+            });
+        }
+        for (const { index, entry } of landed) entries[index] = entry;
         return entries;
     }
 
@@ -3795,7 +3799,7 @@ export class FSService extends PuterService {
             streamBudgetFor(normalizedInput.size, storageBudget),
         );
         drawKnownLength(uploadBody, normalizedInput.size, storageBudget);
-        const objectKey = existingEntry?.uuid ?? uuidv4();
+        const objectKey = uuidv4();
         let contentHashSha256: string | null;
         let fsEntry: FSEntry | undefined;
         try {
@@ -3842,14 +3846,11 @@ export class FSService extends PuterService {
                 throw new Error('Failed to create entry');
             }
         } catch (error) {
-            // An overwrite's key is the live object; a new key is ours to drop.
-            if (!existingEntry) {
-                await this.#deleteUploadedObject(
-                    normalizedInput.bucket,
-                    objectKey,
-                    normalizedInput.bucketRegion,
-                );
-            }
+            await this.#deleteUploadedObject(
+                normalizedInput.bucket,
+                objectKey,
+                normalizedInput.bucketRegion,
+            );
             throw error;
         }
 
@@ -3949,18 +3950,17 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map(
-            (update): PromiseSettledResult<FSEntry> =>
-                isValid(update)
-                    ? stored[next++]
-                    : {
-                          status: 'rejected',
-                          reason: new HttpError(
-                              400,
-                              'Invalid file entry identifier for thumbnail update',
-                              { legacyCode: 'bad_request' },
-                          ),
-                      },
+        return updates.map((update): PromiseSettledResult<FSEntry> =>
+            isValid(update)
+                ? stored[next++]
+                : {
+                      status: 'rejected',
+                      reason: new HttpError(
+                          400,
+                          'Invalid file entry identifier for thumbnail update',
+                          { legacyCode: 'bad_request' },
+                      ),
+                  },
         );
     }
 
