@@ -166,8 +166,8 @@ const track = <R>(follow: (stop: AbortSignal) => Promise<R>): Promise<R> => {
     const stop = new AbortController();
     const running = follow(stop.signal);
     const finished = running.then(
-        () => undefined,
-        () => undefined,
+        () => {},
+        () => {},
     );
     followedJobs.set(finished, stop);
     void finished.then(() => followedJobs.delete(finished));
