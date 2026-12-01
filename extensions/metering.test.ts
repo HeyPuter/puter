@@ -311,12 +311,14 @@ describe('metering extension — handleMeteringAllCosts', () => {
     });
 
     it('refreshes a warm catalogue at the UTC price boundary', async () => {
+        const ttl = 10 * 60 * 1000;
+        const boundary = (Math.floor(Date.now() / ttl) + 2) * ttl;
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(new Date('2026-11-30T23:59:59Z'));
+            vi.setSystemTime(boundary - 1000);
             const before = makeRes();
             await handleMeteringAllCosts(makeReq(), before.res);
-            vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+            vi.setSystemTime(boundary);
             const after = makeRes();
             await handleMeteringAllCosts(makeReq(), after.res);
             expect(
@@ -331,7 +333,7 @@ describe('metering extension — handleMeteringAllCosts', () => {
     it('collects the catalogue again once the cache expires', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(new Date('2026-12-02T00:00:00Z'));
+            vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
             const a = makeRes();
             const b = makeRes();
             await handleMeteringAllCosts(makeReq(), a.res);

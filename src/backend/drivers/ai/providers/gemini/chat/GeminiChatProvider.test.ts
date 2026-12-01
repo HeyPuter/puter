@@ -1157,7 +1157,7 @@ describe('GeminiChatProvider.complete grounding request metering', () => {
         const [usage, , , overrides] = recordSpy.mock.calls[0]!;
         expect(usage.grounding_requests).toBe(1);
         expect(overrides!.grounding_requests).toBe(
-            1 * Number(flash.costs.grounding_requests),
+            1 * Number(listedCosts(flash).grounding_requests),
         );
     });
 
@@ -1269,7 +1269,7 @@ describe('GeminiChatProvider.complete grounding request metering', () => {
         const [usage, , , overrides] = recordSpy.mock.calls[0]!;
         expect(usage.grounding_requests).toBe(1);
         expect(overrides!.grounding_requests).toBe(
-            1 * Number(flash.costs.grounding_requests),
+            1 * Number(listedCosts(flash).grounding_requests),
         );
     });
 });
