@@ -25,7 +25,7 @@ import type { S3ObjectStore } from '../../../../../stores/fs/S3ObjectStore.js';
 import {
     resolvePuterFileParts,
     type PuterFilePart,
-} from '../../../interfaces/chat/utils/puterPathUploads.js';
+} from '../../../interfaces/chat/utils/puterFileParts.js';
 
 export const FILES_API_BETA = 'files-api-2025-04-14';
 // Claude's documented per-file cap is 500MB, but pulling huge objects
@@ -55,7 +55,7 @@ export interface ClaudeUploadResult {
  * to Anthropic's Files API and rewriting each part to reference the returned
  * `file_id`. Parts that fail (too large, missing, etc.) are swapped for an
  * inline `text` error so the model can explain rather than the whole request
- * failing.
+ * failing. A request over the caps in {@link resolvePuterFileParts} fails.
  *
  * Callers MUST pass `betas: [FILES_API_BETA]` on the subsequent
  * `beta.messages.create`/`.stream` call when any files were uploaded, and

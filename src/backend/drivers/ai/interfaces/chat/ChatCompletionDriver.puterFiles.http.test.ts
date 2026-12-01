@@ -205,6 +205,15 @@ const chat = async (model: string, paths: string[]) => {
 
 const posts = () => upstreamCalls.filter((call) => call.method === 'POST');
 
+const sentFileBytes = (model: string) =>
+    posts()
+        .filter((call) =>
+            model === CLAUDE_MODEL
+                ? call.url.startsWith('/v1/files')
+                : call.url.includes('/chat/completions'),
+        )
+        .reduce((sum, call) => sum + call.bytes, 0);
+
 const repeat = (path: string, times: number) =>
     Array.from({ length: times }, () => path);
 
@@ -243,9 +252,10 @@ describe.each([
         expect(posts()).toEqual([]);
     });
 
-    it('sends parts whose combined size is exactly the cap', async () => {
+    it('reads and sends every part when their combined size is exactly the cap', async () => {
         const full = await writePng(5_000_000);
         const rest = await writePng(PUBLISHED_MAX_BYTES - 26 * 5_000_000);
+        const reads = countObjectReads();
 
         const { status, body } = await chat(model, [
             ...repeat(full, 26),
@@ -254,12 +264,36 @@ describe.each([
 
         expect(status).toBe(200);
         expect(body.success).toBe(true);
-        expect(posts().some((c) => /chat|messages/.test(c.url))).toBe(true);
+        expect(reads).toHaveBeenCalledTimes(27);
+        expect(sentFileBytes(model)).toBeGreaterThanOrEqual(PUBLISHED_MAX_BYTES);
     }, 60_000);
+
+    it('does not read past the size a file was counted at', async () => {
+        const path = await writePng(64);
+        const entry = await env.server.stores.fsEntry.getEntryByPath(path);
+        const s3 = env.server.stores.s3Object;
+        const grown = Buffer.alloc(4_000_000, 7);
+        PNG_MAGIC.copy(grown);
+        await s3.uploadFromServer(
+            {
+                bucket: s3.resolveBucket(entry!.bucket),
+                objectKey: entry!.uuid,
+                contentType: 'image/png',
+                body: grown,
+            },
+            s3.resolveRegion(entry!.bucketRegion),
+        );
+
+        const { status } = await chat(model, repeat(path, 3));
+
+        expect(status).toBe(200);
+        expect(sentFileBytes(model)).toBeLessThan(grown.byteLength);
+    });
 });
 
-it('sends as many parts as the cap allows', async () => {
+it('reads and sends as many parts as the cap allows', async () => {
     const path = await writePng(64);
+    const reads = countObjectReads();
 
     const { status, body } = await chat(
         OLLAMA_MODEL,
@@ -268,5 +302,9 @@ it('sends as many parts as the cap allows', async () => {
 
     expect(status).toBe(200);
     expect(body.success).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(PUBLISHED_MAX_PARTS);
     expect(posts()).toHaveLength(1);
+    expect(sentFileBytes(OLLAMA_MODEL)).toBeGreaterThan(
+        PUBLISHED_MAX_PARTS * 64,
+    );
 }, 60_000);
