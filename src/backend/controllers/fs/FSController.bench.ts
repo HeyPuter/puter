@@ -1,6 +1,7 @@
 import { describe } from 'vitest';
 import { useBenchEnv, type BenchEnv } from '../../benchUtil.js';
 import { makeActor } from '../../core/actor.js';
+import { createTestUser } from '../../testUtil.js';
 
 const SMALL = 'hello from a small file';
 // Two warm-up runs and seven recorded ones, with spares.
@@ -18,6 +19,7 @@ const fileBody = (path: string, overwrite = false) => ({
 });
 
 describe('fs', () => {
+    let reserveToken = '';
     const home = () => `/${env.users.user.username}`;
     const bench = () => `${home()}/Documents/bench`;
 
@@ -66,21 +68,27 @@ describe('fs', () => {
         ];
         for (const path of files) await write(path);
 
-        // `other` has spent its allowance and reads on the storage reserve.
-        const spent = await env.server.stores.user.getByUsername(
-            env.users.other.username,
+        // An account whose allowance is spent, reading on the storage reserve.
+        const spent = await createTestUser(env.server, {
+            username: 'fs-bench-reserve',
+            password: 'fs-bench-reserve',
+        });
+        reserveToken = spent.token;
+        const spentUser = await env.server.stores.user.getByUsername(
+            spent.username,
         );
-        const spentPath = `/${spent!.username}/Documents/small.txt`;
         const content = Buffer.from(SMALL);
-        await fs.write(spent!.id, {
+        await fs.write(spentUser!.id, {
             fileMetadata: {
-                path: spentPath,
+                path: `/${spent.username}/Documents/small.txt`,
                 size: content.byteLength,
                 contentType: 'text/plain',
             },
             fileContent: content,
         });
-        const spentActor = makeActor({ user: spent! });
+        // Inline rather than from testUtil: the base side of a bench compare
+        // runs these seeds against its own testUtil.
+        const spentActor = makeActor({ user: spentUser! });
         const { metering } = env.server.services;
         const { monthUsageAllowance } =
             await metering.getActorSubscription(spentActor);
@@ -192,10 +200,10 @@ describe('fs', () => {
 
     env.scenario('read a small file on the storage reserve', async () => {
         const path = encodeURIComponent(
-            `/${env.users.other.username}/Documents/small.txt`,
+            '/fs-bench-reserve/Documents/small.txt',
         );
         const res = await env.request(`/fs/read?path=${path}`, {
-            token: env.users.other.token,
+            token: reserveToken,
         });
         if (res.headers.get('x-puter-usage') !== 'exhausted') {
             throw new Error('read was not served from the storage reserve');

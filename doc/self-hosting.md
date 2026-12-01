@@ -462,7 +462,7 @@ Once an account's allowance and purchased credit are spent, KV calls and the
 file API keep working on a monthly reserve of a tenth of the free plan's
 allowance, and their responses carry `X-Puter-Usage: exhausted`. Only those
 requests spend the reserve. Other operations that need credit, WebDAV included,
-are refused as before. Set `meteringEnforcement.storageReserve` to change
+are refused. Set `meteringEnforcement.storageReserve` to change
 that share (0 to 1), or to `0` to turn the reserve off.
 
 Monthly usage records expire on their own once they're old enough to be of no

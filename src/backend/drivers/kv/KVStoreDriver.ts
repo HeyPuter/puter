@@ -43,9 +43,9 @@ import {
 } from '../../stores/systemKv/SystemKVStore.js';
 import { KV_SHARE_HANDLE_WIDTHS } from '../../stores/events/columnWidths.js';
 import {
+    actorCanUseStorage,
     assertActorCanUseStorage,
-    onStorageReserve,
-    storageAdmission,
+    withStorageReserve,
 } from '../../services/metering/enforcement.js';
 import { isKvHandleId } from '../../services/events/subjects.js';
 import {
@@ -63,6 +63,7 @@ import {
 } from '../../util/pagination.js';
 import { predatesApp } from '../../util/appGeneration.js';
 import { KV_COSTS } from './costs.js';
+import type { UsageInput } from '../../services/metering/types.js';
 import {
     KV_HANDLE_NAMESPACE_BUDGET,
     KV_HANDLE_WRITE_UNIT_WEIGHT,
@@ -796,19 +797,21 @@ export class KVStoreDriver extends PuterDriver {
         const actor = opts.actor;
         if (!actor) return;
         const metering = this.services.metering;
-        // Only a call admitted on the storage reserve may draw on it.
-        const onReserve = onStorageReserve(Context.get('req'), actor);
-        const reserveCost = (cost: number) => (onReserve ? cost : undefined);
+        const req = Context.get('req');
+        const usageOf = (
+            usageType: keyof typeof KV_COSTS,
+            amount: number,
+        ): UsageInput[] =>
+            withStorageReserve(req, actor, [
+                {
+                    usageType,
+                    usageAmount: amount,
+                    costOverride: KV_COSTS[usageType] * amount,
+                },
+            ]);
         if (usage.read > 0) {
-            const cost = KV_COSTS['kv:read'] * usage.read;
             void metering
-                .incrementUsage(
-                    actor,
-                    'kv:read',
-                    usage.read,
-                    cost,
-                    reserveCost(cost),
-                )
+                .batchIncrementUsages(actor, usageOf('kv:read', usage.read))
                 .catch((e) =>
                     console.warn(
                         '[kv] metering kv:read failed:',
@@ -821,26 +824,14 @@ export class KVStoreDriver extends PuterDriver {
             // call would cost more than the call records, which would undo the
             // saving the cache exists for. Buffered in with the actor's other
             // sub-microcent usage and written once for all of it.
-            const cost = KV_COSTS['kv:read:cached'] * usage.cachedRead;
-            metering.bufferIncrementUsages(actor, [
-                {
-                    usageType: 'kv:read:cached',
-                    usageAmount: usage.cachedRead,
-                    costOverride: cost,
-                    storageReserveCost: reserveCost(cost),
-                },
-            ]);
+            metering.bufferIncrementUsages(
+                actor,
+                usageOf('kv:read:cached', usage.cachedRead),
+            );
         }
         if (usage.write > 0) {
-            const cost = KV_COSTS['kv:write'] * usage.write;
             void metering
-                .incrementUsage(
-                    actor,
-                    'kv:write',
-                    usage.write,
-                    cost,
-                    reserveCost(cost),
-                )
+                .batchIncrementUsages(actor, usageOf('kv:write', usage.write))
                 .catch((e) =>
                     console.warn(
                         '[kv] metering kv:write failed:',
@@ -1244,14 +1235,15 @@ export class KVStoreDriver extends PuterDriver {
         ) {
             return null;
         }
-        // Nor does an account whose other reads are refused for budget.
+        // Nor does an account whose other reads are refused for budget. The
+        // write, metered before this check, bills normally; the egress is tagged.
         if (
-            (await storageAdmission(
+            !(await actorCanUseStorage(
                 this.services.metering,
                 opts.actor,
                 this.config,
                 { req: Context.get('req') },
-            )) === null
+            ))
         ) {
             return null;
         }

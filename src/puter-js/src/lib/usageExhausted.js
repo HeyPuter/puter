@@ -45,17 +45,24 @@ const readStoredPromptedAt = () => {
 };
 
 /**
+ * Whether a prompt at `time` still holds off another. A time that is
+ * unreadable or in the future doesn't.
+ *
+ * @param {number} time
+ * @param {number} now
+ * @returns {boolean}
+ */
+const coolingDown = (time, now) => Number.isFinite(time) && time <= now && now - time < PROMPT_INTERVAL_MS;
+
+/**
  * Claims this tab's prompt, refusing when one was claimed within the
- * interval. Synchronous, so responses landing together prompt once.
- * A remembered time that is unreadable or in the future counts as expired.
+ * interval.
  *
  * @param {number} [now]
  * @returns {boolean} Whether the caller may prompt.
  */
 export const claimUsagePrompt = (now = Date.now()) => {
-    const previous = [promptedAt, readStoredPromptedAt()]
-        .filter((time) => Number.isFinite(time) && time <= now);
-    if ( previous.length > 0 && now - Math.max(...previous) < PROMPT_INTERVAL_MS ) return false;
+    if ( coolingDown(promptedAt, now) || coolingDown(readStoredPromptedAt(), now) ) return false;
     promptedAt = now;
     try {
         globalThis.sessionStorage?.setItem(PROMPTED_AT_KEY, String(now));
@@ -89,9 +96,7 @@ export const noteUsageExhausted = (xhr, url, puter = globalThis.puter) => {
         const answeredBy = typeof xhr.responseURL === 'string' && xhr.responseURL !== '' ? xhr.responseURL : url;
         if ( new URL(answeredBy).origin !== new URL(puter.APIOrigin).origin ) return;
         // One pending check at a time, and none while this tab's cooldown runs.
-        const now = Date.now();
-        if ( promptCheckPending ) return;
-        if ( Number.isFinite(promptedAt) && now >= promptedAt && now - promptedAt < PROMPT_INTERVAL_MS ) return;
+        if ( promptCheckPending || coolingDown(promptedAt, Date.now()) ) return;
         promptCheckPending = true;
         setTimeout(() => {
             promptCheckPending = false;

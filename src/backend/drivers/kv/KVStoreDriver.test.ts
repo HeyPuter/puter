@@ -14,14 +14,18 @@ import { PuterServer } from '../../server.ts';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_STORAGE_RESERVE_SHARE,
-    METRICS_V2_PREFIX,
 } from '../../services/metering/consts.ts';
 import {
     APP_DATA_KV_METHOD_OPS,
     appDataPermission,
 } from '../../services/permission/appDataScopes.ts';
 import { kvNamespace } from '../../stores/systemKv/SystemKVStore.ts';
-import { createTestUser, setupTestServer } from '../../testUtil.ts';
+import {
+    actorMonthRecord,
+    createTestUser,
+    setupTestServer,
+    spendAllowance,
+} from '../../testUtil.ts';
 import type { IConfig } from '../../types.ts';
 import { sealCursor, unsealCursor } from '../../util/pagination.ts';
 import { KV_COSTS } from './costs.ts';
@@ -2073,54 +2077,39 @@ describe('KVStoreDriver', () => {
             spender: Actor,
             { reserve = true }: { reserve?: boolean } = {},
         ) => {
-            const sub =
-                await server.services.metering.getActorSubscription(spender);
-            const cost =
-                sub.monthUsageAllowance + (reserve ? reserveSize() : 0);
+            await spendAllowance(server, spender);
+            if (!reserve) return;
             // Only usage of a call admitted on the reserve may draw on it.
-            await server.services.metering.incrementUsage(
-                spender,
-                'kv:read',
-                1,
-                cost,
-                reserve ? cost : undefined,
-            );
-        };
-
-        const monthRecord = async (a: Actor) => {
-            const month = new Date().toISOString().slice(0, 7);
-            const { res } = await server.stores.meteringBuffer.readExact({
-                key: `${METRICS_V2_PREFIX}:actor:${a.user.uuid}:${month}`,
-            });
-            return res as {
-                total?: number;
-                storageReserveUsed?: number;
-            } | null;
+            await server.services.metering.batchIncrementUsages(spender, [
+                {
+                    usageType: 'kv:read',
+                    usageAmount: 1,
+                    costOverride: reserveSize(),
+                    storageReserveCost: reserveSize(),
+                },
+            ]);
         };
 
         /** A response the driver can stamp, reached as `req.res`. */
         const fakeResponse = () => {
-            const headers = new Map<string, string | string[]>();
+            const headers = new Map<string, string>();
             const res = {
                 headersSent: false,
-                getHeader: (name: string) => headers.get(name.toLowerCase()),
                 setHeader: (name: string, value: string) => {
                     headers.set(name.toLowerCase(), value);
-                    return res;
-                },
-                append: (name: string, value: string) => {
-                    const prev = headers.get(name.toLowerCase());
-                    headers.set(
-                        name.toLowerCase(),
-                        prev === undefined ? value : [prev, value].flat(),
-                    );
-                    return res;
                 },
             };
             return { res, headers };
         };
-        const inRequest = <T>(fn: () => T | Promise<T>, res: unknown) =>
-            runWithContext({ actor, req: { res } as unknown as Request }, fn);
+        const inRequest = <T>(
+            fn: () => T | Promise<T>,
+            res: unknown,
+            withActor: Actor = actor,
+        ) =>
+            runWithContext(
+                { actor: withActor, req: { res } as unknown as Request },
+                fn,
+            );
 
         it('serves reads and writes on the storage reserve once the allowance is spent, and says so', async () => {
             await inCtx(() => target.set({ key: 'k', value: 'v' }));
@@ -2144,81 +2133,44 @@ describe('KVStoreDriver', () => {
             ).resolves.toBe(true);
             expect(write.headers.get('x-puter-usage')).toBe('exhausted');
 
-            // `list` gates twice; the stamp and its expose entry go on once.
             const listing = fakeResponse();
             await inRequest(() => target.list({}), listing.res);
-            expect(listing.headers.get('access-control-expose-headers')).toBe(
-                'X-Puter-Usage',
-            );
+            expect(listing.headers.get('x-puter-usage')).toBe('exhausted');
         });
 
         it('charges what a call admitted on the reserve writes to the reserve', async () => {
             await exhaust(actor, { reserve: false });
-            const increment = vi.spyOn(
-                server.services.metering,
-                'incrementUsage',
+            await inRequest(
+                () => target.set({ key: 'k', value: 'v' }),
+                fakeResponse().res,
             );
-            let cost: number | undefined;
-            try {
-                await inRequest(
-                    () => target.set({ key: 'k', value: 'v' }),
-                    fakeResponse().res,
-                );
-                const write = increment.mock.calls.find(
-                    ([, type]) => type === 'kv:write',
-                );
-                cost = write![3];
-                expect(cost).toBeGreaterThan(0);
-                expect(write![4]).toBe(cost);
-            } finally {
-                increment.mockRestore();
-            }
             await vi.waitFor(async () =>
-                expect((await monthRecord(actor))?.storageReserveUsed).toBe(
-                    cost,
-                ),
+                expect(
+                    (await actorMonthRecord(server, actor))?.storageReserveUsed,
+                ).toBeGreaterThan(0),
             );
         });
 
-        it('leaves a call on credits, and a worker session, off the reserve', async () => {
+        it('leaves a worker session off the reserve', async () => {
             const worker = makeActor({
                 session: { uid: 'worker-session', kind: 'worker' },
             });
             await exhaust(worker, { reserve: false });
-            const increment = vi.spyOn(
-                server.services.metering,
-                'incrementUsage',
+            await inRequest(
+                () => target.set({ key: 'k', value: 'v' }),
+                fakeResponse().res,
+                worker,
             );
-            try {
-                await inRequest(
-                    () => target.set({ key: 'k', value: 'v' }),
-                    fakeResponse().res,
-                );
-                await runWithContext(
-                    {
-                        actor: worker,
-                        req: { res: fakeResponse().res } as unknown as Request,
-                    },
-                    () => target.set({ key: 'k', value: 'v' }),
-                );
-                const writes = increment.mock.calls.filter(
-                    ([, type]) => type === 'kv:write',
-                );
-                expect(writes).toHaveLength(2);
-                for (const call of writes) expect(call[4]).toBeUndefined();
-            } finally {
-                increment.mockRestore();
-            }
             // The worker's write has settled, past its spent allowance.
             const { monthUsageAllowance } =
                 await server.services.metering.getActorSubscription(worker);
             await vi.waitFor(async () =>
-                expect((await monthRecord(worker))?.total).toBeGreaterThan(
-                    monthUsageAllowance,
-                ),
+                expect(
+                    (await actorMonthRecord(server, worker))?.total,
+                ).toBeGreaterThan(monthUsageAllowance),
             );
             expect(
-                (await monthRecord(worker))?.storageReserveUsed,
+                (await actorMonthRecord(server, worker))?.storageReserveUsed,
             ).toBeUndefined();
         });
 

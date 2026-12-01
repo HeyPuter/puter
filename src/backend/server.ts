@@ -1372,11 +1372,8 @@ export class PuterServer {
                 requireCreditsGate(
                     this.services.metering,
                     this.#config,
+                    opts.requireCredits,
                     this.clients.event,
-                    {
-                        storageReserve:
-                            opts.requireCredits === 'storageReserve',
-                    },
                 ),
             );
         }

@@ -24,6 +24,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     RESPONSE_CLOSE_LISTENER_BUDGET,
     setupPuterTestEnv,
+    spendAllowance,
     TEST_USER_CREDENTIALS,
     trackResponseCloseListeners,
     type PuterTestEnv,
@@ -215,19 +216,13 @@ describe('WebDAV GET over HTTP', () => {
             env.users.user.username,
         );
         const actor = { user: user! };
-        const metering = env.server.services.metering;
-        const { monthUsageAllowance } =
-            await metering.getActorSubscription(actor);
-        await metering.incrementUsage(
-            actor,
-            'egress:bytes',
-            1,
-            monthUsageAllowance,
-        );
+        await spendAllowance(env.server, actor);
         // KV and the FS API would still run on the reserve; WebDAV doesn't.
-        expect(await metering.creditStateCached(actor)).toEqual({
+        expect(
+            await env.server.services.metering.creditStateCached(actor),
+        ).toEqual({
             hasCredits: false,
-            storageReserve: true,
+            hasStorageReserve: true,
         });
 
         const refused = await dav(file.path, {

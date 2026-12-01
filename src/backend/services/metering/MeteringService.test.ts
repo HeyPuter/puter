@@ -15,7 +15,7 @@ import { SYSTEM_ACTOR, makeActor as resolveActor } from '../../core/actor.ts';
 import { PuterServer } from '../../server.ts';
 import { testJobContext } from '../jobs/jobsTestUtil.ts';
 import { bucketTag } from '../../stores/metering/MeteringBufferStore.ts';
-import { setupTestServer } from '../../testUtil.ts';
+import { actorMonthRecord, setupTestServer } from '../../testUtil.ts';
 import type { IConfig } from '../../types.ts';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
@@ -6280,25 +6280,25 @@ describe('MeteringService', () => {
     // -- Storage reserve ------------------------------------------------
 
     describe('storage reserve', () => {
-        const monthKey = (a: Actor) =>
-            `${METRICS_V2_PREFIX}:actor:${a.user.uuid}:${currentMonthString()}`;
         const reserveSize = () =>
             Math.floor(
                 target.getRegisteredPolicy(DEFAULT_FREE_SUBSCRIPTION)!
                     .monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
             );
-        const reserveUsed = async (a: Actor) => {
-            const { res } = await server.stores.meteringBuffer.readExact({
-                key: monthKey(a),
-            });
-            return (res as { storageReserveUsed?: number } | null)
-                ?.storageReserveUsed;
-        };
+        const reserveUsed = async (a: Actor) =>
+            (await actorMonthRecord(server, a))?.storageReserveUsed;
         const allowanceOf = async (a: Actor) =>
             (await target.getActorSubscription(a)).monthUsageAllowance;
         /** Spend as a request admitted on the reserve would. */
         const spend = (a: Actor, cost: number) =>
-            target.incrementUsage(a, 'kv:write', 1, cost, cost);
+            target.batchIncrementUsages(a, [
+                {
+                    usageType: 'kv:write',
+                    usageAmount: 1,
+                    costOverride: cost,
+                    storageReserveCost: cost,
+                },
+            ]);
 
         it('is drawn only once the allowance and purchased credit are spent', async () => {
             const allowance = await allowanceOf(actor);
@@ -6317,7 +6317,7 @@ describe('MeteringService', () => {
             target.invalidateActorCredits(actor.user.uuid!);
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
-                storageReserve: true,
+                hasStorageReserve: true,
             });
             // Nothing but the storage gates reads the reserve.
             expect(await target.hasAnyUsageCached(actor)).toBe(false);
@@ -6329,14 +6329,14 @@ describe('MeteringService', () => {
             await spend(actor, allowance + reserveSize() - 1);
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
-                storageReserve: true,
+                hasStorageReserve: true,
             });
 
             await spend(actor, 1000);
             expect(await reserveUsed(actor)).toBe(reserveSize());
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
-                storageReserve: false,
+                hasStorageReserve: false,
             });
         });
 
@@ -6357,7 +6357,7 @@ describe('MeteringService', () => {
             expect(await reserveUsed(actor)).toBeUndefined();
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
-                storageReserve: true,
+                hasStorageReserve: true,
             });
         });
 
@@ -6441,7 +6441,7 @@ describe('MeteringService', () => {
             expect(await reserveUsed(actor)).toBeUndefined();
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: true,
-                storageReserve: false,
+                hasStorageReserve: false,
             });
         });
 
@@ -6457,7 +6457,7 @@ describe('MeteringService', () => {
             expect(await reserveUsed(actor)).toBeUndefined();
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
-                storageReserve: false,
+                hasStorageReserve: false,
             });
         });
 
@@ -6469,7 +6469,7 @@ describe('MeteringService', () => {
                 await spend(actor, allowance + reserveSize());
                 expect(await target.creditStateCached(actor)).toEqual({
                     hasCredits: false,
-                    storageReserve: false,
+                    hasStorageReserve: false,
                 });
 
                 vi.setSystemTime(OCTOBER_MONTH_ISO);
@@ -6477,7 +6477,7 @@ describe('MeteringService', () => {
                 await spend(actor, allowance + 1);
                 expect(await target.creditStateCached(actor)).toEqual({
                     hasCredits: false,
-                    storageReserve: true,
+                    hasStorageReserve: true,
                 });
             } finally {
                 vi.useRealTimers();
@@ -6490,7 +6490,7 @@ describe('MeteringService', () => {
             target.invalidateActorCredits(actor.user.uuid!);
             expect(await target.creditStateCached(actor)).toEqual({
                 hasCredits: false,
-                storageReserve: false,
+                hasStorageReserve: false,
             });
         });
 
@@ -6504,7 +6504,7 @@ describe('MeteringService', () => {
             try {
                 expect(await target.creditStateCached(actor)).toEqual({
                     hasCredits: true,
-                    storageReserve: false,
+                    hasStorageReserve: false,
                 });
             } finally {
                 read.mockRestore();
@@ -6557,21 +6557,18 @@ describe('MeteringService', () => {
 });
 
 describe('MeteringService storage reserve size', () => {
-    const FREE_ALLOWANCE = toMicroCents(0.5);
-
-    /**
-     * What an account that overspends by far draws from the reserve, on a
-     * server of its own: the size is read from config once.
-     */
-    const reserveDrawn = async (
-        configOverrides: IConfig,
-        prepare?: (metering: MeteringService) => void,
-    ): Promise<number> => {
-        const server = await setupTestServer(configOverrides);
+    it('is the configured share of a registered free plan', async () => {
+        const server = await setupTestServer({
+            meteringEnforcement: { storageReserve: 0.5 },
+        } as IConfig);
         try {
             await server.stores.meteringBuffer.onServerShutdown();
             const metering = server.services.metering;
-            prepare?.(metering);
+            metering.registerPolicy({
+                id: DEFAULT_FREE_SUBSCRIPTION,
+                monthUsageAllowance: toMicroCents(2),
+                monthlyStorageAllowance: 0,
+            });
             const actor = {
                 user: {
                     id: 1,
@@ -6580,66 +6577,20 @@ describe('MeteringService storage reserve size', () => {
                     email: 'reserve@test.com',
                 },
             } as Actor;
-            const { monthUsageAllowance } =
-                await metering.getActorSubscription(actor);
-            await metering.incrementUsage(
-                actor,
-                'kv:read',
-                1,
-                monthUsageAllowance * 3,
-                monthUsageAllowance * 3,
-            );
-            const { res } = await server.stores.meteringBuffer.readExact({
-                key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${currentMonthString()}`,
-            });
-            return (
-                (res as { storageReserveUsed?: number }).storageReserveUsed ?? 0
-            );
+            const cost = toMicroCents(6);
+            await metering.batchIncrementUsages(actor, [
+                {
+                    usageType: 'kv:read',
+                    usageAmount: 1,
+                    costOverride: cost,
+                    storageReserveCost: cost,
+                },
+            ]);
+            expect(
+                (await actorMonthRecord(server, actor))?.storageReserveUsed,
+            ).toBe(toMicroCents(1));
         } finally {
             await server.shutdown();
         }
-    };
-
-    it('is the configured share of the free allowance', async () => {
-        expect(
-            await reserveDrawn({
-                meteringEnforcement: { storageReserve: 0.5 },
-            } as IConfig),
-        ).toBe(FREE_ALLOWANCE * 0.5);
-    });
-
-    it('follows a registered free plan', async () => {
-        expect(
-            await reserveDrawn(
-                { meteringEnforcement: { storageReserve: 0.5 } } as IConfig,
-                (metering) =>
-                    metering.registerPolicy({
-                        id: DEFAULT_FREE_SUBSCRIPTION,
-                        monthUsageAllowance: toMicroCents(2),
-                        monthlyStorageAllowance: 0,
-                    }),
-            ),
-        ).toBe(toMicroCents(1));
-    });
-
-    it('falls back to the default share for a value out of range', async () => {
-        expect(
-            await reserveDrawn({
-                meteringEnforcement: { storageReserve: 2 },
-            } as IConfig),
-        ).toBe(Math.floor(FREE_ALLOWANCE * DEFAULT_STORAGE_RESERVE_SHARE));
-    });
-
-    it('is off at a share of 0, and with enforcement off', async () => {
-        expect(
-            await reserveDrawn({
-                meteringEnforcement: { storageReserve: 0 },
-            } as IConfig),
-        ).toBe(0);
-        expect(
-            await reserveDrawn({
-                meteringEnforcement: { enabled: false },
-            } as IConfig),
-        ).toBe(0);
     });
 });

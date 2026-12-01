@@ -1429,7 +1429,7 @@ describe('what a call costs', () => {
         const prefix = region('bill');
         const { handle } = await share(prefix, 'write');
         const metering = env.server.services.metering;
-        const charged = vi.spyOn(metering, 'incrementUsage');
+        const charged = vi.spyOn(metering, 'batchIncrementUsages');
         try {
             await guestSet(handle, 'k', 1);
             await guestGet(handle, 'k');

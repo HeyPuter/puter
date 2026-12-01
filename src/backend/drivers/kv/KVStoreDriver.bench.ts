@@ -65,6 +65,8 @@ describe('kv', () => {
         const spentUser = await env.server.stores.user.getByUsername(
             spent.username,
         );
+        // Inline rather than from testUtil: the base side of a bench compare
+        // runs these seeds against its own testUtil.
         const spentActor = makeActor({ user: spentUser! });
         const { metering } = env.server.services;
         const { monthUsageAllowance } =

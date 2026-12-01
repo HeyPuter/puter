@@ -546,16 +546,16 @@ export const requireSubscriptionGate = (
  * the URL, with no account to charge. Answered from the metering service's
  * per-actor cache, so it normally costs a map lookup. A caller that is out of
  * budget still passes when an `events` listener tops it up, and with
- * `storageReserve` (file routes only) while the storage reserve lasts.
+ * `'storageReserve'` (file routes only) while the storage reserve lasts.
  */
 export const requireCreditsGate = (
     metering: (CreditMetering & StorageMetering) | undefined,
     config: IConfig,
+    requirement: true | 'storageReserve',
     events?: Pick<EventClient, 'emitAndWait'>,
-    { storageReserve = false }: { storageReserve?: boolean } = {},
 ): RequestHandler =>
     gate((req) =>
-        storageReserve
+        requirement === 'storageReserve'
             ? assertActorCanUseStorage(metering, req.actor, config, {
                   events,
                   req,
