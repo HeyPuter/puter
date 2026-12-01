@@ -197,6 +197,8 @@ describe('AlibabaProvider model catalog', () => {
         ['qwen3.8-omni-flash', 15, 47, 1.6],
         ['qwen3.8-max-0902', 200, 600, 25],
         ['qwen4-max', 150, 450, 7.5],
+        ['qwen3.7-plus', 40, 160, 8],
+        ['qwen3.7-flash', 3, 13, 0.6],
         // No cache discount: cached reads bill at the input rate.
         ['qwen3.7-max-2026-05-17', 250, 750, undefined],
         ['deepseek-v4.1-flash', 30, 120, undefined],
