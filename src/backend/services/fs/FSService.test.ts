@@ -713,7 +713,7 @@ describe('FSService overwrite and dedupe resolution', () => {
         expect((await entryAt(user, '/Documents/made/deep'))?.isDir).toBe(true);
     });
 
-    describe('a direct overwrite never leaves a file half-written', () => {
+    describe('a direct overwrite that cannot land leaves every file whole', () => {
         const OLD = 'OLD-CONTENT';
         const NEW = 'NEW-CONTENT-THAT-IS-LONGER';
         const DROPPED = 'Connection lost: The server closed the connection.';
