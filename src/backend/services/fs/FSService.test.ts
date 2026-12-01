@@ -178,6 +178,48 @@ const entryAt = (user: TestUser, path: string) =>
         skipCache: true,
     });
 
+const makeFolderPair = async (user: TestUser, name: string) => {
+    const base = await fs.mkdir(user.userId, {
+        path: `${user.home}/Documents/${name}`,
+    });
+    const a = await fs.mkdir(user.userId, {
+        path: `${user.home}/Documents/${name}/A`,
+    });
+    const b = await fs.mkdir(user.userId, {
+        path: `${user.home}/Documents/${name}/B`,
+    });
+    await writeFile(user, `${user.home}/Documents/${name}/A/in-a.txt`, 'a');
+    return { base, a, b };
+};
+
+const plantParentLoop = async (a: FSEntry, b: FSEntry) => {
+    for (const [child, parent] of [
+        [a, b],
+        [b, a],
+    ] as const) {
+        await server.clients.db.write(
+            'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
+            [parent.uuid, parent.id, child.uuid],
+        );
+    }
+};
+
+const primaryEntry = async (uuid: string) =>
+    (await server.stores.fsEntry.getEntryByUuidFromPrimary(uuid))!;
+
+const failSubtreeWalkAfter = (calls: number) => {
+    const store = server.stores.fsEntry;
+    const original = store.listChildrenOfParents.bind(store);
+    let made = 0;
+    return vi
+        .spyOn(store, 'listChildrenOfParents')
+        .mockImplementation(async (...args: Parameters<typeof original>) => {
+            made += 1;
+            if (made > calls) throw new Error('subtree walk did not end');
+            return original(...args);
+        });
+};
+
 /**
  * Every `setupTestServer()` shares one cache mock and sqlite reuses numeric
  * user ids across fresh in-memory databases, so a prior describe block's
@@ -4098,6 +4140,28 @@ describe('FSService remove', () => {
         user = await makeUser();
     });
 
+    it('removes a folder caught in a parent loop, with the folder in it', async () => {
+        const { a, b } = await makeFolderPair(user, 'loop-remove');
+        await plantParentLoop(a, b);
+
+        const walk = failSubtreeWalkAfter(50);
+        try {
+            await fs.remove(user.userId, {
+                entry: await primaryEntry(a.uuid),
+                recursive: true,
+            });
+        } finally {
+            walk.mockRestore();
+        }
+
+        expect(
+            await server.stores.fsEntry.getEntryByUuidFromPrimary(a.uuid),
+        ).toBeNull();
+        expect(
+            await server.stores.fsEntry.getEntryByUuidFromPrimary(b.uuid),
+        ).toBeNull();
+    });
+
     it('deletes a file row and its backing object', async () => {
         const entry = await writeFile(
             user,
@@ -4575,126 +4639,40 @@ describe('FSService move', () => {
         user = await makeUser();
     });
 
-    describe('folders moved into each other at the same time', () => {
-        const withDbLatency = (ms: number) => {
-            const db = server.clients.db;
-            const spies = (['read', 'pread', 'write', 'batchWrite'] as const).map(
-                (method) => {
-                    const original = (
-                        db[method] as (...args: unknown[]) => Promise<unknown>
-                    ).bind(db);
-                    return vi.spyOn(db, method).mockImplementation((async (
-                        ...args: unknown[]
-                    ) => {
-                        await new Promise((resolve) => setTimeout(resolve, ms));
-                        return original(...args);
-                    }) as never);
-                },
-            );
-            return () => spies.forEach((spy) => spy.mockRestore());
-        };
+    it('refuses a folder move into a destination that is now inside it, even through a stale destination', async () => {
+        const { base, a, b } = await makeFolderPair(user, 'stale-dest');
+        await fs.move(user.userId, { source: b, destinationParent: a });
+        const before = await primaryEntry(a.uuid);
 
-        const parentChainFromPrimary = async (uuid: string) => {
-            const chain: string[] = [];
-            let cursor: string | null = uuid;
-            while (cursor && chain.length < 16) {
-                const row =
-                    await server.stores.fsEntry.getEntryByUuidFromPrimary(
-                        cursor,
-                    );
-                cursor = row?.parentUid ?? null;
-                if (cursor) chain.push(cursor);
-            }
-            return chain;
-        };
+        const error = await caught(() =>
+            fs.move(user.userId, { source: before, destinationParent: b }),
+        );
 
-        const makeFolders = async (name: string) => {
-            const base = await fs.mkdir(user.userId, {
-                path: `${user.home}/Documents/${name}`,
-            });
-            const a = await fs.mkdir(user.userId, {
-                path: `${user.home}/Documents/${name}/A`,
-            });
-            const b = await fs.mkdir(user.userId, {
-                path: `${user.home}/Documents/${name}/B`,
-            });
-            await writeFile(user, `${user.home}/Documents/${name}/A/in-a.txt`, 'a');
-            return { base, a, b };
-        };
+        expect(error.legacyCode).toBe('cannot_move_directory_into_itself');
+        const after = await primaryEntry(a.uuid);
+        expect(after.parentUid).toBe(base.uuid);
+        expect(after.path).toBe(before.path);
+        expect(after.modified).toBe(before.modified);
+        expect((await primaryEntry(b.uuid)).parentUid).toBe(a.uuid);
+    });
 
-        it('never leaves two folders inside each other', async () => {
-            for (let round = 0; round < 3; round++) {
-                const { base, a, b } = await makeFolders(`cross-${round}`);
-
-                const restore = withDbLatency(2);
-                try {
-                    await Promise.allSettled([
-                        fs.move(user.userId, { source: a, destinationParent: b }),
-                        fs.move(user.userId, { source: b, destinationParent: a }),
-                    ]);
-                } finally {
-                    restore();
-                }
-
-                expect(await parentChainFromPrimary(a.uuid)).toContain(
-                    base.uuid,
-                );
-                expect(await parentChainFromPrimary(b.uuid)).toContain(
-                    base.uuid,
-                );
-            }
+    it('refuses a folder move into a folder whose parent chain never ends', async () => {
+        const looped = await makeFolderPair(user, 'broken-dest');
+        await plantParentLoop(looped.a, looped.b);
+        const mover = await fs.mkdir(user.userId, {
+            path: `${user.home}/Documents/mover`,
         });
+        const destination = await primaryEntry(looped.a.uuid);
 
-        const plantLoop = async (a: FSEntry, b: FSEntry) => {
-            await server.clients.db.write(
-                'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
-                [b.uuid, b.id, a.uuid],
-            );
-            await server.clients.db.write(
-                'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
-                [a.uuid, a.id, b.uuid],
-            );
-        };
+        const error = await caught(() =>
+            fs.move(user.userId, {
+                source: mover,
+                destinationParent: destination,
+            }),
+        );
 
-        it('removes a folder caught in a loop instead of walking it forever', async () => {
-            const { a, b } = await makeFolders('loop-remove');
-            await plantLoop(a, b);
-
-            await fs.remove(user.userId, {
-                entry: (await server.stores.fsEntry.getEntryByUuidFromPrimary(
-                    a.uuid,
-                ))!,
-                recursive: true,
-            });
-
-            expect(
-                await server.stores.fsEntry.getEntryByUuidFromPrimary(a.uuid),
-            ).toBeNull();
-            expect(
-                await server.stores.fsEntry.getEntryByUuidFromPrimary(b.uuid),
-            ).toBeNull();
-        }, 10_000);
-
-        it('copies a folder caught in a loop once instead of following the loop', async () => {
-            const { a, b } = await makeFolders('loop-copy');
-            await plantLoop(a, b);
-
-            const copy = await fs.copy(user.userId, {
-                source: (await server.stores.fsEntry.getEntryByUuidFromPrimary(
-                    a.uuid,
-                ))!,
-                destinationParent: (await entryAt(user, '/Desktop'))!,
-            });
-
-            const copiedChildren =
-                await server.stores.fsEntry.listChildrenOfParents([copy], {
-                    limit: 100,
-                });
-            expect(copiedChildren.map((entry) => entry.name).sort()).toEqual([
-                'B',
-                'in-a.txt',
-            ]);
-        }, 10_000);
+        expect(error.legacyCode).toBe('cannot_move_directory_into_itself');
+        expect((await primaryEntry(mover.uuid)).path).toBe(mover.path);
     });
 
     it('moves a file into another directory', async () => {
@@ -5107,6 +5085,37 @@ describe('FSService copy', () => {
     let user: TestUser;
     beforeAll(async () => {
         user = await makeUser();
+    });
+
+    it('copies a folder caught in a parent loop once', async () => {
+        const { a, b } = await makeFolderPair(user, 'loop-copy');
+        await plantParentLoop(a, b);
+
+        const walk = failSubtreeWalkAfter(50);
+        let copy: FSEntry;
+        try {
+            copy = await fs.copy(user.userId, {
+                source: await primaryEntry(a.uuid),
+                destinationParent: (await entryAt(user, '/Desktop'))!,
+            });
+        } finally {
+            walk.mockRestore();
+        }
+
+        const children = await server.stores.fsEntry.listChildrenOfParents(
+            [copy],
+            { limit: 100 },
+        );
+        expect(children.map((entry) => entry.name).sort()).toEqual([
+            'B',
+            'in-a.txt',
+        ]);
+        const copiedB = children.find((entry) => entry.name === 'B')!;
+        expect(
+            await server.stores.fsEntry.listChildrenOfParents([copiedB], {
+                limit: 100,
+            }),
+        ).toEqual([]);
     });
 
     it('copies a file, duplicating the bytes under a new key', async () => {

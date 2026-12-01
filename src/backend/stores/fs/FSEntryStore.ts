@@ -92,6 +92,15 @@ interface LineageRow {
     path: string | null;
 }
 
+type AncestorRow = {
+    id: number | string;
+    uuid: string;
+    parent_uid: string | null;
+    name: string;
+    path: string | null;
+    depth: number | string;
+};
+
 // One directory's children sort by bare name; otherwise as above. Anything
 // unrecognised sorts by name.
 const CHILD_SORT_EXPRESSIONS: Record<DescendantSortField, string> = {
@@ -1452,13 +1461,36 @@ export class FSEntryStore extends PuterStore {
         return this.getEntryByUuidFromPrimary(targetUuid);
     }
 
-    /** Whether `ancestorUuid` is `uuid` or above it, read off the primary. */
-    async hasAncestorFromPrimary(
+    async getAncestorUuidsFromPrimary(
         uuid: string,
-        ancestorUuid: string,
-    ): Promise<boolean> {
+    ): Promise<{ uuids: string[]; complete: boolean }> {
         const rows = await this.#primaryAncestorRows(uuid);
-        return rows.some((row) => row.uuid === ancestorUuid);
+        return {
+            uuids: rows.map((row) => row.uuid),
+            complete: rows.at(-1)?.parent_uid === null,
+        };
+    }
+
+    async #primaryAncestorRows(uuid: string): Promise<AncestorRow[]> {
+        const sql = `
+            WITH RECURSIVE
+              ancestors(id, uuid, parent_uid, name, path, depth) AS (
+                SELECT id, uuid, parent_uid, name, path, 0
+                FROM fsentries
+                WHERE uuid = ?
+
+                UNION ALL
+
+                SELECT f.id, f.uuid, f.parent_uid, f.name, f.path, a.depth + 1
+                FROM fsentries f
+                INNER JOIN ancestors a ON f.uuid = a.parent_uid
+                WHERE a.depth < ${LINEAGE_MAX_DEPTH}
+              )
+            SELECT id, uuid, parent_uid, name, path, depth
+            FROM ancestors
+            ORDER BY depth ASC
+        `;
+        return (await this.clients.db.pread(sql, [uuid])) as AncestorRow[];
     }
 
     /** The primary's chain from the home row to `uuid`; null if broken. */
@@ -1485,35 +1517,6 @@ export class FSEntryStore extends PuterStore {
             })),
             names: ordered.map((r) => r.name),
         };
-    }
-
-    async #primaryAncestorRows(uuid: string) {
-        const sql = `
-            WITH RECURSIVE
-              ancestors(id, uuid, parent_uid, name, path, depth) AS (
-                SELECT id, uuid, parent_uid, name, path, 0
-                FROM fsentries
-                WHERE uuid = ?
-
-                UNION ALL
-
-                SELECT f.id, f.uuid, f.parent_uid, f.name, f.path, a.depth + 1
-                FROM fsentries f
-                INNER JOIN ancestors a ON f.uuid = a.parent_uid
-                WHERE a.depth < ${LINEAGE_MAX_DEPTH}
-              )
-            SELECT id, uuid, parent_uid, name, path, depth
-            FROM ancestors
-            ORDER BY depth ASC
-        `;
-        return (await this.clients.db.pread(sql, [uuid])) as Array<{
-            id: number | string;
-            uuid: string;
-            parent_uid: string | null;
-            name: string;
-            path: string | null;
-            depth: number | string;
-        }>;
     }
 
     /**

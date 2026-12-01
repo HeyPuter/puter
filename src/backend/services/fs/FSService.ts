@@ -5022,7 +5022,6 @@ export class FSService extends PuterService {
                 { limit, after: frame.after },
             );
             frame.done = listed.length < limit;
-            if (listed.length === 0) continue;
             frame.after = listed[listed.length - 1];
             const page = listed.filter((entry) => !openDirs.has(entry.uuid));
             if (page.length === 0) continue;
@@ -5330,6 +5329,27 @@ export class FSService extends PuterService {
      * Works for files and directories. Updates descendant paths when moving a
      * directory.
      */
+    async #undoMoveThatLoops(
+        source: FSEntry,
+        destinationParent: FSEntry,
+        metadataPatched: boolean,
+    ): Promise<void> {
+        const chain = await this.stores.fsEntry.getAncestorUuidsFromPrimary(
+            destinationParent.uuid,
+        );
+        if (chain.complete && !chain.uuids.includes(source.uuid)) return;
+        await this.stores.fsEntry.updateEntry(source.uuid, {
+            name: source.name,
+            path: source.path,
+            userId: source.userId,
+            parentId: source.parentId,
+            parentUid: source.parentUid,
+            modified: source.modified,
+            ...(metadataPatched ? { metadata: source.metadata } : {}),
+        });
+        throw moveIntoItselfError();
+    }
+
     async move(
         userId: number,
         input: {
@@ -5479,24 +5499,12 @@ export class FSService extends PuterService {
             }
             updated = await applyMove(name);
         }
-        if (
-            source.isDir &&
-            (await this.stores.fsEntry.hasAncestorFromPrimary(
-                destinationParent.uuid,
-                source.uuid,
-            ))
-        ) {
-            await this.stores.fsEntry.updateEntry(source.uuid, {
-                name: source.name,
-                path: source.path,
-                userId: source.userId,
-                parentId: source.parentId,
-                parentUid: source.parentUid,
-                ...(metadataPatch !== undefined
-                    ? { metadata: source.metadata }
-                    : {}),
-            });
-            throw moveIntoItselfError();
+        if (source.isDir) {
+            await this.#undoMoveThatLoops(
+                source,
+                destinationParent,
+                metadataPatch !== undefined,
+            );
         }
         const finalPath = pathIn(name);
 
