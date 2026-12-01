@@ -113,6 +113,20 @@ describe('postUserProtected', () => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
+    it('asks the server where to sign in on the next try after a cached sign-in URL fails', async () => {
+        window.user = { oidc_only: true, oidc_revalidate_url: 'https://puter.test/stale' };
+        openRevalidatePopup.mockRejectedValueOnce(new Error('Popup closed'));
+        expect(await postUserProtected('delete-own-user', {})).toMatchObject({ ok: false, message: 'revalidate_failed' });
+
+        fetch
+            .mockResolvedValueOnce(reply(403, { code: 'oidc_revalidation_required', revalidate_url: 'https://puter.test/current' }))
+            .mockResolvedValueOnce(reply(200, { success: true }));
+        const result = await postUserProtected('delete-own-user', {});
+
+        expect(openRevalidatePopup).toHaveBeenLastCalledWith('https://puter.test/current');
+        expect(result.ok).toBe(true);
+    });
+
     it('asks the server where to sign in when the cached user has no sign-in URL', async () => {
         window.user = { oidc_only: true };
         fetch

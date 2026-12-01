@@ -93,6 +93,9 @@ export default async function postUserProtected (route, body, { password, onReva
     const user = window.user;
     if ( user?.oidc_only && ! user.is_temp && user.oidc_revalidate_url ) {
         const failed = await revalidate(user.oidc_revalidate_url);
+        // The cached URL may point at a sign-in route that's gone (the server
+        // switched routes since this page loaded), so the next try asks again.
+        if ( failed === 'revalidate_failed' ) delete user.oidc_revalidate_url;
         if ( failed ) return revalidateFailed(failed);
         return settle(await post(body));
     }
