@@ -162,7 +162,8 @@ const CF_VALIDATION_ERROR_CODE = 10021;
 
 const isCfScriptError = (e: { code?: unknown; message?: unknown }): boolean => {
     const message = typeof e.message === 'string' ? e.message : '';
-    if (/internal error/i.test(message)) return false;
+    if (/^Uncaught Error: internal error; reference = /.test(message))
+        return false;
     return (
         CF_SCRIPT_ERROR_CODES.has(Number(e.code)) ||
         (Number(e.code) === CF_VALIDATION_ERROR_CODE &&

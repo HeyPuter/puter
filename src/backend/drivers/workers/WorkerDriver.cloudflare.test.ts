@@ -875,6 +875,7 @@ describe('WorkerDriver.create with a configured deploy backend', () => {
         [10068, 'No event handlers were registered', true],
         [10021, 'could not read content for part metadata', false],
         [10021, 'Uncaught Error: internal error; reference = abc123', false],
+        [10021, 'Uncaught Error: internal error in config', true],
         [10000, 'Internal error', false],
         [undefined, 'Rate limited', false],
         [10021, 'Uncaught ReferenceError: require is not defined', false, 429],
