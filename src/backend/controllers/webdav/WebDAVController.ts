@@ -171,8 +171,8 @@ export class WebDAVController extends PuterController {
     }
 
     // GET/HEAD/PUT/COPY move file content or duplicate it in the object store,
-    // so they carry the same budget gate the FS routes declare with
-    // `requireCredits`: DAV serves the same files over a metered host, and
+    // so they carry the plain credit gate, without the storage reserve the file
+    // API admits on: DAV serves the same files over a metered host, and
     // leaving it out would make mounting the drive the way around enforcement.
     // The verbs that only describe or remove things stay open, as they do over
     // HTTP. HEAD is metered with GET because a client asking for headers is a

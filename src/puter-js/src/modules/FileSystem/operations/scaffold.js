@@ -186,7 +186,11 @@ export async function fsRequest (spec) {
             ...body,
             ...(Object.hasOwn(body, 'auth_token') ? { auth_token: this.authToken } : {}),
         });
-        if (xhr._puterReq) xhr._puterReq.buildBody = buildBody;
+        if (xhr._puterReq) {
+            xhr._puterReq.buildBody = buildBody;
+            // The instance an out-of-usage response prompts through.
+            xhr._puterReq.puter = this.puter;
+        }
         xhr.send(buildBody());
     });
 }

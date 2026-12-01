@@ -40,6 +40,7 @@ const RESERVED_SEGMENTS: ReadonlySet<string> = new Set([
     'allowanceUsedBaselined',
     'overdraftSettled',
     'overdraftSettledClaim',
+    'storageReserveUsed',
     'monthlyChargesApplied',
     'detailPaths',
     '__proto__',
@@ -181,8 +182,9 @@ export const addUsageDetail = (
 };
 
 /**
- * A record's own numeric top-level fields, `detailPaths` excluded. The monthly
- * charge claim holds a random token, and reads as `1` once taken.
+ * A record's own numeric top-level fields, without `detailPaths` and the
+ * storage reserve, which no caller-facing view shows. The monthly charge claim
+ * holds a random token, and reads as `1` once taken.
  */
 export const scalarsOf = (record: unknown): Record<string, number> => {
     const out: Record<string, number> = {};
@@ -191,7 +193,7 @@ export const scalarsOf = (record: unknown): Record<string, number> => {
     for (const [key, value] of Object.entries(
         record as Record<string, unknown>,
     )) {
-        if (key === 'detailPaths') continue;
+        if (key === 'detailPaths' || key === 'storageReserveUsed') continue;
         if (typeof value !== 'number') continue;
         out[key] = key === MONTHLY_CHARGE_CLAIM ? 1 : value;
     }
