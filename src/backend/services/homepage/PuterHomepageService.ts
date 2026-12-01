@@ -20,7 +20,9 @@
 import { encode } from 'html-entities';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import type { Request, Response } from 'express';
+import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { PuterService } from '../types.js';
 import { notificationsFoldInEnabled } from '../notification/notificationSocket.js';
 import type { Actor } from '../../core/actor';
@@ -132,6 +134,15 @@ const SESSION_GATE = `
     })();
     </script>`;
 
+interface CachedShell {
+    html: string;
+    gzip: Buffer;
+}
+
+// The signed-out homepage is the same for every visitor to a host, so it's
+// rendered and gzipped once a minute instead of on every request.
+const ANONYMOUS_HOME_TTL_MS = 60_000;
+
 /**
  * Serves the root HTML shell that bootstraps the Puter GUI.
  *
@@ -145,9 +156,14 @@ const SESSION_GATE = `
  *   service worker at `/sw.js` (see `src/gui/src/sw.js` for its contract).
  * - Listening for `puter.gui.addons` — mutate the event object's `bodyContent` /
  *   `headContent` / `prependHeadContent` strings to splice arbitrary markup
- *   into the shell.
+ *   into the shell. A signed-out `GET /` with no query is rendered once a
+ *   minute per host, so a listener must not vary that page per request.
  */
 export class PuterHomepageService extends PuterService {
+    #anonymousHome = new BoundedTtlMap<string, Promise<CachedShell>>({
+        maxEntries: 4,
+        ttlMs: ANONYMOUS_HOME_TTL_MS,
+    });
     #manifest: Manifest | null = null;
     #serviceScripts: string[] = [];
     #workerScripts: string[] = [];
@@ -348,6 +364,26 @@ export class PuterHomepageService extends PuterService {
             return;
         }
 
+        if (
+            req.method === 'GET' &&
+            req.path === '/' &&
+            !actor &&
+            guiTokenDigest === null &&
+            !popupFrame &&
+            Object.keys(req.query ?? {}).length === 0
+        ) {
+            const page = await this.#anonymousHomePage(req, meta);
+            res.vary('Accept-Encoding').type('html');
+            if (req.acceptsEncodings('gzip')) {
+                // Already encoded, so the compression middleware passes it through.
+                res.setHeader('Content-Encoding', 'gzip');
+                res.send(page.gzip);
+            } else {
+                res.send(page.html);
+            }
+            return;
+        }
+
         const html = await this.#renderShell(
             { req, actor: actor ?? null, guiTokenDigest },
             meta,
@@ -357,6 +393,27 @@ export class PuterHomepageService extends PuterService {
     }
 
     // -- Internals ----------------------------------------------------
+
+    /** One render per host at a time; a failed render isn't kept. */
+    #anonymousHomePage(req: Request, meta: PageMeta): Promise<CachedShell> {
+        const key = `${req.protocol}://${req.hostname}`;
+        const cached = this.#anonymousHome.get(key);
+        if (cached) return cached;
+        const rendering = (async () => {
+            try {
+                const html = await this.#renderShell(
+                    { req, actor: null, guiTokenDigest: null },
+                    meta,
+                );
+                return { html, gzip: gzipSync(html) };
+            } catch (e) {
+                this.#anonymousHome.delete(key);
+                throw e;
+            }
+        })();
+        this.#anonymousHome.set(key, rendering);
+        return rendering;
+    }
 
     async #renderShell(
         ctx: Pick<ShellContext, 'req' | 'guiTokenDigest'> & {

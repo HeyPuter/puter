@@ -20,6 +20,7 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import type { Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PuterHomepageService } from './PuterHomepageService.js';
@@ -774,5 +775,133 @@ describe('PuterHomepageService service worker', () => {
         ]) {
             expect(() => service.registerServiceWorkerScript(bad)).toThrow();
         }
+    });
+});
+
+describe('PuterHomepageService — signed-out homepage cache', () => {
+    const homeReq = (over: Record<string, unknown> = {}) =>
+        makeReq({
+            method: 'GET',
+            acceptsEncodings: (enc: string) => enc,
+            ...over,
+        } as never);
+
+    /** Sends the shell and records what reached the response. */
+    const sendHome = async (
+        service: PuterHomepageService,
+        req: Request = homeReq(),
+        ctx: Record<string, unknown> = {},
+    ) => {
+        const sent: {
+            body?: string | Buffer;
+            headers: Record<string, string>;
+        } = { headers: {} };
+        const res = {
+            vary: () => res,
+            type: () => res,
+            setHeader: (name: string, value: string) => {
+                sent.headers[name] = value;
+                return res;
+            },
+            send: (body: string | Buffer) => {
+                sent.body = body;
+            },
+        } as unknown as Response;
+        await service.send(
+            { req, res, actor: null, guiTokenDigest: null, ...ctx } as never,
+            { title: 'Puter' } as never,
+        );
+        return sent;
+    };
+
+    const addonBody = () => {
+        let renders = 0;
+        const emit = vi.fn(async (_key: string, event: unknown) => {
+            (event as { bodyContent: string }).bodyContent +=
+                `<p>render ${++renders}</p>`;
+        });
+        return emit;
+    };
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('renders once and sends the same gzipped page to every visitor', async () => {
+        const emit = addonBody();
+        const service = makeService({}, emit);
+
+        const first = await sendHome(service);
+        const second = await sendHome(service);
+
+        expect(emit).toHaveBeenCalledTimes(1);
+        expect(first.headers['Content-Encoding']).toBe('gzip');
+        expect(second.body).toBe(first.body);
+        const html = gunzipSync(first.body as Buffer).toString('utf8');
+        expect(html).toContain('<p>render 1</p>');
+        expect(html).toContain('window.puter_gui_enabled');
+    });
+
+    it('sends the cached page uncompressed to a client without gzip', async () => {
+        const service = makeService({}, addonBody());
+        await sendHome(service);
+        const plain = await sendHome(
+            service,
+            homeReq({ acceptsEncodings: () => false }),
+        );
+        expect(plain.headers['Content-Encoding']).toBeUndefined();
+        expect(plain.body).toContain('<p>render 1</p>');
+    });
+
+    it('renders concurrent first visits once', async () => {
+        const emit = addonBody();
+        const service = makeService({}, emit);
+        await Promise.all([sendHome(service), sendHome(service)]);
+        expect(emit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['a signed-in visitor', {}, { actor: { user: { id: 1 } } }],
+        ['a session cookie', {}, { guiTokenDigest: undefined }],
+        ['a popup embed', {}, { popupFrame: { hostOrigin: null } }],
+        ['a query string', { query: { embedded_in_popup: 'true' } }, {}],
+        ['another path', { path: '/settings' }, {}],
+        ['a HEAD request', { method: 'HEAD' }, {}],
+    ])('renders every time for %s', async (_label, reqOver, ctx) => {
+        const emit = addonBody();
+        const service = makeService({}, emit);
+        const req = homeReq(reqOver);
+        const { popupFrame, ...rest } = ctx as { popupFrame?: unknown };
+        for (let i = 0; i < 2; i++) {
+            const res = { send: () => undefined } as unknown as Response;
+            await service.send(
+                { req, res, actor: null, guiTokenDigest: null, ...rest } as never,
+                { title: 'Puter' } as never,
+                popupFrame as never,
+            );
+        }
+        expect(emit).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a page per host', async () => {
+        const emit = addonBody();
+        const service = makeService({}, emit);
+        await sendHome(service, homeReq({ hostname: 'a.test' }));
+        await sendHome(service, homeReq({ hostname: 'b.test' }));
+        await sendHome(service, homeReq({ hostname: 'a.test' }));
+        expect(emit).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders again once the page is a minute old', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const emit = addonBody();
+        const service = makeService({}, emit);
+        await sendHome(service);
+        vi.setSystemTime(Date.now() + 60_001);
+        const later = await sendHome(service);
+        expect(emit).toHaveBeenCalledTimes(2);
+        expect(gunzipSync(later.body as Buffer).toString('utf8')).toContain(
+            '<p>render 2</p>',
+        );
     });
 });
