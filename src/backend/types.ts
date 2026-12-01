@@ -1293,11 +1293,16 @@ interface IConfigOptional {
      *   it off opens those surfaces to every account without unpicking the
      *   declarations; `enabled: false` turns it off along with everything
      *   else.
+     * - `storageReserve` — share (0 to 1) of the free plan's monthly allowance
+     *   that KV calls and the file API (not WebDAV) may still spend each month
+     *   once allowance and purchased credit are gone. Defaults to 0.1; 0 turns
+     *   it off.
      */
     meteringEnforcement?: {
         enabled?: boolean;
         workers?: boolean;
         subscriptions?: boolean;
+        storageReserve?: number;
     };
 
     /**

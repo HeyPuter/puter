@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 1, 2026
+
+- Fixed calls such as [`puter.kv.set()`](/KV/set/) and [`puter.ai.chat()`](/AI/chat/) rejecting with a `ReferenceError` instead of asking the user to complete a pending account verification when the call is rejected with `phone_verification_required` or `card_verification_required`.
+
 ## November 30, 2026
 
 - Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.

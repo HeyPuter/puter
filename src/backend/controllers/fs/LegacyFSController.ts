@@ -42,7 +42,7 @@ import {
 } from '../../core/http/middleware/gates.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
 import type { ACLService } from '../../services/acl/ACLService.js';
-import { assertActorHasCredits } from '../../services/metering/enforcement.js';
+import { assertActorCanUseStorage } from '../../services/metering/enforcement.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type {
     SignAction,
@@ -191,8 +191,12 @@ export class LegacyFSController extends PuterController {
         // an account that has run out still has to be able to look at what it
         // has and delete it. The signature-authorised routes aren't either —
         // they carry no session to answer for, and `/sign` (which does) is
-        // where the URL that reaches them is minted.
-        const spends = { ...apiOptions, requireCredits: true } as RouteOptions;
+        // where the URL that reaches them is minted. File transfers may still
+        // run on the storage reserve once the budget is gone.
+        const spends = {
+            ...apiOptions,
+            requireCredits: 'storageReserve',
+        } as RouteOptions;
         // Signed-URL routes: the handler validates the URL signature itself,
         // so no auth gate is applied (matches v1, which mounted these routers
         // with no middleware).
@@ -225,7 +229,11 @@ export class LegacyFSController extends PuterController {
             this.readdir,
         );
         router.post('/mkdir', mutate, this.mkdir);
-        router.post('/copy', { ...mutate, requireCredits: true }, this.copy);
+        router.post(
+            '/copy',
+            { ...mutate, requireCredits: 'storageReserve' },
+            this.copy,
+        );
         router.post('/move', mutate, this.move);
         router.post('/delete', mutate, this.delete);
         router.post('/rename', mutate, this.rename);
@@ -341,7 +349,7 @@ export class LegacyFSController extends PuterController {
                 // (CSRF can't forge a header-credentialed request).
                 allowFullAccessToken: true,
                 requireVerified: true,
-                requireCredits: true,
+                requireCredits: 'storageReserve',
                 antiCsrf: true,
                 rateLimit: FS_READ_LIMIT,
                 concurrent: FS_READ_CONCURRENT,
@@ -1297,10 +1305,11 @@ export class LegacyFSController extends PuterController {
         // so `?token=` leaves `req.actor` unset for the whole gate chain and
         // the declarative form would wave every request through — this streams
         // file content like `/read` does, so it is refused on the same terms.
-        await assertActorHasCredits(
+        await assertActorCanUseStorage(
             this.services.metering,
             req.actor,
             this.config,
+            { req },
         );
 
         // Forward back to regular read after setting actor

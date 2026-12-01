@@ -151,6 +151,7 @@ import {
     failureBudgetOpen,
     type FailureLimit,
 } from '../../util/failureBudget.js';
+import { secretsEqual } from '../../util/secureCompare.js';
 import { knownDeviceStatus } from './knownDevice.js';
 import {
     rememberProvenDevice,
@@ -158,7 +159,11 @@ import {
     signInOf,
     startWebSession,
 } from './webSession.js';
-import { completeOidcLoginReturn } from './oidcLoginReturn.js';
+import {
+    completeOidcLoginReturn,
+    OIDC_POPUP_RETURN_COOKIE_NAME,
+    verifyOidcPopupReturn,
+} from './oidcLoginReturn.js';
 
 const FINGERPRINT_MAX_LENGTH = 128;
 // One consent prompt covers a handful of scopes at most. The cap keeps a
@@ -778,6 +783,83 @@ export class AuthController extends PuterController {
             'otp',
             decoded.oidcContinuation,
         );
+    }
+
+    // -- SSO revalidation landing ------------------------------------
+
+    /**
+     * Where a revalidation popup lands once the identity provider has
+     * re-confirmed the user: tell the opener, then close. A constant page, so
+     * it gets its own generous bucket instead of sharing the sign-in routes'.
+     */
+    @Get('/auth/revalidate-done', {
+        subdomain: '',
+        rateLimit: {
+            scope: 'oidc-revalidate-done',
+            limit: 600,
+            window: 60_000,
+        },
+    })
+    async handleRevalidateDone(_req: Request, res: Response): Promise<void> {
+        const origin = this.config.origin ?? '';
+        res.set('Content-Type', 'text/html; charset=utf-8');
+        res.send(`<!DOCTYPE html><html><head><title>Re-validated</title></head><body><script>
+(function(){
+var origin = ${JSON.stringify(origin)};
+if (window.opener) {
+  try { window.opener.postMessage({ type: 'puter-revalidate-done' }, origin); } catch (e) {}
+  window.close();
+} else {
+  document.body.innerHTML = '<p>Re-validated. You can close this tab.</p>';
+}
+})();
+</script><p>Re-validated. Closing&hellip;</p></body></html>`);
+    }
+
+    // -- SSO popup return --------------------------------------------
+
+    /**
+     * Hand back what a popup-return proof attests. The popup can't trust the
+     * opener origin in its own query string, so it redeems the signed proof
+     * here. Public on purpose, and on the GUI origin too since the binding
+     * cookie is host-only.
+     */
+    @Post('/auth/oidc/verify-popup-return', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'oidc-verify-popup-return',
+            limit: 60,
+            window: 60_000,
+        },
+    })
+    async handleVerifyPopupReturn(req: Request, res: Response): Promise<void> {
+        const proof = req.body?.opener_state;
+        if (typeof proof !== 'string' || !proof) {
+            throw new HttpError(400, 'Missing `opener_state`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        const decoded = verifyOidcPopupReturn(this.services.token, proof);
+        const cookieNonce = req.cookies?.[OIDC_POPUP_RETURN_COOKIE_NAME];
+        if (
+            !decoded ||
+            typeof decoded.nonce !== 'string' ||
+            typeof cookieNonce !== 'string' ||
+            !secretsEqual(cookieNonce, decoded.nonce)
+        ) {
+            throw new HttpError(400, 'Invalid `opener_state`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        // Single-use; a rejected call must not burn the cookie.
+        res.clearCookie(OIDC_POPUP_RETURN_COOKIE_NAME, { path: '/' });
+        res.json({
+            opener_origin: decoded.opener_origin ?? null,
+            msg_id: decoded.msg_id ?? null,
+            action: decoded.action ?? null,
+            oidc_login: decoded.oidc_login === true,
+            user_uuid: decoded.user_uuid ?? null,
+        });
     }
 
     // -- Login: recovery code ----------------------------------------
@@ -5214,7 +5296,7 @@ export class AuthController extends PuterController {
                 ? undefined
                 : completeOidcLoginReturn(res, resolvedUser, oidcContinuation, {
                       config: this.config,
-                      oidc: this.services.oidc,
+                      token: this.services.token,
                   });
         // The row it hands back carries the gates the sign-in just set, so
         // the client opens the right verification flow straight away.
