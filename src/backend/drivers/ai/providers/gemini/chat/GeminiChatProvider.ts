@@ -388,9 +388,9 @@ const nativeMeteredUsage = (
     const toolUse = count(metadata?.toolUsePromptTokenCount) ?? 0;
     const prompt =
         count(metadata?.promptTokenCount) ??
-        (total === undefined
-            ? undefined
-            : total - (candidates ?? 0) - (thoughts ?? 0) - toolUse);
+        (total
+            ? total - (candidates ?? 0) - (thoughts ?? 0) - toolUse
+            : undefined);
     if (
         prompt === undefined &&
         candidates === undefined &&

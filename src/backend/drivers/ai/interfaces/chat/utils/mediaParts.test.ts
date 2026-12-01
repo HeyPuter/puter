@@ -247,6 +247,17 @@ describe('requiredInputModalities', () => {
         ).toEqual(['audio', 'video', 'image']);
     });
 
+    it.each(['DATA:audio/wav;base64,AAAA', ' \ndata:audio/wav;base64,AAAA'])(
+        'reads a data URL spelled %j',
+        (url) => {
+            expect(
+                requiredInputModalities([
+                    { content: [{ type: 'image_url', image_url: { url } }] },
+                ]),
+            ).toEqual(['audio']);
+        },
+    );
+
     it('reads audio and video data URLs by their MIME type, whatever part carries them', () => {
         expect(
             requiredInputModalities([

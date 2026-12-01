@@ -547,6 +547,16 @@ describe('gemini-4-argon text completion', () => {
         });
     });
 
+    it('meters nothing for metadata whose only count is a zero total', async () => {
+        generateContent.mockResolvedValueOnce(
+            textResponse('OK', { totalTokenCount: 0 }),
+        );
+        await complete({});
+        expect(
+            recordSpy.mock.calls.flatMap(([usage]) => Object.values(usage)),
+        ).toEqual([]);
+    });
+
     it('sends a data-URL MIME type without the whitespace around it', async () => {
         generateContent.mockResolvedValueOnce(textResponse('A dog'));
         await complete({
@@ -2104,6 +2114,41 @@ describe('Gemini audio metering', () => {
         expect(openAICreate).not.toHaveBeenCalled();
     });
 
+    it.each(['DATA:audio/wav;base64,AAAA', ' data:audio/wav;base64,AAAA'])(
+        'sends audio in an image part spelled %j to the native API',
+        async (url) => {
+            generateContent.mockResolvedValueOnce(
+                textResponse('OK', {
+                    promptTokenCount: 110,
+                    candidatesTokenCount: 2,
+                    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 100 }],
+                }),
+            );
+            await complete({
+                model: 'gemini-2.5-flash-lite',
+                messages: [
+                    {
+                        role: 'user',
+                        content: [{ type: 'image_url', image_url: { url } }],
+                    },
+                ],
+            });
+            expect(openAICreate).not.toHaveBeenCalled();
+            expect(requestOf().contents).toEqual([
+                {
+                    role: 'user',
+                    parts: [
+                        { inlineData: { mimeType: 'audio/wav', data: 'AAAA' } },
+                    ],
+                },
+            ]);
+            expect(recordSpy.mock.calls[0]![0]).toMatchObject({
+                prompt_tokens: 10,
+                audio_tokens: 100,
+            });
+        },
+    );
+
     it('splits cached audio without charging it twice', async () => {
         generateContent.mockResolvedValueOnce(
             textResponse('OK', {
@@ -2451,6 +2496,23 @@ describe('Gemini usage fields', () => {
             recorder.reads().filter((path) => !speedLabels.includes(path)),
         ).toEqual([...GEMINI_USAGE_FIELDS].sort());
     });
+
+    it.each([
+        ['no usage', undefined],
+        ['empty usage', {}],
+    ])(
+        'meters nothing for an OpenAI-compatible response with %s',
+        async (_label, usage) => {
+            openAICreate.mockResolvedValueOnce(compatReply(usage as never));
+            await complete({ model: 'gemini-2.5-flash' });
+            expect(openAICreate).toHaveBeenCalled();
+            expect(
+                recordSpy.mock.calls.flatMap(([usage]) =>
+                    Object.values(usage),
+                ),
+            ).toEqual([]);
+        },
+    );
 
     it('warns once about a native usage count metering does not read', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

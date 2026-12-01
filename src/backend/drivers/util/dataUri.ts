@@ -19,7 +19,9 @@
 
 import { HttpError } from '../../core/http/HttpError.js';
 
-const DATA_URI_PATTERN = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s;
+// URL parsers ignore the scheme's case and leading whitespace, so a vendor
+// reads those spellings as a data URI too.
+const DATA_URI_PATTERN = /^\s*data:([^;,]*)((?:;[^;,]*)*),(.*)$/is;
 
 export interface DataUri {
     /** Trimmed and lowercased; `defaultMimeType` when the URI names none. */
