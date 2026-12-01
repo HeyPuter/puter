@@ -16,8 +16,10 @@ import { PuterServer } from '../../server.ts';
 import { testJobContext } from '../jobs/jobsTestUtil.ts';
 import { bucketTag } from '../../stores/metering/MeteringBufferStore.ts';
 import { setupTestServer } from '../../testUtil.ts';
+import type { IConfig } from '../../types.ts';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
+    DEFAULT_STORAGE_RESERVE_SHARE,
     ORG_SEAT_FREE_SUBSCRIPTION,
     UNLIMITED_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
@@ -6273,5 +6275,340 @@ describe('MeteringService', () => {
             });
             expect(res).toBeNull();
         });
+    });
+
+    // -- Storage reserve ------------------------------------------------
+
+    describe('storage reserve', () => {
+        const monthKey = (a: Actor) =>
+            `${METRICS_V2_PREFIX}:actor:${a.user.uuid}:${currentMonthString()}`;
+        const reserveSize = () =>
+            Math.floor(
+                target.getRegisteredPolicy(DEFAULT_FREE_SUBSCRIPTION)!
+                    .monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
+            );
+        const reserveUsed = async (a: Actor) => {
+            const { res } = await server.stores.meteringBuffer.readExact({
+                key: monthKey(a),
+            });
+            return (res as { storageReserveUsed?: number } | null)
+                ?.storageReserveUsed;
+        };
+        const allowanceOf = async (a: Actor) =>
+            (await target.getActorSubscription(a)).monthUsageAllowance;
+
+        it('is drawn only once the allowance and purchased credit are spent', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.updateAddonCredit(actor.user.uuid!, 1000);
+            await target.incrementUsage(actor, 'kv:read', 1, allowance + 600);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect((await target.creditStateCached(actor)).hasCredits).toBe(
+                true,
+            );
+
+            await target.incrementUsage(actor, 'kv:read', 1, 500);
+            // 400 of credit was left, so the reserve covers the other 100.
+            expect(await reserveUsed(actor)).toBe(100);
+            // Right after a purchase the increment's own answer leaves the
+            // draw out, so read the balance back.
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                storageReserve: true,
+            });
+            // Nothing but the storage gates reads the reserve.
+            expect(await target.hasAnyUsageCached(actor)).toBe(false);
+            expect(await target.hasEnoughCredits(actor, 1)).toBe(false);
+        });
+
+        it('stops at its size', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(
+                actor,
+                'kv:read',
+                1,
+                allowance + reserveSize() - 1,
+            );
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                storageReserve: true,
+            });
+
+            await target.incrementUsage(actor, 'kv:read', 1, 1000);
+            expect(await reserveUsed(actor)).toBe(reserveSize());
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                storageReserve: false,
+            });
+        });
+
+        it('is the same size on a plan with a larger allowance', async () => {
+            target.registerPolicy({
+                id: 'reserve-paid',
+                monthUsageAllowance: toMicroCents(10),
+                monthlyStorageAllowance: 0,
+            });
+            target.registerSubscriptionResolver(() => 'reserve-paid');
+            await target.incrementUsage(
+                actor,
+                'kv:read',
+                1,
+                toMicroCents(10) + reserveSize() * 3,
+            );
+            expect(await reserveUsed(actor)).toBe(reserveSize());
+        });
+
+        it('draws nothing against a balance it could not read', async () => {
+            const allowance = await allowanceOf(actor);
+            const kv = server.stores.kv;
+            const realGet = kv.get.bind(kv);
+            const get = vi
+                .spyOn(kv, 'get')
+                .mockImplementation(
+                    async (...args: Parameters<typeof realGet>) => {
+                        const { key } = args[0] as { key: unknown };
+                        if (typeof key === 'string' && key.endsWith(':addons'))
+                            throw new Error('read failed');
+                        return realGet(...args);
+                    },
+                );
+            try {
+                await target.incrementUsage(
+                    actor,
+                    'kv:read',
+                    1,
+                    allowance + 500,
+                );
+            } finally {
+                get.mockRestore();
+            }
+            expect(await reserveUsed(actor)).toBeUndefined();
+        });
+
+        it('does not exist on an unmetered plan', async () => {
+            target.registerPolicy({
+                id: 'reserve-unmetered',
+                monthUsageAllowance: 0,
+                monthlyStorageAllowance: 0,
+            });
+            target.registerSubscriptionResolver(() => 'reserve-unmetered');
+            await target.incrementUsage(actor, 'kv:read', 1, 5000);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: true,
+                storageReserve: false,
+            });
+        });
+
+        it('does not exist on a plan that grants no allowance', async () => {
+            target.registerPolicy({
+                id: 'reserve-none',
+                monthUsageAllowance: toMicroCents(1),
+                monthlyStorageAllowance: 0,
+                noAllowance: true,
+            });
+            target.registerSubscriptionResolver(() => 'reserve-none');
+            await target.incrementUsage(actor, 'kv:read', 1, 100);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                storageReserve: false,
+            });
+        });
+
+        it('starts over in a new month', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
+                const allowance = await allowanceOf(actor);
+                await target.incrementUsage(
+                    actor,
+                    'kv:read',
+                    1,
+                    allowance + reserveSize(),
+                );
+                expect(await target.creditStateCached(actor)).toEqual({
+                    hasCredits: false,
+                    storageReserve: false,
+                });
+
+                vi.setSystemTime(OCTOBER_MONTH_ISO);
+                target.invalidateActorCredits(actor.user.uuid!);
+                await target.incrementUsage(actor, 'kv:read', 1, allowance + 1);
+                expect(await target.creditStateCached(actor)).toEqual({
+                    hasCredits: false,
+                    storageReserve: true,
+                });
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('is read back on a refresh with nothing cached', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(
+                actor,
+                'kv:read',
+                1,
+                allowance + reserveSize(),
+            );
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                storageReserve: false,
+            });
+        });
+
+        it('is assumed absent for a refresh that fails, which admits on credits', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'kv:read', 1, allowance + 1);
+            target.invalidateActorCredits(actor.user.uuid!);
+            const read = vi
+                .spyOn(server.stores.meteringBuffer, 'get')
+                .mockRejectedValue(new Error('read failed'));
+            try {
+                expect(await target.creditStateCached(actor)).toEqual({
+                    hasCredits: true,
+                    storageReserve: false,
+                });
+            } finally {
+                read.mockRestore();
+            }
+        });
+
+        it('stays out of every balance and usage a caller reads', async () => {
+            const allowance = await allowanceOf(actor);
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            let charged: Awaited<ReturnType<typeof target.incrementUsage>>;
+            try {
+                charged = await target.incrementUsage(
+                    actor,
+                    'kv:read',
+                    1,
+                    allowance + 100,
+                );
+                expect(emit).toHaveBeenCalledWith(
+                    'metering.balance',
+                    expect.objectContaining({
+                        userUuid: actor.user.uuid,
+                        remaining: 0,
+                    }),
+                    {},
+                );
+                expect(emit).toHaveBeenCalledWith(
+                    'metering.credit-state',
+                    expect.objectContaining({
+                        user_uuid: actor.user.uuid,
+                        state: 'exhausted',
+                    }),
+                    {},
+                );
+            } finally {
+                emit.mockRestore();
+            }
+            expect(charged).not.toHaveProperty('storageReserveUsed');
+            expect(await reserveUsed(actor)).toBe(100);
+
+            expect((await target.getAllowedUsage(actor)).remaining).toBe(0);
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage.total).toBe(allowance + 100);
+            expect(usage).not.toHaveProperty('storageReserveUsed');
+
+            // An admin correction sets the total and leaves the reserve alone.
+            const adjusted = await target.setActorCurrentMonthUsageTotal(
+                actor,
+                allowance,
+            );
+            expect(adjusted).not.toHaveProperty('storageReserveUsed');
+            expect(await reserveUsed(actor)).toBe(100);
+        });
+    });
+});
+
+describe('MeteringService storage reserve size', () => {
+    const FREE_ALLOWANCE = toMicroCents(0.5);
+
+    /**
+     * What an account that overspends by far draws from the reserve, on a
+     * server of its own: the size is read from config once.
+     */
+    const reserveDrawn = async (
+        configOverrides: IConfig,
+        prepare?: (metering: MeteringService) => void,
+    ): Promise<number> => {
+        const server = await setupTestServer(configOverrides);
+        try {
+            await server.stores.meteringBuffer.onServerShutdown();
+            const metering = server.services.metering;
+            prepare?.(metering);
+            const actor = {
+                user: {
+                    id: 1,
+                    uuid: `reserve-size-${Math.random().toString(36).slice(2)}`,
+                    username: 'reserve-size',
+                    email: 'reserve@test.com',
+                },
+            } as Actor;
+            const { monthUsageAllowance } =
+                await metering.getActorSubscription(actor);
+            await metering.incrementUsage(
+                actor,
+                'kv:read',
+                1,
+                monthUsageAllowance * 3,
+            );
+            const { res } = await server.stores.meteringBuffer.readExact({
+                key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${currentMonthString()}`,
+            });
+            return (
+                (res as { storageReserveUsed?: number }).storageReserveUsed ?? 0
+            );
+        } finally {
+            await server.shutdown();
+        }
+    };
+
+    it('is the configured share of the free allowance', async () => {
+        expect(
+            await reserveDrawn({
+                meteringEnforcement: { storageReserve: 0.5 },
+            } as IConfig),
+        ).toBe(FREE_ALLOWANCE * 0.5);
+    });
+
+    it('follows a registered free plan', async () => {
+        expect(
+            await reserveDrawn(
+                { meteringEnforcement: { storageReserve: 0.5 } } as IConfig,
+                (metering) =>
+                    metering.registerPolicy({
+                        id: DEFAULT_FREE_SUBSCRIPTION,
+                        monthUsageAllowance: toMicroCents(2),
+                        monthlyStorageAllowance: 0,
+                    }),
+            ),
+        ).toBe(toMicroCents(1));
+    });
+
+    it('falls back to the default share for a value out of range', async () => {
+        expect(
+            await reserveDrawn({
+                meteringEnforcement: { storageReserve: 2 },
+            } as IConfig),
+        ).toBe(Math.floor(FREE_ALLOWANCE * DEFAULT_STORAGE_RESERVE_SHARE));
+    });
+
+    it('is off at a share of 0, and with enforcement off', async () => {
+        expect(
+            await reserveDrawn({
+                meteringEnforcement: { storageReserve: 0 },
+            } as IConfig),
+        ).toBe(0);
+        expect(
+            await reserveDrawn({
+                meteringEnforcement: { enabled: false },
+            } as IConfig),
+        ).toBe(0);
     });
 });

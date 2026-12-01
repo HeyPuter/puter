@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { EventClient } from '../../clients/event/EventClient';
 import type { EventMap } from '../../clients/event/types';
 import type { Actor } from '../../core/actor';
@@ -109,6 +109,76 @@ export const assertActorHasCredits = async (
     if (await actorHasCredits(metering, actor, config)) return;
     if ((await creditRelief(events, actor)).refilled) return;
     throw insufficientCreditsError();
+};
+
+// -- Storage reserve --
+// KV and file operations run on a small monthly reserve once allowance and
+// purchased credit are gone. Only the gates below admit on it.
+
+/** Set on a response admitted on the storage reserve. */
+export const USAGE_HEADER = 'X-Puter-Usage';
+export const USAGE_EXHAUSTED = 'exhausted';
+
+/** The part of the metering service the storage gate calls. */
+export type StorageMetering = Pick<MeteringService, 'creditStateCached'>;
+
+/** What a KV or file operation runs on, or null when it is refused. */
+export type StorageAdmission = 'credits' | 'storageReserve' | null;
+
+type UsageStampTarget = Pick<
+    Response,
+    'headersSent' | 'getHeader' | 'setHeader' | 'append'
+>;
+
+export interface StorageAdmissionOptions {
+    events?: Pick<EventClient, 'emitAndWait'>;
+    res?: UsageStampTarget;
+}
+
+/** Once per response, and only while its headers can still change. */
+const markUsageExhausted = (res: UsageStampTarget | undefined): void => {
+    if (!res || res.headersSent || res.getHeader(USAGE_HEADER)) return;
+    res.setHeader(USAGE_HEADER, USAGE_EXHAUSTED);
+    res.append('Access-Control-Expose-Headers', USAGE_HEADER);
+};
+
+/**
+ * Whether a KV or file operation may run, and on what. With `events`, listeners
+ * are asked for relief before the reserve is drawn on; a request admitted on
+ * the reserve has `res` stamped with {@link USAGE_HEADER}.
+ */
+export const storageAdmission = async (
+    metering: StorageMetering | undefined,
+    actor: Actor | undefined,
+    config: EnforcementConfig,
+    { events, res }: StorageAdmissionOptions = {},
+): Promise<StorageAdmission> => {
+    if (!metering) return 'credits';
+    if (!enforcementEnabled(config)) return 'credits';
+    if (creditEnforcementExempt(actor, config)) return 'credits';
+    const { hasCredits, storageReserve } = await metering.creditStateCached(
+        actor!,
+    );
+    if (hasCredits) return 'credits';
+    if ((await creditRelief(events, actor)).refilled) return 'credits';
+    if (!storageReserve) return null;
+    markUsageExhausted(res);
+    return 'storageReserve';
+};
+
+/**
+ * {@link assertActorHasCredits} for KV and file operations, which may also run
+ * on the storage reserve. Not for any other surface.
+ */
+export const assertActorCanUseStorage = async (
+    metering: StorageMetering | undefined,
+    actor: Actor | undefined,
+    config: EnforcementConfig,
+    opts: StorageAdmissionOptions = {},
+): Promise<void> => {
+    if ((await storageAdmission(metering, actor, config, opts)) === null) {
+        throw insufficientCreditsError();
+    }
 };
 
 /** The 402 for a request the account's remaining credits can't cover. */

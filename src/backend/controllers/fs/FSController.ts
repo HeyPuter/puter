@@ -170,7 +170,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_MULTIPART_LIMIT,
     })
     async startWrite(
@@ -237,7 +237,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_MULTIPART_LIMIT,
     })
     async startBatchWrites(
@@ -346,7 +346,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_MULTIPART_LIMIT,
     })
     async completeWrite(
@@ -389,7 +389,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_MULTIPART_LIMIT,
     })
     async completeBatchWrites(
@@ -486,7 +486,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_MULTIPART_LIMIT,
     })
     async signMultipartParts(
@@ -522,7 +522,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_WRITE_LIMIT,
         concurrent: FS_WRITE_CONCURRENT,
     })
@@ -578,7 +578,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_WRITE_LIMIT,
         concurrent: FS_WRITE_CONCURRENT,
     })
@@ -1469,7 +1469,7 @@ export class FSController extends PuterController {
     @Get('/read', {
         subdomain: 'api',
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_READ_LIMIT,
         concurrent: FS_READ_CONCURRENT,
@@ -1703,7 +1703,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         allowAccessToken: true,
         requireVerified: true,
-        requireCredits: true,
+        requireCredits: 'storageReserve',
         rateLimit: FS_MUTATE_LIMIT,
     })
     async copyEntry(req: Request, res: Response) {

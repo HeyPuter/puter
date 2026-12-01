@@ -8,8 +8,13 @@ import {
     vi,
 } from 'vitest';
 import { Actor, makeActor as buildActor } from '../../core/actor.ts';
+import type { Request } from 'express';
 import { runWithContext } from '../../core/context.ts';
 import { PuterServer } from '../../server.ts';
+import {
+    DEFAULT_FREE_SUBSCRIPTION,
+    DEFAULT_STORAGE_RESERVE_SHARE,
+} from '../../services/metering/consts.ts';
 import {
     APP_DATA_KV_METHOD_OPS,
     appDataPermission,
@@ -2053,20 +2058,94 @@ describe('KVStoreDriver', () => {
     // ── Budget enforcement ───────────────────────────────────────────
 
     describe('budget enforcement', () => {
-        // Spend the actor's whole monthly allowance, so the next call is the
-        // first one it can't afford.
-        const exhaust = async (spender: Actor) => {
+        const reserveSize = () =>
+            Math.floor(
+                server.services.metering.getRegisteredPolicy(
+                    DEFAULT_FREE_SUBSCRIPTION,
+                )!.monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
+            );
+
+        // Spend the actor's whole monthly allowance and, unless told not to,
+        // the storage reserve after it, so the next call is the first one it
+        // can't afford.
+        const exhaust = async (
+            spender: Actor,
+            { reserve = true }: { reserve?: boolean } = {},
+        ) => {
             const sub =
                 await server.services.metering.getActorSubscription(spender);
             await server.services.metering.incrementUsage(
                 spender,
                 'kv:read',
                 1,
-                sub.monthUsageAllowance,
+                sub.monthUsageAllowance + (reserve ? reserveSize() : 0),
             );
         };
 
-        it('refuses reads and writes once the allowance is spent', async () => {
+        /** A response the driver can stamp, reached as `req.res`. */
+        const fakeResponse = () => {
+            const headers = new Map<string, string | string[]>();
+            const res = {
+                headersSent: false,
+                getHeader: (name: string) => headers.get(name.toLowerCase()),
+                setHeader: (name: string, value: string) => {
+                    headers.set(name.toLowerCase(), value);
+                    return res;
+                },
+                append: (name: string, value: string) => {
+                    const prev = headers.get(name.toLowerCase());
+                    headers.set(
+                        name.toLowerCase(),
+                        prev === undefined ? value : [prev, value].flat(),
+                    );
+                    return res;
+                },
+            };
+            return { res, headers };
+        };
+        const inRequest = <T>(fn: () => T | Promise<T>, res: unknown) =>
+            runWithContext({ actor, req: { res } as unknown as Request }, fn);
+
+        it('serves reads and writes on the storage reserve once the allowance is spent, and says so', async () => {
+            await inCtx(() => target.set({ key: 'k', value: 'v' }));
+            await exhaust(actor, { reserve: false });
+
+            const read = fakeResponse();
+            await expect(
+                inRequest(() => target.get({ key: 'k' }), read.res),
+            ).resolves.toBe('v');
+            expect(read.headers.get('x-puter-usage')).toBe('exhausted');
+            expect(read.headers.get('access-control-expose-headers')).toBe(
+                'X-Puter-Usage',
+            );
+
+            const write = fakeResponse();
+            await expect(
+                inRequest(
+                    () => target.set({ key: 'k2', value: 'v' }),
+                    write.res,
+                ),
+            ).resolves.toBe(true);
+            expect(write.headers.get('x-puter-usage')).toBe('exhausted');
+
+            // `list` gates twice; the stamp and its expose entry go on once.
+            const listing = fakeResponse();
+            await inRequest(() => target.list({}), listing.res);
+            expect(listing.headers.get('access-control-expose-headers')).toBe(
+                'X-Puter-Usage',
+            );
+        });
+
+        it('leaves a response unstamped while the allowance lasts', async () => {
+            const res = fakeResponse();
+            await inRequest(
+                () => target.set({ key: 'k', value: 'v' }),
+                res.res,
+            );
+            expect(res.headers.size).toBe(0);
+        });
+
+        it('refuses reads and writes once the reserve is spent too', async () => {
             await inCtx(() => target.set({ key: 'k', value: 'v' }));
             await exhaust(actor);
 
@@ -2149,6 +2228,22 @@ describe('KVStoreDriver', () => {
                 { actor },
             );
             expect(stored.res).toEqual({});
+        });
+
+        it('hands the value back from remove while the reserve lasts', async () => {
+            await inCtx(() =>
+                target.set({ key: 'obj', value: { a: 1, b: 2 } }),
+            );
+            await exhaust(actor, { reserve: false });
+
+            const res = fakeResponse();
+            expect(
+                await inRequest(
+                    () => target.remove({ key: 'obj', paths: ['a'] }),
+                    res.res,
+                ),
+            ).toEqual({ b: 2 });
+            expect(res.headers.get('x-puter-usage')).toBe('exhausted');
         });
 
         it('exempts a worker session', async () => {

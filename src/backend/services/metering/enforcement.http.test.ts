@@ -17,9 +17,15 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../../core/actor';
-import { setupPuterTestEnv, type PuterTestEnv } from '../../testUtil.js';
+import { requireCreditsGate } from '../../core/http/middleware/gates.js';
+import {
+    createTestUser,
+    setupPuterTestEnv,
+    type PuterTestEnv,
+} from '../../testUtil.js';
+import { METRICS_V2_PREFIX } from './consts.js';
 
 /**
  * What an account that has spent its whole allowance can and cannot still do,
@@ -27,8 +33,8 @@ import { setupPuterTestEnv, type PuterTestEnv } from '../../testUtil.js';
  *
  * The unit tests cover the decision; this covers the wiring — that the route
  * option reaches the middleware chain, that the routes which opt out really are
- * still reachable, and that a hosted site keeps serving for an owner who is out
- * of budget.
+ * still reachable, that KV and file calls run on the storage reserve and say
+ * so, and that a hosted site keeps serving for an owner who is out of budget.
  */
 describe('metering enforcement over HTTP', () => {
     let env: PuterTestEnv;
@@ -46,7 +52,10 @@ describe('metering enforcement over HTTP', () => {
         return { user: user! } as Actor;
     };
 
-    /** Spend the account's whole monthly allowance. */
+    /**
+     * Spend the account's whole monthly allowance, leaving the storage reserve.
+     * A second call spends more than the reserve holds.
+     */
     const exhaust = async (actor: Actor): Promise<void> => {
         const metering = env.server.services.metering;
         const sub = await metering.getActorSubscription(actor);
@@ -57,6 +66,30 @@ describe('metering enforcement over HTTP', () => {
             sub.monthUsageAllowance,
         );
         expect(await metering.hasAnyUsageCached(actor)).toBe(false);
+    };
+
+    /** Counts the `metering.out-of-credits` asks made from here on. */
+    const askedForRelief = () => {
+        const spy = vi.spyOn(env.server.clients.event, 'emitAndWait');
+        return {
+            count: () =>
+                spy.mock.calls.filter(
+                    ([key]) => key === 'metering.out-of-credits',
+                ).length,
+            restore: () => spy.mockRestore(),
+        };
+    };
+
+    const expectOnReserve = (res: Response) => {
+        expect(res.headers.get('x-puter-usage')).toBe('exhausted');
+        expect(res.headers.get('access-control-expose-headers')).toContain(
+            'X-Puter-Usage',
+        );
+    };
+    const expectRefused = async (res: Response) => {
+        expect(res.status).toBe(402);
+        expect(res.headers.get('x-puter-usage')).toBeNull();
+        expect(await res.json()).toMatchObject({ code: 'insufficient_funds' });
     };
 
     const writeFile = async (actor: Actor, path: string, body: Buffer) => {
@@ -88,7 +121,7 @@ describe('metering enforcement over HTTP', () => {
             }),
         });
 
-    it('refuses a file read and admits the routes that do not spend', async () => {
+    it('serves files on the storage reserve, then refuses them and admits the routes that do not spend', async () => {
         const { username, token } = env.users.other;
         const actor = await actorFor(username);
         const path = `/${username}/Desktop/enforcement.txt`;
@@ -100,12 +133,39 @@ describe('metering enforcement over HTTP', () => {
 
         const before = await fetch(readUrl, { headers: auth });
         expect(before.status).toBe(200);
+        expect(before.headers.get('x-puter-usage')).toBeNull();
 
         await exhaust(actor);
 
-        const read = await fetch(readUrl, { headers: auth });
-        expect(read.status).toBe(402);
-        expect(await read.json()).toMatchObject({ code: 'insufficient_funds' });
+        // File routes ask for relief before falling back to the reserve.
+        const relief = askedForRelief();
+        const onReserve = await fetch(readUrl, {
+            headers: { ...auth, Origin: 'https://app.example' },
+        });
+        expect(onReserve.status).toBe(200);
+        expectOnReserve(onReserve);
+        expect(await onReserve.text()).toBe('contents');
+        expect(relief.count()).toBe(1);
+        relief.restore();
+
+        const written = await fetch(new URL('/fs/write', env.apiOrigin), {
+            method: 'POST',
+            headers: { ...auth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                fileMetadata: {
+                    path: `/${username}/Desktop/on-reserve.txt`,
+                    size: 3,
+                    contentType: 'text/plain',
+                },
+                fileContent: 'abc',
+            }),
+        });
+        expect(written.status).toBe(200);
+        expectOnReserve(written);
+
+        await exhaust(actor);
+
+        await expectRefused(await fetch(readUrl, { headers: auth }));
 
         // Looking at the account's own files is not spending, and neither is
         // getting rid of them — an account with no budget left still has to be
@@ -131,19 +191,34 @@ describe('metering enforcement over HTTP', () => {
         expect(remove.status).toBe(200);
     });
 
-    it('refuses a KV read but not a KV delete, and never a worker session', async () => {
+    it('serves KV on the storage reserve, then refuses a read but not a delete, and never a worker session', async () => {
         const { username, token, workerToken } = env.users.admin;
         const actor = await actorFor(username);
 
-        expect(
-            (await driverCall(token, 'set', { key: 'k', value: 'v' })).status,
-        ).toBe(200);
+        const first = await driverCall(token, 'set', { key: 'k', value: 'v' });
+        expect(first.status).toBe(200);
+        expect(first.headers.get('x-puter-usage')).toBeNull();
 
         await exhaust(actor);
 
-        const get = await driverCall(token, 'get', { key: 'k' });
-        expect(get.status).toBe(402);
-        expect(await get.json()).toMatchObject({ code: 'insufficient_funds' });
+        // KV never asks for relief, so running out triggers no charge.
+        const relief = askedForRelief();
+        const reserveGet = await driverCall(token, 'get', { key: 'k' });
+        expect(reserveGet.status).toBe(200);
+        expectOnReserve(reserveGet);
+        expect((await reserveGet.json()).result).toBe('v');
+        const reserveSet = await driverCall(token, 'set', {
+            key: 'k2',
+            value: 'v',
+        });
+        expect(reserveSet.status).toBe(200);
+        expectOnReserve(reserveSet);
+
+        await exhaust(actor);
+
+        await expectRefused(await driverCall(token, 'get', { key: 'k' }));
+        expect(relief.count()).toBe(0);
+        relief.restore();
 
         // Naming what is stored is how the account decides what to delete, so
         // the keys-only form of `list` stays open while the forms that hand
@@ -185,11 +260,90 @@ describe('metering enforcement over HTTP', () => {
 
         await exhaust(actor);
 
-        const after = await fetch(url);
-        expect(after.status).toBe(402);
-        expect(await after.json()).toMatchObject({
-            code: 'insufficient_funds',
+        const relief = askedForRelief();
+        const onReserve = await fetch(url);
+        expect(onReserve.status).toBe(200);
+        expectOnReserve(onReserve);
+
+        await exhaust(actor);
+
+        await expectRefused(await fetch(url));
+        expect(relief.count()).toBe(0);
+        relief.restore();
+    });
+
+    const freshUser = (username: string) =>
+        createTestUser(env.server, { username, password: 'password' });
+
+    it('refuses every other metered surface while KV runs on the reserve', async () => {
+        const { username, token, apiToken } = await freshUser('reserve-ai');
+        const actor = await actorFor(username);
+        await exhaust(actor);
+        expect(
+            await env.server.services.metering.creditStateCached(actor),
+        ).toEqual({ hasCredits: false, storageReserve: true });
+
+        expect(
+            (await driverCall(token, 'set', { key: 'k', value: 'v' })).status,
+        ).toBe(200);
+
+        const chat = await fetch(new URL('/drivers/call', env.apiOrigin), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiToken}`,
+            },
+            body: JSON.stringify({
+                interface: 'puter-chat-completion',
+                method: 'complete',
+                args: {
+                    model: 'costly',
+                    messages: [{ role: 'user', content: 'hi' }],
+                },
+            }),
         });
+        await expectRefused(chat);
+
+        // A route that declares `requireCredits: true` admits on credits only.
+        const gate = requireCreditsGate(env.server.services.metering, {});
+        const next = vi.fn();
+        await gate(
+            { actor } as never,
+            { headersSent: false, getHeader: () => undefined } as never,
+            next,
+        );
+        expect(next).toHaveBeenCalledWith(
+            expect.objectContaining({ statusCode: 402 }),
+        );
+    });
+
+    it('shows no reserve in the usage an account reads', async () => {
+        const { username, token } = await freshUser('reserve-usage');
+        const actor = await actorFor(username);
+        await exhaust(actor);
+        await env.server.services.metering.incrementUsage(
+            actor,
+            'kv:write',
+            1,
+            100,
+        );
+        const now = new Date();
+        const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+        const { res: stored } =
+            await env.server.stores.meteringBuffer.readExact({
+                key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${month}`,
+            });
+        expect(
+            (stored as { storageReserveUsed?: number }).storageReserveUsed,
+        ).toBeGreaterThan(0);
+
+        const res = await fetch(new URL('/metering/usage', env.apiOrigin), {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        expect(res.status).toBe(200);
+        const body = await res.text();
+        expect(body).not.toContain('storageReserve');
+        expect(JSON.parse(body).allowanceInfo.remaining).toBe(0);
     });
 
     it('keeps serving a hosted site whose owner is out of budget', async () => {

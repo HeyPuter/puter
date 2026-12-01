@@ -458,6 +458,12 @@ Calls driven by a deployed worker are exempt from enforcement by default,
 because a worker has no prompt to show and nobody watching it fail. Set
 `"meteringEnforcement": { "workers": true }` to include them.
 
+Once an account's allowance and purchased credit are spent, KV and file
+operations keep working on a monthly reserve of a tenth of the free plan's
+allowance, and their responses carry `X-Puter-Usage: exhausted`. Everything
+else is refused right away. Set `meteringEnforcement.storageReserve` to change
+that share (0 to 1), or to `0` to turn the reserve off.
+
 Monthly usage records expire on their own once they're old enough to be of no
 further use — `meteringRetentionMonths` full months past the month they
 belong to, 3 by default. Set it to `0` to keep every month's records forever:

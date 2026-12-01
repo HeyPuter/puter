@@ -19,6 +19,7 @@
 
 import { showEmailConfirmationDialog } from '../modules/EmailConfirmationDialog.js';
 import { promptIfUpgradeRequired } from './upgradePrompt.js';
+import { noteUsageExhausted } from './usageExhausted.js';
 
 /** @typedef {import('./types.js').UpgradePromptContext} UpgradePromptContext */
 
@@ -261,6 +262,9 @@ function watchIdle(xhr, spec, readSafe, watchUpload) {
  * @param {Object} [spec.logId] - Pre-built apiCallLogger request id.
  * @param {number} [spec.timeout] - Idle limit in ms, replacing the defaults;
  *   `0` turns it off.
+ * @param {import('./usageExhausted.js').StampedSdk} [spec.puter] - The SDK
+ *   instance the request runs for, which prompts when the response says the
+ *   account is out of usage; the global one when omitted.
  * @param {{ readSafe?: boolean }} [opts] - `readSafe` selects the short idle
  *   limit.
  * @returns {XMLHttpRequest}
@@ -298,6 +302,9 @@ function buildXhr(spec, { readSafe = false } = {}) {
     }
 
     xhr._puterReq = spec;
+    // Registered before the callers' own `load` listeners; it only schedules
+    // the prompt, so they run unchanged.
+    xhr.addEventListener('load', () => noteUsageExhausted(xhr, url, spec.puter));
     const origSend = xhr.send.bind(xhr);
     xhr.send = function (body) {
         spec.body = body;
@@ -1074,6 +1081,9 @@ function dedupe(key, factory, { windowMs = 2000 } = {}) {
  *   (see `watchIdle`); `0` turns it off.
  * @param {() => void} [opts.onRetry] - Called each time an attempt fails and
  *   the request is about to be sent again.
+ * @param {import('./usageExhausted.js').StampedSdk} [opts.puter] - The SDK
+ *   instance the request runs for (see `buildXhr`); the global one when
+ *   omitted.
  * @param {Object} [opts.paginate] - Reserved for a later sprint step (ignored).
  * @returns {Promise<PuterResponse>}
  */
@@ -1095,6 +1105,7 @@ function fetchUrl(url, opts = {}) {
         interactiveReauth = true,
         timeout,
         onRetry,
+        puter,
     } = opts;
 
     const logId = logContext ?? {
@@ -1118,6 +1129,7 @@ function fetchUrl(url, opts = {}) {
         interactiveReauth,
         timeout,
         onRetry,
+        puter,
     };
 
     // Read-safety: idempotent methods auto-retry; a POST read opts in with
@@ -1396,6 +1408,7 @@ async function driverCall(call, opts = {}) {
         bodyAuthToken: () => puter.authToken,
         timeout,
         signal,
+        puter,
     };
 
     return await sendWithRetry(spec, {
@@ -1464,6 +1477,7 @@ async function driverCallEnvelope(call) {
             headers: { 'Content-Type': DRIVER_CONTENT_TYPE },
             buildBody: () => callBody(call, puter),
             bodyAuthToken: () => puter.authToken,
+            puter,
         });
 
         // TODO: parser for Content-Type

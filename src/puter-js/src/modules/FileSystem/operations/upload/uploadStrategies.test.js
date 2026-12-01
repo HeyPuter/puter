@@ -672,3 +672,38 @@ describe('uploadBlobToSignedUrl', () => {
         expect(completed).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('an upload served after the account ran out of usage', () => {
+    // Each test runs an hour after the last, past the prompt's 5-minute throttle.
+    let clock = Date.UTC(2030, 0, 1);
+    let requestUpgrade;
+    const stamp = { 'X-Puter-Usage': 'exhausted', 'Access-Control-Expose-Headers': 'X-Puter-Usage' };
+    const stamped = route => request => ({ ...route(request), headers: stamp });
+
+    beforeEach(() => {
+        clock += 3_600_000;
+        vi.setSystemTime(clock);
+        requestUpgrade = vi.fn(() => new Promise(() => {}));
+        vi.stubGlobal('window', globalThis);
+        vi.stubGlobal('puter', { env: 'app', APIOrigin: origin, authToken: 'test-token', fs, ui: { requestUpgrade } });
+    });
+
+    it('resolves a legacy upload, then asks for the upgrade', async () => {
+        fs.signedBatchWriteSupported = false;
+        routes['/batch'] = stamped(() => ({ body: { results: [{ uid: 'notes' }] } }));
+        expect(await uploadTo(fileOf('hello', 'notes.txt'))).toEqual({ uid: 'notes' });
+        await until(() => requestUpgrade.mock.calls.length > 0);
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+        expect(requestUpgrade.mock.calls[0][0]).toMatchObject({ reason: 'funds' });
+    });
+
+    it('resolves a signed upload whose requests are all stamped, and asks once', async () => {
+        signedBackend();
+        routes['/fs/startBatchWrite'] = stamped(routes['/fs/startBatchWrite']);
+        routes['/fs/completeBatchWrite'] = stamped(routes['/fs/completeBatchWrite']);
+        await expect(uploadTo(fileOf('hello', 'notes.txt'))).resolves.toMatchObject({ uid: 'entry-of-session-0' });
+        await until(() => requestUpgrade.mock.calls.length > 0);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+    });
+});

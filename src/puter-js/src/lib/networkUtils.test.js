@@ -42,6 +42,11 @@ function installFakeXHR(program) {
         getResponseHeader(name) {
             return this._respHeaders[name.toLowerCase()] ?? null;
         }
+        getAllResponseHeaders() {
+            return Object.entries(this._respHeaders)
+                .map(([name, value]) => `${name}: ${value}\r\n`)
+                .join('');
+        }
         abort() {
             this.dispatchEvent(new Event('abort'));
         }
@@ -1572,6 +1577,115 @@ describe('driverCall', () => {
             expect(requestUpgrade).not.toHaveBeenCalled();
             vi.useRealTimers();
         });
+    });
+});
+
+describe('a response served after the account ran out of usage', () => {
+    // Each test runs an hour after the last, past the prompt's 5-minute throttle.
+    let clock = Date.UTC(2030, 0, 1);
+    let requestUpgrade;
+    const call = { iface: 'puter-kvstore', method: 'set', args: { key: 'k', value: 'v' } };
+    const stamped = (body) => (xhr) => {
+        xhr._setHeaders(200, {
+            'content-type': 'application/json',
+            'x-puter-usage': 'exhausted',
+        });
+        xhr._headersReceived();
+        xhr.responseText = JSON.stringify(body);
+        xhr._done();
+    };
+    const promptRan = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    beforeEach(() => {
+        clock += 3_600_000;
+        vi.setSystemTime(clock);
+        vi.stubGlobal('window', globalThis);
+        requestUpgrade = vi.fn(() => new Promise(() => {}));
+        globalThis.puter = {
+            authToken: 'tok',
+            APIOrigin: 'https://api.example',
+            env: 'app',
+            ui: { requestUpgrade },
+        };
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    it('resolves the call, then asks for the upgrade', async () => {
+        installFakeXHR(stamped({ success: true, result: true }));
+        await expect(driverCall(call)).resolves.toBe(true);
+        expect(requestUpgrade).not.toHaveBeenCalled();
+        await promptRan();
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+        expect(requestUpgrade.mock.calls[0][0]).toMatchObject({ reason: 'funds' });
+    });
+
+    it('prompts once for calls that land together', async () => {
+        installFakeXHR(stamped({ success: true, result: 'v' }));
+        await Promise.all([driverCall(call), driverCall(call), driverCall(call)]);
+        await promptRan();
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+    });
+
+    it('prompts through the instance the call ran against', async () => {
+        const local = {
+            authToken: 'tok',
+            APIOrigin: 'https://api.example',
+            env: 'app',
+            ui: { requestUpgrade: vi.fn() },
+        };
+        installFakeXHR(stamped({ success: true, result: 'v' }));
+        await driverCall({ ...call, puter: local });
+        await promptRan();
+        expect(local.ui.requestUpgrade).toHaveBeenCalledTimes(1);
+        expect(requestUpgrade).not.toHaveBeenCalled();
+    });
+
+    it('prompts through the instance an envelope call ran against', async () => {
+        const local = {
+            authToken: 'tok',
+            APIOrigin: 'https://api.example',
+            env: 'app',
+            ui: { requestUpgrade: vi.fn() },
+        };
+        installFakeXHR(stamped({ success: true, result: 'v' }));
+        await expect(driverCallEnvelope({ ...call, puter: local })).resolves.toEqual({
+            success: true,
+            result: 'v',
+        });
+        await promptRan();
+        expect(local.ui.requestUpgrade).toHaveBeenCalledTimes(1);
+        expect(requestUpgrade).not.toHaveBeenCalled();
+    });
+
+    it('still resolves when the prompt throws', async () => {
+        requestUpgrade.mockImplementation(() => {
+            throw new Error('no desktop');
+        });
+        installFakeXHR(stamped({ success: true, result: 'v' }));
+        await expect(driverCall(call)).resolves.toBe('v');
+        await promptRan();
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+    });
+
+    it('prompts for a stamped API response read through fetchUrl', async () => {
+        installFakeXHR(stamped({ ok: true }));
+        const resp = await fetchUrl('https://api.example/fs/startBatchWrite', {
+            method: 'POST',
+        });
+        expect(resp.ok).toBe(true);
+        await promptRan();
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores the stamp on a response from another origin', async () => {
+        installFakeXHR(stamped({ ok: true }));
+        await fetchUrl('https://elsewhere.example/data');
+        await promptRan();
+        expect(requestUpgrade).not.toHaveBeenCalled();
     });
 });
 

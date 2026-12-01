@@ -1,5 +1,6 @@
 import { describe } from 'vitest';
 import { useBenchEnv, type BenchEnv } from '../../benchUtil.js';
+import { makeActor } from '../../core/actor.js';
 
 const SMALL = 'hello from a small file';
 // Two warm-up runs and seven recorded ones, with spares.
@@ -64,6 +65,31 @@ describe('fs', () => {
             ...MUTATED.flatMap((dir) => numbered(dir, RUNS)),
         ];
         for (const path of files) await write(path);
+
+        // `other` has spent its allowance and reads on the storage reserve.
+        const spent = await env.server.stores.user.getByUsername(
+            env.users.other.username,
+        );
+        const spentPath = `/${spent!.username}/Documents/small.txt`;
+        const content = Buffer.from(SMALL);
+        await fs.write(spent!.id, {
+            fileMetadata: {
+                path: spentPath,
+                size: content.byteLength,
+                contentType: 'text/plain',
+            },
+            fileContent: content,
+        });
+        const spentActor = makeActor({ user: spent! });
+        const { metering } = env.server.services;
+        const { monthUsageAllowance } =
+            await metering.getActorSubscription(spentActor);
+        await metering.incrementUsage(
+            spentActor,
+            'egress:bytes',
+            1,
+            monthUsageAllowance,
+        );
     };
 
     const env = useBenchEnv({ seed });
@@ -162,5 +188,17 @@ describe('fs', () => {
                 fileBody(`${bench()}/batches/batch-${batch}-${i}.txt`),
             ),
         });
+    });
+
+    env.scenario('read a small file on the storage reserve', async () => {
+        const path = encodeURIComponent(
+            `/${env.users.other.username}/Documents/small.txt`,
+        );
+        const res = await env.request(`/fs/read?path=${path}`, {
+            token: env.users.other.token,
+        });
+        if (res.headers.get('x-puter-usage') !== 'exhausted') {
+            throw new Error('read was not served from the storage reserve');
+        }
     });
 });

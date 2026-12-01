@@ -29,13 +29,17 @@ import {
 import {
     actorHasSubscription,
     actorOnPaidPlan,
+    assertActorCanUseStorage,
     assertActorHasCredits,
     assertActorHasSubscription,
     creditEnforcementExempt,
     creditRelief,
     enforcementEnabled,
+    storageAdmission,
     subscriptionEnforcementEnabled,
     subscriptionSatisfies,
+    USAGE_EXHAUSTED,
+    USAGE_HEADER,
     validateSubscriptionRequirement,
 } from './enforcement.js';
 
@@ -221,6 +225,175 @@ describe('assertActorHasCredits', () => {
                 events as never,
             ),
         );
+    });
+});
+
+describe('storageAdmission', () => {
+    const state = (hasCredits: boolean, storageReserve: boolean) => ({
+        creditStateCached: vi
+            .fn()
+            .mockResolvedValue({ hasCredits, storageReserve }),
+    });
+    const funded = () => state(true, false);
+    const onReserve = () => state(false, true);
+    const spent = () => state(false, false);
+
+    /** A response the gate can stamp. */
+    const response = (init: Record<string, string> = {}) => {
+        const headers = new Map<string, unknown>(Object.entries(init));
+        return {
+            headers,
+            headersSent: false,
+            getHeader: (name: string) => headers.get(name),
+            setHeader: vi.fn((name: string, value: string) => {
+                headers.set(name, value);
+            }),
+            append: vi.fn((name: string, value: string) => {
+                const prev = headers.get(name);
+                headers.set(name, prev === undefined ? value : [prev, value]);
+            }),
+        };
+    };
+
+    const refilling = () => ({
+        emitAndWait: vi.fn(
+            async (_key: string, refusal: { refilled: boolean }) => {
+                refusal.refilled = true;
+            },
+        ),
+    });
+    const listenerRefusing = () => ({ emitAndWait: vi.fn(async () => {}) });
+
+    it('runs on credits, unstamped, while the account has some', async () => {
+        const res = response();
+        await expect(
+            storageAdmission(funded(), userActor(), config(), {
+                res: res as never,
+            }),
+        ).resolves.toBe('credits');
+        expect(res.headers.size).toBe(0);
+    });
+
+    it('runs on the reserve once credits are gone, and stamps the response', async () => {
+        const res = response();
+        await expect(
+            storageAdmission(onReserve(), userActor(), config(), {
+                res: res as never,
+            }),
+        ).resolves.toBe('storageReserve');
+        expect(res.headers.get(USAGE_HEADER)).toBe(USAGE_EXHAUSTED);
+        expect(res.headers.get('Access-Control-Expose-Headers')).toBe(
+            USAGE_HEADER,
+        );
+    });
+
+    it('adds to the headers a host already exposes, once', async () => {
+        const res = response({ 'Access-Control-Expose-Headers': 'DAV, ETag' });
+        await storageAdmission(onReserve(), userActor(), config(), {
+            res: res as never,
+        });
+        await storageAdmission(onReserve(), userActor(), config(), {
+            res: res as never,
+        });
+        expect(res.headers.get('Access-Control-Expose-Headers')).toEqual([
+            'DAV, ETag',
+            USAGE_HEADER,
+        ]);
+    });
+
+    it('leaves a response whose headers are sent alone', async () => {
+        const res = { ...response(), headersSent: true };
+        await expect(
+            storageAdmission(onReserve(), userActor(), config(), {
+                res: res as never,
+            }),
+        ).resolves.toBe('storageReserve');
+        expect(res.setHeader).not.toHaveBeenCalled();
+        expect(res.append).not.toHaveBeenCalled();
+    });
+
+    it('admits on the reserve with no response to stamp', async () => {
+        await expect(
+            storageAdmission(onReserve(), userActor(), config()),
+        ).resolves.toBe('storageReserve');
+    });
+
+    it('refuses once the reserve is gone too', async () => {
+        await expect(
+            storageAdmission(spent(), userActor(), config()),
+        ).resolves.toBeNull();
+    });
+
+    it('asks for relief before drawing on the reserve', async () => {
+        const events = refilling();
+        const res = response();
+        await expect(
+            storageAdmission(onReserve(), userActor(), config(), {
+                events: events as never,
+                res: res as never,
+            }),
+        ).resolves.toBe('credits');
+        expect(events.emitAndWait).toHaveBeenCalledTimes(1);
+        expect(res.headers.size).toBe(0);
+    });
+
+    it('falls back to the reserve when relief adds nothing', async () => {
+        const events = listenerRefusing();
+        await expect(
+            storageAdmission(onReserve(), userActor(), config(), {
+                events: events as never,
+            }),
+        ).resolves.toBe('storageReserve');
+        expect(events.emitAndWait).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks no listener without events', async () => {
+        // KV and WebDAV pass none, so running out never triggers a charge.
+        await expect(
+            storageAdmission(spent(), userActor(), config()),
+        ).resolves.toBeNull();
+    });
+
+    it('admits without asking when enforcement is off, there is no metering, or the caller is exempt', async () => {
+        const metering = spent();
+        await expect(
+            storageAdmission(
+                metering,
+                userActor(),
+                config({ meteringEnforcement: { enabled: false } }),
+            ),
+        ).resolves.toBe('credits');
+        await expect(
+            storageAdmission(undefined, userActor(), config()),
+        ).resolves.toBe('credits');
+        await expect(
+            storageAdmission(metering, workerActor(), config()),
+        ).resolves.toBe('credits');
+        expect(metering.creditStateCached).not.toHaveBeenCalled();
+    });
+
+    it('is a 402 through assertActorCanUseStorage only when refused', async () => {
+        await expect(
+            assertActorCanUseStorage(onReserve(), userActor(), config()),
+        ).resolves.toBeUndefined();
+        await expect(
+            assertActorCanUseStorage(spent(), userActor(), config()),
+        ).rejects.toMatchObject({
+            statusCode: 402,
+            legacyCode: 'insufficient_funds',
+        });
+    });
+
+    it('never lets the plain credit check admit on the reserve', async () => {
+        // An account living on the reserve reports no credits.
+        const metering = {
+            ...onReserve(),
+            hasAnyUsageCached: vi.fn().mockResolvedValue(false),
+        };
+        await expect(
+            assertActorHasCredits(metering, userActor(), config()),
+        ).rejects.toMatchObject({ statusCode: 402 });
+        expect(metering.creditStateCached).not.toHaveBeenCalled();
     });
 });
 

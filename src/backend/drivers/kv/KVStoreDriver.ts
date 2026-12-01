@@ -43,8 +43,8 @@ import {
 } from '../../stores/systemKv/SystemKVStore.js';
 import { KV_SHARE_HANDLE_WIDTHS } from '../../stores/events/columnWidths.js';
 import {
-    actorHasCredits,
-    assertActorHasCredits,
+    assertActorCanUseStorage,
+    storageAdmission,
 } from '../../services/metering/enforcement.js';
 import { isKvHandleId } from '../../services/events/subjects.js';
 import {
@@ -117,7 +117,8 @@ interface HandleBudget {
 }
 
 type KvListResult =
-    unknown[] | { items: unknown[]; cursor?: string; total?: number };
+    | unknown[]
+    | { items: unknown[]; cursor?: string; total?: number };
 
 /**
  * A listing of another namespace, cross-app or through a handle: what its
@@ -423,10 +424,11 @@ export class KVStoreDriver extends PuterDriver {
         // stays reachable after it: an account that has run out still has to be
         // able to get its data out of the way of the next thing it stores.
         if (!CREDIT_UNGATED_KV_METHODS.has(method)) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 actor,
                 this.config,
+                { res: Context.get('req')?.res },
             );
         }
 
@@ -655,7 +657,8 @@ export class KVStoreDriver extends PuterDriver {
         const decoded = decodeCursor(cursor);
         const reverse = decoded?.reverse === true;
         const position = (reverse ? decoded?.key : decoded) as
-            { namespace?: unknown; key?: unknown } | undefined;
+            | { namespace?: unknown; key?: unknown }
+            | undefined;
         if (position?.namespace !== listing.namespace) throw outsideRegion();
         const key = this.#relativeKey(position.key, listing.prefix);
         return sealCursor(
@@ -1030,10 +1033,11 @@ export class KVStoreDriver extends PuterDriver {
         // the same egress every other read is turned away for, and a total is
         // a count over the whole namespace that naming keys doesn't need.
         if (args.as !== 'keys' || args.includeTotal) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 opts.actor,
                 this.config,
+                { res: Context.get('req')?.res },
             );
         }
         const handlePrefix = opts.handlePrefix;
@@ -1230,13 +1234,14 @@ export class KVStoreDriver extends PuterDriver {
         ) {
             return null;
         }
-        // Nor does an account out of credits, whose other reads are refused.
+        // Nor does an account whose other reads are refused for budget.
         if (
-            !(await actorHasCredits(
+            (await storageAdmission(
                 this.services.metering,
                 opts.actor,
                 this.config,
-            ))
+                { res: Context.get('req')?.res },
+            )) === null
         ) {
             return null;
         }

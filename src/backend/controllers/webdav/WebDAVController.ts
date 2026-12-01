@@ -84,7 +84,7 @@ import {
     checkRateLimit,
     peekRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
-import { assertActorHasCredits } from '../../services/metering/enforcement.js';
+import { assertActorCanUseStorage } from '../../services/metering/enforcement.js';
 import { SignInRefusedError } from '../../services/auth/SignInService.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { runAfterResponse } from '../auth/webSession.js';
@@ -310,10 +310,11 @@ export class WebDAVController extends PuterController {
         if (Context.current()) Context.set('actor', actor);
 
         if (opts.credits) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 actor,
                 this.config,
+                { res },
             );
         }
 

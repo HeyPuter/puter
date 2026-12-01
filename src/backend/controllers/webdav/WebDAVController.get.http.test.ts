@@ -207,4 +207,53 @@ describe('WebDAV GET over HTTP', () => {
         expect(peak).toBeGreaterThan(0);
         expect(peak).toBeLessThanOrEqual(RESPONSE_CLOSE_LISTENER_BUDGET);
     });
+
+    // Last: it spends the test user's whole budget.
+    it('serves a range on the storage reserve, stamped, and refuses once it is spent', async () => {
+        const content = randomBytes(4096);
+        const file = await writeFile('dav-reserve.bin', content);
+        const user = await env.server.stores.user.getByUsername(
+            env.users.user.username,
+        );
+        const actor = { user: user! };
+        const metering = env.server.services.metering;
+        const spend = async () => {
+            const { monthUsageAllowance } =
+                await metering.getActorSubscription(actor);
+            await metering.incrementUsage(
+                actor,
+                'egress:bytes',
+                1,
+                monthUsageAllowance,
+            );
+        };
+
+        await spend();
+        const ranged = await dav(file.path, {
+            headers: { Range: 'bytes=0-9', Origin: 'https://app.example' },
+        });
+        expect(ranged.status).toBe(206);
+        expect(ranged.headers.get('x-puter-usage')).toBe('exhausted');
+        // Added beside the headers the DAV host already exposes.
+        const exposed = ranged.headers.get('access-control-expose-headers');
+        expect(exposed).toContain('ETag');
+        expect(exposed).toContain('X-Puter-Usage');
+        expect(Buffer.from(await ranged.arrayBuffer())).toEqual(
+            content.subarray(0, 10),
+        );
+
+        await spend();
+        const refused = await dav(file.path);
+        expect(refused.status).toBe(402);
+        expect(refused.headers.get('x-puter-usage')).toBeNull();
+        // Describing what is stored stays open.
+        expect(
+            (
+                await dav(file.path, {
+                    method: 'PROPFIND',
+                    headers: { Depth: '0' },
+                })
+            ).status,
+        ).toBe(207);
+    });
 });

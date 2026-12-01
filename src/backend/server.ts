@@ -1373,6 +1373,10 @@ export class PuterServer {
                     this.services.metering,
                     this.#config,
                     this.clients.event,
+                    {
+                        storageReserve:
+                            opts.requireCredits === 'storageReserve',
+                    },
                 ),
             );
         }

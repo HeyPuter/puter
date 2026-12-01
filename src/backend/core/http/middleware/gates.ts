@@ -17,11 +17,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { NextFunction, Request, RequestHandler } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
+    assertActorCanUseStorage,
     assertActorHasCredits,
     assertActorHasSubscription,
     type CreditMetering,
+    type StorageMetering,
     type SubscriptionGateHook,
     type SubscriptionMetering,
     type SubscriptionRequirement,
@@ -87,12 +89,12 @@ const rejectAuth = (req: Request): unknown => {
  * synchronously.
  */
 export const gate = (
-    check: (req: Request) => void | Promise<void>,
+    check: (req: Request, res: Response) => void | Promise<void>,
 ): RequestHandler => {
-    return (req, _res, next) => {
+    return (req, res, next) => {
         let pending: void | Promise<void>;
         try {
-            pending = check(req);
+            pending = check(req, res);
         } catch (err) {
             next(err);
             return;
@@ -543,11 +545,20 @@ export const requireSubscriptionGate = (
  * (`requireCredits`). Anonymous callers pass: signed-URL routes authorize on
  * the URL, with no account to charge. Answered from the metering service's
  * per-actor cache, so it normally costs a map lookup. A caller that is out of
- * budget still passes when an `events` listener tops it up.
+ * budget still passes when an `events` listener tops it up, and with
+ * `storageReserve` (file routes only) while the storage reserve lasts.
  */
 export const requireCreditsGate = (
-    metering: CreditMetering | undefined,
+    metering: (CreditMetering & StorageMetering) | undefined,
     config: IConfig,
     events?: Pick<EventClient, 'emitAndWait'>,
+    { storageReserve = false }: { storageReserve?: boolean } = {},
 ): RequestHandler =>
-    gate((req) => assertActorHasCredits(metering, req.actor, config, events));
+    gate((req, res) =>
+        storageReserve
+            ? assertActorCanUseStorage(metering, req.actor, config, {
+                  events,
+                  res,
+              })
+            : assertActorHasCredits(metering, req.actor, config, events),
+    );
