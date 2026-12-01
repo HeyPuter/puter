@@ -878,11 +878,11 @@ async function classifyRetry(outcome, ctx) {
         outcome.parsed = await bodyJson(xhr).catch(() => null);
     }
     const parsed = outcome.parsed;
+    const spec = xhr?._puterReq;
 
     // reauth (401 / token_auth_failed) — one-shot, any method, no backoff.
     if (status === 401 || parsed?.code === 'token_auth_failed') {
         if (!ctx.done.has('reauth')) {
-            const spec = xhr?._puterReq;
             const reauth = await resolveReauth(parsed, {
                 interactive: spec?.interactiveReauth !== false,
                 sentToken: spec?._sentAuthToken,

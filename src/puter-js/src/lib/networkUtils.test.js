@@ -507,6 +507,40 @@ describe('fetchUrl', () => {
         });
     });
 
+    describe('403 verification gate', () => {
+        it('asks the desktop to clear the gate and replays once cleared', async () => {
+            const requestVerificationGate = vi.fn(async () => true);
+            globalThis.puter = {
+                authToken: 'tok',
+                env: 'app',
+                ui: { requestVerificationGate },
+            };
+            let call = 0;
+            installFakeXHR((xhr) => {
+                call++;
+                if (call === 1) {
+                    return respond({
+                        status: 403,
+                        body: { code: 'phone_verification_required' },
+                    })(xhr);
+                }
+                return respond({ status: 200, body: { ok: true } })(xhr);
+            });
+
+            const resp = await fetchUrl('https://api.example/x', {
+                method: 'POST',
+                includePuterAuth: true,
+            });
+
+            expect(requestVerificationGate).toHaveBeenCalledTimes(1);
+            expect(requestVerificationGate.mock.calls[0][0]).toBe(
+                'phone_verification_required',
+            );
+            expect(resp.ok).toBe(true);
+            expect(call).toBe(2);
+        });
+    });
+
     describe('API call logging', () => {
         const makeLogger = () => ({
             isEnabled: () => true,
