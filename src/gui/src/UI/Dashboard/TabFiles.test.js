@@ -2098,3 +2098,73 @@ describe('TabFiles path field', () => {
         expect(editing()).toBe(false);
     });
 });
+
+describe('TabFiles.revealLinkedFile', () => {
+    const NOTES_UID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const notes = { uid: NOTES_UID, name: 'notes.txt', path: '/alice/Documents/notes.txt', is_dir: false, size: 10, modified: 0 };
+    const other = { uid: 'f-2', name: 'todo.txt', path: '/alice/Documents/todo.txt', is_dir: false, size: 10, modified: 0 };
+
+    beforeEach(() => {
+        window.user = { username: 'alice', directories: {} };
+        window.home_path = '/alice';
+        window.trash_path = TRASH;
+        window.shared_path = 'puter://shared';
+        window.byte_format = bytes => `${bytes} B`;
+        window.determine_website_url = () => null;
+        window.dashboard_nav_history = [];
+        window.dashboard_nav_history_current_position = -1;
+        window.puter = { fs: {
+            stat: vi.fn(async () => notes),
+            readdir: vi.fn(async () => [other, notes]),
+        } };
+        $.fn.droppable ??= function () {
+            return this;
+        };
+        mountListing([], '/alice');
+        TabFiles.renderingDirectory = false;
+        TabFiles.trashedNames ??= new Map();
+    });
+
+    const selectedUids = () => $('.files .row.selected').map((_, row) => row.getAttribute('data-uid')).get();
+
+    it('opens the folder a file is in, with the file selected', async () => {
+        await TabFiles.revealLinkedFile(NOTES_UID);
+
+        expect(window.puter.fs.stat).toHaveBeenCalledWith({ uid: NOTES_UID, consistency: 'eventual' });
+        expect(TabFiles.currentPath).toBe('/alice/Documents');
+        expect(selectedUids()).toEqual([NOTES_UID]);
+    });
+
+    it('reads a path value as a path, from the home folder', async () => {
+        await TabFiles.revealLinkedFile('~/Documents/notes.txt');
+
+        expect(window.puter.fs.stat).toHaveBeenCalledWith({ path: '/alice/Documents/notes.txt', consistency: 'eventual' });
+        expect(selectedUids()).toEqual([NOTES_UID]);
+    });
+
+    it('opens Shared for an item shared with the user directly', async () => {
+        const shared = { ...notes, path: `/bob/${NOTES_UID}/notes.txt` };
+        window.puter.fs.stat = vi.fn(async () => shared);
+        const render = vi.spyOn(TabFiles, 'renderDirectory').mockResolvedValue();
+
+        await TabFiles.revealLinkedFile(NOTES_UID);
+
+        expect(render).toHaveBeenCalledWith('puter://shared', { skipUrlUpdate: true });
+        expect(TabFiles.pendingSharedLinks).toEqual([shared.path]);
+        render.mockRestore();
+        TabFiles.pendingSharedLinks = null;
+    });
+
+    it('says the file wasn\'t found when the user can\'t reach it', async () => {
+        window.puter.fs.stat = vi.fn(async () => {
+            throw { code: 'subject_does_not_exist' };
+        });
+        const showError = vi.spyOn(TabFiles, 'showError').mockResolvedValue();
+
+        await TabFiles.revealLinkedFile(NOTES_UID);
+
+        expect(showError).toHaveBeenCalledWith(i18n('error_user_or_path_not_found'));
+        expect(TabFiles.currentPath).toBe('/alice');
+        showError.mockRestore();
+    });
+});

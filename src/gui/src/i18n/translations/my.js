@@ -86,7 +86,6 @@ const my = {
         delete_account: 'Hapus Akaun',
         delete_permanently: 'Hapus Buat Selamanya',
         deleting_file: 'Menghapuskan %%',
-        deploy_as_app: 'Jalankan sebagai aplikasi',
         descending: 'Menurun',
         desktop: 'Desktop',
         developers: 'Pembangun',

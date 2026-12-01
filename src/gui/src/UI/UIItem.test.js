@@ -18,7 +18,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jQuery from '../lib/jquery-3.6.1/jquery-3.6.1.min.js';
 
 vi.mock('./UIWindowItemProperties.js', () => ({ default: vi.fn() }));
@@ -29,7 +29,6 @@ vi.mock('./UIContextMenu.js', () => ({ default: vi.fn() }));
 vi.mock('./UIAlert.js', () => ({ default: vi.fn() }));
 vi.mock('../helpers/launchApp.js', () => ({ default: vi.fn() }));
 vi.mock('../helpers/openItem.js', () => ({ default: vi.fn() }));
-vi.mock('../helpers/openWithAI.js', () => ({ default: vi.fn() }));
 vi.mock('../helpers/refreshItemContainer.js', () => ({ default: vi.fn() }));
 
 globalThis.$ = jQuery;
@@ -223,7 +222,7 @@ describe('UIItem Publish as Website', () => {
             shared_by: undefined,
         });
         expect(labels).not.toContain('publish_as_website');
-        expect(labels).toContain('deploy_as_app');
+        expect(labels).toContain('open');
     });
 });
 
@@ -267,6 +266,77 @@ describe('UIItem Open With', () => {
             window_title: 'notes.txt',
             file_uid: 'f-1',
             trigger: 'open_with',
+        });
+    });
+});
+
+describe('UIItem drop onto an app', () => {
+    let dropOptions;
+
+    const dropFileOnApp = async () => {
+        document.body.innerHTML =
+            '<div class="window"><div class="item-container"></div></div>';
+        dropOptions = null;
+        jQuery.fn.droppable = function (opts) {
+            if ( opts?.drop ) dropOptions = opts;
+            return this;
+        };
+        await UIItem({
+            appendTo: $('.item-container'),
+            uid: 'app-shortcut',
+            path: '/alice/Desktop/Editor',
+            name: 'Editor',
+            is_dir: false,
+            icon: { image: '', type: 'icon' },
+            associated_app_name: 'editor',
+            owner: 'alice',
+        });
+        const dragged = $('<div class="item" data-path="/alice/notes.txt" data-uid="f-1" data-name="notes.txt"></div>')[0];
+        await dropOptions.drop(
+            { target: $('.item')[0], ctrlKey: false },
+            { draggable: dragged, helper: $('<div>') },
+        );
+    };
+
+    beforeEach(() => {
+        window.user = { username: 'alice' };
+        window.trash_path = '/alice/Trash';
+        launch_app.mockClear();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        jQuery.fn.droppable = function () {
+            return this;
+        };
+    });
+
+    it('opens the app with the file in a new tab', async () => {
+        const tab = {};
+        vi.spyOn(window, 'open').mockReturnValue(tab);
+        await dropFileOnApp();
+
+        expect(window.open).toHaveBeenCalledWith('', '_blank');
+        expect(launch_app).toHaveBeenCalledWith({
+            name: 'editor',
+            file_path: '/alice/notes.txt',
+            file_uid: 'f-1',
+            window_title: 'notes.txt',
+            newTab: tab,
+            trigger: 'file_drop',
+        });
+    });
+
+    it('opens the app in-page when the browser refuses the tab', async () => {
+        vi.spyOn(window, 'open').mockReturnValue(null);
+        await dropFileOnApp();
+
+        expect(launch_app).toHaveBeenCalledWith({
+            name: 'editor',
+            file_path: '/alice/notes.txt',
+            file_uid: 'f-1',
+            window_title: 'notes.txt',
+            trigger: 'file_drop',
         });
     });
 });

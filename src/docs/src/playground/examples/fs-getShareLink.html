@@ -8,7 +8,7 @@
             await puter.fs.share('notes.txt', { anyone: true }, 'read');
 
             const link = await puter.fs.getShareLink('notes.txt', 'editor');
-            puter.print(`Open in Editor: <a href="${link}" target="_blank">${link}</a>`);
+            puter.print(`Show on Puter: <a href="${link}" target="_blank">${link}</a>`);
         })()
     </script>
 </body>
