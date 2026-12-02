@@ -477,16 +477,16 @@ const streamErrorStatus = (a: ProviderAttempt): number => {
  * - All rate-limited → 429 `upstream_rate_limited` (alerted, unless every attempt
  *   was on a free model — see `allModelsFree`)
  * - All auth failures, or any alongside 403 `model_not_found` → 500
- *   `upstream_auth_failed` (paged: our config)
+ *   `upstream_auth_failed` (alarmed: our config)
  * - All overloaded (529 / `overloaded_error`) → 400
- *   `upstream_provider_unavailable`, `upstreamStatus: 529` (no page)
+ *   `upstream_provider_unavailable`, `upstreamStatus: 529` (no alarm)
  * - All model-not-found (404, or 403 `model_not_found`) → 400
- *   `upstream_bad_request`, `upstreamStatus: 404` (no page)
+ *   `upstream_bad_request`, `upstreamStatus: 404` (no alarm)
  * - All upstream 5xx or dropped connections → 400 `upstream_provider_unavailable`
- *   (no page)
- * - All upstream 4xx (other) → 400 `upstream_bad_request` (no page)
- * - All timed out → 504 `upstream_timeout` (no page)
- * - Mixed → 400 `upstream_failed` (no page)
+ *   (no alarm)
+ * - All upstream 4xx (other) → 400 `upstream_bad_request` (no alarm)
+ * - All timed out → 504 `upstream_timeout` (no alarm)
+ * - Mixed → 400 `upstream_failed` (no alarm)
  */
 const classifyAttempts = (
     attempts: ProviderAttempt[],

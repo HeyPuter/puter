@@ -1436,7 +1436,6 @@ describe('sign-in pipeline', () => {
             expect(raised[0]!.slice(2)).toEqual([
                 { username, user_uuid: user.uuid },
                 'critical',
-                { dedup: true },
             ]);
             const record = (
                 await env.server.stores.kv.get({

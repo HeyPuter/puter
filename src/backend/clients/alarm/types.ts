@@ -28,14 +28,6 @@ export interface AlarmOptions {
     /** Plain-language chat summary shown in place of the diagnostic field grid. */
     summary?: string;
     /**
-     * Collapse repeats of this alarm id into a single incident on transports
-     * that de-duplicate (PagerDuty). Only right when the id already pins down
-     * one recurring fault — an uncaught error on a route, say — so that N
-     * occurrences really are one thing to fix. Off by default: every other
-     * alarm raises its own incident per occurrence.
-     */
-    dedup?: boolean;
-    /**
      * Chat channel key naming the area that owns this alarm (`billing`,
      * `ai_providers`). Config maps keys to channels; an unmapped or absent key
      * posts to the default channel. Fixed by the alarm's first occurrence.
@@ -49,8 +41,7 @@ export interface Alarm extends AlarmOptions {
     message: string;
     fields: AlarmFields;
     error?: Error;
-    started: number;
-    /** Every occurrence counted since the alarm started. */
+    /** Every occurrence counted since the alarm was raised. */
     count: number;
     /** When the latest occurrence was recorded, epoch ms. */
     lastSeen: number;
@@ -71,19 +62,20 @@ export interface AlertPayload {
     summary?: string;
     id: string;
     /**
-     * Key a de-duplicating transport groups by. Equal to `id` for alarms raised
-     * with `dedup`, and unique per occurrence for everything else.
+     * UUID for this delivered occurrence. The `[alarm] EVENT <eventId>` log
+     * line holds its full fields, which chat may summarize or truncate.
      */
-    dedupKey: string;
+    eventId: string;
     /** Readable slug for the same alarm, for humans quoting it back. */
     shortId: string;
     message: string;
-    source: string;
     severity: PagerSeverity;
     /** Field values rendered as strings, ready to display. */
     fields: Record<string, string>;
     /** Stack of the attached error, when the alarm carried one. */
     trace?: string;
+    /** `path:line:col` of the first frame of `trace` in Puter's own code. */
+    source?: string;
     /** Total occurrences of this alarm so far, including this one. */
     repeatCount: number;
     /** False for the first occurrence of an alarm id. */
@@ -92,8 +84,6 @@ export interface AlertPayload {
     channel?: string;
     /** Call group config assigned this alarm, when it phones someone. */
     callGroup?: string;
-    /** PagerDuty `custom_details` payload. */
-    custom?: Record<string, unknown>;
 }
 
 /** What a transport reports about an alert it delivered. */

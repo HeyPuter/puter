@@ -1148,7 +1148,7 @@ export class FSEntryStore extends PuterStore {
             // FK violation on parent_id/user_id — e.g. the user namespace
             // doesn't exist). The path is unreachable from the client's
             // perspective; surface as 404 rather than letting a generic
-            // Error become a 500 + page on-call.
+            // Error become a 500 + critical alarm.
             throw new HttpError(
                 404,
                 `Parent path does not exist: ${pathPosix.basename(normalizedPath)}`,
