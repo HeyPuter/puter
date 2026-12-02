@@ -72,7 +72,6 @@ const sl = {
         delete_account: 'Izbriši račun',
         delete_permanently: 'Trajno izbriši',
         deleting_file: 'Brisanje %%',
-        deploy_as_app: 'Izvedi kot aplikacijo',
         descending: 'Padajoče',
         desktop: 'Namizje',
         developers: 'Razvijalci',

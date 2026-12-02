@@ -18,7 +18,6 @@
  */
 
 import UIDashboard from './UI/Dashboard/UIDashboard.js';
-import TabApps from './UI/Dashboard/TabApps.js';
 import UIAlert from './UI/UIAlert.js';
 import UIDesktop from './UI/UIDesktop.js';
 import UIWindow from './UI/UIWindow.js';
@@ -88,8 +87,6 @@ import { PUSH_PERMISSION, withEnableDeadline } from './helpers/pushClient.js';
 import { startPushWorker } from './helpers/pushWorker.js';
 import item_icon from './helpers/itemIcon.js';
 import { installAppIconFallback } from './helpers/appIcon.js';
-import launch_app from './helpers/launchApp.js';
-import { urlFileLaunchOptions } from './helpers/confirmUrlFileAccess.js';
 import { signInTokenForOpener } from './helpers/firstPartySession.js';
 import { readSignupBonusCode } from './helpers/signupBonusCode.js';
 import { guiTokenBootStep, pageRenderedForThisLoad, sameTokenClaims } from './helpers/guiToken.js';
@@ -126,7 +123,7 @@ import {
     runsUserAppTokenExchange,
 } from './util/popupAuth.js';
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
-import { bootsDashboard } from './helpers/bootsDashboard.js';
+import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
 
 /**
  * A share email names the account it went to. When another account is open,
@@ -319,111 +316,14 @@ const postAuthActions = async (action) => {
                 window.dashboard_object.renderDirectory(window.dashboard_object.currentPath);
             }
         });
-        const el_dashboard_promise = UIDashboard();
-        // Direct landing on /app/<name>: open the app in the dashboard the
-        // same way a tile launch does. The dashboard's route is slotted
-        // underneath first (replaceState) and the launch re-claims
-        // /app/<name> as a real history entry, so Back minimizes to the
-        // dashboard exactly like an in-dashboard launch. (`?c` suppresses
-        // the auto-launch, mirroring the desktop URL-launch flow.)
-        if ( window.url_paths[0]?.toLocaleLowerCase() === 'app'
-            && window.url_paths[1]
-            && ! window.url_query_params.has('c') ) {
-            const app_name = window.url_paths[1];
-            // any query param that doesn't start with 'puter.' is passed
-            // through to the app (mirrors the desktop URL-launch flow)
-            const app_query_params = {};
-            for ( const [key, value] of window.url_query_params ) {
-                if ( ! key.startsWith('puter.') ) {
-                    app_query_params[key] = value;
-                }
-            }
-            let posargs;
-            if ( app_query_params.posargs ) {
-                try {
-                    posargs = JSON.parse(app_query_params.posargs);
-                } catch (e) {
-                    // malformed posargs: launch without them
-                }
-            }
-            // `?file=<path or uid>` opens that file with the app, the same as
-            // double-clicking it would — but the link picked both, so the user
-            // is asked before the app is given the file.
-            const fileLaunch = urlFileLaunchOptions(window.url_query_params.get('file'));
-            // The server titles /app/<name> pages after the app, so the
-            // launch's lazy base-title capture would keep the app's name
-            // forever — preset the title to fall back to when the app's
-            // history entry is popped.
-            window.dashboard_base_title = i18n('window_title_puter');
-            // ...and make it the DOCUMENT title before the replaceState
-            // below commits the dashboard's own entry. Chrome stamps a
-            // session entry with the document title current at commit and
-            // shows that stored title in the tab strip whenever a traversal
-            // lands on the entry — so with the server's app-name title
-            // still in place, closing the app (whose close consumes the
-            // /app/<name> entry via history.back()) left the tab named
-            // after an app that was no longer on screen: the popstate
-            // handler's document.title reset updates the DOM title, but the
-            // tab strip keeps displaying the entry's stored one.
-            document.title = window.dashboard_base_title;
-            window.history.replaceState(null, '', '/');
-            // Resolve the app's info NOW, in parallel with the tile wait
-            // below, so the intro never delays the launch's own server
-            // round-trip; the result is handed to launch_app as app_obj (the
-            // same object its own fetch would produce, at the grid tiles'
-            // 128px icon size — the intro may have to DRAW a tile from it,
-            // when the landing is what installs the app). A failed prefetch
-            // hands nothing over — launch_app refetches and fails exactly
-            // the way it always did.
-            const app_info_promise = puter.apps.get(app_name, { icon_size: 128 })
-                .catch(() => null);
-            (async () => {
-                // If the app already has a tile in the Apps tab, play the
-                // whole click→morph→open sequence a real tile click plays —
-                // paced so it can be followed: the grid appears, a beat, the
-                // tile visibly acknowledges (icon ghost), a beat, and the
-                // window grows out of its slot — so the landing tells the
-                // user what is being opened and where minimize puts it back.
-                // No tile (not installed, grid too slow, apps fetch failed,
-                // animations off): the launch proceeds immediately with the
-                // plain fade, as before. The intro also steps aside on its
-                // own: user input skips its remaining beats, and once this
-                // account has watched it a few times the beats collapse for
-                // good (see beginDeepLinkLaunch).
-                let tile = null;
-                try {
-                    const el_dashboard = await el_dashboard_promise;
-                    // The app-info promise lets the intro materialize a tile
-                    // for an app the dashboard doesn't have yet — landing on
-                    // an app is what installs it (see _spliceDeepLinkApp).
-                    tile = await TabApps.beginDeepLinkLaunch(app_name, $(el_dashboard), app_info_promise);
-                } catch ( _e ) {
-                    // No dashboard window — no intro; still launch.
-                }
-                const app_obj = await app_info_promise;
-                let launched = false;
-                launch_app({
-                    name: app_name,
-                    maximized: true,
-                    params: app_query_params,
-                    readURL: window.url_query_params.get('readURL'),
-                    ...fileLaunch,
-                    ...(app_obj ? { app_obj } : {}),
-                    ...(posargs ? {
-                        args: {
-                            command_line: { args: posargs },
-                        },
-                    } : {}),
-                    window_options: { morph_from_dashboard_tile: true },
-                }).then((outcome) => {
-                    launched = outcome?.launchResult?.launched !== false;
-                }).catch((err) => {
-                    console.error(`Failed to launch ${app_name} from URL:`, err);
-                }).finally(() => {
-                    TabApps.settleDeepLinkLaunch(app_name, tile, launched);
-                });
-            })();
+        // An `/app/<name>` landing shows the dashboard, like `/`. The address is
+        // kept until now so a sign-in reload comes back to the same link.
+        if ( window.url_paths[0]?.toLocaleLowerCase() === 'app' && window.url_paths[1] ) {
+            // The server titles the page after the app.
+            document.title = i18n('window_title_puter');
+            window.history.replaceState(null, '', `/${window.location.hash}`);
         }
+        UIDashboard();
     }
     // -------------------------------------------------------------------------------------
     // If embedded in a popup, send the token to the opener and close the popup
@@ -1317,9 +1217,8 @@ if (jQuery) {
 
 // are we in dashboard mode?
 // The dashboard is the default interface at the root path; `/dashboard` is kept as an
-// alias. Direct app landings (`/app/<name>`)
-// open in the dashboard too: the app comes up maximized in-page with the dashboard
-// route slotted underneath (see postAuthActions), so Back minimizes to the dashboard.
+// alias. App landings (`/app/<name>`) show the dashboard too, without opening the
+// app; one with `?file=` (what `puter.fs.getShareLink()` builds) shows that file in Files.
 // URLs that carry a desktop-only flow keep booting the desktop: auth popups
 // (`?embedded_in_popup=`) and iframe embeds. A share link (`?shared=`,
 // from an email) lands in the dashboard: Files, on Shared, with the items it names
@@ -1350,12 +1249,20 @@ if (jQuery) {
         window.is_dashboard_mode = true;
         window.dashboard_initial_route = parseDashboardRoute();
         // A share link outranks the hash: Files, on Shared, with what it names
-        // picked out. The values go through raw — the Files tab validates them.
+        // picked out. So does an `/app/<name>?file=` link, for its one file.
+        // The values go through raw — the Files tab validates them.
+        const linkedFile = appLinkFile(pathname, search_params);
         if (search_params.has('shared')) {
             window.dashboard_initial_route = {
                 tab: 'files',
                 path: null,
                 shared: search_params.getAll('shared'),
+            };
+        } else if (linkedFile) {
+            window.dashboard_initial_route = {
+                tab: 'files',
+                path: null,
+                file: linkedFile,
             };
         }
     }

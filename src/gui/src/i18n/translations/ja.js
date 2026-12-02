@@ -70,7 +70,6 @@ const ja = {
         delete_account: 'アカウントを削除',
         delete_permanently: '完全に削除',
         deleting_file: '削除中 %%',
-        deploy_as_app: 'アプリとしてデプロイ',
         descending: '降順',
         desktop: 'デスクトップ',
         developers: '開発者',

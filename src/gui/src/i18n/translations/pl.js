@@ -70,7 +70,6 @@ const pl = {
         delete_account: 'Skasuj konto',
         delete_permanently: 'Usuń permamentnie',
         deleting_file: 'Usuwanie %%',
-        deploy_as_app: 'Wdrożenie jako apkę',
         descending: 'Malejąco',
         desktop: 'Pulpit',
         developers: 'Dla deweloperów',

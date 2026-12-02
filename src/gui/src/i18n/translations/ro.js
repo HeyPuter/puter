@@ -71,7 +71,6 @@ const ro = {
         delete_account: 'Șterge cont',
         delete_permanently: 'Șterge Permanent',
         deleting_file: 'Se șterge %%',
-        deploy_as_app: 'Publică ca aplicație',
         descending: 'Coborând',
         desktop: 'Desktop',
         developers: 'Programatori',

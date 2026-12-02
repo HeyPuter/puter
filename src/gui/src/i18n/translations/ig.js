@@ -77,7 +77,6 @@ const ig = {
         delete_account: 'Hichapụ Akaụntụ',
         delete_permanently: 'Hichapụ kpamkpam',
         deleting_file: 'ihichapụ %%',
-        deploy_as_app: 'Bugharịa dị ka ngwa',
         descending: 'agbadata',
         desktop: 'desktọpụ',
         developers: 'Ndị mme ya',

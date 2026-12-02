@@ -76,7 +76,6 @@ const ar = {
         delete_account: 'حذف الحساب',
         delete_permanently: 'حذف نهائي',
         deleting_file: '%%جارٍ حذف',
-        deploy_as_app: 'نشر كتطبيق',
         descending: 'تنازلي',
         desktop: 'سطح المكتب',
         developers: 'المطورين',

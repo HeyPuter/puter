@@ -70,7 +70,6 @@ const br = {
         delete_account: 'Excluir Conta',
         delete_permanently: 'Excluir Permanentemente',
         deleting_file: 'Excluindo %%',
-        deploy_as_app: 'Implantar como aplicativo',
         descending: 'Descendente',
         desktop: 'Área de Trabalho',
         developers: 'Desenvolvedores',

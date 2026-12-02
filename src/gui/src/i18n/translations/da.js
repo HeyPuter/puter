@@ -70,7 +70,6 @@ const da = {
         delete_account: 'Slet konto',
         delete_permanently: 'Slet permanent',
         deleting_file: 'Sletter %%',
-        deploy_as_app: 'Implementer som app',
         descending: 'Faldende',
         desktop: 'Skrivebord',
         developers: 'Udviklere',
