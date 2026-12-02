@@ -20,7 +20,10 @@
 import { assertImagePrompt } from '../../../interfaces/image/imageValidation.js';
 import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
 import { imageEntryUrl } from '../../../interfaces/image/imageOutput.js';
-import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
+import {
+    malformedUpstreamResponse,
+    withUpstreamConnection,
+} from '../../../../util/upstreamErrors.js';
 import { OpenAI } from 'openai';
 import { formatAspectRatio } from '../../../interfaces/image/imageDimensions.js';
 import { Context } from '../../../../../core/context.js';
@@ -174,17 +177,21 @@ export class XAIImageProvider implements IImageProvider {
                           imageQuality,
                           userIdentifier,
                       })
-                    : ((await this.#client.images.generate({
-                          model: selectedModel.id,
-                          prompt,
-                          user: userIdentifier,
-                          // xAI-specific params not in the OpenAI type; passed through.
-                          ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
-                          resolution,
-                          ...(imageQuality ? { quality: imageQuality } : {}),
-                      } as Parameters<
-                          OpenAI['images']['generate']
-                      >[0])) as XaiImageResponse);
+                    : ((await withUpstreamConnection('xai', 'xAI', () =>
+                          this.#client.images.generate({
+                              model: selectedModel.id,
+                              prompt,
+                              user: userIdentifier,
+                              // xAI-specific params not in the OpenAI type; passed through.
+                              ...(aspectRatio
+                                  ? { aspect_ratio: aspectRatio }
+                                  : {}),
+                              resolution,
+                              ...(imageQuality
+                                  ? { quality: imageQuality }
+                                  : {}),
+                          } as Parameters<OpenAI['images']['generate']>[0]),
+                      )) as XaiImageResponse);
 
                 const url = imageEntryUrl(response?.data?.[0]);
                 if (!url) throw malformedUpstreamResponse('xai', 'xAI');
@@ -251,9 +258,9 @@ export class XAIImageProvider implements IImageProvider {
         if (aspectRatio) body.aspect_ratio = aspectRatio;
         if (imageQuality) body.quality = imageQuality;
         if (userIdentifier) body.user = userIdentifier;
-        return (await this.#client.post('/images/edits', {
-            body,
-        })) as XaiImageResponse;
+        return (await withUpstreamConnection('xai', 'xAI', () =>
+            this.#client.post('/images/edits', { body }),
+        )) as XaiImageResponse;
     }
 
     #normalizeResolution(quality?: string): '1k' | '2k' {

@@ -48,7 +48,10 @@ import {
     videoJobFailure,
 } from '../../../shared/polling.js';
 import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
-import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
+import {
+    malformedUpstreamResponse,
+    withUpstreamConnection,
+} from '../../../../util/upstreamErrors.js';
 import {
     TOGETHER_VIDEO_GENERATION_MODELS,
     type ITogetherVideoModel,
@@ -374,9 +377,14 @@ export class TogetherVideoProvider extends VideoProvider {
                 );
             };
 
-            const job = await this.#client.videos.create(createPayload, {
-                maxRetries: 0,
-            });
+            const job = await withUpstreamConnection(
+                'together',
+                'Together AI',
+                () =>
+                    this.#client.videos.create(createPayload, {
+                        maxRetries: 0,
+                    }),
+            );
             if (typeof job?.id !== 'string' || !job.id) {
                 throw malformedUpstreamResponse('together', 'Together AI');
             }

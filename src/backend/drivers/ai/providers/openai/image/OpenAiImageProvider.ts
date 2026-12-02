@@ -35,6 +35,7 @@ import type {
 } from '../../../interfaces/image/types.js';
 import { OPEN_AI_IMAGE_GENERATION_MODELS } from './models.js';
 import { inputImageBytes } from '../../../shared/imageInput.js';
+import { withUpstreamConnection } from '../../../../util/upstreamErrors.js';
 import {
     estimateImagePromptTokens,
     reportedTokenCount,
@@ -228,23 +229,29 @@ export class OpenAiImageProvider implements IImageProvider {
             async () => {
                 // With input images we use the edit endpoint (gpt-image only);
                 // otherwise the standard generate endpoint.
-                const result = hasInputImages
-                    ? await this.#openai.images.edit(
-                          await this.#buildEditParams(
-                              selectedModel.id,
-                              { user: userIdentifier, prompt, size, quality },
-                              input_images!,
-                              input_image_mime_type,
-                          ),
+                const editParams = hasInputImages
+                    ? await this.#buildEditParams(
+                          selectedModel.id,
+                          { user: userIdentifier, prompt, size, quality },
+                          input_images!,
+                          input_image_mime_type,
                       )
-                    : await this.#openai.images.generate(
-                          this.#buildApiParams(selectedModel.id, {
-                              user: userIdentifier,
-                              prompt,
-                              size,
-                              quality,
-                          } as Partial<ImageGenerateParamsNonStreaming>),
-                      );
+                    : undefined;
+                const result = await withUpstreamConnection(
+                    'openai',
+                    'OpenAI',
+                    () =>
+                        editParams
+                            ? this.#openai.images.edit(editParams)
+                            : this.#openai.images.generate(
+                                  this.#buildApiParams(selectedModel.id, {
+                                      user: userIdentifier,
+                                      prompt,
+                                      size,
+                                      quality,
+                                  } as Partial<ImageGenerateParamsNonStreaming>),
+                              ),
+                );
 
                 const usage = this.#extractUsage(result);
                 const hasInputTokenUsage =

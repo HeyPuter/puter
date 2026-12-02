@@ -230,7 +230,10 @@ describe.each(CREATES)('$name', (target) => {
         const creates = stubVendor(target, [connectionReset, target.accepted]);
         const spies = meteringRecords();
 
-        await expect(withTestActor(target.run, actor)).rejects.toThrow();
+        await expect(withTestActor(target.run, actor)).rejects.toMatchObject({
+            statusCode: 502,
+            legacyCode: 'upstream_failed',
+        });
 
         expect(creates()).toBe(1);
         expect(recorded(spies)).toBe(0);

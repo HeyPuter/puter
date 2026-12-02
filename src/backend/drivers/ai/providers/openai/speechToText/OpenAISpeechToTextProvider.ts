@@ -21,6 +21,7 @@ import OpenAI, { toFile } from 'openai';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import { withAiCreditHold } from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
+import { withUpstreamConnection } from '../../../../util/upstreamErrors.js';
 import { SPEECH_TO_TEXT_COSTS } from './costs.js';
 import type {
     ISpeechToTextDeps,
@@ -236,27 +237,34 @@ export class OpenAISpeechToTextProvider extends SpeechToTextProvider {
                     payload.extra_body = extra;
                 }
 
-                const result = await this.#openai.audio.transcriptions
-                    .create(
-                        payload as unknown as Parameters<
-                            OpenAI['audio']['transcriptions']['create']
-                        >[0],
-                    )
-                    .catch((error: unknown) => {
-                        // The SDK can't write a null inside a list or an object
-                        // into the form it sends.
-                        if (
-                            error instanceof TypeError &&
-                            error.message.startsWith('Received null for')
-                        ) {
-                            throw new HttpError(
-                                400,
-                                'language and extra_body must not contain null',
-                                { legacyCode: 'bad_request' },
-                            );
-                        }
-                        throw error;
-                    });
+                const result = await withUpstreamConnection(
+                    'openai',
+                    'OpenAI',
+                    () =>
+                        this.#openai.audio.transcriptions
+                            .create(
+                                payload as unknown as Parameters<
+                                    OpenAI['audio']['transcriptions']['create']
+                                >[0],
+                            )
+                            .catch((error: unknown) => {
+                                // The SDK can't write a null inside a list or an
+                                // object into the form it sends.
+                                if (
+                                    error instanceof TypeError &&
+                                    error.message.startsWith(
+                                        'Received null for',
+                                    )
+                                ) {
+                                    throw new HttpError(
+                                        400,
+                                        'language and extra_body must not contain null',
+                                        { legacyCode: 'bad_request' },
+                                    );
+                                }
+                                throw error;
+                            }),
+                );
 
                 const billedSeconds = billableAudioSeconds(
                     reportedSeconds(result),

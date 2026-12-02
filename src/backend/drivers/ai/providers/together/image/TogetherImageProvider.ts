@@ -46,6 +46,7 @@ import {
     toUrlOrDataUri,
 } from '../../../interfaces/image/inputImage.js';
 import { HttpError } from '@heyputer/backend/src/core/http/HttpError.js';
+import { withUpstreamConnection } from '../../../../util/upstreamErrors.js';
 import { SAMPLE_IMAGE_URL } from '../../../shared/testMode.js';
 
 const TOGETHER_DEFAULT_RATIO = { w: 1024, h: 1024 };
@@ -263,7 +264,11 @@ export class TogetherImageProvider implements IImageProvider {
                 // which the driver-boundary `translateProviderError` maps to
                 // `upstream_*` HttpErrors. Re-wrapping in `new Error(...)` would
                 // strip the status field and cause these to surface as 500s.
-                const response = await this.#client.images.generate(request);
+                const response = await withUpstreamConnection(
+                    'together',
+                    'Together AI',
+                    () => this.#client.images.generate(request),
+                );
                 if (!response?.data?.length) {
                     throw new HttpError(
                         400,
