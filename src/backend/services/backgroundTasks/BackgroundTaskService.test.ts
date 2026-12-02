@@ -192,6 +192,71 @@ describe('BackgroundTaskService', () => {
         expect(done.sort()).toEqual(['a', 'b', 'c', 'd', 'e']);
     });
 
+    it('registers a scheduled sweep job for each kind, which sweeps only that kind', async () => {
+        const register = vi.spyOn(server.services.jobs, 'register');
+        const ran: string[] = [];
+        const first = registerKind(async () => {
+            ran.push('first');
+        });
+        const second = registerKind(async () => {
+            ran.push('second');
+        });
+        const jobs = new Map(register.mock.calls);
+        register.mockRestore();
+
+        expect([...jobs.keys()]).toEqual([
+            `backgroundTasks.sweep.${first}`,
+            `backgroundTasks.sweep.${second}`,
+        ]);
+        expect(jobs.get(`backgroundTasks.sweep.${first}`)).toMatchObject({
+            every: 60_000,
+            scope: 'fleet',
+            nearPrimary: true,
+        });
+
+        await tasks.invoke(first, 'a', null);
+        await tasks.invoke(second, 'a', null);
+        // The job starts its kind's sweep and returns without waiting for it.
+        await jobs.get(`backgroundTasks.sweep.${first}`)!.run({
+            signal: new AbortController().signal,
+            state: null,
+            saveState: async () => {},
+        });
+        await tasks.sweep(first);
+
+        expect(ran).toEqual(['first']);
+        expect(await rowOf(second, 'a')).toMatchObject({ attempts: 0 });
+        await tasks.sweep(second);
+        expect(ran).toEqual(['first', 'second']);
+    });
+
+    it('keeps running one kind while another kind fills its own slots', async () => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        let slowRunning = 0;
+        const slow = registerKind(async () => {
+            slowRunning += 1;
+            await held;
+        });
+        const quick: string[] = [];
+        const fast = registerKind(async (payload) => {
+            quick.push(payload as string);
+        });
+        for (const subject of ['a', 'b', 'c']) {
+            await tasks.invoke(slow, subject, subject);
+        }
+        await tasks.invoke(fast, 'a', 'a');
+
+        const slowSweep = tasks.sweep(slow);
+        await vi.waitFor(() => expect(slowRunning).toBe(2));
+        await tasks.sweep(fast);
+
+        expect(quick).toEqual(['a']);
+        release();
+        await slowSweep;
+        expect(slowRunning).toBe(3);
+    });
+
     it('leaves a task of a kind this node does not know alone', async () => {
         const subject = randomUUID();
         await server.stores.backgroundTask.enqueue(

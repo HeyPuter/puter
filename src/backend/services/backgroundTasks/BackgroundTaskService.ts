@@ -32,7 +32,9 @@ import { PuterService } from '../types';
 
 /** How often a node looks for tasks nobody is running. */
 const TASK_SWEEP_MS = 60_000;
-/** Tasks one node runs at a time; the rest wait in the table. */
+/** Each kind's sweep is its own scheduled job, named this plus the kind. */
+const TASK_SWEEP_JOB_PREFIX = 'backgroundTasks.sweep.';
+/** Tasks of one kind a node runs at a time; the rest wait in the table. */
 const TASK_CONCURRENCY = 2;
 const TASK_DEFAULT_LEASE_MS = 5 * 60_000;
 const TASK_RETRY_BASE_MS = 2_000;
@@ -42,7 +44,8 @@ const TASK_RETRY_MAX_MS = 60 * 60_000;
 const TASK_FAILING_ALARM_AT = 5;
 const TASK_SHUTDOWN_WAIT_MS = 10_000;
 const TASK_STATE_MAX_BYTES = 1024 * 1024;
-const TASK_KIND_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+/** Short enough that the kind's sweep job name fits a job name. */
+const TASK_KIND_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
 const TASK_SUBJECT_PATTERN = /^[A-Za-z0-9._-]{1,191}$/;
 
 export interface BackgroundTaskDefinition {
@@ -56,20 +59,26 @@ export interface BackgroundTaskDefinition {
     run: (payload: unknown, ctx: JobRunContext) => Promise<void>;
 }
 
+interface RegisteredKind extends Required<BackgroundTaskDefinition> {
+    /** Runs in this process, by subject; each resolves true if it held the task. */
+    running: Map<string, Promise<boolean>>;
+    /** The kind's sweep, while one is going. */
+    sweeping: Promise<void> | null;
+}
+
 /**
  * Work a request hands off instead of doing itself: `invoke` queues a task for
  * a registered kind and returns. A task is retried until its handler succeeds,
- * across restarts, and runs on one node at a time.
+ * across restarts, and runs on one node at a time. Each kind has its own
+ * scheduled sweep and its own slots, so one kind's backlog never holds up
+ * another's.
  *
  * Tasks start in this process. A deployment with a message queue replaces this
  * service and overrides `dispatch`.
  */
 export class BackgroundTaskService extends PuterService {
-    #kinds = new Map<string, Required<BackgroundTaskDefinition>>();
-    /** Runs in this process; each resolves true if it held the task. */
-    #running = new Map<string, Promise<boolean>>();
+    #kinds = new Map<string, RegisteredKind>();
     #aborts = new Set<AbortController>();
-    #sweeping: Promise<void> | null = null;
     #draining = false;
     #stopping = false;
     #namespace: string | null = null;
@@ -89,17 +98,20 @@ export class BackgroundTaskService extends PuterService {
         if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) {
             throw new Error(`background task ${kind}: invalid leaseMs`);
         }
-        this.#kinds.set(kind, { leaseMs, run: definition.run });
-    }
-
-    override onServerStart(): void {
-        this.services.jobs.register('backgroundTasks.sweep', {
+        this.#kinds.set(kind, {
+            leaseMs,
+            run: definition.run,
+            running: new Map(),
+            sweeping: null,
+        });
+        // One job per kind, so each kind is swept on its own schedule.
+        this.services.jobs.register(`${TASK_SWEEP_JOB_PREFIX}${kind}`, {
             every: TASK_SWEEP_MS,
             scope: 'fleet',
             nearPrimary: true,
             // Not awaited: tasks hold their own leases and outlast this job's.
             run: async () => {
-                void this.sweep();
+                void this.sweep(kind);
             },
         });
     }
@@ -122,10 +134,13 @@ export class BackgroundTaskService extends PuterService {
      * closes.
      */
     override async onServerShutdown(): Promise<void> {
-        if (this.#running.size === 0) return;
+        const running = [...this.#kinds.values()].flatMap((kind) => [
+            ...kind.running.values(),
+        ]);
+        if (running.length === 0) return;
         let wait: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
-            Promise.allSettled(this.#running.values()),
+            Promise.allSettled(running),
             new Promise((resolve) => {
                 wait = setTimeout(resolve, TASK_SHUTDOWN_WAIT_MS);
             }),
@@ -161,63 +176,74 @@ export class BackgroundTaskService extends PuterService {
 
     /**
      * Get a queued task running somewhere. Here: in this process, if it has
-     * room.
+     * room for another of its kind.
      */
     protected dispatch(kind: string, subject: string): void {
         if (this.#draining) return;
-        if (this.#running.size < TASK_CONCURRENCY) this.#start(kind, subject);
-        void this.sweep();
+        this.#start(kind, subject);
+        void this.sweep(kind);
     }
 
     /**
-     * Run due tasks of the kinds registered here, a few at a time, until none
-     * is left to claim. Resolves once the runs have finished.
+     * Run the due tasks of `kind`, or of every kind registered here, a few of
+     * each kind at a time, until none is left to claim. Resolves once the runs
+     * have finished.
      */
-    sweep(): Promise<void> {
-        return (this.#sweeping ??= this.#sweep());
+    async sweep(kind?: string): Promise<void> {
+        const kinds = kind === undefined ? [...this.#kinds.keys()] : [kind];
+        await Promise.all(
+            kinds.map((name) => {
+                const registered = this.#kinds.get(name);
+                if (!registered) return undefined;
+                return (registered.sweeping ??= this.#sweep(name, registered));
+            }),
+        );
     }
 
-    async #sweep(): Promise<void> {
+    async #sweep(kind: string, registered: RegisteredKind): Promise<void> {
+        const { running } = registered;
         try {
             for (;;) {
                 if (this.#draining) return;
-                const free = TASK_CONCURRENCY - this.#running.size;
+                const free = TASK_CONCURRENCY - running.size;
                 const due = await this.stores.backgroundTask.listDue(
                     this.namespace,
-                    [...this.#kinds.keys()],
+                    [kind],
                     // Rows running here may still read as due on the replica.
-                    free > 0 ? free + this.#running.size : 0,
+                    free > 0 ? free + running.size : 0,
                 );
-                for (const task of due) {
-                    if (this.#running.size >= TASK_CONCURRENCY) break;
-                    this.#start(task.kind, task.subject);
-                }
-                if (this.#running.size === 0) return;
-                const held = await Promise.all(this.#running.values());
+                for (const task of due) this.#start(kind, task.subject);
+                if (running.size === 0) return;
+                const held = await Promise.all(running.values());
                 // Nothing claimed: the rest is held elsewhere or not due yet.
                 if (!held.some(Boolean)) return;
             }
         } catch (err) {
-            console.error('[background-tasks] sweep failed', err);
+            console.error(`[background-tasks] ${kind} sweep failed`, err);
         } finally {
-            this.#sweeping = null;
+            registered.sweeping = null;
         }
     }
 
+    /** Start a run here unless the kind's slots are full or it already runs. */
     #start(kind: string, subject: string): void {
-        const key = `${kind}:${subject}`;
-        if (this.#draining || this.#running.has(key)) return;
+        const running = this.#kinds.get(kind)?.running;
+        if (!running || this.#draining) return;
+        if (running.size >= TASK_CONCURRENCY || running.has(subject)) return;
         const run = (async () => {
             try {
                 return await this.#run(kind, subject);
             } catch (err) {
-                console.error(`[background-tasks] ${key} errored`, err);
+                console.error(
+                    `[background-tasks] ${kind}:${subject} errored`,
+                    err,
+                );
                 return false;
             } finally {
-                this.#running.delete(key);
+                running.delete(subject);
             }
         })();
-        this.#running.set(key, run);
+        running.set(subject, run);
     }
 
     /** One attempt at the task. False if this node could not take it. */
