@@ -500,6 +500,17 @@ describe('a link naming an account', () => {
         expect(tokensSentTo('/whoami')).not.toContain(BOB_TOKEN);
     });
 
+    // That token's account is confirmed with the user before it is adopted.
+    it('leaves the account to a token in the URL', async () => {
+        const urlToken = guiToken({ session: 'c0c0c0c0-0000-4000-8000-000000000003', user: 'c1b2c3d4-0000-4000-8000-00000000beef' });
+        routes['/whoami'] = () => [sentTokens.at(-1)?.[1] === BOB_TOKEN ? 200 : 503, { ...BOB }];
+        await boot({ url: `/?auth_token=${urlToken}&user_uuid=${OTHER}`, savedUsers });
+
+        expect(tokensSentTo('/whoami')).not.toContain(BOB_TOKEN);
+        expect(localStorage.getItem('auth_token_v2')).toBe(STORED);
+        expect(localStorage.getItem('logged_in_users')).not.toContain(urlToken);
+    });
+
     describe('in a share email', () => {
         const SHARE = `/?shared=${encodeURIComponent('/carol/11111111-2222-4333-8444-555555555555/a.txt')}`;
 

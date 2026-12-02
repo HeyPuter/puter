@@ -129,6 +129,13 @@ import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { readSavedAccount } from './helpers/savedAccounts.js';
 
+// Which URL parameter (if any) is carrying a token to sign in with:
+// `auth_token`, or `token` when returning from a remote backend's AuthMe.
+const page_token_param = () => urlTokenParam(
+    window.url_query_params,
+    shouldUseRemoteAuthme(window.gui_origin, window.location.origin),
+);
+
 /**
  * Runs the page as the account its link names, when that account is saved in
  * this browser. Before anything renders, so there is nothing to reload. A link
@@ -140,6 +147,8 @@ import { readSavedAccount } from './helpers/savedAccounts.js';
  */
 const open_linked_account = async (action, reset_fs_cache) => {
     if (!window.is_dashboard_mode || !window.url_query_params.has(LINKED_ACCOUNT_PARAM)) return null;
+    // A token in the URL decides the account, and asks before it does.
+    if (page_token_param()) return null;
     const saved = linkedAccountToOpen({
         params: window.url_query_params,
         action,
@@ -2096,12 +2105,7 @@ window.initgui = async function (options) {
         opts.send_confirmation_code = true;
         await UIAuthSignup(opts);
     }
-    // Which URL parameter (if any) is carrying a token to sign in with —
-    // `auth_token`, or `token` when returning from a remote backend's AuthMe.
-    const url_token_param = urlTokenParam(
-        window.url_query_params,
-        shouldUseRemoteAuthme(window.gui_origin, window.location.origin),
-    );
+    const url_token_param = page_token_param();
 
     // -------------------------------------------------------------------------------------
     // If in embedded in a popup, it is important to check whether the opener app has a relationship with the user
