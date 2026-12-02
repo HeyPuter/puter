@@ -240,17 +240,14 @@ class APIConnectionError extends Error {
 }
 
 describe('ChatCompletionDriver gemini routing', () => {
-    it('serves gemini models from Google, with the gateway only as fallback', async () => {
+    it('serves gemini models from Google, with the gateways only as fallback', async () => {
         const attempts = await attemptsFor('gemini-2.5-flash');
 
-        expect(attempts[0]).toMatchObject({
-            provider: 'gemini',
-            model: 'gemini-2.5-flash',
-        });
-        expect(attempts[1]).toMatchObject({
-            provider: 'infron',
-            model: 'infron:google/gemini-2.5-flash',
-        });
+        expect(attempts.map((a) => `${a.provider}:${a.model}`)).toEqual([
+            'gemini:gemini-2.5-flash',
+            'openrouter:openrouter:google/gemini-2.5-flash',
+            'infron:infron:google/gemini-2.5-flash',
+        ]);
     });
 
     it('routes the prefixed and puterId forms to Google too', async () => {
@@ -854,16 +851,20 @@ describe('ChatCompletionDriver duplicate-model fallback', () => {
         const attempts = await attemptsFor(SHARED);
 
         expect(attempts[0]).toMatchObject({ provider: 'deepseek' });
-        expect(attempts.map((a) => a.provider)).toContain('infron');
+        expect(attempts.map((a) => a.provider)).toContain('openrouter');
     });
 
-    it('leaves openrouter below the other resellers in the chain', async () => {
+    it('tries infron only after every other route', async () => {
         const attempts = await attemptsFor(SHARED);
-        const providers = attempts.map((a) => a.provider);
+        expect(attempts.map((a) => a.provider)).toEqual([
+            'deepseek',
+            'openrouter',
+            'openrouter',
+        ]);
 
-        expect(providers.indexOf('infron')).toBeLessThan(
-            providers.indexOf('openrouter'),
-        );
+        for (const a of attempts) markRouteUnhealthy(a.provider, a.model);
+        const next = await attemptsFor(SHARED);
+        expect(next[0]).toMatchObject({ provider: 'infron' });
     });
 
     it('stops after three attempts even with a fourth route available', async () => {
@@ -1106,7 +1107,7 @@ describe('ChatCompletionDriver unhealthy-route skipping', () => {
 
         const attempts = await attemptsFor('deepseek-v4-pro');
 
-        expect(attempts[0].provider).toBe('infron');
+        expect(attempts[0].provider).toBe('openrouter');
         expect(attempts.map((a) => a.provider)).not.toContain('deepseek');
     });
 
