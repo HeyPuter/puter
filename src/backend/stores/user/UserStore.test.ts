@@ -804,6 +804,45 @@ describe('UserStore batched and uncached lookups', () => {
             ).toBe('other');
         });
 
+        it('holds an account that is being deleted suspended', async () => {
+            const user = await makeUser();
+            const retire = () =>
+                server.stores.user.update(user.id, {
+                    suspended: true,
+                    suspended_at: 1,
+                    suspended_reason: 'pending_deletion',
+                });
+            await retire();
+
+            await expect(
+                server.stores.user.update(user.id, {
+                    suspended: false,
+                    suspended_at: null,
+                    suspended_reason: null,
+                }),
+            ).rejects.toMatchObject({ statusCode: 409 });
+            await expect(
+                server.stores.user.update(user.id, {
+                    suspended_reason: 'phishing',
+                }),
+            ).rejects.toMatchObject({ statusCode: 409 });
+            expect(
+                await server.stores.user.claimSuspension(user.id, {
+                    reason: 'other',
+                    replaceable: ['pending_deletion'],
+                }),
+            ).toBe(false);
+            // Retiring it again is fine, and so is any other column.
+            await retire();
+            await server.stores.user.update(user.id, { last_activity_ts: 5 });
+
+            const row = await server.stores.user.getById(user.id, {
+                force: true,
+            });
+            expect(row).toMatchObject({ suspended_reason: 'pending_deletion' });
+            expect(row?.suspended).toBeTruthy();
+        });
+
         it('flips the developer incentive approval only when it changes', async () => {
             const user = await makeUser();
             await server.stores.user.getById(user.id);

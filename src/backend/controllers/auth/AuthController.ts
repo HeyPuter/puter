@@ -1240,7 +1240,7 @@ if (window.opener) {
             this.services.auth.removeSessionByToken(req.token).catch(() => {});
         }
 
-        // Delete temp users (no password + no email). Full cascade —
+        // Delete temp users (no password + no email). The full teardown —
         // same path as /user-protected/delete-own-user — so we don't
         // orphan fsentries/sessions/permissions.
         if (req.actor?.user && !req.actor.user.email) {
@@ -1248,9 +1248,13 @@ if (window.opener) {
                 req.actor.user.uuid as string,
             );
             if (user && isTemporaryAccount(user)) {
-                this.#cascadeDeleteUser(user.id).catch((e) => {
+                // Awaited: it only queues the deletion, and a shutdown right
+                // after the response must not lose that.
+                try {
+                    await this.services.userAccount.requestDelete(user.id);
+                } catch (e) {
                     console.warn('[logout] temp-user cleanup failed:', e);
-                });
+                }
             }
         }
 
@@ -5130,15 +5134,11 @@ if (window.opener) {
         res.clearCookie(STEP_UP_COOKIE_NAME, {
             ...(this.config.domain ? { domain: this.config.domain } : {}),
         });
-        await this.#cascadeDeleteUser(userId);
+        await this.services.userAccount.requestDelete(userId);
         res.json({ success: true });
     }
 
     // -- Private helpers ----------------------------------------------
-
-    async #cascadeDeleteUser(userId: number): Promise<void> {
-        await this.services.userAccount.cascadeDelete(userId);
-    }
 
     async #generateTempUsername(): Promise<string> {
         const username = await generateUsername(this.stores);
