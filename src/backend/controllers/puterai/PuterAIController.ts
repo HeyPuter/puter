@@ -378,6 +378,8 @@ export class PuterAIController extends PuterController {
                 );
             };
 
+            sendChunk({ role: 'assistant', content: '' });
+
             pipeNdjsonStream(
                 streamResult.stream,
                 (ev) => {
