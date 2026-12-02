@@ -47,6 +47,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
+import { costsForRequest } from '../../../interfaces/chat/utils/pricing.js';
 import { mapAlibabaCatalogModel, type AlibabaApiModel } from './catalog.js';
 import page1 from './fixtures/page1.test.json';
 import page2 from './fixtures/page2.test.json';
@@ -211,6 +212,46 @@ describe('AlibabaProvider model catalog', () => {
         });
         expect(model?.costs.cached_tokens).toBe(cached);
     });
+
+    // [id, prompt tokens, input rate, output rate, cached rate]
+    it.each([
+        ['qwen-plus', 256_000, 40, 120, undefined],
+        ['qwen-plus', 256_001, 120, 360, undefined],
+        ['qwen-plus-2025-12-01', 256_001, 120, 360, undefined],
+        ['qwen-plus-2025-07-14', 900_000, 40, 120, undefined],
+        ['qwen3.5-plus', 256_001, 50, 300, undefined],
+        ['qwen3.5-plus-2026-02-15', 256_001, 50, 300, undefined],
+        ['qwen3.5-plus-2026-04-20', 256_001, 50, 300, undefined],
+        ['qwen3.6-plus', 256_000, 50, 300, 5],
+        ['qwen3.6-plus', 256_001, 200, 600, 20],
+        ['qwen3.7-plus', 256_000, 40, 160, 8],
+        ['qwen3.7-plus', 256_001, 120, 480, 24],
+        ['qwen3.6-flash', 256_000, 25, 150, undefined],
+        ['qwen3.6-flash', 256_001, 100, 400, undefined],
+        ['qwen3.7-flash', 32_000, 3, 13, 0.6],
+        ['qwen3.7-flash', 32_001, 10, 40, 2],
+        ['qwen3.7-flash', 256_001, 20, 80, 4],
+        ['qwen-flash', 256_000, 5, 40, undefined],
+        ['qwen-flash', 256_001, 25, 200, undefined],
+        ['qwen3-coder-flash', 32_000, 30, 150, undefined],
+        ['qwen3-coder-flash', 32_001, 50, 250, undefined],
+        ['qwen3-coder-flash', 128_001, 80, 400, undefined],
+        ['qwen3-coder-flash', 256_001, 160, 960, undefined],
+        ['qwen3-vl-plus', 32_000, 20, 160, undefined],
+        ['qwen3-vl-plus', 32_001, 30, 240, undefined],
+        ['qwen3-vl-plus', 128_001, 60, 480, undefined],
+    ])(
+        'prices %s at the tier of a %i-token prompt',
+        (id, promptTokens, input, output, cached) => {
+            const model = ALIBABA_MODELS.find((m) => m.id === id)!;
+            const costs = costsForRequest(model, promptTokens);
+            expect(costs).toMatchObject({
+                prompt_tokens: input,
+                completion_tokens: output,
+            });
+            expect(costs.cached_tokens).toBe(cached);
+        },
+    );
 
     it.each([
         'qwen3-max',
@@ -686,6 +727,37 @@ describe('AlibabaProvider.complete non-stream output', () => {
         expect(
             (result as { usageDetails?: unknown }).usageDetails,
         ).toMatchObject({ inputTokens: 176, outputTokens: 96 });
+    });
+
+    it('bills a prompt past a tier boundary at that tier, cached reads included', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: 300_000,
+                completion_tokens: 20,
+                prompt_tokens_details: { cached_tokens: 100_000 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'qwen3.6-plus',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        const [, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(overrides).toEqual({
+            prompt_tokens: 200_000 * 200,
+            completion_tokens: 20 * 600,
+            cached_tokens: 100_000 * 20,
+        });
     });
 
     it.each([

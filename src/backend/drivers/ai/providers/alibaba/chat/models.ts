@@ -17,7 +17,29 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { IChatModel } from '../../../interfaces/chat/types.js';
+import type {
+    IChatModel,
+    ModelPricingOverride,
+} from '../../../interfaces/chat/types.js';
+
+/**
+ * The rates (usd-cents per million tokens) for a whole request whose prompt is
+ * longer than `minPromptTokens`. Alibaba's price list counts K as 1,000. Tiers:
+ * https://www.alibabacloud.com/help/en/model-studio/model-pricing
+ */
+const longPromptRates = (
+    minPromptTokens: number,
+    promptTokens: number,
+    completionTokens: number,
+    cachedTokens?: number,
+): ModelPricingOverride => ({
+    minPromptTokens,
+    costs: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        ...(cachedTokens !== undefined ? { cached_tokens: cachedTokens } : {}),
+    },
+});
 
 // Hardcoded from https://models.dev/api.json
 export const ALIBABA_MODELS: IChatModel[] = [
@@ -148,6 +170,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 120,
         },
+        pricingOverrides: [longPromptRates(256_000, 120, 360)],
     },
     {
         puterId: 'alibaba:qwen/qwen3.5-plus',
@@ -170,6 +193,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 240,
         },
+        pricingOverrides: [longPromptRates(256_000, 50, 300)],
     },
     {
         puterId: 'alibaba:qwen/qwen3.6-plus',
@@ -193,6 +217,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             completion_tokens: 300,
             cached_tokens: 5,
         },
+        pricingOverrides: [longPromptRates(256_000, 200, 600, 20)],
     },
 
     {
@@ -214,6 +239,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 25,
             completion_tokens: 150,
         },
+        pricingOverrides: [longPromptRates(256_000, 100, 400)],
         max_tokens: 65_536,
     },
     {
@@ -236,6 +262,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             completion_tokens: 160,
             cached_tokens: 8,
         },
+        pricingOverrides: [longPromptRates(256_000, 120, 480, 24)],
         max_tokens: 65_536,
     },
     {
@@ -330,6 +357,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 5,
             completion_tokens: 40,
         },
+        pricingOverrides: [longPromptRates(256_000, 25, 200)],
     },
 
     // -- Coding models ----------------------------------------------
@@ -354,6 +382,11 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 30,
             completion_tokens: 150,
         },
+        pricingOverrides: [
+            longPromptRates(32_000, 50, 250),
+            longPromptRates(128_000, 80, 400),
+            longPromptRates(256_000, 160, 960),
+        ],
     },
 
     // -- Open-weight Qwen3.5 ----------------------------------------
@@ -526,6 +559,10 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 20,
             completion_tokens: 160,
         },
+        pricingOverrides: [
+            longPromptRates(32_000, 30, 240),
+            longPromptRates(128_000, 60, 480),
+        ],
     },
     // -- Omni models ------------------------------------------------
     // Rates per input modality: https://www.alibabacloud.com/help/en/model-studio/model-pricing
@@ -583,7 +620,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         },
     },
 
-    // -- Qwen Plus snapshots (all priced identically to qwen-plus) ---
+    // -- Qwen Plus snapshots ----------------------------------------
+    // Only the newest snapshot has qwen-plus's long-prompt tier.
     {
         puterId: 'alibaba:qwen/qwen-plus-2025-01-25',
         id: 'qwen-plus-2025-01-25',
@@ -669,6 +707,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 120,
         },
+        pricingOverrides: [longPromptRates(256_000, 120, 360)],
     },
     // -- Qwen3.7 Max snapshots and preview ------------------------
     {
@@ -778,6 +817,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 240,
         },
+        pricingOverrides: [longPromptRates(256_000, 50, 300)],
     },
     {
         puterId: 'alibaba:qwen/qwen3.5-plus-2026-04-20',
@@ -800,6 +840,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 240,
         },
+        pricingOverrides: [longPromptRates(256_000, 50, 300)],
     },
     // -- Qwen3.5 / Qwen3.7 / Qwen3.8 Flash -----------------------
     {
@@ -825,7 +866,6 @@ export const ALIBABA_MODELS: IChatModel[] = [
             cached_tokens: 1,
         },
     },
-    // Tiered by input length; base tier (<=32K input) encoded here.
     {
         puterId: 'alibaba:qwen/qwen3.7-flash',
         id: 'qwen3.7-flash',
@@ -847,6 +887,10 @@ export const ALIBABA_MODELS: IChatModel[] = [
             completion_tokens: 13,
             cached_tokens: 0.6,
         },
+        pricingOverrides: [
+            longPromptRates(32_000, 10, 40, 2),
+            longPromptRates(256_000, 20, 80, 4),
+        ],
     },
     // No vendor-documented release date; omitted rather than guessed.
     {
