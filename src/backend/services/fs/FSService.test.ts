@@ -4660,6 +4660,63 @@ describe('FSService move', () => {
         expect((await primaryEntry(b.uuid)).parentUid).toBe(a.uuid);
     });
 
+    it('puts a looping move back under a deduped name when its old name was taken meanwhile', async () => {
+        const { base, a, b } = await makeFolderPair(user, 'undo-taken');
+        await fs.move(user.userId, { source: b, destinationParent: a });
+        const before = await primaryEntry(a.uuid);
+        const dropKey = await enforceUniqueNamesIn(base.path);
+        const store = server.stores.fsEntry;
+        const original = store.getAncestorUuidsFromPrimary.bind(store);
+        let occupant: FSEntry | undefined;
+        const chainSpy = vi
+            .spyOn(store, 'getAncestorUuidsFromPrimary')
+            .mockImplementationOnce(async (uuid) => {
+                occupant = await fs.mkdir(user.userId, { path: before.path });
+                return original(uuid);
+            });
+
+        let error: HttpError;
+        try {
+            error = await caught(() =>
+                fs.move(user.userId, { source: before, destinationParent: b }),
+            );
+        } finally {
+            chainSpy.mockRestore();
+            await dropKey();
+        }
+
+        expect(error.legacyCode).toBe('cannot_move_directory_into_itself');
+        expect(occupant!.uuid).not.toBe(a.uuid);
+        expect((await primaryEntry(occupant!.uuid)).path).toBe(before.path);
+        const after = await primaryEntry(a.uuid);
+        expect(after.parentUid).toBe(base.uuid);
+        expect(after.path).toBe(`${base.path}/A (1)`);
+        expect((await primaryEntry(b.uuid)).path).toBe(`${base.path}/A (1)/B`);
+        expect(
+            await entryAt(user, '/Documents/undo-taken/A (1)/in-a.txt'),
+        ).not.toBeNull();
+    });
+
+    it('moves a folder into a home folder without reading its parent chain', async () => {
+        const folder = await fs.mkdir(user.userId, {
+            path: `${user.home}/Documents/to-home`,
+        });
+        const chainSpy = vi.spyOn(
+            server.stores.fsEntry,
+            'getAncestorUuidsFromPrimary',
+        );
+        try {
+            const moved = await fs.move(user.userId, {
+                source: folder,
+                destinationParent: (await entryAt(user, ''))!,
+            });
+            expect(moved.path).toBe(`${user.home}/to-home`);
+            expect(chainSpy).not.toHaveBeenCalled();
+        } finally {
+            chainSpy.mockRestore();
+        }
+    });
+
     it('refuses a folder move into a folder whose parent chain never ends', async () => {
         const looped = await makeFolderPair(user, 'broken-dest');
         await plantParentLoop(looped.a, looped.b);

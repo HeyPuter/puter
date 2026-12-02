@@ -4265,7 +4265,7 @@ export class FSService extends PuterService {
      * `#findDedupedPath` but operates on the parent+name shape.
      */
     async #findDedupedName(
-        parentEntry: FSEntry,
+        parentEntry: Pick<FSEntry, 'path'>,
         name: string,
     ): Promise<string> {
         const repo = this.stores.fsEntry;
@@ -5338,20 +5338,48 @@ export class FSService extends PuterService {
         destinationParent: FSEntry,
         metadataPatched: boolean,
     ): Promise<void> {
+        // A home folder never moves, so its chain is just itself.
+        if (
+            destinationParent.parentUid === null &&
+            destinationParent.parentId === null
+        ) {
+            return;
+        }
         const chain = await this.stores.fsEntry.getAncestorUuidsFromPrimary(
             destinationParent.uuid,
         );
         const loops = chain.uuids.includes(source.uuid);
         if (chain.complete && !loops) return;
-        await this.stores.fsEntry.updateEntry(source.uuid, {
-            name: source.name,
-            path: source.path,
-            userId: source.userId,
-            parentId: source.parentId,
-            parentUid: source.parentUid,
-            modified: source.modified,
-            ...(metadataPatched ? { metadata: source.metadata } : {}),
-        });
+        const restore = (name: string, path: string) =>
+            this.stores.fsEntry.updateEntry(source.uuid, {
+                name,
+                path,
+                userId: source.userId,
+                parentId: source.parentId,
+                parentUid: source.parentUid,
+                modified: source.modified,
+                ...(metadataPatched ? { metadata: source.metadata } : {}),
+            });
+        try {
+            await restore(source.name, source.path);
+        } catch (err) {
+            if (!isUniqueViolation(err)) throw err;
+            // Its old name was taken meanwhile; the subtree follows the new one.
+            const parentPath = pathPosix.dirname(source.path);
+            const name = await this.#findDedupedName(
+                { path: parentPath },
+                source.name,
+            );
+            const path = pathPosix.join(parentPath, name);
+            await restore(name, path);
+            await this.stores.fsEntry.updatePathPrefixForUser(
+                source.userId,
+                source.path,
+                path,
+                undefined,
+                source.uuid,
+            );
+        }
         throw loops ? moveIntoItselfError() : unreachableDestinationError();
     }
 
