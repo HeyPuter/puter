@@ -4,7 +4,6 @@ import {
     MISSING_THUMBNAIL_CONCURRENCY,
     MISSING_THUMBNAIL_FAILURES_REMEMBERED,
     MISSING_THUMBNAIL_MAX_FILE_BYTES,
-    MISSING_THUMBNAIL_OLD_PICTURE_MS,
     MISSING_THUMBNAIL_PER_MINUTE,
     MISSING_THUMBNAIL_SESSION_BYTES,
     MISSING_THUMBNAIL_SETTLE_MS,
@@ -818,7 +817,7 @@ describe('a row showing the thumbnail of the version before', () => {
         expect(filler.observe(row, file, place, showsOld)).toBe(true);
         show(row);
         downloads[0].finish();
-        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_OLD_PICTURE_MS);
+        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_BACKOFF_MS);
         expect(onStored).toHaveBeenCalledWith(row, file, thumbnail);
         expect(onDropped).not.toHaveBeenCalled();
     });
@@ -836,7 +835,7 @@ describe('a row showing the thumbnail of the version before', () => {
         expect(filler.observe(row, entry(), place)).toBe(false);
         show(row);
         downloads[0].finish();
-        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_OLD_PICTURE_MS);
+        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_BACKOFF_MS);
         expect(onDropped).not.toHaveBeenCalled();
     });
 
@@ -853,12 +852,10 @@ describe('a row showing the thumbnail of the version before', () => {
     });
 
     it.each([
-        ['the download is refused', { downloadStatus: 500 }],
-        ['the account is out of credit', { downloadStatus: 402 }],
-        ['the server asks to slow down', { downloadStatus: 429 }],
-        ['the thumbnail is refused', { storeStatus: 409 }],
-    ])('drops it when %s', async (_label, { downloadStatus = 200, storeStatus = 200 }) => {
-        const { filler, downloads, onDropped } = setup({ storeStatus });
+        ['the download is refused', 500],
+        ['the account is out of credit', 402],
+    ])('drops it when %s', async (_label, downloadStatus) => {
+        const { filler, downloads, onDropped } = setup();
         const row = makeRow();
         filler.observe(row, entry(), place, showsOld);
         show(row);
@@ -867,42 +864,84 @@ describe('a row showing the thumbnail of the version before', () => {
         expect(onDropped).toHaveBeenCalledTimes(1);
     });
 
-    it('drops it when the new one takes too long, and still shows the new one when it arrives', async () => {
+    it('keeps it however long the new one takes', async () => {
         const { filler, downloads, onStored, onDropped } = setup();
         const row = makeRow();
         const file = entry();
         filler.observe(row, file, place, showsOld);
         show(row);
-
-        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_OLD_PICTURE_MS - 1);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
         expect(onDropped).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(onDropped).toHaveBeenCalledWith(row, file);
 
         downloads[0].finish();
         await vi.advanceTimersByTimeAsync(0);
         expect(onStored).toHaveBeenCalledWith(row, file, thumbnail);
-        expect(onDropped).toHaveBeenCalledTimes(1);
+        expect(onDropped).not.toHaveBeenCalled();
     });
 
-    it('keeps it through further saves, but no longer than the wait from the first one', async () => {
+    it('keeps it while a file is saved over and over', async () => {
         const { filler, onDropped } = setup();
         const row = makeRow();
         const file = entry({ modified: Date.now() / 1000 });
         expect(filler.observe(row, file, place, showsOld)).toBe(true);
         show(row);
 
-        // An app that saves every two seconds: the entry no longer has a thumbnail, the row still shows one.
-        for ( let saved = 2000; saved < MISSING_THUMBNAIL_OLD_PICTURE_MS; saved += 2000 ) {
+        // The entry no longer has a thumbnail, but the row still shows one.
+        for ( let saves = 0; saves < 20; saves++ ) {
             await vi.advanceTimersByTimeAsync(2000);
             file.modified = Date.now() / 1000;
-            expect(filler.observe(row, file, place)).toBe(true);
+            expect(filler.observe(row, file, place, { changed: true })).toBe(true);
         }
         expect(onDropped).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    it('keeps it through a pause the server asks for, until the new one is made', async () => {
+        const { filler, downloads, onStored, onDropped } = setup();
+        const row = makeRow();
+        const file = entry();
+        filler.observe(row, file, place, showsOld);
+        show(row);
+        downloads[0].finish(429);
+        await vi.advanceTimersByTimeAsync(0);
+        // A file saved during the pause keeps its own too.
+        expect(filler.observe(makeRow(), entry(), place, showsOld)).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_BACKOFF_MS);
+        downloads[1].finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onStored).toHaveBeenCalledWith(row, file, thumbnail);
+        expect(onDropped).not.toHaveBeenCalled();
+    });
+
+    it('keeps it when the file was saved again before the new one was stored', async () => {
+        const { filler, downloads, onDropped } = setup({ storeStatus: 409 });
+        const row = makeRow();
+        const file = entry();
+        filler.observe(row, file, place, showsOld);
+        show(row);
+        downloads[0].finish();
+        await vi.advanceTimersByTimeAsync(0);
+
+        // The update for the newer version arrives after the refusal.
+        file.modified = SAVED + 5;
+        expect(filler.observe(row, file, place, { changed: true })).toBe(true);
+        expect(onDropped).not.toHaveBeenCalled();
+    });
+
+    it('drops it on a waiting row once the download budget is spent', async () => {
+        const { filler, downloads, onDropped } = setup();
+        const first = makeRow();
+        filler.observe(first, entry(), place);
+        show(first);
+        const waiting = makeRow();
+        const file = entry();
+        expect(filler.observe(waiting, file, place, showsOld)).toBe(true);
+        show(waiting);
+        // Out of credit leaves nothing in the budget.
+        downloads[0].finish(402);
+        await vi.advanceTimersByTimeAsync(0);
         expect(onDropped).toHaveBeenCalledTimes(1);
-        file.modified = Date.now() / 1000;
-        expect(filler.observe(row, file, place)).toBe(false);
+        expect(onDropped).toHaveBeenCalledWith(waiting, file);
     });
 
     it('drops it when a later save makes the file one that gets no thumbnail', () => {
@@ -917,22 +956,11 @@ describe('a row showing the thumbnail of the version before', () => {
         expect(onDropped).toHaveBeenCalledWith(row, file);
     });
 
-    it('does not keep it while the filler is paused', async () => {
-        const { filler, downloads } = setup();
-        const throttled = makeRow();
-        filler.observe(throttled, entry(), place);
-        show(throttled);
-        downloads[0].finish(429);
-        await vi.advanceTimersByTimeAsync(0);
-
-        expect(filler.observe(makeRow(), entry(), place, showsOld)).toBe(false);
-    });
-
     it('stops waiting when the folder changes', async () => {
         const { filler, onDropped } = setup();
         filler.observe(makeRow(), entry(), place, showsOld);
         filler.reset();
-        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_OLD_PICTURE_MS);
+        await vi.advanceTimersByTimeAsync(MISSING_THUMBNAIL_BACKOFF_MS);
         expect(onDropped).not.toHaveBeenCalled();
     });
 });
