@@ -18,7 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     setupPuterTestEnv,
     TEST_USER_CREDENTIALS,
@@ -197,6 +197,51 @@ describe('WebDAV If-Match / If-None-Match', () => {
                 'If-None-Match': '"other"',
             });
             expect(ok.status).toBe(204);
+        });
+
+        it('If-Match is checked against the stored row, not a cached copy', async () => {
+            const { path, etag } = await created();
+            const [, uuid, seconds] = etag.match(/^"(.+)-(\d+)"$/)!;
+            const modified = Number(seconds) + 100;
+            // A write the cached row hasn't heard about, as from another region.
+            await env.server.clients.db.write(
+                'UPDATE fsentries SET modified = ? WHERE uuid = ?',
+                [modified, uuid],
+            );
+            const stale = await put(path, 'stale', { 'If-Match': etag });
+            expect(stale.status).toBe(412);
+            const res = await put(path, 'current', {
+                'If-Match': `"${uuid}-${modified}"`,
+            });
+            expect(res.status).toBe(204);
+            expect(await content(path)).toBe('current');
+        });
+
+        it('If-None-Match: * refuses a file created after the check', async () => {
+            const path = fresh();
+            const fs = env.server.services.fs;
+            const write = fs.write.bind(fs);
+            const spy = vi
+                .spyOn(fs, 'write')
+                .mockImplementation(async (userId, request, ...rest) => {
+                    // Another writer lands the file between the check and this write.
+                    if (request.fileMetadata.path === path) {
+                        await write(userId, {
+                            fileMetadata: { path, size: 5 },
+                            fileContent: Buffer.from('other'),
+                        });
+                    }
+                    return write(userId, request, ...rest);
+                });
+            try {
+                const res = await put(path, 'create-only', {
+                    'If-None-Match': '*',
+                });
+                expect(res.status).toBe(412);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await content(path)).toBe('other');
         });
 
         it('a matching If-Match works alongside a held lock token', async () => {
