@@ -89,6 +89,8 @@ const DESKTOP = '/alice/Desktop';
 const LAST_VALID_TS = 'last_valid_ts';
 
 let requests;
+// [path, token] of each fetch, in order.
+let sentTokens = [];
 let routes;
 
 // Each test loads the page's modules afresh into the same window.
@@ -138,7 +140,8 @@ class RecordingXHR {
 }
 
 const recordingFetch = async (input, init = {}) => {
-    const u = record(init.method ?? 'GET', typeof input === 'string' ? input : input.url);
+    const u = record(init.method ?? 'GET', input.url ?? input);
+    sentTokens.push([u.pathname, init.headers?.Authorization?.replace('Bearer ', '')]);
     const [status, body, delay = 1] = answer(u);
     await new Promise((r) => setTimeout(r, delay));
     return new Response(body === null ? null : JSON.stringify(body), {
@@ -157,9 +160,9 @@ const apiSockets = () => sockets.filter((s) => s.origin === API);
 /**
  * Loads the page and runs `initgui` the way a signed-in dashboard visit does.
  * `navigation` is the page's Navigation Timing entry; `guiParams` what the
- * shell rendered.
+ * shell rendered; `savedUsers` the browser's other saved accounts.
  */
-const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferSize: 4096 }, beforeInit, url = '/' } = {}) => {
+const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferSize: 4096 }, beforeInit, url = '/', savedUsers = [], signedOut = false } = {}) => {
     // The previous test's page keeps its timers; they write the local cache mark.
     globalThis.puter?.fs?.stopCacheUpdateTimer?.();
     clearInterval(globalThis.puter?.guiFSCacheTimer_);
@@ -195,9 +198,14 @@ const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferS
     window.gui_params = guiParams;
     window.icons = {};
     window.ipc_handlers = {};
-    localStorage.setItem('auth_token_v2', STORED);
-    localStorage.setItem('user', JSON.stringify(USER));
-    localStorage.setItem('logged_in_users', JSON.stringify([{ ...USER, auth_token: STORED }]));
+    if ( ! signedOut ) {
+        localStorage.setItem('auth_token_v2', STORED);
+        localStorage.setItem('user', JSON.stringify(USER));
+    }
+    localStorage.setItem('logged_in_users', JSON.stringify([
+        ...(signedOut ? [] : [{ ...USER, auth_token: STORED }]),
+        ...savedUsers,
+    ]));
     localStorage.setItem('has_visited_before', 'true');
     await import('./globals.js');
 
@@ -226,10 +234,13 @@ const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferS
     dashboard.onRender = () => ({
         staleDesktopCached: !!puter._cache.get(puter.fsCacheKey('item', DESKTOP)),
         timestampAnswered: dashboard.timestampAnswered,
+        user: window.user?.uuid,
+        url: location.pathname + location.search + location.hash,
     });
     beforeInit?.(puter);
 
     requests = [];
+    sentTokens = [];
     await window.initgui({});
     await settle();
     return puter;
@@ -347,14 +358,14 @@ describe('a boot that keeps the persisted FS cache', () => {
         routes['/get-gui-token'] = () => [401, { code: 'token_auth_failed' }];
         await boot({ beforeInit: changedSince });
 
-        expect(dashboard.calls).toEqual([{ staleDesktopCached: false, timestampAnswered: true }]);
+        expect(dashboard.calls).toMatchObject([{ staleDesktopCached: false, timestampAnswered: true }]);
     });
 
     it('purges it before the first render when the shell says there is no session cookie', async () => {
         await boot({ guiParams: { guiTokenDigest: null }, beforeInit: changedSince });
 
         expect(count('GET gui/get-gui-token')).toBe(0);
-        expect(dashboard.calls).toEqual([{ staleDesktopCached: false, timestampAnswered: true }]);
+        expect(dashboard.calls).toMatchObject([{ staleDesktopCached: false, timestampAnswered: true }]);
     });
 });
 
@@ -393,5 +404,122 @@ describe('AuthMe at boot', () => {
 
         expect(UIWindowAuthMe.mock.calls.map(([o]) => o.forwards_to)).toEqual(['client.example', null]);
         expect(count('POST api/auth/create-access-token')).toBe(0);
+    });
+});
+
+describe('a link naming an account', () => {
+    const BOB = { uuid: OTHER, username: 'bob', email: 'b@x.test', email_confirmed: true, is_temp: false };
+    const BOB_TOKEN = guiToken({ session: 'b0b0b0b0-0000-4000-8000-000000000002', user: OTHER });
+    const savedUsers = [{ ...BOB, auth_token: BOB_TOKEN }];
+    const signedInAs = (puter) => ({
+        page: window.user?.uuid,
+        sdk: puter.authToken,
+        stored: localStorage.getItem('auth_token_v2'),
+        storedUser: JSON.parse(localStorage.getItem('user')).uuid,
+    });
+    const asAlice = { page: USER.uuid, sdk: STORED, stored: STORED, storedUser: USER.uuid };
+    const asBob = { page: OTHER, sdk: BOB_TOKEN, stored: BOB_TOKEN, storedUser: OTHER };
+    const answerAsBob = () => {
+        routes['/whoami'] = () => [200, { ...BOB }];
+    };
+    const tokensSentTo = (path) => sentTokens.filter(([p]) => p === path).map(([, token]) => token);
+
+    it('renders once, as that account, when it is saved here', async () => {
+        answerAsBob();
+        const puter = await boot({ url: `/dashboard/?topup=&user_uuid=${OTHER}#usage`, savedUsers });
+
+        expect(signedInAs(puter)).toEqual(asBob);
+        expect(dashboard.calls).toMatchObject([{ user: OTHER, url: '/dashboard/?topup=#usage', staleDesktopCached: false }]);
+        expect(tokensSentTo('/session/sync-cookie')).toEqual([BOB_TOKEN]);
+        // Both stay signed in.
+        expect(JSON.parse(localStorage.getItem('logged_in_users')).map((u) => u.uuid)).toEqual([USER.uuid, OTHER]);
+    });
+
+    it('signs in as that account when none is active', async () => {
+        answerAsBob();
+        routes['/get-gui-token'] = () => [401, { code: 'token_auth_failed' }];
+        const puter = await boot({ url: `/?user_uuid=${OTHER}`, savedUsers, signedOut: true });
+
+        expect(signedInAs(puter)).toEqual(asBob);
+        expect(dashboard.calls).toMatchObject([{ user: OTHER, url: '/' }]);
+    });
+
+    // An OIDC sign-in sets only the cookie, so the stored user can be behind it.
+    it('syncs the cookie even when the stored user is already that account', async () => {
+        answerAsBob();
+        const puter = await boot({
+            url: `/?user_uuid=${OTHER}`,
+            savedUsers,
+            beforeInit: () => {
+                window.user = { ...BOB };
+            },
+        });
+
+        expect(signedInAs(puter)).toEqual(asBob);
+        expect(tokensSentTo('/session/sync-cookie')).toEqual([BOB_TOKEN]);
+    });
+
+    it('asks for nothing more when that account is already active', async () => {
+        const puter = await boot({ url: `/?user_uuid=${USER.uuid}#usage`, savedUsers });
+
+        expect(signedInAs(puter)).toEqual(asAlice);
+        expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/#usage' }]);
+        expect(count('GET api/whoami')).toBe(1);
+        expect(count('GET gui/session/sync-cookie')).toBe(0);
+    });
+
+    it('stays on the active account when that one is not saved here', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        UIAlert.mockClear();
+        const puter = await boot({ url: `/?user_uuid=${OTHER}` });
+
+        expect(signedInAs(puter)).toEqual(asAlice);
+        expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
+        expect(UIAlert).not.toHaveBeenCalled();
+    });
+
+    it('stays on the active account when the saved session has ended', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        UIAlert.mockClear();
+        // Only the first read is made with the saved token.
+        let reads = 0;
+        routes['/whoami'] = () => (reads++ === 0 ? [401, { code: 'token_auth_failed' }] : [200, { ...USER }]);
+        const puter = await boot({ url: `/?user_uuid=${OTHER}`, savedUsers });
+
+        expect(tokensSentTo('/whoami')[0]).toBe(BOB_TOKEN);
+        expect(signedInAs(puter)).toEqual(asAlice);
+        expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
+        expect(count('GET gui/session/sync-cookie')).toBe(0);
+        expect(UIAlert).not.toHaveBeenCalled();
+    });
+
+    it('leaves an action page on the active account', async () => {
+        const puter = await boot({ url: `/?action=authme&user_uuid=${OTHER}`, savedUsers });
+
+        expect(signedInAs(puter)).toEqual(asAlice);
+        expect(tokensSentTo('/whoami')).not.toContain(BOB_TOKEN);
+    });
+
+    describe('in a share email', () => {
+        const SHARE = `/?shared=${encodeURIComponent('/carol/11111111-2222-4333-8444-555555555555/a.txt')}`;
+
+        it('opens the share as that account when it is saved here', async () => {
+            answerAsBob();
+            const puter = await boot({ url: `${SHARE}&user_uuid=${OTHER}`, savedUsers });
+
+            expect(signedInAs(puter)).toEqual(asBob);
+            expect(dashboard.calls).toMatchObject([{ user: OTHER }]);
+            expect(new URLSearchParams(location.search).has('shared')).toBe(true);
+            expect(new URLSearchParams(location.search).has('user_uuid')).toBe(false);
+        });
+
+        it('offers to sign in to it when it is not', async () => {
+            const { default: UIAlert } = await import('./UI/UIAlert.js');
+            UIAlert.mockClear();
+            await boot({ url: `${SHARE}&user_uuid=${OTHER}` });
+
+            expect(UIAlert.mock.calls.map(([o]) => o?.message)).toEqual([expect.stringMatching(/account/)]);
+            expect(dashboard.calls).toMatchObject([{ user: USER.uuid }]);
+        });
     });
 });

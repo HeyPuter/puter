@@ -95,8 +95,10 @@ import update_last_touch_coordinates from './helpers/updateLastTouchCoordinates.
 import update_mouse_position from './helpers/updateMousePosition.js';
 import update_title_based_on_uploads from './helpers/updateTitleBasedOnUploads.js';
 import {
+    asks_for_share_recipient,
+    clear_query_param,
     clear_share_recipient_param,
-    shared_link_account_step,
+    shared_link_recipient_uuid,
 } from './helpers/parseSharedPath.js';
 import path from './lib/path.js';
 import { AntiCSRFService } from './services/AntiCSRFService.js';
@@ -124,33 +126,60 @@ import {
 } from './util/popupAuth.js';
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
+import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
+import { readSavedAccount } from './helpers/savedAccounts.js';
+
+/**
+ * Runs the page as the account its link names, when that account is saved in
+ * this browser. Before anything renders, so there is nothing to reload. A link
+ * naming any other account changes nothing.
+ *
+ * @param {string | undefined} action
+ * @param {() => void} reset_fs_cache
+ * @returns {Promise<Record<string, unknown> | null>} its `/whoami`, after a switch
+ */
+const open_linked_account = async (action, reset_fs_cache) => {
+    if (!window.is_dashboard_mode || !window.url_query_params.has(LINKED_ACCOUNT_PARAM)) return null;
+    const saved = linkedAccountToOpen({
+        params: window.url_query_params,
+        action,
+        embedded: window.embedded_in_popup || window.is_embedded,
+        token: window.is_auth() ? window.auth_token : null,
+        savedUsers: window.logged_in_users,
+    });
+    const user = saved && await readSavedAccount({ saved, apiOrigin: window.api_origin });
+    // A share link keeps its hint, to offer signing in to the account it names.
+    if (user || shared_link_recipient_uuid(window.url_query_params) === null) {
+        clear_query_param(LINKED_ACCOUNT_PARAM);
+    }
+    if (!user) return null;
+    // What this browser cached for the account when it was last active.
+    reset_fs_cache();
+    // The stored user can already be this one while the cookie isn't, and
+    // `update_auth_data` only syncs the cookie when the user changes.
+    window.user = null;
+    await window.update_auth_data(saved.auth_token, user);
+    return user;
+};
 
 /**
  * A share email names the account it went to. When another account is open,
- * switch to the named one if it is saved here, or offer to sign in to it.
- * The hint is dropped first, so whichever account the page lands on next
- * opens the link as itself instead of being asked again.
+ * offer to sign in to the named one. The hint is dropped first, so whichever
+ * account the page lands on next opens the link as itself instead of being
+ * asked again.
  *
  * @returns {Promise<boolean>} true when the page is navigating away
  */
 const follow_share_recipient = async (action) => {
-    const step = shared_link_account_step({
+    const asks = asks_for_share_recipient({
         params: window.url_query_params,
         action,
         embedded: window.embedded_in_popup || window.is_embedded,
         desktop: !window.is_dashboard_mode,
         current_user: window.user,
-        logged_in_users: window.logged_in_users,
     });
-    if ( ! step ) return false;
+    if ( ! asks ) return false;
     clear_share_recipient_param();
-
-    if ( step.switch_to ) {
-        await window.update_auth_data(step.switch_to.auth_token, step.switch_to);
-        window.onbeforeunload = null;
-        window.location.reload();
-        return true;
-    }
 
     const choice = await UIAlert({
         message: i18n('shared_link_other_account'),
@@ -1651,12 +1680,9 @@ window.initgui = async function (options) {
     // the cookie's session.
     const boot_token = puter.authToken;
     let fs_cache_reset = false;
-    // A token for the stored token's own session differs from it only in when
-    // it was signed, so the stored one stays: nothing for other tabs or the
-    // SDK's connections to pick up.
-    const keep_stored_token = () => {
-        // A cookie boot still starts without the persisted FS cache, which
-        // can predate changes a disconnected socket never heard about.
+    // A boot whose token was used here before starts without the persisted FS
+    // cache, which can predate changes a disconnected socket never heard about.
+    const reset_fs_cache = () => {
         puter._cache.flushall();
         // Entries still loading from IndexedDB would land after the flush.
         if (puter._cache.isInitialized === false) {
@@ -1682,7 +1708,10 @@ window.initgui = async function (options) {
     } catch (e) {
         console.error('gui token boot step', e);
     }
-    if (gui_token_step === 'same-session') keep_stored_token();
+    // A token for the stored token's own session differs from it only in when
+    // it was signed, so the stored one stays: nothing for other tabs or the
+    // SDK's connections to pick up.
+    if (gui_token_step === 'same-session') reset_fs_cache();
     try {
         const r = gui_token_step === 'fetch'
             ? await fetch(`${window.gui_origin}/get-gui-token`, {
@@ -1692,7 +1721,7 @@ window.initgui = async function (options) {
         if (r?.ok) {
             const { token } = await r.json();
             if (sameTokenClaims(token, window.auth_token)) {
-                keep_stored_token();
+                reset_fs_cache();
             } else {
                 window.auth_token = token;
                 // Write the current key; drop any value under the retired one.
@@ -1714,6 +1743,8 @@ window.initgui = async function (options) {
     } catch (e) {
         console.error('get-gui-token', e);
     }
+
+    whoami = await open_linked_account(action, reset_fs_cache);
 
     //--------------------------------------------------------------------------------------
     // Is attempt_temp_user_creation?

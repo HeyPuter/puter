@@ -17,6 +17,11 @@ describe('upgradeUrl', () => {
         });
     });
 
+    it('names the user whose dashboard it opens', () => {
+        expect(upgradeUrl({ reason: 'storage', user: { uuid: 'u-1' } }))
+            .toBe('https://puter.com/dashboard/?upgrade=storage&user_uuid=u-1#home');
+    });
+
     it('leaves out what it was not told', () => {
         expect(upgradeUrl({ reason: 'storage' })).toBe('https://puter.com/dashboard/?upgrade=storage#home');
     });

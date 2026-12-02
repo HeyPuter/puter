@@ -1,3 +1,4 @@
+import { setGuiUser } from '../lib/guiUserParam.js';
 import { escapeHtml } from '../lib/html.js';
 
 /**
@@ -6,6 +7,7 @@ import { escapeHtml } from '../lib/html.js';
  * @property {string} [method] The SDK call that was refused, passed to the dashboard's upgrade page.
  * @property {string} [reason] Which upgrade the refusal asks for.
  * @property {string} [appID] The app the refused call ran as.
+ * @property {{ uuid?: unknown } | null} [user] The page's user, whose dashboard the upgrade page opens.
  * @property {() => boolean} [onUpgrade] Runs when the user clicks Upgrade, instead of
  *   opening the dashboard's upgrade page in a new tab. Returning false opens the tab anyway.
  * @property {() => void} [onTopUp] Makes Add Credits the dialog's main button, for an account
@@ -19,14 +21,15 @@ const UPGRADE_PAGE = 'https://puter.com/dashboard/';
  * upgrade flow for the `upgrade` parameter, which says what was refused, or
  * is empty for an upgrade no refusal asked for.
  *
- * @param {Pick<UsageLimitDialogOptions, 'reason' | 'appID' | 'method'>} [context]
+ * @param {Pick<UsageLimitDialogOptions, 'reason' | 'appID' | 'method' | 'user'>} [context]
  * @returns {string}
  */
-export const upgradeUrl = ({ reason, appID, method } = {}) => {
+export const upgradeUrl = ({ reason, appID, method, user } = {}) => {
     const url = new URL(UPGRADE_PAGE);
     url.searchParams.set('upgrade', reason || '');
     if ( appID ) url.searchParams.set('upgrade_app', appID);
     if ( method ) url.searchParams.set('upgrade_method', method);
+    setGuiUser(url, user);
     url.hash = 'home';
     return url.href;
 };
@@ -36,12 +39,14 @@ export const upgradeUrl = ({ reason, appID, method } = {}) => {
  *
  * @param {string} [guiOrigin] The deployment whose dashboard it is; Puter's by default.
  * @param {string} [appID] The app whose page asked for the top-up.
+ * @param {{ uuid?: unknown } | null} [user] The page's user, whose dashboard it opens.
  * @returns {string}
  */
-export const topUpUrl = (guiOrigin, appID) => {
+export const topUpUrl = (guiOrigin, appID, user) => {
     const url = new URL('/dashboard/', guiOrigin || UPGRADE_PAGE);
     url.searchParams.set('topup', '');
     if ( appID ) url.searchParams.set('topup_app', appID);
+    setGuiUser(url, user);
     url.hash = 'usage';
     return url.href;
 };
@@ -51,12 +56,12 @@ class UsageLimitDialog extends (globalThis.HTMLElement || Object) {
      * @param {string} message Plain-text line saying what was refused.
      * @param {UsageLimitDialogOptions} [options]
      */
-    constructor (message, { title = 'Low Balance', method, reason, appID, onUpgrade, onTopUp } = {}) {
+    constructor (message, { title = 'Low Balance', method, reason, appID, user, onUpgrade, onTopUp } = {}) {
         super();
         this.message = message || 'You have reached your usage limit for this account.';
         // Not `this.title`: on an HTMLElement that is the tooltip attribute.
         this.heading = title;
-        this.upgradeUrl = upgradeUrl({ reason, appID, method });
+        this.upgradeUrl = upgradeUrl({ reason, appID, method, user });
         this.onUpgrade = onUpgrade;
         this.onTopUp = onTopUp;
 

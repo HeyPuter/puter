@@ -219,7 +219,7 @@ describe('ui.requestUpgrade on a signed-in first-party page', () => {
         expect(window.open).toHaveBeenCalledTimes(1);
         const [url, target] = window.open.mock.calls[0];
         expect(target).toBe('_blank');
-        expect(url).toBe(`https://puter.com/dashboard/?upgrade=funds&upgrade_app=${APP}&upgrade_method=puter.ai.chat#home`);
+        expect(url).toBe(`https://puter.com/dashboard/?upgrade=funds&upgrade_app=${APP}&upgrade_method=puter.ai.chat&user_uuid=${USER}#home`);
     });
 
     it('asks for a click before opening the tab once the original click has expired', async () => {
@@ -340,7 +340,14 @@ describe('ui.showUpgrade_', () => {
 
         await expect(result).resolves.toEqual({ upgraded: false });
         expect(window.open).toHaveBeenCalledTimes(1);
-        expect(window.open).toHaveBeenCalledWith(UPGRADE_TAB, '_blank');
+        expect(window.open).toHaveBeenCalledWith(UPGRADE_TAB.replace('#', `&user_uuid=${USER}#`), '_blank');
+    });
+
+    it('names the page\'s user, so the dashboard opens as that account', async () => {
+        fakePuter({ guiOrigin: 'https://puter.com' });
+        puter.whoami = { uuid: USER };
+        await makeUI().showUpgrade_();
+        expect(window.open).toHaveBeenCalledWith(UPGRADE_TAB.replace('#', `&user_uuid=${USER}#`), '_blank');
     });
 
     it.each([
