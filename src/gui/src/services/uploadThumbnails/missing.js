@@ -4,7 +4,6 @@ import {
     MISSING_THUMBNAIL_CONCURRENCY,
     MISSING_THUMBNAIL_FAILURES_REMEMBERED,
     MISSING_THUMBNAIL_MAX_FILE_BYTES,
-    MISSING_THUMBNAIL_OLD_PICTURE_MS,
     MISSING_THUMBNAIL_PER_MINUTE,
     MISSING_THUMBNAIL_SESSION_BYTES,
     MISSING_THUMBNAIL_SETTLE_MS,
@@ -113,7 +112,7 @@ export const createRememberedFailures = (getStorage) => {
  * @property {(row: Element, fsentry: MissingThumbnailEntry, thumbnail: string) => void} onStored Called with the
  *     row's own entry once its thumbnail is stored.
  * @property {(row: Element, fsentry: MissingThumbnailEntry) => void} [onDropped] Called for a row that was told to
- *     keep the thumbnail it shows, when the new one isn't coming after all or is taking too long.
+ *     keep the thumbnail it shows, when the new one isn't coming after all.
  * @property {RememberedFailures} [failures] Versions that gave no thumbnail before, which are skipped.
  * @property {() => number} [now]
  */
@@ -177,11 +176,11 @@ export const createMissingThumbnailFiller = ({
     const starts = [];
     let bytesLeft = MISSING_THUMBNAIL_SESSION_BYTES;
     /**
-     * Rows still showing the thumbnail of the version before, and when each stops waiting for the new one.
+     * Rows still showing the thumbnail of the version before, while the new one is on its way.
      *
-     * @type {Map<Element, { timer: ReturnType<typeof setTimeout>, until: number }>}
+     * @type {Set<Element>}
      */
-    const keeping = new Map();
+    const keeping = new Set();
     let pausedUntil = 0;
     let timer;
     let orphanTimer;
@@ -204,19 +203,9 @@ export const createMissingThumbnailFiller = ({
         observer?.unobserve(row);
     };
 
-    /** The row no longer waits on a new thumbnail. Returns what it was waiting with, if it was. */
-    const release = (row) => {
-        const kept = keeping.get(row);
-        if ( kept ) {
-            clearTimeout(kept.timer);
-            keeping.delete(row);
-        }
-        return kept;
-    };
-
-    /** No thumbnail is coming for the row's file for now, so the row stops showing the old one. */
+    /** No thumbnail is coming for the row's file, so the row stops showing the old one. */
     const drop = (row, fsentry) => {
-        if ( release(row) ) onDropped(row, fsentry);
+        if ( keeping.delete(row) ) onDropped(row, fsentry);
     };
 
     const remember = (key) => {
@@ -233,7 +222,7 @@ export const createMissingThumbnailFiller = ({
         for ( const [uid, candidate] of pending ) {
             if ( ! candidate.row.isConnected ) {
                 forget(uid, candidate.row);
-                release(candidate.row);
+                keeping.delete(candidate.row);
                 continue;
             }
             if ( !visible.has(candidate.row) || running.has(uid) ) continue;
@@ -304,11 +293,13 @@ export const createMissingThumbnailFiller = ({
         if ( stored.status === 429 ) return 'throttled';
         // The server can't use the image, and would refuse the same one made from this version again.
         if ( stored.status === 400 ) return 'failed';
+        // The file was saved again, and the update that says so queues the newer version.
+        if ( stored.status === 409 ) return 'superseded';
         // The row's own entry, not the copy: the caller records the thumbnail on it. A row that has moved on to a
         // newer version meanwhile keeps what it shows.
         if ( ! stored.ok ) return 'done';
         if ( active.row && !active.unwanted ) {
-            release(active.row);
+            keeping.delete(active.row);
             onStored(active.row, active.fsentry, active.made.thumbnail);
         }
         return 'stored';
@@ -392,9 +383,9 @@ export const createMissingThumbnailFiller = ({
                     });
                     observer?.observe(active.row);
                 }
-                // Nothing is on its way for this version, or not before a pause is over, so a row showing the old
-                // thumbnail stops. A row that came back after a cancelled download is still being worked on.
-                if ( outcome !== 'stored' && outcome !== 'aborted' && active.row && !active.unwanted ) {
+                // With nothing on its way any more, a row showing the old thumbnail stops.
+                const over = outcome === 'failed' || outcome === 'done' || outcome === 'out_of_credit';
+                if ( over && active.row && !active.unwanted ) {
                     drop(active.row, active.fsentry);
                 }
             })
@@ -449,7 +440,7 @@ export const createMissingThumbnailFiller = ({
             if ( wanted && current.modified === fsentry.modified ) {
                 // Already being made: a row drawn again takes over the download its old one started, even one a list
                 // row had no use for. A download that was cancelled is queued again when it ends.
-                if ( current.row && current.row !== row ) release(current.row);
+                if ( current.row && current.row !== row ) keeping.delete(current.row);
                 Object.assign(current, { row, fsentry, place, unwanted: false });
                 return true;
             }
@@ -487,17 +478,11 @@ export const createMissingThumbnailFiller = ({
     return {
         observe (row, fsentry, place, { showsOld = false, changed = false } = {}) {
             if ( ! observer ) return false;
-            const kept = release(row);
-            const coming = take(row, fsentry, place, changed);
-            // The wait counts from the first save, so a file saved over and over doesn't show an old picture for
-            // as long as the saving goes on.
-            const time = now();
-            const until = kept?.until ?? time + MISSING_THUMBNAIL_OLD_PICTURE_MS;
-            if ( coming && (showsOld || kept) && time >= pausedUntil && until > time ) {
-                keeping.set(row, { until, timer: setTimeout(() => drop(row, fsentry), until - time) });
-                return true;
-            }
-            if ( kept ) onDropped(row, fsentry);
+            if ( showsOld ) keeping.add(row);
+            // Kept before the row is queued, which can find that nothing is coming and drop it.
+            if ( take(row, fsentry, place, changed) ) return keeping.has(row);
+            const kept = keeping.delete(row);
+            if ( kept && !showsOld ) onDropped(row, fsentry);
             return false;
         },
         /**
@@ -514,7 +499,6 @@ export const createMissingThumbnailFiller = ({
             }, 0);
             pending.clear();
             visible.clear();
-            for ( const { timer: keepTimer } of keeping.values() ) clearTimeout(keepTimer);
             keeping.clear();
             observer?.disconnect();
             clearTimeout(timer);

@@ -135,6 +135,8 @@ function sendFetchResponse(
 
     const nodeStream = Readable.fromWeb(response.body as never);
     nodeStream.on('error', () => res.destroy());
+    // A client that leaves stops the worker's stream, which has no other reader.
+    res.on('close', () => nodeStream.destroy());
     nodeStream.pipe(res);
     // `compression()` holds output until it is flushed, so without this a
     // streamed body reaches the client only when it ends.

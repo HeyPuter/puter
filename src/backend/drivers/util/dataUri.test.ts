@@ -40,6 +40,30 @@ describe('parseDataUri', () => {
         );
     });
 
+    it('trims whitespace around the mime type', () => {
+        expect(parseDataUri('data: Image/PNG ;base64,iVBORw0KGgo=')).toEqual({
+            mimeType: 'image/png',
+            base64: true,
+            data: 'iVBORw0KGgo=',
+        });
+        expect(parseDataUri('data: ;base64,AA==', 'image/png')?.mimeType).toBe(
+            'image/png',
+        );
+    });
+
+    it('reads a scheme in any case, with whitespace before it', () => {
+        for (const uri of [
+            'DATA:audio/wav;base64,AAAA',
+            ' \n\tData:audio/wav;base64,AAAA',
+        ]) {
+            expect(parseDataUri(uri)).toEqual({
+                mimeType: 'audio/wav',
+                base64: true,
+                data: 'AAAA',
+            });
+        }
+    });
+
     it('finds the base64 flag among other parameters', () => {
         expect(
             parseDataUri('data:text/plain;charset=utf-8;BASE64,aGk=')?.base64,

@@ -75,7 +75,6 @@ const he = {
         delete_account: 'מחיקת חשבון',
         delete_permanently: 'מחיקה לצמיתות',
         deleting_file: 'מוחק %%',
-        deploy_as_app: 'לפרוס כאפליקציה',
         descending: 'בסדר יורד',
         desktop: 'שולחן העבודה ',
         developers: 'מפתחים',

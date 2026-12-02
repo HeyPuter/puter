@@ -236,15 +236,10 @@ export const transformToV2 = (source) => {
         };
     }
 
-    // Pager: routing_key → routingKey.
-    if ( source.pager?.pagerduty ) {
-        const pd = source.pager.pagerduty;
-        out.pager = {
-            pagerduty: {
-                enabled: pd.enabled,
-                ...(pd.routing_key ? { routingKey: pd.routing_key } : {}),
-            },
-        };
+    // Pager: PagerDuty is gone; keep the rest.
+    if ( source.pager ) {
+        const { pagerduty: _pagerduty, ...pager } = source.pager;
+        if ( Object.keys(pager).length > 0 ) out.pager = pager;
     }
 
     // Captcha

@@ -24,7 +24,6 @@ import jQuery from '../lib/jquery-3.6.1/jquery-3.6.1.min.js';
 vi.mock('../UI/UIAlert.js', () => ({ default: vi.fn() }));
 vi.mock('../UI/UIWindowItemProperties.js', () => ({ default: vi.fn() }));
 vi.mock('./openItem.js', () => ({ default: vi.fn() }));
-vi.mock('./openWithAI.js', () => ({ default: vi.fn() }));
 vi.mock('./launchApp.js', () => ({ default: vi.fn() }));
 vi.mock('./pathOwner.js', () => ({ is_owned_by_me: vi.fn(() => false) }));
 vi.mock('./sharedAccess.js', () => ({

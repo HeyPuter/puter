@@ -69,7 +69,6 @@ const hi = {
         delete_account: 'खाता हटा दो',
         delete_permanently: 'स्थायी रूप से मिटाएं',
         deleting_file: 'हटाया जा रहा है %%',
-        deploy_as_app: 'ऐप के रूप में तैनात करें',
         descending: 'अवरोही',
         desktop: 'डेस्कटॉप',
         developers: 'डेवलपर्स',

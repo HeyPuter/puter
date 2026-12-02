@@ -271,6 +271,32 @@ describe('OllamaChatProvider.complete', () => {
         expect('stream_options' in args).toBe(false);
     });
 
+    it('returns a completion without a usage block unmetered', async () => {
+        axiosRequestMock.mockResolvedValue({
+            data: { models: [{ name: 'llama3.2:latest' }] },
+        });
+        const provider = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'ollama:ollama/llama3.2:latest',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+
     it('meters against the discovered catalog id at zero cost', async () => {
         axiosRequestMock.mockResolvedValue({
             data: { models: [{ name: 'llama3.2' }] },

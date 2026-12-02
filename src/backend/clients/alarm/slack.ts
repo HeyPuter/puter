@@ -19,6 +19,7 @@
 
 import type { ISlackAlertConfig, PagerSeverity } from '../../types';
 import { BoundedTtlMap } from '../../util/boundedTtlMap';
+import { readableStack } from './stack';
 import type { AlertDelivery, AlertHandler, AlertPayload } from './types';
 
 const REQUEST_TIMEOUT_MS = 5000;
@@ -30,9 +31,18 @@ const MAX_THROTTLE_ENTRIES = 5000;
 
 const MAX_FIELDS = 12;
 const MAX_FIELD_VALUE = 400;
-const MAX_TRACE = 1500;
+const MAX_TRACE = 3000;
 /** Values under this length sit two-per-row in the Slack attachment. */
 const SHORT_FIELD_LENGTH = 40;
+/**
+ * Slack's attachment footer limit; the alarm id goes last so it's what gets
+ * cut.
+ */
+const MAX_FOOTER = 300;
+/** Retries of a rate-limited (429) request, each after its `Retry-After`. */
+const MAX_RATE_LIMIT_RETRIES = 2;
+/** A longer `Retry-After` fails the post instead of waiting. */
+const MAX_RETRY_AFTER_MS = 60_000;
 
 const STYLE: Record<PagerSeverity, { emoji: string; color: string }> = {
     critical: { emoji: ':rotating_light:', color: '#d64545' },
@@ -62,14 +72,15 @@ export interface SlackMessage {
     }>;
 }
 
-function truncate(value: string, max: number): string {
+export function truncate(value: string, max: number): string {
     return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
 /**
  * Render an alert as a message body (webhook or `chat.postMessage`):
- * severity-coloured attachment, the alarm's fields as a table, and the stack
- * (when there is one) as a code block.
+ * severity-coloured attachment, the code location that raised it, the alarm's
+ * fields as a table, and the stack (when there is one) as a code block. The
+ * footer's event id finds the untruncated alert in the logs.
  */
 export function buildSlackMessage(
     alert: AlertPayload,
@@ -89,10 +100,13 @@ export function buildSlackMessage(
         : `${style.emoji} *[${alert.severity.toUpperCase()}]* ${alert.message}${repeat}${call}`;
 
     const fields: SlackField[] = [];
+    if (alert.source && !summary) {
+        fields.push({ title: 'source', value: alert.source, short: false });
+    }
     for (const [key, value] of Object.entries(summary ? {} : alert.fields)) {
         if (fields.length >= MAX_FIELDS) break;
-        // `error` is already rendered as the trace block below.
-        if (key === 'error') continue;
+        // An Error's stack is rendered as the trace block below.
+        if (key === 'error' && alert.trace) continue;
         const rendered = truncate(value, MAX_FIELD_VALUE);
         fields.push({
             title: key,
@@ -101,8 +115,10 @@ export function buildSlackMessage(
         });
     }
 
-    const footerParts = summary ? [alert.shortId] : [alert.shortId, alert.id];
+    const footerParts = [alert.shortId];
     if (opts.serverId) footerParts.push(opts.serverId);
+    footerParts.push(alert.eventId);
+    if (!summary) footerParts.push(alert.id);
 
     return {
         text: headline,
@@ -113,26 +129,41 @@ export function buildSlackMessage(
                 color: style.color,
                 fallback: `[${alert.severity}] ${alert.message}`,
                 fields,
-                footer: footerParts.join(' • '),
+                footer: truncate(footerParts.join(' • '), MAX_FOOTER),
                 mrkdwn_in: ['text'],
                 ...(alert.trace && !summary
-                    ? { text: '```' + truncate(alert.trace, MAX_TRACE) + '```' }
+                    ? {
+                          text:
+                              '```' +
+                              truncate(readableStack(alert.trace), MAX_TRACE) +
+                              '```',
+                      }
                     : {}),
             },
         ],
     };
 }
 
-/** The channel an alert posts to: its key's mapping, else the default. */
-export function resolveSlackChannel(
-    conf: ISlackAlertConfig,
+function lookup(
+    map: Record<string, string> | undefined,
     key: string | undefined,
 ): string | undefined {
-    const mapped =
-        key && conf.channels && Object.hasOwn(conf.channels, key)
-            ? conf.channels[key]
-            : undefined;
-    return mapped || conf.channel;
+    return key && map && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/**
+ * The channel an alert posts to: its severity's channel, else its key's
+ * mapping, else the default.
+ */
+export function resolveSlackChannel(
+    conf: ISlackAlertConfig,
+    alert: Pick<AlertPayload, 'channel' | 'severity'>,
+): string | undefined {
+    return (
+        lookup(conf.severityChannels, alert.severity) ||
+        lookup(conf.channels, alert.channel) ||
+        conf.channel
+    );
 }
 
 /**
@@ -157,10 +188,13 @@ export function createSlackAlertHandler(
         : postToWebhook(conf.webhookUrl as string);
 
     return async (alert) => {
-        if (!lastPosted.shouldEmit(alert.id)) return;
+        const channel = resolveSlackChannel(conf, alert);
+        // Keyed by route too, so an escalation or a new channel posts now.
+        const throttleKey = `${channel}:${alert.severity}:${alert.id}`;
+        if (!lastPosted.shouldEmit(throttleKey)) return;
 
         const message = buildSlackMessage(alert, {
-            channel: resolveSlackChannel(conf, alert.channel),
+            channel,
             username: conf.username,
             serverId: opts.serverId,
         });
@@ -168,7 +202,7 @@ export function createSlackAlertHandler(
             return await post(message, alert);
         } catch (err) {
             // A rejected post shouldn't leave the id marked as delivered.
-            lastPosted.delete(alert.id);
+            lastPosted.delete(throttleKey);
             throw err;
         }
     };
@@ -245,16 +279,42 @@ function slackApi<T>(method: string, init: RequestInit): Promise<T> {
     });
 }
 
-/** The timeout covers `read` as well as the response headers. */
+/**
+ * The timeout covers `read` as well as the response headers. A 429 is retried
+ * after its `Retry-After`, since a one-off alarm has no later occurrence to
+ * post instead.
+ */
 async function slackFetch<T>(
     url: string,
     init: RequestInit,
     read: (res: Response) => Promise<T>,
 ): Promise<T> {
-    return read(
-        await fetch(url, {
+    for (let attempt = 0; ; attempt++) {
+        const res = await fetch(url, {
             ...init,
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        }),
-    );
+        });
+        // A wait past the cap would hold the alert too long; fail it now.
+        const waitMs = retryAfterMs(res);
+        if (
+            res.status !== 429 ||
+            attempt >= MAX_RATE_LIMIT_RETRIES ||
+            waitMs > MAX_RETRY_AFTER_MS
+        ) {
+            return read(res);
+        }
+        try {
+            await res.body?.cancel();
+        } catch {
+            // Only frees the connection; the retry doesn't need it.
+        }
+        await new Promise((resolve) => {
+            setTimeout(resolve, waitMs).unref?.();
+        });
+    }
+}
+
+function retryAfterMs(res: Response): number {
+    const seconds = Number(res.headers?.get('retry-after'));
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
 }
