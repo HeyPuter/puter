@@ -5,6 +5,8 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 2, 2026
 
 - Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when an OpenRouter model, such as `openrouter:perplexity/sonar-reasoning-pro`, answered without reporting its token usage. The call returns the response.
+- Fixed the OpenAI-compatible Responses endpoint, `/puterai/openai/v1/responses`, reporting a reply that `max_output_tokens` cut off as `completed`. The response has `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`, and a streamed one ends with a `response.incomplete` event.
+- Fixed the OpenAI-compatible Responses endpoint leaving `reasoning` items out of `output` when you ask for `include: ["reasoning.encrypted_content"]`, and sending a `reasoning` item you pass back in `input` to the model inside a user message. It reaches the model as a `reasoning` input item, so `encrypted_content` carries the model's reasoning to the next turn.
 - Removed `openrouter:openai/gpt-5.2-chat`, which OpenRouter no longer serves. Use `openrouter:openai/gpt-5.2` instead.
 
 ## December 1, 2026
@@ -14,8 +16,6 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## November 30, 2026
 
-- Fixed the OpenAI-compatible Responses endpoint, `/puterai/openai/v1/responses`, reporting a reply that `max_output_tokens` cut off as `completed`. The response has `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`, and a streamed one ends with a `response.incomplete` event.
-- Fixed the OpenAI-compatible Responses endpoint leaving `reasoning` items out of `output` when you ask for `include: ["reasoning.encrypted_content"]`, and sending a `reasoning` item you pass back in `input` to the model inside a user message. It reaches the model as a `reasoning` input item, so `encrypted_content` carries the model's reasoning to the next turn.
 - Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.
 
 ## November 29, 2026
