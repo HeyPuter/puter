@@ -230,7 +230,15 @@ const exchangeUserAppTokenEarly = async () => {
     early_token_exchange = { origin, authToken, data };
 };
 
-const postAuthActions = async (action) => {
+// How long a switched page waits for its account's preferences before it renders.
+const PREFERENCES_WAIT_MS = 2000;
+
+/**
+ * @param {string | undefined} action
+ * @param {{ switchedAccount?: boolean }} [options] - whether this load changed
+ *   accounts, so the preferences stored here are the previous one's
+ */
+const postAuthActions = async (action, { switchedAccount = false } = {}) => {
     if ( await follow_share_recipient(action) ) return;
     // Set when a popup's user-app token exchange fails. The exchange is what
     // bootstraps the app row a permission grant is written against, so an
@@ -348,11 +356,16 @@ const postAuthActions = async (action) => {
     else if ( window.is_dashboard_mode ) {
         // Paint in the language this browser last loaded, so the dashboard
         // doesn't wait on the saved preferences; a different saved language
-        // reloads into it.
+        // reloads into it. That reload would close the dialog a link opened,
+        // so a page that switched accounts loads the preferences first.
+        const preferences = window.load_user_preferences();
+        if ( switchedAccount ) {
+            await Promise.race([preferences.catch(() => {}), window.sleep(PREFERENCES_WAIT_MS)]);
+        }
         window.locale = window.resolve_language(window.user_preferences.language);
         const painted_language = window.locale;
         const painted_hidden = !! window.user_preferences.show_hidden_files;
-        window.load_user_preferences().then(() => {
+        preferences.then(() => {
             if ( window.locale !== painted_language ) {
                 location.reload();
             } else if ( !! window.user_preferences.show_hidden_files !== painted_hidden
@@ -1760,6 +1773,7 @@ window.initgui = async function (options) {
     }
 
     whoami = await open_linked_account(action, reset_fs_cache);
+    const switchedAccount = whoami !== null;
 
     //--------------------------------------------------------------------------------------
     // Is attempt_temp_user_creation?
@@ -2655,7 +2669,7 @@ window.initgui = async function (options) {
             );
 
             await fs_cache_check;
-            await postAuthActions(action);
+            await postAuthActions(action, { switchedAccount });
             // ----------------------------------------------------------
             // Get user's sites
             // ----------------------------------------------------------

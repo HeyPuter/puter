@@ -235,6 +235,7 @@ const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferS
         staleDesktopCached: !!puter._cache.get(puter.fsCacheKey('item', DESKTOP)),
         timestampAnswered: dashboard.timestampAnswered,
         user: window.user?.uuid,
+        locale: window.locale,
         url: location.pathname + location.search + location.hash,
     });
     beforeInit?.(puter);
@@ -433,6 +434,23 @@ describe('a link naming an account', () => {
         expect(tokensSentTo('/session/sync-cookie')).toEqual([BOB_TOKEN]);
         // Both stay signed in.
         expect(JSON.parse(localStorage.getItem('logged_in_users')).map((u) => u.uuid)).toEqual([USER.uuid, OTHER]);
+    });
+
+    // Rendering in the last account's language would reload into this one's,
+    // closing the dialog the link opened.
+    it('renders with that account\'s preferences', async () => {
+        answerAsBob();
+        // One answer for every key: not the hidden-files JSON, and not a list.
+        routes['/drivers/call'] = () => [200, { success: true, result: 'de' }, 20];
+        await boot({
+            url: `/?user_uuid=${OTHER}`,
+            savedUsers,
+            beforeInit: () => {
+                window.user_preferences = { language: 'fr', show_hidden_files: false };
+            },
+        });
+
+        expect(dashboard.calls).toMatchObject([{ user: OTHER, locale: 'de' }]);
     });
 
     it('signs in as that account when none is active', async () => {
