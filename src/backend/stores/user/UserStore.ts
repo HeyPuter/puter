@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { HttpError } from '../../core/http/index.js';
 import { chunk } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
 import { cleanEmail, isSameAddress } from '../../util/email.js';
@@ -153,6 +154,11 @@ const fitsUserColumn = (column: string, value: string): boolean => {
     const charset = NARROW_USER_COLUMNS.get(column);
     return charset === undefined || fitsCharset(value, charset);
 };
+/** `suspended_reason` of an account whose deletion is under way. */
+export const PENDING_DELETION_REASON = 'pending_deletion';
+const SUSPENSION_COLUMNS = ['suspended', 'suspended_at', 'suspended_reason'];
+const NOT_PENDING_DELETION = `(\`suspended_reason\` IS NULL OR \`suspended_reason\` <> '${PENDING_DELETION_REASON}')`;
+
 const USER_BOOLEAN_COLUMNS: ReadonlySet<string> = new Set([
     'requires_email_confirmation',
     'email_confirmed',
@@ -882,6 +888,25 @@ export class UserStore extends PuterStore {
             ? await this.getByProperty('id', userId, { force: true })
             : null;
 
+        // An account waiting to be deleted stays suspended: nothing may lift
+        // or relabel that, or the teardown would run under a usable account.
+        const callerGuarded = Boolean(guard);
+        const touchesSuspension =
+            keys.some((key) => SUSPENSION_COLUMNS.includes(key)) &&
+            dbPatch.suspended_reason !== PENDING_DELETION_REASON;
+        if (touchesSuspension) {
+            const current =
+                before ??
+                (await this.getByProperty('id', userId, { force: true }));
+            if (current?.suspended_reason === PENDING_DELETION_REASON) {
+                if (guard) return false;
+                throw new HttpError(409, 'Account is being deleted', {
+                    legacyCode: 'conflict',
+                });
+            }
+            guard = [guard, NOT_PENDING_DELETION].filter(Boolean).join(' AND ');
+        }
+
         const result = await this.clients.db.write(
             `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
                 (guard ? ` AND ${guard}` : ''),
@@ -889,7 +914,7 @@ export class UserStore extends PuterStore {
         );
 
         // Nothing was written, so there are no cache keys to retire.
-        if (guard && !result.anyRowsAffected) return false;
+        if (callerGuarded && !result.anyRowsAffected) return false;
 
         const fresh = await this.getByProperty('id', userId, { force: true });
 

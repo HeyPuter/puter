@@ -1429,6 +1429,66 @@ describe('S3ObjectStore batching and command shapes', () => {
         expect(chunkSizes).toEqual([1000, 1]);
     });
 
+    it('reports the keys a batch delete could not remove', async () => {
+        const { store: fake } = makeFakeStore({
+            respond: () => ({
+                Errors: [
+                    { Key: 'denied', Code: 'AccessDenied' },
+                    // Already gone is what was asked for.
+                    { Key: 'missing', Code: 'NoSuchKey' },
+                ],
+            }),
+        });
+
+        expect(
+            await fake.deleteObjects(
+                { bucket, objectKeys: ['ok', 'denied', 'missing'] },
+                region,
+            ),
+        ).toEqual(['denied']);
+    });
+
+    it('reports every key of a batch delete request that failed', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let requests = 0;
+        const { store: fake } = makeFakeStore({
+            respond: () => {
+                requests += 1;
+                if (requests === 2) throw new Error('storage unreachable');
+                return {};
+            },
+        });
+        const objectKeys = Array.from({ length: 1001 }, (_, i) => `k${i}`);
+
+        const undeleted = await fake.deleteObjects(
+            { bucket, objectKeys },
+            region,
+        );
+        warn.mockRestore();
+
+        expect(undeleted).toEqual(['k1000']);
+    });
+
+    it('counts objects in a bucket that no longer exists as deleted', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const gone = Object.assign(new Error('no bucket'), {
+            name: 'NoSuchBucket',
+        });
+        const { store: fake } = makeFakeStore({
+            respond: () => {
+                throw gone;
+            },
+        });
+
+        expect(
+            await fake.deleteObjects({ bucket, objectKeys: ['a'] }, region),
+        ).toEqual([]);
+        await expect(
+            fake.deleteObject(bucket, 'a', region),
+        ).resolves.toBeUndefined();
+        warn.mockRestore();
+    });
+
     it('url-encodes the source key of a copy', async () => {
         const { store: fake, sent } = makeFakeStore({});
 

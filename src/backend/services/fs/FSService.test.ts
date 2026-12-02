@@ -4115,7 +4115,7 @@ describe('FSService remove', () => {
         ).rejects.toMatchObject({ name: 'NoSuchKey' });
     });
 
-    it('still deletes the row when the storage delete fails', async () => {
+    it('keeps the row when the storage delete fails', async () => {
         const entry = await writeFile(
             user,
             `${user.home}/Documents/rm-fail.txt`,
@@ -4124,10 +4124,17 @@ describe('FSService remove', () => {
         const deleteObject = vi
             .spyOn(server.stores.s3Object, 'deleteObject')
             .mockRejectedValueOnce(new Error('s3 down'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
+        const error = await caught(() => fs.remove(user.userId, { entry }));
+        deleteObject.mockRestore();
+        warn.mockRestore();
+
+        expect(error.statusCode).toBe(500);
+        expect(await entryAt(user, '/Documents/rm-fail.txt')).not.toBeNull();
+        // The object is still where the row says, so a retry finishes the job.
         await fs.remove(user.userId, { entry });
         expect(await entryAt(user, '/Documents/rm-fail.txt')).toBeNull();
-        deleteObject.mockRestore();
     });
 
     it('refuses to remove an entry owned by another user', async () => {
@@ -7615,5 +7622,345 @@ describe('FSService subtree paging', () => {
                 legacy.bucketRegion!,
             ),
         ).rejects.toMatchObject({ name: 'NoSuchKey' });
+    });
+});
+
+describe('FSService storage failures during removal', () => {
+    const countOwned = async (userId: number) =>
+        Number(
+            (
+                await server.clients.db.pread(
+                    'SELECT COUNT(*) AS c FROM fsentries WHERE user_id = ?',
+                    [userId],
+                )
+            )[0]?.c,
+        );
+
+    it('keeps the entry whose object stayed, and every directory above it', async () => {
+        const user = await makeUser();
+        const stuck = await writeFile(
+            user,
+            `${user.home}/top/mid/stuck.txt`,
+            's',
+            {
+                createMissingParents: true,
+            },
+        );
+        await writeFile(user, `${user.home}/top/mid/fine.txt`, 'f', {
+            createMissingParents: true,
+        });
+        await writeFile(user, `${user.home}/top/other/gone.txt`, 'g', {
+            createMissingParents: true,
+        });
+        const top = (await entryAt(user, '/top'))!;
+        const deleteObjects = vi
+            .spyOn(server.stores.s3Object, 'deleteObjects')
+            .mockImplementation(async (input) =>
+                input.objectKeys.filter((key) => key === stuck.uuid),
+            );
+
+        const error = await caught(() =>
+            fs.remove(user.userId, { entry: top, recursive: true }),
+        );
+        deleteObjects.mockRestore();
+
+        expect(error.statusCode).toBe(500);
+        expect(await entryAt(user, '/top/mid/stuck.txt')).not.toBeNull();
+        expect(await entryAt(user, '/top/mid')).not.toBeNull();
+        expect(await entryAt(user, '/top')).not.toBeNull();
+        expect(await entryAt(user, '/top/mid/fine.txt')).toBeNull();
+        expect(await entryAt(user, '/top/other')).toBeNull();
+
+        // Storage is back: the same call finishes what was left.
+        await fs.remove(user.userId, { entry: top, recursive: true });
+        expect(await entryAt(user, '/top')).toBeNull();
+    });
+
+    it('wipes a tree deeper than a cascading delete can follow', async () => {
+        const doomed = await makeUser();
+        const deep = Array.from({ length: 20 }, (_, i) => `d${i}`).join('/');
+        await writeFile(doomed, `${doomed.home}/${deep}/leaf.txt`, 'leaf', {
+            createMissingParents: true,
+        });
+
+        await fs.removeAllForUser(doomed.userId);
+
+        expect(await countOwned(doomed.userId)).toBe(0);
+    });
+
+    it('wipes what a user owns inside another user’s directory', async () => {
+        const host = await makeUser();
+        const doomed = await makeUser();
+        const dir = await fs.mkdir(host.userId, {
+            path: `${host.home}/Documents/guest`,
+        });
+        const file = await writeFile(
+            host,
+            `${host.home}/Documents/guest/theirs.txt`,
+            'x',
+            {
+                createMissingParents: true,
+            },
+        );
+        await server.clients.db.write(
+            'UPDATE fsentries SET user_id = ? WHERE id IN (?, ?)',
+            [doomed.userId, dir.id, file.id],
+        );
+
+        await fs.removeAllForUser(doomed.userId);
+
+        expect(await countOwned(doomed.userId)).toBe(0);
+        expect(await entryAt(host, '/Documents')).not.toBeNull();
+    });
+
+    it('wipes everything else, reports the failure, and finishes on a rerun', async () => {
+        const doomed = await makeUser();
+        const stuck = await writeFile(
+            doomed,
+            `${doomed.home}/Documents/stuck.txt`,
+            's',
+            {
+                createMissingParents: true,
+            },
+        );
+        await writeFile(doomed, `${doomed.home}/Pictures/fine.txt`, 'f', {
+            createMissingParents: true,
+        });
+        const deleteObjects = vi
+            .spyOn(server.stores.s3Object, 'deleteObjects')
+            .mockImplementation(async (input) =>
+                input.objectKeys.filter((key) => key === stuck.uuid),
+            );
+
+        await expect(fs.removeAllForUser(doomed.userId)).rejects.toMatchObject({
+            statusCode: 500,
+        });
+        deleteObjects.mockRestore();
+
+        // The file, its folder and the home: the path back to the object.
+        const left = (await server.clients.db.pread(
+            'SELECT path FROM fsentries WHERE user_id = ? ORDER BY path',
+            [doomed.userId],
+        )) as Array<{ path: string }>;
+        expect(left.map((row) => row.path)).toEqual([
+            doomed.home,
+            `${doomed.home}/Documents`,
+            `${doomed.home}/Documents/stuck.txt`,
+        ]);
+
+        await fs.removeAllForUser(doomed.userId);
+        expect(await countOwned(doomed.userId)).toBe(0);
+    });
+
+    it('stops between batches once its signal aborts', async () => {
+        const doomed = await makeUser();
+        await writeFile(doomed, `${doomed.home}/Documents/a.txt`, 'a', {
+            createMissingParents: true,
+        });
+        const controller = new AbortController();
+        controller.abort(new Error('lease lost'));
+
+        await expect(
+            fs.removeAllForUser(doomed.userId, controller.signal),
+        ).rejects.toThrow('lease lost');
+        expect(await countOwned(doomed.userId)).toBeGreaterThan(0);
+    });
+});
+
+describe('FSService Empty Trash', () => {
+    const emptyTrash = async (user: TestUser) =>
+        fs.remove(user.userId, {
+            entry: (await entryAt(user, '/Trash'))!,
+            recursive: true,
+            descendantsOnly: true,
+        });
+    const purgeRoots = async (userId: number) =>
+        (await server.clients.db.pread(
+            "SELECT uuid, path FROM fsentries WHERE user_id = ? AND parent_uid IS NULL AND name LIKE '.purge-%'",
+            [userId],
+        )) as Array<{ uuid: string; path: string }>;
+    const pendingPurges = async (rootUid: string) =>
+        server.clients.db.pread(
+            "SELECT subject FROM `background_tasks` WHERE `kind` = 'fs.purge' AND `subject` = ?",
+            [rootUid],
+        );
+    const trashed = async (user: TestUser) => {
+        const file = await writeFile(
+            user,
+            `${user.home}/Trash/album/deep/photo.txt`,
+            'pixels',
+            {
+                createMissingParents: true,
+            },
+        );
+        await writeFile(user, `${user.home}/Trash/note.txt`, 'note', {
+            createMissingParents: true,
+        });
+        return file;
+    };
+
+    it('empties Trash at once and deletes its contents in the background', async () => {
+        const user = await makeUser();
+        const file = await trashed(user);
+        const trash = (await entryAt(user, '/Trash'))!;
+        const removed: string[] = [];
+        const off = vi.spyOn(server.clients.event, 'emit').mockImplementation(((
+            key: string,
+            data: { entry?: FSEntry },
+        ) => {
+            // Other tests' purges may be waiting too.
+            if (key !== 'fs.remove.node') return;
+            if (data.entry?.userId === user.userId) {
+                removed.push(data.entry.path);
+            }
+        }) as never);
+
+        await emptyTrash(user);
+
+        // Gone from Trash, by listing and by path, but not deleted yet.
+        expect(await server.stores.fsEntry.hasChildren(trash)).toBe(false);
+        expect(await entryAt(user, '/Trash/note.txt')).toBeNull();
+        expect(await entryAt(user, '/Trash/album/deep/photo.txt')).toBeNull();
+        const [root] = await purgeRoots(user.userId);
+        expect(root).toBeDefined();
+        const moved = await server.stores.fsEntry.getEntryByUuidFromPrimary(
+            file.uuid,
+        );
+        expect(moved?.path).toBe(`${root!.path}/album/deep/photo.txt`);
+        expect(await pendingPurges(root!.uuid)).toHaveLength(1);
+        expect(removed).toEqual([]);
+
+        await server.services.backgroundTasks.sweep();
+        off.mockRestore();
+
+        expect(await purgeRoots(user.userId)).toEqual([]);
+        expect(
+            await server.stores.fsEntry.getEntryByUuidFromPrimary(file.uuid),
+        ).toBeNull();
+        expect(await pendingPurges(root!.uuid)).toEqual([]);
+        expect(removed).toHaveLength(4);
+        await expect(
+            server.stores.s3Object.getObjectStream(
+                { bucket: file.bucket!, objectKey: file.uuid },
+                file.bucketRegion!,
+            ),
+        ).rejects.toMatchObject({ name: 'NoSuchKey' });
+        expect(await entryAt(user, '/Trash')).not.toBeNull();
+    });
+
+    it('keeps the home findable and the waiting entries out of search', async () => {
+        const user = await makeUser();
+        await trashed(user);
+        const home = await server.stores.fsEntry.getRootEntryForUser(
+            user.userId,
+        );
+
+        await emptyTrash(user);
+
+        expect(
+            (await server.stores.fsEntry.getRootEntryForUser(user.userId))
+                ?.uuid,
+        ).toBe(home!.uuid);
+        expect(
+            await server.stores.fsEntry.searchByNameForUser(
+                user.userId,
+                'photo',
+            ),
+        ).toEqual([]);
+        await server.services.backgroundTasks.sweep();
+    });
+
+    it('takes a Trash item added afterwards as a separate purge', async () => {
+        const user = await makeUser();
+        await trashed(user);
+        await emptyTrash(user);
+        await writeFile(user, `${user.home}/Trash/note.txt`, 'again', {
+            createMissingParents: true,
+        });
+
+        expect(await entryAt(user, '/Trash/note.txt')).not.toBeNull();
+        await emptyTrash(user);
+        expect(await entryAt(user, '/Trash/note.txt')).toBeNull();
+        expect(await purgeRoots(user.userId)).toHaveLength(2);
+
+        await server.services.backgroundTasks.sweep();
+        expect(await purgeRoots(user.userId)).toEqual([]);
+    });
+
+    it('queues nothing for a Trash that is already empty', async () => {
+        const user = await makeUser();
+
+        await emptyTrash(user);
+
+        expect(await purgeRoots(user.userId)).toEqual([]);
+    });
+
+    it('retries a purge whose storage delete failed, keeping what is left', async () => {
+        const user = await makeUser();
+        const file = await trashed(user);
+        await emptyTrash(user);
+        const deleteObjects = vi
+            .spyOn(server.stores.s3Object, 'deleteObjects')
+            .mockImplementation(async (input) =>
+                input.objectKeys.filter((key) => key === file.uuid),
+            );
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        await server.services.backgroundTasks.sweep();
+        deleteObjects.mockRestore();
+        errors.mockRestore();
+
+        const [root] = await purgeRoots(user.userId);
+        expect(root).toBeDefined();
+        expect(
+            await server.stores.fsEntry.getEntryByUuidFromPrimary(file.uuid),
+        ).not.toBeNull();
+
+        await server.clients.db.write(
+            'UPDATE `background_tasks` SET `next_attempt_at` = 0 WHERE `subject` = ?',
+            [root!.uuid],
+        );
+        await server.services.backgroundTasks.sweep();
+        expect(await purgeRoots(user.userId)).toEqual([]);
+    });
+
+    it('wipes purge roots along with the rest of an account', async () => {
+        const user = await makeUser();
+        await trashed(user);
+        await emptyTrash(user);
+
+        await fs.removeAllForUser(user.userId);
+
+        const left = await server.clients.db.pread(
+            'SELECT id FROM fsentries WHERE user_id = ?',
+            [user.userId],
+        );
+        expect(left).toEqual([]);
+        // The purge finds nothing to do.
+        await server.services.backgroundTasks.sweep();
+    });
+
+    it('deletes in the request when emptying any other directory', async () => {
+        const user = await makeUser();
+        const file = await writeFile(
+            user,
+            `${user.home}/Documents/x/y.txt`,
+            'y',
+            {
+                createMissingParents: true,
+            },
+        );
+        const documents = (await entryAt(user, '/Documents'))!;
+
+        await fs.remove(user.userId, {
+            entry: documents,
+            recursive: true,
+            descendantsOnly: true,
+        });
+
+        expect(
+            await server.stores.fsEntry.getEntryByUuidFromPrimary(file.uuid),
+        ).toBeNull();
+        expect(await purgeRoots(user.userId)).toEqual([]);
     });
 });
