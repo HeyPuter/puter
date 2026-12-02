@@ -19,9 +19,13 @@
 
 import { OpenAI } from 'openai';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
-import type { IChatModel } from '../../../interfaces/chat/types.js';
+import type {
+    IChatModel,
+    ICompleteArguments,
+} from '../../../interfaces/chat/types.js';
 import { cachedRemoteCatalog } from '../../../shared/cachedRemoteCatalog.js';
 import { fetchAlibabaCatalog } from './catalog.js';
+import { requiredInputModalities } from '../../../interfaces/chat/utils/mediaParts.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import {
     type ChatProviderConfig,
@@ -30,6 +34,13 @@ import {
 } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
 import * as OpenAIUtil from '../../../protocols/openaiCompatible/OpenAIUtil.js';
 import { ALIBABA_MODELS } from './models.js';
+
+/** The `prompt_tokens_details` counts a model can price apart from text. */
+const MEDIA_USAGE_KEYS = [
+    'audio_tokens',
+    'image_tokens',
+    'video_tokens',
+] as const;
 
 export class AlibabaProvider extends OpenAICompatProvider {
     #apiBaseUrl: string;
@@ -50,9 +61,12 @@ export class AlibabaProvider extends OpenAICompatProvider {
             passthrough: ['temperature'],
             usageFields: new Set([
                 ...OpenAIUtil.OPENAI_USAGE_FIELDS,
-                'prompt_tokens_details.audio_tokens',
-                // The prompt tokens other than audio, billed as the prompt.
+                ...MEDIA_USAGE_KEYS.map(
+                    (key) => `prompt_tokens_details.${key}`,
+                ),
+                // The prompt tokens other than media, billed as the prompt.
                 'prompt_tokens_details.text_tokens',
+                'completion_tokens_details.text_tokens',
             ]),
         });
         this.#apiBaseUrl = (
@@ -68,25 +82,58 @@ export class AlibabaProvider extends OpenAICompatProvider {
         return this.#catalog();
     }
 
-    /** Prompt audio is billed at the model's audio rate where it has one. */
+    /**
+     * Prompt audio, image and video are billed at the model's rate for each
+     * where it has one, and so is the output of a prompt that carries any.
+     */
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
         const metered = super.meteredUsage(source, model);
-        if (model.costs.audio_tokens === undefined) return metered;
-        const { usage } = metered;
-        const reported = source.usage?.prompt_tokens_details?.audio_tokens;
-        const audioTokens =
-            typeof reported === 'number' && Number.isFinite(reported)
-                ? Math.min(Math.max(0, reported), usage.prompt_tokens)
-                : 0;
+        const base = metered.usage;
+        const usage = { ...base };
+        const details = source.usage?.prompt_tokens_details as
+            Record<string, unknown> | undefined;
+        let hasMedia = false;
+        for (const key of MEDIA_USAGE_KEYS) {
+            const reported = details?.[key];
+            if (
+                typeof reported !== 'number' ||
+                !Number.isFinite(reported) ||
+                reported <= 0
+            )
+                continue;
+            hasMedia = true;
+            if (model.costs[key] === undefined) continue;
+            const tokens = Math.min(reported, Math.max(0, usage.prompt_tokens));
+            usage.prompt_tokens -= tokens;
+            usage[key] = tokens;
+        }
+        const mediaOutputRate = model.costs.multimodal_output_tokens;
+        const outputCost =
+            hasMedia && typeof mediaOutputRate === 'number'
+                ? usage.completion_tokens * mediaOutputRate
+                : undefined;
+        if (model.costs.audio_tokens !== undefined) usage.audio_tokens ??= 0;
+        else if (!hasMedia) return metered;
         return {
             ...metered,
-            usage: {
-                ...usage,
-                prompt_tokens: usage.prompt_tokens - audioTokens,
-                audio_tokens: audioTokens,
-            },
-            usageDetails: OpenAIUtil.usageDetailsFromTrackedUsage(usage),
+            usage,
+            ...(outputCost !== undefined
+                ? {
+                      meterOptions: {
+                          costOverrides: { completion_tokens: outputCost },
+                      },
+                  }
+                : {}),
+            usageDetails: OpenAIUtil.usageDetailsFromTrackedUsage(base),
         };
+    }
+
+    /** The credit hold prices a media prompt's output at the multimodal rate. */
+    requestPricing(args: ICompleteArguments, model: IChatModel) {
+        return model.costs.multimodal_output_tokens !== undefined &&
+            requiredInputModalities(args.messages).length > 0
+            ? { outputKey: 'multimodal_output_tokens' }
+            : {};
     }
 
     #catalog = cachedRemoteCatalog({

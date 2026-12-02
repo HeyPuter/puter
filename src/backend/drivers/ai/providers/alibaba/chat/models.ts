@@ -211,8 +211,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.6-flash-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 19,
-            completion_tokens: 113,
+            prompt_tokens: 25,
+            completion_tokens: 150,
         },
         max_tokens: 65_536,
     },
@@ -232,9 +232,9 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.7-plus-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 50,
-            completion_tokens: 300,
-            cached_tokens: 5,
+            prompt_tokens: 40,
+            completion_tokens: 160,
+            cached_tokens: 8,
         },
         max_tokens: 65_536,
     },
@@ -475,8 +475,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.6-35b-a3b-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 24.8,
-            completion_tokens: 148.5,
+            prompt_tokens: 37.5,
+            completion_tokens: 225,
         },
     },
     {
@@ -552,7 +552,11 @@ export const ALIBABA_MODELS: IChatModel[] = [
             tokens: 1_000_000,
             prompt_tokens: 43,
             audio_tokens: 381,
+            image_tokens: 78,
+            video_tokens: 78,
             completion_tokens: 166,
+            // The output rate when the prompt carries image, audio or video.
+            multimodal_output_tokens: 306,
         },
     },
     // -- Translation models -----------------------------------------
@@ -841,7 +845,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             tokens: 1_000_000,
             prompt_tokens: 3,
             completion_tokens: 13,
-            cached_tokens: 0.3,
+            cached_tokens: 0.6,
         },
     },
     // No vendor-documented release date; omitted rather than guessed.
