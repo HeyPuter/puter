@@ -183,7 +183,12 @@ describe('buildUserDetails lookups', () => {
             user,
             {
                 ...d,
-                config: { ...d.config, teams_enabled: true },
+                // A revalidate URL is only built against a configured origin.
+                config: {
+                    ...d.config,
+                    origin: 'https://puter.test',
+                    teams_enabled: true,
+                },
                 services: {
                     oidc: {
                         getLinkedProviderForUser: () =>
@@ -261,6 +266,49 @@ describe('buildUserDetails lookups', () => {
             warn.mockRestore();
         }
         expect(tailKeys(details)).toEqual(['directories', 'last_activity_ts']);
+    });
+});
+
+describe('the revalidate URL', () => {
+    it("uses an auth.reauth.options listener's URL for an OIDC-only account", async () => {
+        const user = { ...(await makeUser()), password: null };
+        const listener = (
+            _key: unknown,
+            data: { userUuid: string; revalidateUrl: string | null },
+        ) => {
+            if (data.userUuid === user.uuid) {
+                data.revalidateUrl = 'https://puter.test/auth/sso/revalidate';
+            }
+        };
+        server.clients.event.on('auth.reauth.options', listener);
+        try {
+            const details = await buildUserDetails(user, deps(), {
+                isUser: true,
+            });
+            expect(details.oidc_revalidate_url).toBe(
+                'https://puter.test/auth/sso/revalidate',
+            );
+        } finally {
+            server.clients.event.off('auth.reauth.options', listener);
+        }
+    });
+
+    it('does not ask for one for a password account', async () => {
+        const user = await makeUser();
+        const heard: string[] = [];
+        const listener = (_key: unknown, data: { userUuid: string }) => {
+            heard.push(data.userUuid);
+        };
+        server.clients.event.on('auth.reauth.options', listener);
+        try {
+            const details = await buildUserDetails(user, deps(), {
+                isUser: true,
+            });
+            expect(details).not.toHaveProperty('oidc_revalidate_url');
+            expect(heard).not.toContain(user.uuid);
+        } finally {
+            server.clients.event.off('auth.reauth.options', listener);
+        }
     });
 });
 

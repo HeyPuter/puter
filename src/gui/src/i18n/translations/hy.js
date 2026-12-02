@@ -76,7 +76,6 @@ const hy = {
         delete_account: 'Ջնջել հաշիվը',
         delete_permanently: 'Ընդմիշտ ջնջել',
         deleting_file: 'Ջնջվում է %%',
-        deploy_as_app: 'Տեղադրել որպես հավելված',
         descending: 'Նվազող',
         desktop: 'Աշխատասեղան',
         developers: 'Ծրագրավորողներ',

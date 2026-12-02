@@ -166,6 +166,44 @@ describe('createEgressMeteringMiddleware', () => {
         });
     });
 
+    it('lets a request admitted on the storage reserve spend it on its egress and storage ops', () => {
+        const { req, res, buffered } = run({ storageReserveUser: 'user-1' });
+        (req as Request).storageOps = { read: 2 };
+        res.end(Buffer.alloc(100));
+        finish(res);
+
+        const { usages } = buffered[0]!;
+        expect(usages.map((u) => u.usageType).sort()).toEqual([
+            'egress:bytes',
+            'storage:read:ops',
+        ]);
+        for (const usage of usages) {
+            expect(usage.storageReserveCost).toBe(usage.costOverride);
+        }
+    });
+
+    it('keeps the reserve out of usage no admitted request ran up', () => {
+        const unmarked = run();
+        unmarked.res.end('x');
+        finish(unmarked.res);
+        expect(
+            unmarked.buffered[0]!.usages[0]!.storageReserveCost,
+        ).toBeUndefined();
+
+        // Admitted for the visitor, billed to someone else.
+        const owner = actor('owner-1');
+        const billedElsewhere = run({
+            storageReserveUser: 'user-1',
+            egressActor: owner,
+        });
+        billedElsewhere.res.end('x');
+        finish(billedElsewhere.res);
+        expect(billedElsewhere.buffered[0]!.actor).toBe(owner);
+        expect(
+            billedElsewhere.buffered[0]!.usages[0]!.storageReserveCost,
+        ).toBeUndefined();
+    });
+
     it('bills `egressActor` ahead of the requesting actor', () => {
         const owner = actor('owner-1');
         const { res, buffered } = run({

@@ -43,8 +43,9 @@ import {
 } from '../../stores/systemKv/SystemKVStore.js';
 import { KV_SHARE_HANDLE_WIDTHS } from '../../stores/events/columnWidths.js';
 import {
-    actorHasCredits,
-    assertActorHasCredits,
+    actorCanUseStorage,
+    assertActorCanUseStorage,
+    withStorageReserve,
 } from '../../services/metering/enforcement.js';
 import { isKvHandleId } from '../../services/events/subjects.js';
 import {
@@ -62,6 +63,7 @@ import {
 } from '../../util/pagination.js';
 import { predatesApp } from '../../util/appGeneration.js';
 import { KV_COSTS } from './costs.js';
+import type { UsageInput } from '../../services/metering/types.js';
 import {
     KV_HANDLE_NAMESPACE_BUDGET,
     KV_HANDLE_WRITE_UNIT_WEIGHT,
@@ -117,7 +119,8 @@ interface HandleBudget {
 }
 
 type KvListResult =
-    unknown[] | { items: unknown[]; cursor?: string; total?: number };
+    | unknown[]
+    | { items: unknown[]; cursor?: string; total?: number };
 
 /**
  * A listing of another namespace, cross-app or through a handle: what its
@@ -423,10 +426,11 @@ export class KVStoreDriver extends PuterDriver {
         // stays reachable after it: an account that has run out still has to be
         // able to get its data out of the way of the next thing it stores.
         if (!CREDIT_UNGATED_KV_METHODS.has(method)) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 actor,
                 this.config,
+                { req: Context.get('req') },
             );
         }
 
@@ -655,7 +659,8 @@ export class KVStoreDriver extends PuterDriver {
         const decoded = decodeCursor(cursor);
         const reverse = decoded?.reverse === true;
         const position = (reverse ? decoded?.key : decoded) as
-            { namespace?: unknown; key?: unknown } | undefined;
+            | { namespace?: unknown; key?: unknown }
+            | undefined;
         if (position?.namespace !== listing.namespace) throw outsideRegion();
         const key = this.#relativeKey(position.key, listing.prefix);
         return sealCursor(
@@ -792,14 +797,21 @@ export class KVStoreDriver extends PuterDriver {
         const actor = opts.actor;
         if (!actor) return;
         const metering = this.services.metering;
+        const req = Context.get('req');
+        const usageOf = (
+            usageType: keyof typeof KV_COSTS,
+            amount: number,
+        ): UsageInput[] =>
+            withStorageReserve(req, actor, [
+                {
+                    usageType,
+                    usageAmount: amount,
+                    costOverride: KV_COSTS[usageType] * amount,
+                },
+            ]);
         if (usage.read > 0) {
             void metering
-                .incrementUsage(
-                    actor,
-                    'kv:read',
-                    usage.read,
-                    KV_COSTS['kv:read'] * usage.read,
-                )
+                .batchIncrementUsages(actor, usageOf('kv:read', usage.read))
                 .catch((e) =>
                     console.warn(
                         '[kv] metering kv:read failed:',
@@ -812,22 +824,14 @@ export class KVStoreDriver extends PuterDriver {
             // call would cost more than the call records, which would undo the
             // saving the cache exists for. Buffered in with the actor's other
             // sub-microcent usage and written once for all of it.
-            metering.bufferIncrementUsages(actor, [
-                {
-                    usageType: 'kv:read:cached',
-                    usageAmount: usage.cachedRead,
-                    costOverride: KV_COSTS['kv:read:cached'] * usage.cachedRead,
-                },
-            ]);
+            metering.bufferIncrementUsages(
+                actor,
+                usageOf('kv:read:cached', usage.cachedRead),
+            );
         }
         if (usage.write > 0) {
             void metering
-                .incrementUsage(
-                    actor,
-                    'kv:write',
-                    usage.write,
-                    KV_COSTS['kv:write'] * usage.write,
-                )
+                .batchIncrementUsages(actor, usageOf('kv:write', usage.write))
                 .catch((e) =>
                     console.warn(
                         '[kv] metering kv:write failed:',
@@ -1030,10 +1034,11 @@ export class KVStoreDriver extends PuterDriver {
         // the same egress every other read is turned away for, and a total is
         // a count over the whole namespace that naming keys doesn't need.
         if (args.as !== 'keys' || args.includeTotal) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 opts.actor,
                 this.config,
+                { req: Context.get('req') },
             );
         }
         const handlePrefix = opts.handlePrefix;
@@ -1230,12 +1235,14 @@ export class KVStoreDriver extends PuterDriver {
         ) {
             return null;
         }
-        // Nor does an account out of credits, whose other reads are refused.
+        // Nor does an account whose other reads are refused for budget. The
+        // write, metered before this check, bills normally; the egress is tagged.
         if (
-            !(await actorHasCredits(
+            !(await actorCanUseStorage(
                 this.services.metering,
                 opts.actor,
                 this.config,
+                { req: Context.get('req') },
             ))
         ) {
             return null;

@@ -71,7 +71,6 @@ const ml = {
         delete_account: 'അക്കൗണ്ട് ഇല്ലാതാക്കുക',
         delete_permanently: 'സ്ഥിരമായി ഇല്ലാതാക്കുക',
         deleting_file: '%% ഇല്ലാതാക്കുന്നു',
-        deploy_as_app: 'ആപ്പായി വിന്യസിക്കുക',
         descending: 'അവരോഹണം',
         desktop: 'ഡെസ്ക്ടോപ്പ്',
         developers: 'ഡെവലപ്പർമാർ',

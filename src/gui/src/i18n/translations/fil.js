@@ -74,7 +74,6 @@ const fil = {
         delete_account: 'Burahin ang account',
         delete_permanently: 'Permanenteng tanggalin',
         deleting_file: 'Tinatanggal ang %%',
-        deploy_as_app: 'I-deploy bilang app',
         descending: 'Pababa',
         desktop: 'Desktop',
         developers: 'Mga developer',

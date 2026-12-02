@@ -5,6 +5,7 @@
 // Invoked with the FileSystem module as `this`.
 
 import { parseResponse } from '../../../../lib/networkUtils.js';
+import { noteUsageExhausted } from '../../../../lib/usageExhausted.js';
 import path from 'path-browserify';
 import { normalizeThumbnailData } from './thumbnails.js';
 
@@ -322,6 +323,8 @@ export function performLegacyBatchUpload (ctx) {
         if ( xhr.readyState !== 4 ) {
             return;
         }
+        // A raw XHR, so it isn't covered by the hook `buildXhr` adds.
+        noteUsageExhausted(xhr, `${this.APIOrigin}/batch`, this.puter);
 
         const resp = await parseResponse(xhr);
         if ( aborted ) return;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PreludeClient } from './PreludeClient';
+import { PreludeClient, PreludeRequestError } from './PreludeClient';
 import type { IConfig } from '../../types';
 
 const makeClient = (apiKey?: string) =>
@@ -247,5 +247,62 @@ describe('PreludeClient', () => {
         await expect(
             makeClient('sk_test').checkVerification('+1', 'x'),
         ).rejects.toThrow(/Prelude .* failed: 400/);
+    });
+
+    const errorReply = (status: number, body: unknown) =>
+        fetchMock.mockResolvedValue({
+            ok: false,
+            status,
+            json: async () => body,
+        } as unknown as Response);
+
+    it.each([
+        [429, 'premature_retry', 'rate_limited'],
+        [429, 'too_many_attempts', 'rate_limited'],
+        [429, 'too_many_checks', 'rate_limited'],
+        [400, 'region_blocked_by_customer', 'country'],
+        [400, 'invalid_phone_number', 'number'],
+    ])('reads a %i %s reply as a %s refusal', async (status, code, refusal) => {
+        errorReply(status, { code, message: 'refused' });
+        await expect(
+            makeClient('sk_test').createVerification('+14155550123'),
+        ).rejects.toMatchObject({
+            name: 'PreludeRequestError',
+            status,
+            code,
+            refusal,
+            message: `Prelude /verification failed: ${status} refused`,
+        });
+    });
+
+    it('leaves errors about the Prelude account unclassified', async () => {
+        errorReply(402, { code: 'insufficient_balance', message: 'top up' });
+        const err = await makeClient('sk_test')
+            .createVerification('+14155550123')
+            .then(
+                () => null,
+                (e: unknown) => e,
+            );
+        expect(err).toBeInstanceOf(PreludeRequestError);
+        expect(err).toMatchObject({
+            code: 'insufficient_balance',
+            refusal: null,
+        });
+    });
+
+    it('classifies no refusal for a missing or inherited code', async () => {
+        errorReply(400, { code: 'constructor' });
+        await expect(
+            makeClient('sk_test').createVerification('+14155550123'),
+        ).rejects.toMatchObject({ refusal: null });
+
+        errorReply(500, 'not json');
+        await expect(
+            makeClient('sk_test').createVerification('+14155550123'),
+        ).rejects.toMatchObject({
+            status: 500,
+            code: undefined,
+            refusal: null,
+        });
     });
 });
