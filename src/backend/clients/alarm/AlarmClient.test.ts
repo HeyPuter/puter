@@ -236,6 +236,49 @@ describe('AlarmClient alert payload', () => {
         expect(record.fields.b.length).toBeLessThanOrEqual(4000);
     });
 
+    it('shrinks the values to keep an oversized event line parseable', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('big', 'x', {
+            a: 'a\n'.repeat(5000),
+            b: 'b'.repeat(5000),
+            c: 'c'.repeat(5000),
+            d: 'd'.repeat(5000),
+        });
+
+        const prefix = `[alarm] EVENT ${seen[0].eventId} `;
+        const line = vi
+            .mocked(console.log)
+            .mock.calls.map(([message]) => String(message))
+            .find((message) => message.startsWith(prefix))!;
+        const json = line.slice(prefix.length);
+        expect(json.length).toBeLessThanOrEqual(15_000);
+        expect(Object.keys(JSON.parse(json).fields)).toEqual([
+            'a',
+            'b',
+            'c',
+            'd',
+        ]);
+    });
+
+    it('routes a repeat by its latest severity and channel', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('sender:1', 'weak signal', {}, 'info', {
+            channel: 'email',
+        });
+        client.create('sender:1', 'strong signal', {}, 'warning');
+
+        expect(
+            seen.map(({ severity, channel }) => ({ severity, channel })),
+        ).toEqual([
+            { severity: 'info', channel: 'email' },
+            { severity: 'warning', channel: undefined },
+        ]);
+    });
+
     it('keeps one failing handler from starving the others', async () => {
         const client = makeClient();
         client.addAlertHandler(
@@ -250,6 +293,9 @@ describe('AlarmClient alert payload', () => {
         await Promise.resolve();
 
         expect(seen).toHaveLength(1);
+        expect(console.error).toHaveBeenCalledWith(
+            `[alarm] broken alert handler failed for ${seen[0].eventId}: transport down`,
+        );
     });
 
     it('suppresses alarms once draining', () => {
@@ -302,7 +348,11 @@ describe('AlarmClient transport registration', () => {
         client.create('quiet:thing', 'informational', {}, 'info');
         client.create('slow:thing', 'look at this today', {}, 'warning');
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-        expect(String(fetchMock.mock.calls[0])).not.toContain('informational');
+        const [, init] = fetchMock.mock.calls[0] as unknown as [
+            string,
+            { body: string },
+        ];
+        expect(JSON.parse(init.body).text).toContain('look at this today');
 
         vi.unstubAllGlobals();
     });
@@ -621,7 +671,7 @@ describe('AlarmClient channel keys', () => {
         expect(seen[1]).not.toHaveProperty('channel');
     });
 
-    it('keeps the channel of the first occurrence', () => {
+    it('takes the channel of the latest occurrence', () => {
         const client = makeClient();
         const seen = capture(client);
 
@@ -630,7 +680,7 @@ describe('AlarmClient channel keys', () => {
 
         expect(seen.map((alert) => alert.channel)).toEqual([
             'billing',
-            'billing',
+            'ai_providers',
         ]);
     });
 });

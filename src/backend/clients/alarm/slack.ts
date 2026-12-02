@@ -34,6 +34,14 @@ const MAX_FIELD_VALUE = 400;
 const MAX_TRACE = 3000;
 /** Values under this length sit two-per-row in the Slack attachment. */
 const SHORT_FIELD_LENGTH = 40;
+/**
+ * Slack's attachment footer limit; the alarm id goes last so it's what gets
+ * cut.
+ */
+const MAX_FOOTER = 300;
+/** Retries of a rate-limited (429) request, each after its `Retry-After`. */
+const MAX_RATE_LIMIT_RETRIES = 2;
+const MAX_RETRY_AFTER_MS = 30_000;
 
 const STYLE: Record<PagerSeverity, { emoji: string; color: string }> = {
     critical: { emoji: ':rotating_light:', color: '#d64545' },
@@ -96,8 +104,8 @@ export function buildSlackMessage(
     }
     for (const [key, value] of Object.entries(summary ? {} : alert.fields)) {
         if (fields.length >= MAX_FIELDS) break;
-        // `error` is already rendered as the trace block below.
-        if (key === 'error') continue;
+        // An Error's stack is rendered as the trace block below.
+        if (key === 'error' && alert.trace) continue;
         const rendered = truncate(value, MAX_FIELD_VALUE);
         fields.push({
             title: key,
@@ -106,9 +114,10 @@ export function buildSlackMessage(
         });
     }
 
-    const footerParts = summary ? [alert.shortId] : [alert.shortId, alert.id];
+    const footerParts = [alert.shortId];
     if (opts.serverId) footerParts.push(opts.serverId);
     footerParts.push(alert.eventId);
+    if (!summary) footerParts.push(alert.id);
 
     return {
         text: headline,
@@ -119,7 +128,7 @@ export function buildSlackMessage(
                 color: style.color,
                 fallback: `[${alert.severity}] ${alert.message}`,
                 fields,
-                footer: footerParts.join(' • '),
+                footer: truncate(footerParts.join(' • '), MAX_FOOTER),
                 mrkdwn_in: ['text'],
                 ...(alert.trace && !summary
                     ? {
@@ -178,7 +187,9 @@ export function createSlackAlertHandler(
         : postToWebhook(conf.webhookUrl as string);
 
     return async (alert) => {
-        if (!lastPosted.shouldEmit(alert.id)) return;
+        // Keyed by severity too, so an escalation posts right away.
+        const throttleKey = `${alert.severity}:${alert.id}`;
+        if (!lastPosted.shouldEmit(throttleKey)) return;
 
         const message = buildSlackMessage(alert, {
             channel: resolveSlackChannel(conf, alert),
@@ -189,7 +200,7 @@ export function createSlackAlertHandler(
             return await post(message, alert);
         } catch (err) {
             // A rejected post shouldn't leave the id marked as delivered.
-            lastPosted.delete(alert.id);
+            lastPosted.delete(throttleKey);
             throw err;
         }
     };
@@ -266,16 +277,37 @@ function slackApi<T>(method: string, init: RequestInit): Promise<T> {
     });
 }
 
-/** The timeout covers `read` as well as the response headers. */
+/**
+ * The timeout covers `read` as well as the response headers. A 429 is retried
+ * after its `Retry-After`, since a one-off alarm has no later occurrence to
+ * post instead.
+ */
 async function slackFetch<T>(
     url: string,
     init: RequestInit,
     read: (res: Response) => Promise<T>,
 ): Promise<T> {
-    return read(
-        await fetch(url, {
+    for (let attempt = 0; ; attempt++) {
+        const res = await fetch(url, {
             ...init,
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        }),
-    );
+        });
+        if (res.status !== 429 || attempt >= MAX_RATE_LIMIT_RETRIES) {
+            return read(res);
+        }
+        try {
+            await res.body?.cancel();
+        } catch {
+            // Only frees the connection; the retry doesn't need it.
+        }
+        await new Promise((resolve) => {
+            setTimeout(resolve, retryAfterMs(res)).unref?.();
+        });
+    }
+}
+
+function retryAfterMs(res: Response): number {
+    const seconds = Number(res.headers?.get('retry-after'));
+    const ms = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
+    return Math.min(ms, MAX_RETRY_AFTER_MS);
 }

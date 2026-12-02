@@ -63,8 +63,28 @@ describe('buildSlackMessage', () => {
             { title: 'threshold', value: '1000', short: true },
         ]);
         expect(msg.attachments[0].footer).toBe(
-            'amber-delta-fox • cronMonitor:high_aiLogEntries • oregon • 0b9e7c1a-5d1f-4c4e-9a3b-2f6d8e1c7a90',
+            'amber-delta-fox • oregon • 0b9e7c1a-5d1f-4c4e-9a3b-2f6d8e1c7a90 • cronMonitor:high_aiLogEntries',
         );
+    });
+
+    it('cuts a long alarm id from the footer before the event id', () => {
+        const msg = buildSlackMessage(
+            alert({ id: `http_500:${'x'.repeat(500)}` }),
+        );
+        const footer = msg.attachments[0].footer;
+        expect(footer.length).toBeLessThanOrEqual(300);
+        expect(footer).toContain('0b9e7c1a-5d1f-4c4e-9a3b-2f6d8e1c7a90');
+    });
+
+    it('shows an error field that has no stack', () => {
+        const msg = buildSlackMessage(
+            alert({ fields: { error: "'card_declined'" } }),
+        );
+        expect(msg.attachments[0].fields).toContainEqual({
+            title: 'error',
+            value: "'card_declined'",
+            short: true,
+        });
     });
 
     it('marks repeats with an occurrence count', () => {
@@ -226,6 +246,53 @@ describe('createSlackAlertHandler', () => {
 
         await expect(handler(alert())).rejects.toThrow('socket hang up');
         await handler(alert());
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries a rate-limited post after its Retry-After', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: false,
+            status: 429,
+            headers: new Headers({ 'retry-after': '2' }),
+        });
+        const handler = createSlackAlertHandler({
+            webhookUrl: 'https://hooks.example/abc',
+        });
+
+        const posted = handler(alert());
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await posted;
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up after two rate-limited retries', async () => {
+        fetchMock.mockResolvedValue({
+            ok: false,
+            status: 429,
+            headers: new Headers({ 'retry-after': '1' }),
+        });
+        const handler = createSlackAlertHandler({
+            webhookUrl: 'https://hooks.example/abc',
+        });
+
+        const posted = expect(handler(alert())).rejects.toThrow('429');
+        await vi.advanceTimersByTimeAsync(2000);
+        await posted;
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('posts an escalation inside the throttle window', async () => {
+        const handler = createSlackAlertHandler({
+            webhookUrl: 'https://hooks.example/abc',
+            repeatThrottleMs: 60_000,
+        });
+
+        await handler(alert({ severity: 'info' }));
+        await handler(
+            alert({ severity: 'warning', repeatCount: 2, isRepeat: true }),
+        );
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 

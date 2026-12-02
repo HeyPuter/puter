@@ -236,6 +236,12 @@ export const transformToV2 = (source) => {
         };
     }
 
+    // Pager: PagerDuty is gone; keep the rest.
+    if ( source.pager ) {
+        const { pagerduty: _pagerduty, ...pager } = source.pager;
+        if ( Object.keys(pager).length > 0 ) out.pager = pager;
+    }
+
     // Captcha
     if ( svc.captcha ) out.captcha = svc.captcha;
 

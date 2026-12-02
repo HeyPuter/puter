@@ -87,6 +87,9 @@ key, so urgent alarms from every area land in one channel: for example
 `critical` and `error` in `#alerts-critical`, and `warning` in
 `#alerts-warning`. A severity it doesn't list goes by its key.
 
+A repeat of an alarm id goes where its latest call says, so an alarm raised
+again at a higher severity reaches that severity's channel.
+
 The keys in use:
 
 | Key             | Area                                                       |
@@ -107,9 +110,11 @@ A post leads with the severity and the message, or the `summary`. Below it:
 
 - `source`, the first frame of the attached `error`'s stack outside Node and
   `node_modules`, as a repo-relative `path:line:col`.
-- The alarm's fields, up to 12, each cut at 400 characters.
+- The alarm's fields, up to 12, each cut at 400 characters. An `error` field
+  that isn't an `Error` shows here; an `Error` shows as the stack below.
 - The stack, without Node's internal frames, cut at 3,000 characters.
-- A footer with the short id, the alarm id, the server id and the event id.
+- A footer with the short id, the server id, the event id and the alarm id,
+  cut at Slack's 300-character limit.
 
 The HTTP error handler attaches an `HttpError`'s `fields` to its alarm as
 `details`, so put what a responder needs (which upstreams failed, and how)
@@ -122,7 +127,9 @@ Each alert gets a UUID event id, shown at the end of the post's footer. The
 node logs the alert in full on one line, `[alarm] EVENT <id> {json}`, with the
 alarm id, severity, count, message, source and fields, so search the logs for
 the id to read what the post summarized or cut. An `error` field includes its
-stack. Message and field values are capped at 4,000 characters each.
+stack. Message and field values are capped at 4,000 characters each, and cut
+shorter when the line would pass 15,000 bytes. A delivery that fails logs the
+event id with the error.
 
 ## Phone calls
 
@@ -210,10 +217,13 @@ hasn't recurred for 24 hours is forgotten, and the client holds at most 1000
 at once, dropping the least recently raised first. Either way the next
 occurrence is a new alarm, with its count and burst starting over.
 
-Below that, Slack won't repost the same alarm id within
+Below that, Slack won't repost the same alarm id at the same severity within
 `repeatThrottleMs` (default 15 minutes). The first occurrence always posts,
 and the next one that gets through reports how many piled up in between —
 so a hot loop reads as one message with a count, not a wall of them.
+
+A post Slack rate-limits (HTTP 429) is retried up to twice, each after the
+wait Slack asks for, capped at 30 seconds.
 
 ## AI model catalog monitoring
 

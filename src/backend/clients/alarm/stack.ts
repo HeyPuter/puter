@@ -17,8 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** `at fn (location)` or `at location`. */
-const FRAME = /^\s+at (?:.+? \((.+)\)|(.+))$/;
+/** `at fn (location)` or `at location`, either one possibly `async`. */
+const FRAME = /^\s+at (?:async )?(?:.+? \((.+)\)|(.+))$/;
 /** A real location ends in `:line:col`; `<anonymous>` and `index 0` don't. */
 const LINE_AND_COLUMN = /:\d+:\d+$/;
 

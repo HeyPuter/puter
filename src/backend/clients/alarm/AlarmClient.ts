@@ -90,6 +90,8 @@ const CALL_LINK_WAIT_MS = 15 * 1000;
 const MAX_EVENT_VALUE = 4000;
 /** Longer stdout lines can reach the log store split into several entries. */
 const MAX_EVENT_LINE = 15_000;
+/** Values aren't cut below this to fit the line, however many there are. */
+const MIN_EVENT_VALUE = 100;
 
 // -- Helpers ----------------------------------------------------------
 
@@ -190,19 +192,28 @@ function cleanFields(fields: AlarmFields): Record<string, string> {
  * stack.
  */
 function eventLogLine(alert: AlertPayload): string {
-    const fields: Record<string, string> = {};
-    for (const [key, value] of Object.entries(alert.fields)) {
-        fields[key] = truncate(value, MAX_EVENT_VALUE);
+    const entries = Object.entries(alert.fields);
+    // Shrink the values rather than cut the JSON, so the line always parses.
+    for (let cap = MAX_EVENT_VALUE; ; cap = Math.floor(cap / 2)) {
+        const value = (text: string) =>
+            truncate(text, Math.max(cap, MIN_EVENT_VALUE));
+        const json = JSON.stringify({
+            id: alert.id,
+            severity: alert.severity,
+            count: alert.repeatCount,
+            message: value(alert.message),
+            ...(alert.source ? { source: alert.source } : {}),
+            fields: Object.fromEntries(
+                entries.map(([key, text]) => [key, value(text)]),
+            ),
+        });
+        if (
+            Buffer.byteLength(json) <= MAX_EVENT_LINE ||
+            cap <= MIN_EVENT_VALUE
+        ) {
+            return `[alarm] EVENT ${alert.eventId} ${json}`;
+        }
     }
-    const json = JSON.stringify({
-        id: alert.id,
-        severity: alert.severity,
-        count: alert.repeatCount,
-        message: truncate(alert.message, MAX_EVENT_VALUE),
-        ...(alert.source ? { source: alert.source } : {}),
-        fields,
-    });
-    return `[alarm] EVENT ${alert.eventId} ${truncate(json, MAX_EVENT_LINE)}`;
 }
 
 // -- AlarmClient ------------------------------------------------------
@@ -305,6 +316,10 @@ export class AlarmClient extends PuterClient {
         if (existing) {
             this.alarms.delete(id);
             this.alarms.set(id, existing);
+            // The latest call decides where a repeat goes, so an escalation
+            // reaches its new channel.
+            existing.severity = severity;
+            existing.channel = opts.channel;
             existing.summary = opts.summary;
             this.recordOccurrence(existing, message, fields);
             this.handleRepeat(existing);
@@ -562,7 +577,7 @@ async function deliver(
         return (await handler(payload)) as AlertDelivery | undefined;
     } catch (err) {
         console.error(
-            `[alarm] ${name} alert handler failed: ${(err as Error)?.message}`,
+            `[alarm] ${name} alert handler failed for ${payload.eventId}: ${(err as Error)?.message}`,
         );
     }
 }
