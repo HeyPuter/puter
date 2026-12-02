@@ -941,6 +941,98 @@ describe('ChatCompletionDriver fallback opt-out', () => {
     });
 });
 
+describe('ChatCompletionDriver qualified model names', () => {
+    const INFRON_ROUTE = 'infron:deepseek/deepseek-v4-pro';
+
+    it('serves a puterId on its own provider first, then falls back', async () => {
+        const attempts = await attemptsFor(INFRON_ROUTE);
+
+        expect(attempts[0]).toMatchObject({
+            provider: 'infron',
+            model: INFRON_ROUTE,
+        });
+        expect(attempts[1]).toMatchObject({ provider: 'deepseek' });
+    });
+
+    it('tries only the named route with fallback: false', async () => {
+        const attempts = await attemptsFor(INFRON_ROUTE, undefined, {
+            fallback: false,
+        });
+
+        expect(attempts).toEqual([
+            expect.objectContaining({ provider: 'infron' }),
+        ]);
+    });
+
+    it('picks one of two routes the same reseller carries', async () => {
+        const attempts = await attemptsFor(
+            'openrouter:deepseek-ai/deepseek-v4-pro',
+            undefined,
+            { fallback: false },
+        );
+
+        expect(attempts).toEqual([
+            expect.objectContaining({
+                provider: 'openrouter',
+                model: 'openrouter:deepseek-ai/deepseek-v4-pro',
+            }),
+        ]);
+    });
+
+    it('passes over a marked named route while fallback is on', async () => {
+        markRouteUnhealthy('infron', INFRON_ROUTE);
+
+        const attempts = await attemptsFor(INFRON_ROUTE);
+
+        expect(attempts[0]).toMatchObject({ provider: 'deepseek' });
+        expect(attempts.map((a) => a.provider)).not.toContain('infron');
+    });
+
+    it('still tries a marked named route with fallback: false', async () => {
+        markRouteUnhealthy('infron', INFRON_ROUTE);
+
+        const attempts = await attemptsFor(INFRON_ROUTE, undefined, {
+            fallback: false,
+        });
+
+        expect(attempts).toEqual([
+            expect.objectContaining({ provider: 'infron' }),
+        ]);
+    });
+
+    it.each(['deepseek-v4-pro', 'deepseek/deepseek-v4-pro'])(
+        'lets Puter choose the provider for %s',
+        async (name) => {
+            const attempts = await attemptsFor(name);
+            expect(attempts[0]).toMatchObject({ provider: 'deepseek' });
+        },
+    );
+
+    it('answers a reseller puterId from that reseller', async () => {
+        createMock.mockReset();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { role: 'assistant', content: 'hi' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+        });
+
+        await expect(
+            withTestActor(() =>
+                driver.complete({
+                    model: 'openrouter:meta/muse-spark-1.2',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            ),
+        ).resolves.toMatchObject({ message: { content: 'hi' } });
+        expect(createMock).toHaveBeenCalledTimes(1);
+        expect(createMock.mock.calls[0]![0].model).toBe('meta/muse-spark-1.2');
+    });
+});
+
 // Each attempt in a fallback chain is a whole completion at that model's
 // prices, so each one has to clear the credit gate on its own. The chain used
 // to re-check with a nominal 1-microcent amount, which any account with a

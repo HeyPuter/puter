@@ -360,6 +360,8 @@ Streaming is unaffected by normalization: streamed [`ChatResponseChunk`](/Object
 
 We use different providers for different models and try to use the best provider available at the time of the request. Providers currently include Alibaba Cloud, Anthropic, Azure OpenAI, DeepSeek, Google, Infron, Meta, MiniMax, Mistral, Moonshot AI, OpenAI, OpenRouter, Together AI, xAI, and Z.AI. Call [`puter.ai.listModelProviders()`](/AI/listModelProviders) for the current list, or pass `provider` in the options object to pin a request to one of them.
 
+A model's `puterId` from [`puter.ai.listModels()`](/AI/listModels/), such as `openrouter:meta/muse-spark-1.2`, also picks its provider, the same way `provider` does. Other model names, such as `muse-spark-1.2` or `meta/muse-spark-1.2`, let Puter choose. With `fallback` on, a `puterId` request can start on another provider while its own provider is failing.
+
 When the provider serving a request fails, Puter retries the request on the next provider that serves the same model (up to three attempts), and you are billed for the attempt that answers. Pass `fallback: false` to turn this off, so that a failure from the first provider tried is returned to you instead:
 
 ```js
@@ -371,7 +373,7 @@ const response = await puter.ai.chat('Hello', {
 });
 ```
 
-With `provider` set as well, the request is answered by that provider or fails. If that provider does not serve the model, the request fails with a `400` instead of going to another provider. The error is the same one you would get if every provider had failed, for example `400 upstream_provider_unavailable` or `429 upstream_rate_limited`.
+With `provider` set as well, or a `puterId` as the model, the request is answered by that provider or fails. If that provider does not serve the model, the request fails with `400 bad_request` instead of going to another provider. If that provider fails, the error is the same one you would get if every provider had failed, for example `400 upstream_provider_unavailable` or `429 upstream_rate_limited`.
 
 ## Service speed
 
