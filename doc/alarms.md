@@ -88,7 +88,9 @@ key, so urgent alarms from every area land in one channel: for example
 `#alerts-warning`. A severity it doesn't list goes by its key.
 
 A repeat of an alarm id goes where its latest call says, so an alarm raised
-again at a higher severity reaches that severity's channel.
+again at a higher severity reaches that severity's channel. A repeat whose
+severity or key changed is reported even when the repeat backoff below would
+skip it.
 
 The keys in use:
 
@@ -217,13 +219,14 @@ hasn't recurred for 24 hours is forgotten, and the client holds at most 1000
 at once, dropping the least recently raised first. Either way the next
 occurrence is a new alarm, with its count and burst starting over.
 
-Below that, Slack won't repost the same alarm id at the same severity within
+Below that, Slack won't repost the same alarm id to the same channel at the
+same severity within
 `repeatThrottleMs` (default 15 minutes). The first occurrence always posts,
 and the next one that gets through reports how many piled up in between —
 so a hot loop reads as one message with a count, not a wall of them.
 
 A post Slack rate-limits (HTTP 429) is retried up to twice, each after the
-wait Slack asks for, capped at 30 seconds.
+wait Slack asks for. A wait over 60 seconds fails the post instead.
 
 ## AI model catalog monitoring
 

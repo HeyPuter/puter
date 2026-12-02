@@ -41,7 +41,8 @@ const SHORT_FIELD_LENGTH = 40;
 const MAX_FOOTER = 300;
 /** Retries of a rate-limited (429) request, each after its `Retry-After`. */
 const MAX_RATE_LIMIT_RETRIES = 2;
-const MAX_RETRY_AFTER_MS = 30_000;
+/** A longer `Retry-After` fails the post instead of waiting. */
+const MAX_RETRY_AFTER_MS = 60_000;
 
 const STYLE: Record<PagerSeverity, { emoji: string; color: string }> = {
     critical: { emoji: ':rotating_light:', color: '#d64545' },
@@ -187,12 +188,13 @@ export function createSlackAlertHandler(
         : postToWebhook(conf.webhookUrl as string);
 
     return async (alert) => {
-        // Keyed by severity too, so an escalation posts right away.
-        const throttleKey = `${alert.severity}:${alert.id}`;
+        const channel = resolveSlackChannel(conf, alert);
+        // Keyed by route too, so an escalation or a new channel posts now.
+        const throttleKey = `${channel}:${alert.severity}:${alert.id}`;
         if (!lastPosted.shouldEmit(throttleKey)) return;
 
         const message = buildSlackMessage(alert, {
-            channel: resolveSlackChannel(conf, alert),
+            channel,
             username: conf.username,
             serverId: opts.serverId,
         });
@@ -292,7 +294,13 @@ async function slackFetch<T>(
             ...init,
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
-        if (res.status !== 429 || attempt >= MAX_RATE_LIMIT_RETRIES) {
+        // A wait past the cap would hold the alert too long; fail it now.
+        const waitMs = retryAfterMs(res);
+        if (
+            res.status !== 429 ||
+            attempt >= MAX_RATE_LIMIT_RETRIES ||
+            waitMs > MAX_RETRY_AFTER_MS
+        ) {
             return read(res);
         }
         try {
@@ -301,13 +309,12 @@ async function slackFetch<T>(
             // Only frees the connection; the retry doesn't need it.
         }
         await new Promise((resolve) => {
-            setTimeout(resolve, retryAfterMs(res)).unref?.();
+            setTimeout(resolve, waitMs).unref?.();
         });
     }
 }
 
 function retryAfterMs(res: Response): number {
     const seconds = Number(res.headers?.get('retry-after'));
-    const ms = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
-    return Math.min(ms, MAX_RETRY_AFTER_MS);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
 }

@@ -279,6 +279,33 @@ describe('AlarmClient alert payload', () => {
         ]);
     });
 
+    it('reports a rerouted repeat past the repeat backoff', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        for (let i = 0; i < 20; i++) {
+            client.create('sender:1', 'weak signal', {}, 'info');
+        }
+        expect(seen).toHaveLength(10);
+        client.create('sender:1', 'strong signal', {}, 'critical');
+        client.create('sender:1', 'strong signal', {}, 'critical');
+
+        expect(seen).toHaveLength(11);
+        expect(seen[10].severity).toBe('critical');
+    });
+
+    it("doesn't treat a config retier as a reroute", () => {
+        const client = makeClient({
+            severityOverrides: { 'noisy:*': 'info' },
+        });
+        const seen = capture(client);
+
+        for (let i = 0; i < 20; i++) {
+            client.create('noisy:thing', 'again', {}, 'critical');
+        }
+        expect(seen).toHaveLength(10);
+    });
+
     it('keeps one failing handler from starving the others', async () => {
         const client = makeClient();
         client.addAlertHandler(

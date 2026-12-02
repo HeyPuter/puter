@@ -283,6 +283,35 @@ describe('createSlackAlertHandler', () => {
         expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
+    it('fails a post at once when Slack asks for a long wait', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: false,
+            status: 429,
+            headers: new Headers({ 'retry-after': '120' }),
+        });
+        const handler = createSlackAlertHandler({
+            webhookUrl: 'https://hooks.example/abc',
+        });
+
+        await expect(handler(alert())).rejects.toThrow('429');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('posts a repeat routed to another channel inside the throttle window', async () => {
+        const handler = createSlackAlertHandler({
+            webhookUrl: 'https://hooks.example/abc',
+            channel: '#alerts',
+            channels: { billing: '#alerts-billing' },
+            repeatThrottleMs: 60_000,
+        });
+
+        await handler(alert());
+        await handler(
+            alert({ channel: 'billing', repeatCount: 2, isRepeat: true }),
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
     it('posts an escalation inside the throttle window', async () => {
         const handler = createSlackAlertHandler({
             webhookUrl: 'https://hooks.example/abc',

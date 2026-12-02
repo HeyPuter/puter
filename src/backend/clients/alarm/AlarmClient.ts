@@ -192,13 +192,14 @@ function cleanFields(fields: AlarmFields): Record<string, string> {
  * stack.
  */
 function eventLogLine(alert: AlertPayload): string {
+    const prefix = `[alarm] EVENT ${alert.eventId} `;
     const entries = Object.entries(alert.fields);
     // Shrink the values rather than cut the JSON, so the line always parses.
     for (let cap = MAX_EVENT_VALUE; ; cap = Math.floor(cap / 2)) {
         const value = (text: string) =>
             truncate(text, Math.max(cap, MIN_EVENT_VALUE));
         const json = JSON.stringify({
-            id: alert.id,
+            id: value(alert.id),
             severity: alert.severity,
             count: alert.repeatCount,
             message: value(alert.message),
@@ -207,11 +208,12 @@ function eventLogLine(alert: AlertPayload): string {
                 entries.map(([key, text]) => [key, value(text)]),
             ),
         });
+        const line = prefix + json;
         if (
-            Buffer.byteLength(json) <= MAX_EVENT_LINE ||
+            Buffer.byteLength(line) <= MAX_EVENT_LINE ||
             cap <= MIN_EVENT_VALUE
         ) {
-            return `[alarm] EVENT ${alert.eventId} ${json}`;
+            return line;
         }
     }
 }
@@ -316,13 +318,16 @@ export class AlarmClient extends PuterClient {
         if (existing) {
             this.alarms.delete(id);
             this.alarms.set(id, existing);
-            // The latest call decides where a repeat goes, so an escalation
-            // reaches its new channel.
+            // The latest call decides where a repeat goes, and a new route is
+            // reported past the repeat backoff, so an escalation is seen.
+            const rerouted =
+                existing.severity !== severity ||
+                existing.channel !== opts.channel;
             existing.severity = severity;
             existing.channel = opts.channel;
             existing.summary = opts.summary;
             this.recordOccurrence(existing, message, fields);
-            this.handleRepeat(existing);
+            this.handleRepeat(existing, rerouted);
             return;
         }
 
@@ -422,8 +427,8 @@ export class AlarmClient extends PuterClient {
         this.dispatchAlert(alarm);
     }
 
-    private handleRepeat(alarm: Alarm): void {
-        if (!shouldReportRepeat(alarm.count)) {
+    private handleRepeat(alarm: Alarm, rerouted: boolean): void {
+        if (!rerouted && !shouldReportRepeat(alarm.count)) {
             // Too frequent to report, but still firing: keep its call open.
             if (alarm.call) this.refreshCall(alarm);
             return;
@@ -468,7 +473,6 @@ export class AlarmClient extends PuterClient {
             }
             return;
         }
-        alarm.severity = resolved;
 
         const callGroup =
             this.callHandlers.length > 0
