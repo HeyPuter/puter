@@ -6,6 +6,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 - Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when an OpenRouter model, such as `openrouter:perplexity/sonar-reasoning-pro`, answered without reporting its token usage. The call returns the response.
 - Removed `openrouter:openai/gpt-5.2-chat`, which OpenRouter no longer serves. Use `openrouter:openai/gpt-5.2` instead.
+- Added limits on Puter files attached to one [`puter.ai.chat()`](/AI/chat/) request. A request can attach at most 1,500 files and 128 MiB of files combined. A request with more files fails with `400 bad_request`, and one whose files are larger combined fails with `413 input_too_large`. Neither request reaches the model. See [Rate Limits and Quotas](/rate-limits-and-quotas/#ai).
 
 ## December 1, 2026
 
