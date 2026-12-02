@@ -236,17 +236,6 @@ export const transformToV2 = (source) => {
         };
     }
 
-    // Pager: routing_key → routingKey.
-    if ( source.pager?.pagerduty ) {
-        const pd = source.pager.pagerduty;
-        out.pager = {
-            pagerduty: {
-                enabled: pd.enabled,
-                ...(pd.routing_key ? { routingKey: pd.routing_key } : {}),
-            },
-        };
-    }
-
     // Captcha
     if ( svc.captcha ) out.captcha = svc.captcha;
 

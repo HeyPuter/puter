@@ -19,6 +19,7 @@
 
 import type { ISlackAlertConfig, PagerSeverity } from '../../types';
 import { BoundedTtlMap } from '../../util/boundedTtlMap';
+import { readableStack } from './stack';
 import type { AlertDelivery, AlertHandler, AlertPayload } from './types';
 
 const REQUEST_TIMEOUT_MS = 5000;
@@ -30,7 +31,7 @@ const MAX_THROTTLE_ENTRIES = 5000;
 
 const MAX_FIELDS = 12;
 const MAX_FIELD_VALUE = 400;
-const MAX_TRACE = 1500;
+const MAX_TRACE = 3000;
 /** Values under this length sit two-per-row in the Slack attachment. */
 const SHORT_FIELD_LENGTH = 40;
 
@@ -62,14 +63,15 @@ export interface SlackMessage {
     }>;
 }
 
-function truncate(value: string, max: number): string {
+export function truncate(value: string, max: number): string {
     return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
 /**
  * Render an alert as a message body (webhook or `chat.postMessage`):
- * severity-coloured attachment, the alarm's fields as a table, and the stack
- * (when there is one) as a code block.
+ * severity-coloured attachment, the code location that raised it, the alarm's
+ * fields as a table, and the stack (when there is one) as a code block. The
+ * footer's event id finds the untruncated alert in the logs.
  */
 export function buildSlackMessage(
     alert: AlertPayload,
@@ -89,6 +91,9 @@ export function buildSlackMessage(
         : `${style.emoji} *[${alert.severity.toUpperCase()}]* ${alert.message}${repeat}${call}`;
 
     const fields: SlackField[] = [];
+    if (alert.source && !summary) {
+        fields.push({ title: 'source', value: alert.source, short: false });
+    }
     for (const [key, value] of Object.entries(summary ? {} : alert.fields)) {
         if (fields.length >= MAX_FIELDS) break;
         // `error` is already rendered as the trace block below.
@@ -103,6 +108,7 @@ export function buildSlackMessage(
 
     const footerParts = summary ? [alert.shortId] : [alert.shortId, alert.id];
     if (opts.serverId) footerParts.push(opts.serverId);
+    footerParts.push(alert.eventId);
 
     return {
         text: headline,
@@ -116,23 +122,38 @@ export function buildSlackMessage(
                 footer: footerParts.join(' • '),
                 mrkdwn_in: ['text'],
                 ...(alert.trace && !summary
-                    ? { text: '```' + truncate(alert.trace, MAX_TRACE) + '```' }
+                    ? {
+                          text:
+                              '```' +
+                              truncate(readableStack(alert.trace), MAX_TRACE) +
+                              '```',
+                      }
                     : {}),
             },
         ],
     };
 }
 
-/** The channel an alert posts to: its key's mapping, else the default. */
-export function resolveSlackChannel(
-    conf: ISlackAlertConfig,
+function lookup(
+    map: Record<string, string> | undefined,
     key: string | undefined,
 ): string | undefined {
-    const mapped =
-        key && conf.channels && Object.hasOwn(conf.channels, key)
-            ? conf.channels[key]
-            : undefined;
-    return mapped || conf.channel;
+    return key && map && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/**
+ * The channel an alert posts to: its severity's channel, else its key's
+ * mapping, else the default.
+ */
+export function resolveSlackChannel(
+    conf: ISlackAlertConfig,
+    alert: Pick<AlertPayload, 'channel' | 'severity'>,
+): string | undefined {
+    return (
+        lookup(conf.severityChannels, alert.severity) ||
+        lookup(conf.channels, alert.channel) ||
+        conf.channel
+    );
 }
 
 /**
@@ -160,7 +181,7 @@ export function createSlackAlertHandler(
         if (!lastPosted.shouldEmit(alert.id)) return;
 
         const message = buildSlackMessage(alert, {
-            channel: resolveSlackChannel(conf, alert.channel),
+            channel: resolveSlackChannel(conf, alert),
             username: conf.username,
             serverId: opts.serverId,
         });

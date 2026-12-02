@@ -271,7 +271,7 @@ describe('uninstalling an app', () => {
                     expect.any(String),
                     expect.objectContaining({ error: expect.any(Error) }),
                     'info',
-                    { dedup: true, channel: 'platform' },
+                    { channel: 'platform' },
                 ),
             );
         } finally {

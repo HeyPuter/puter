@@ -42,18 +42,6 @@ export function meetsMinSeverity(
 }
 
 /**
- * True when `severity` is quiet enough for a transport whose ceiling is `max`.
- * A ceiling is what keeps a chat transport from repeating everything the pager
- * already delivered.
- */
-export function withinMaxSeverity(
-    severity: PagerSeverity,
-    max: PagerSeverity,
-): boolean {
-    return RANK[severity] <= RANK[max];
-}
-
-/**
  * The rule keyed by an alarm id, or by a prefix pattern ending in `*`
  * (`cronMonitor:*`). Exact ids win over patterns; among patterns the longest
  * prefix wins, so a specific rule can carve an exception out of a broad one.

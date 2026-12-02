@@ -7492,7 +7492,6 @@ describe('AuthController password recovery', () => {
                     expect.any(String),
                     expect.objectContaining({ target: name, ip }),
                     'critical',
-                    { dedup: true },
                 );
             }
             expect(send).not.toHaveBeenCalled();
@@ -10285,7 +10284,7 @@ describe('AuthController.handleSignup additional branches', () => {
             expect(fields.sole_gate).toBe(true);
             expect(fields.email_domain).toBe('test.local');
             expect(raised![3]).toBe('info');
-            expect(raised![4]).toEqual({ dedup: true, channel: 'email' });
+            expect(raised![4]).toEqual({ channel: 'email' });
         } finally {
             alarm.mockRestore();
         }

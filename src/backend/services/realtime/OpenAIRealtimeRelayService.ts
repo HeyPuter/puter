@@ -2376,7 +2376,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
                     code,
                 },
                 'info',
-                { dedup: true, channel: 'ai_providers' },
+                { channel: 'ai_providers' },
             );
             // The holds are released once this charge is recorded.
             meter(

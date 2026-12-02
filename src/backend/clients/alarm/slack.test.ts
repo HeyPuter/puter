@@ -8,10 +8,9 @@ import type { AlertPayload } from './types';
 
 const alert = (over: Partial<AlertPayload> = {}): AlertPayload => ({
     id: 'cronMonitor:high_aiLogEntries',
-    dedupKey: 'cronMonitor:high_aiLogEntries#1.1',
+    eventId: '0b9e7c1a-5d1f-4c4e-9a3b-2f6d8e1c7a90',
     shortId: 'amber-delta-fox',
     message: 'High AI log entries: 1200 in the last 10 minutes',
-    source: 'alarm',
     severity: 'warning',
     fields: { count: '1200', threshold: '1000' },
     repeatCount: 1,
@@ -34,7 +33,9 @@ describe('buildSlackMessage', () => {
         );
         expect(msg.attachments[0].fields).toEqual([]);
         expect(msg.attachments[0].text).toBeUndefined();
-        expect(msg.attachments[0].footer).toBe('amber-delta-fox • sydney');
+        expect(msg.attachments[0].footer).toBe(
+            'amber-delta-fox • sydney • 0b9e7c1a-5d1f-4c4e-9a3b-2f6d8e1c7a90',
+        );
     });
 
     it('escapes Slack mentions and links in upstream model summaries', () => {
@@ -62,7 +63,7 @@ describe('buildSlackMessage', () => {
             { title: 'threshold', value: '1000', short: true },
         ]);
         expect(msg.attachments[0].footer).toBe(
-            'amber-delta-fox • cronMonitor:high_aiLogEntries • oregon',
+            'amber-delta-fox • cronMonitor:high_aiLogEntries • oregon • 0b9e7c1a-5d1f-4c4e-9a3b-2f6d8e1c7a90',
         );
     });
 
@@ -92,6 +93,36 @@ describe('buildSlackMessage', () => {
             '```Error: boom\n    at handler```',
         );
         expect(msg.attachments[0].fields.map((f) => f.title)).toEqual(['path']);
+    });
+
+    it('leads with the source location and drops Node internals from the stack', () => {
+        const root = `${process.cwd()}/`;
+        const msg = buildSlackMessage(
+            alert({
+                fields: { path: '/api/x' },
+                source: 'src/backend/services/Foo.ts:10:3',
+                trace: [
+                    'Error: boom',
+                    `    at Foo.run (${root}src/backend/services/Foo.ts:10:3)`,
+                    '    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)',
+                ].join('\n'),
+            }),
+        );
+        expect(msg.attachments[0].fields[0]).toEqual({
+            title: 'source',
+            value: 'src/backend/services/Foo.ts:10:3',
+            short: false,
+        });
+        expect(msg.attachments[0].text).toBe(
+            '```Error: boom\n    at Foo.run (src/backend/services/Foo.ts:10:3)```',
+        );
+    });
+
+    it('keeps the source out of a summary', () => {
+        const msg = buildSlackMessage(
+            alert({ summary: 'Model failed', source: 'src/a.ts:1:1' }),
+        );
+        expect(msg.attachments[0].fields).toEqual([]);
     });
 
     it('truncates long values and caps the field count', () => {
@@ -245,17 +276,52 @@ describe('resolveSlackChannel', () => {
     const conf = {
         channel: '#alerts-oncall',
         channels: { billing: '#alerts-billing', empty: '' },
+        severityChannels: { critical: '#alerts-critical', warning: '' },
     };
+    const info = (channel?: string) => ({
+        severity: 'info' as const,
+        channel,
+    });
 
     it('maps a listed key to its channel', () => {
-        expect(resolveSlackChannel(conf, 'billing')).toBe('#alerts-billing');
+        expect(resolveSlackChannel(conf, info('billing'))).toBe(
+            '#alerts-billing',
+        );
     });
 
     it('falls back to the default channel', () => {
-        expect(resolveSlackChannel(conf, undefined)).toBe('#alerts-oncall');
-        expect(resolveSlackChannel(conf, 'unlisted')).toBe('#alerts-oncall');
-        expect(resolveSlackChannel(conf, 'empty')).toBe('#alerts-oncall');
-        expect(resolveSlackChannel(conf, 'constructor')).toBe('#alerts-oncall');
+        expect(resolveSlackChannel(conf, info())).toBe('#alerts-oncall');
+        expect(resolveSlackChannel(conf, info('unlisted'))).toBe(
+            '#alerts-oncall',
+        );
+        expect(resolveSlackChannel(conf, info('empty'))).toBe('#alerts-oncall');
+        expect(resolveSlackChannel(conf, info('constructor'))).toBe(
+            '#alerts-oncall',
+        );
+    });
+
+    it("sends a listed severity to its channel whatever the alarm's key", () => {
+        expect(
+            resolveSlackChannel(conf, {
+                severity: 'critical',
+                channel: 'billing',
+            }),
+        ).toBe('#alerts-critical');
+    });
+
+    it('uses the key for a severity that is unlisted or mapped to nothing', () => {
+        expect(
+            resolveSlackChannel(conf, {
+                severity: 'error',
+                channel: 'billing',
+            }),
+        ).toBe('#alerts-billing');
+        expect(
+            resolveSlackChannel(conf, {
+                severity: 'warning',
+                channel: 'billing',
+            }),
+        ).toBe('#alerts-billing');
     });
 });
 

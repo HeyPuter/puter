@@ -2431,8 +2431,8 @@ if (window.opener) {
     }
 
     /**
-     * Pages on a recovery request for a built-in admin account. `dedup` per IP,
-     * so one source retrying is one incident.
+     * Raises a critical alarm on a recovery request for a built-in admin
+     * account.
      */
     #adminRecoveryAttempted(req: Request, target: string): void {
         const ip = requestIp(req);
@@ -2448,7 +2448,6 @@ if (window.opener) {
                     requester_username: req.actor?.user?.username ?? null,
                 },
                 'critical',
-                { dedup: true },
             );
         } catch (e) {
             console.warn('[send-pass-recovery-email] admin alarm failed:', e);
