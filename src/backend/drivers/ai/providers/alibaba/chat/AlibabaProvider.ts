@@ -19,9 +19,13 @@
 
 import { OpenAI } from 'openai';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
-import type { IChatModel } from '../../../interfaces/chat/types.js';
+import type {
+    IChatModel,
+    ICompleteArguments,
+} from '../../../interfaces/chat/types.js';
 import { cachedRemoteCatalog } from '../../../shared/cachedRemoteCatalog.js';
 import { fetchAlibabaCatalog } from './catalog.js';
+import { requiredInputModalities } from '../../../interfaces/chat/utils/mediaParts.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import {
     type ChatProviderConfig,
@@ -99,7 +103,7 @@ export class AlibabaProvider extends OpenAICompatProvider {
                 continue;
             hasMedia = true;
             if (model.costs[key] === undefined) continue;
-            const tokens = Math.min(reported, usage.prompt_tokens);
+            const tokens = Math.min(reported, Math.max(0, usage.prompt_tokens));
             usage.prompt_tokens -= tokens;
             usage[key] = tokens;
         }
@@ -122,6 +126,14 @@ export class AlibabaProvider extends OpenAICompatProvider {
                 : {}),
             usageDetails: OpenAIUtil.usageDetailsFromTrackedUsage(base),
         };
+    }
+
+    /** The credit hold prices a media prompt's output at the multimodal rate. */
+    requestPricing(args: ICompleteArguments, model: IChatModel) {
+        return model.costs.multimodal_output_tokens !== undefined &&
+            requiredInputModalities(args.messages).length > 0
+            ? { outputKey: 'multimodal_output_tokens' }
+            : {};
     }
 
     #catalog = cachedRemoteCatalog({

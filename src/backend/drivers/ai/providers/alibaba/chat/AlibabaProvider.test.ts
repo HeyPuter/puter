@@ -197,6 +197,8 @@ describe('AlibabaProvider model catalog', () => {
         ['qwen3.8-omni-flash', 15, 47, 1.6],
         ['qwen3.8-max-0902', 200, 600, 25],
         ['qwen4-max', 150, 450, 7.5],
+        ['qwen3.7-plus', 40, 160, 8],
+        ['qwen3.7-flash', 3, 13, 0.6],
         // No cache discount: cached reads bill at the input rate.
         ['qwen3.7-max-2026-05-17', 250, 750, undefined],
         ['deepseek-v4.1-flash', 30, 120, undefined],
@@ -222,12 +224,13 @@ describe('AlibabaProvider model catalog', () => {
         ['qwen3.5-plus-2026-04-20', 256_001, 50, 300, undefined],
         ['qwen3.6-plus', 256_000, 50, 300, 5],
         ['qwen3.6-plus', 256_001, 200, 600, 20],
-        ['qwen3.7-plus', 256_001, 120, 480, 12],
+        ['qwen3.7-plus', 256_000, 40, 160, 8],
+        ['qwen3.7-plus', 256_001, 120, 480, 24],
         ['qwen3.6-flash', 256_000, 25, 150, undefined],
         ['qwen3.6-flash', 256_001, 100, 400, undefined],
-        ['qwen3.7-flash', 32_000, 3, 13, 0.3],
-        ['qwen3.7-flash', 32_001, 10, 40, 1],
-        ['qwen3.7-flash', 256_001, 20, 80, 2],
+        ['qwen3.7-flash', 32_000, 3, 13, 0.6],
+        ['qwen3.7-flash', 32_001, 10, 40, 2],
+        ['qwen3.7-flash', 256_001, 20, 80, 4],
         ['qwen-flash', 256_000, 5, 40, undefined],
         ['qwen-flash', 256_001, 25, 200, undefined],
         ['qwen3-coder-flash', 32_000, 30, 150, undefined],
@@ -877,6 +880,59 @@ describe('AlibabaProvider.complete non-stream output', () => {
             cached_tokens: 0,
         });
         expect(overrides).toMatchObject({ completion_tokens: 30 * 160 });
+    });
+
+    it('never splits out a negative media count when cached reads exceed the prompt', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: 10,
+                completion_tokens: 0,
+                prompt_tokens_details: { cached_tokens: 20, image_tokens: 5 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'qwen3-omni-flash',
+                messages: [{ role: 'user', content: 'describe' }],
+            }),
+        );
+
+        const [usage] = recordSpy.mock.calls[0]!;
+        expect(usage.image_tokens).toBe(0);
+    });
+
+    it('prices the credit hold of a media prompt at the multimodal output rate', () => {
+        const { provider } = makeProvider();
+        const omni = ALIBABA_MODELS.find((m) => m.id === 'qwen3-omni-flash')!;
+        const vl = ALIBABA_MODELS.find((m) => m.id === 'qwen3-vl-plus')!;
+        const image = [
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'https://example.com/a.png' },
+                    },
+                ],
+            },
+        ];
+        const text = [{ role: 'user', content: 'hi' }];
+        const pricing = (messages: unknown[], model: typeof omni) =>
+            provider.requestPricing({ messages } as never, model);
+
+        expect(pricing(image, omni)).toEqual({
+            outputKey: 'multimodal_output_tokens',
+        });
+        expect(pricing(text, omni)).toEqual({});
+        expect(pricing(image, vl)).toEqual({});
     });
 
     it('bills streamed prompt audio at the audio rate when the live catalog lists the model', async () => {
