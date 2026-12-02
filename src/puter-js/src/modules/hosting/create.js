@@ -39,6 +39,11 @@ export async function create (subdomainOrObject, dirPath) {
         object = dirPath !== undefined
             ? { subdomain, root_dir: dirPath ? getAbsolutePathForApp(dirPath) : dirPath }
             : { subdomain };
+    } else if ( subdomainOrObject && typeof subdomainOrObject === 'object' ) {
+        object = {
+            ...subdomainOrObject,
+            subdomain: normalizeSubdomain(subdomainOrObject.subdomain),
+        };
     } else {
         object = subdomainOrObject;
     }
