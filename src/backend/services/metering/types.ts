@@ -43,6 +43,11 @@ export interface UsageInput {
     usageType: string;
     usageAmount: number;
     costOverride?: number;
+    /**
+     * The part of `costOverride` run up by requests admitted on the storage
+     * reserve; nothing else may draw on it. Never recorded.
+     */
+    storageReserveCost?: number;
 }
 
 export type UsageByType = {
@@ -65,6 +70,11 @@ export type UsageByType = {
     overdraftSettled?: number;
     /** Claim counter for that payoff; 1 for the winner, higher for racers. */
     overdraftSettledClaim?: number;
+    /**
+     * Spend past allowance and credit that the storage reserve covered this
+     * month. Never returned to a caller.
+     */
+    storageReserveUsed?: number;
     /**
      * Claim for the month's recurring charges (`MONTHLY_CHARGE_CLAIM`): the
      * token of the attempt that took it, or a claim count on older records.

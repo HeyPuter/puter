@@ -70,6 +70,7 @@ describe('encodeSegment / decodeSegment', () => {
             'total',
             'allowanceUsed',
             'allowanceUsedBaselined',
+            'storageReserveUsed',
             'monthlyChargesApplied',
             'detailPaths',
             '__proto__',
@@ -230,6 +231,12 @@ describe('scalarsOf', () => {
                 detailPaths: 12,
                 'kv:read': { units: 1, cost: 1, count: 1 },
             }),
+        ).toEqual({ total: 100, allowanceUsed: 50 });
+    });
+
+    it('drops the storage reserve, which no caller sees', () => {
+        expect(
+            scalarsOf({ total: 100, allowanceUsed: 50, storageReserveUsed: 7 }),
         ).toEqual({ total: 100, allowanceUsed: 50 });
     });
 

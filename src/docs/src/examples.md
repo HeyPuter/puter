@@ -30,19 +30,6 @@ description: Find examples of serverless applications built with Puter.js
 </div>
 
 <div class="example-card">
-    <a href="https://puter.com/app/notepad-example" target="_blank">
-        <figure>
-            <div class="example-thumb" style="background-image:url(/assets/img/example-notepad.png);"></div>
-        </figure>
-    </a>
-    <div class="example-card-desc">
-        <h2 id="notepad"><a href="https://puter.com/app/notepad-example" target="_blank">Notepad</a></h2>
-        <p>A simple notepad app with cloud functionalities.</p>
-        <p><a href="https://github.com/Puter-Apps/notepad" target="_blank">Source Code</a></p>
-    </div>
-</div>
-
-<div class="example-card">
     <a href="/playground/app-camera/?autorun=1" target="_blank">
         <figure>
             <div class="example-thumb" style="background-image:url(/assets/img/example-camera.png);"></div>
@@ -63,19 +50,6 @@ description: Find examples of serverless applications built with Puter.js
     <div class="example-card-desc">
         <h2 id="text-summary"><a href="/playground/app-summarizer/?autorun=1" target="_blank">Text Summarizer</a></h2>
         <p>Uses the Puter.js AI API to summarize a given long text.</p>
-    </div>
-</div>
-
-<div class="example-card">
-    <a href="https://puter.com/app/stampy" target="_blank">
-        <figure>
-            <div class="example-thumb" style="background-image:url(/assets/img/example-stampy.png);"></div>
-        </figure>
-    </a>
-    <div class="example-card-desc">
-        <h2 id="stampy"><a href="https://puter.com/app/stampy" target="_blank">Stampy</a></h2>
-        <p>A RAG (retrieval-augmented generation) app to chat with any websites.</p>
-        <p><a href="https://github.com/Puter-Apps/stampy" target="_blank">Source Code</a></p>
     </div>
 </div>
 

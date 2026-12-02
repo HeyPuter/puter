@@ -84,7 +84,6 @@ const es = {
         delete_account: 'Borrar cuenta',
         delete_permanently: 'Borrar permanentemente',
         deleting_file: 'Eliminando %%',
-        deploy_as_app: 'Desplegar como una aplicación',
         descending: 'Descendiente',
         desktop: 'Escritorio',
         developers: 'Desarrolladores',

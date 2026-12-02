@@ -77,7 +77,6 @@ const nb = {
         delete_account: 'Slett konto',
         delete_permanently: 'Slett permanent',
         deleting_file: 'Sletter %%',
-        deploy_as_app: 'Distribuer som app',
         descending: 'Synkende',
         desktop: 'Skrivebord',
         developers: 'Utviklere',

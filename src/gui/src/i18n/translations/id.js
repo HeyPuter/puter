@@ -76,7 +76,6 @@ const id = {
         delete_account: 'Hapus Akun',
         delete_permanently: 'Hapus Permanen',
         deleting_file: 'Menghapus berkas %%',
-        deploy_as_app: 'Pasang sebagai aplikasi',
         descending: 'Menurun',
         desktop: 'Desktop',
         developers: 'Pengembang',

@@ -46,7 +46,6 @@ const nn = {
         date_modified: 'Endra dato',
         delete: 'Slett',
         delete_permanently: 'Slett permanent',
-        deploy_as_app: 'Distribuer som app',
         descending: 'Synkande',
         download: 'Last ned',
         email: 'E-post',

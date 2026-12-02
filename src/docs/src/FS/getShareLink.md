@@ -1,14 +1,14 @@
 ---
 title: puter.fs.getShareLink()
-description: Build a link that opens a file in an app on Puter, for the people the file is shared with.
+description: Build a link that shows a file on Puter, for the people the file is shared with.
 platforms: [websites, apps, nodejs, workers]
 ---
 
-Builds a link that opens a file in an app on Puter.
+Builds a link that shows a file on Puter.
 
-The link has the form `https://puter.com/app/<appName>?file=<uid>`. Send it to whoever the file is shared with. Following it signs them in if needed. Puter then asks them to allow the app to open the file, and opens the app with the file.
+The link has the form `https://puter.com/app/<appName>?file=<uid>`. Send it to whoever the file is shared with. Following it signs them in if needed, then opens Files on Puter with the file selected. It doesn't open the app.
 
-The link carries no access of its own. It works for the file's owner, for anyone the file was shared with through [`share()`](/FS/share/), and for any signed-in account once the file is open to **anyone with the link**. For everyone else the file is not found, and the app opens without it.
+The link carries no access of its own. It works for the file's owner, for anyone the file was shared with through [`share()`](/FS/share/), and for any signed-in account once the file is open to **anyone with the link**. For everyone else, Puter says the file wasn't found.
 
 ## Syntax
 
@@ -22,11 +22,11 @@ puter.fs.getShareLink(options)
 
 #### `item` (String) (required)
 
-The file, as a path or a UID. If a path is not absolute, it is resolved relative to the app's root directory. Directories are refused: a link opens one file in one app.
+The file, as a path or a UID. If a path is not absolute, it is resolved relative to the app's root directory. Directories are refused.
 
 #### `appName` (String) (optional)
 
-The name of the app the link opens the file with. Defaults to the app the code is running in; outside a Puter app it is required.
+The name of the app the link is for. It goes in the link's path. Defaults to the app the code is running in. Outside a Puter app it's required.
 
 #### `options` (Object) (optional)
 
@@ -35,7 +35,7 @@ An object with the following properties:
 | Option | Type | Description |
 |--------|------|-------------|
 | `path` | `String` | The file. Required when passing options as the only argument, unless `uid` is given. |
-| `appName` | `String` | The name of the app the link opens the file with. Same as the `appName` argument. |
+| `appName` | `String` | The name of the app the link is for. Same as the `appName` argument. |
 | `uid` | `String` | The file, by UID. Can be used instead of `path`. |
 
 ## Return value
@@ -54,7 +54,7 @@ A file that does not exist, or that you cannot see, rejects the way [`stat()`](/
 
 ## What the recipient sees
 
-The app opens on the recipient's Puter, and before it is handed the file Puter shows them what is being asked — which app, which file — and lets them refuse. Refused, the app still opens, just without the file. The app receives the access the recipient has: a file shared read-only opens read-only.
+Files opens on the recipient's Puter at the folder the file is in, with the file selected. A file shared with them directly shows in their Shared folder. They can open it from there with any app, and get the access they have to it, so a file shared read-only opens read-only.
 
 ## Related
 
@@ -63,7 +63,7 @@ The app opens on the recipient's Puter, and before it is handed the file Puter s
 
 ## Examples
 
-### Open a shared file in an app
+### Link to a shared file
 
 ```html;fs-getShareLink
 <html>
@@ -76,17 +76,16 @@ The app opens on the recipient's Puter, and before it is handed the file Puter s
             await puter.fs.share('notes.txt', { anyone: true }, 'read');
 
             const link = await puter.fs.getShareLink('notes.txt', 'editor');
-            puter.print(`Open in Editor: <a href="${link}" target="_blank">${link}</a>`);
+            puter.print(`Show on Puter: <a href="${link}" target="_blank">${link}</a>`);
         })()
     </script>
 </body>
 </html>
 ```
 
-### Send a collaborator straight into your app
+### Send a collaborator a link to a file
 
 ```js
-// Inside a Puter app, the link opens the file in this app.
 await puter.fs.share('draft.md', 'friend@example.com', 'write');
 const link = await puter.fs.getShareLink('draft.md');
 ```

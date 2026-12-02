@@ -48,8 +48,9 @@ import { isEntryVisible, isHiddenName, showHiddenFiles } from './hiddenFiles.js'
 import { icons } from '../../helpers/actionIcons.js';
 import list_all_shared from '../../helpers/listAllShared.js';
 import { can_restructure, can_share, remember_shared_root, remember_shared_roots, shared_root_for } from '../../helpers/sharedAccess.js';
-import { parent_path_for, parse_shared_path, shared_uids_from_paths } from '../../helpers/sharePaths.js';
+import { isUuid, parent_path_for, parse_shared_path, shared_uids_from_paths } from '../../helpers/sharePaths.js';
 import resolve_shared_item from '../../helpers/resolveSharedItem.js';
+import { expand_home_path } from '../../helpers/expandHomePath.js';
 import { is_owned_by_me } from '../../helpers/pathOwner.js';
 import parse_item_metadata from '../../helpers/parseItemMetadata.js';
 import { compareSharers, filterBySharer, fitSharedByWidth, sharerFilterHtml, sharerOf, summarizeSharers } from './sharedBy.js';
@@ -733,6 +734,10 @@ const TabFiles = {
             // A share link names what was just shared; pick it out once the
             // listing is up, the way an upload lands highlighted.
             if ( sharedPaths ) rendered.then(() => this.selectSharedRows(sharedPaths));
+        } else if ( window.dashboard_initial_linked_file ) {
+            const linkedFile = window.dashboard_initial_linked_file;
+            delete window.dashboard_initial_linked_file;
+            this.revealLinkedFile(linkedFile);
         } else {
             // Auto-select Home folder on initialization
             const homeFolder = $el_window.find('[data-folder="Home"]');
@@ -5867,6 +5872,40 @@ const TabFiles = {
         }).catch(() => {
             // A failure is reported by the error callback above; a cancel needs no word.
         });
+    },
+
+    /**
+     * Shows the item a `?file=` link names, by uid or path, selected in the
+     * folder it's in. An item shared with the user directly shows in Shared.
+     * One the user can't reach shows Home and says it wasn't found.
+     *
+     * @param {string} value - the link's `file` value
+     * @returns {Promise<void>}
+     */
+    async revealLinkedFile (value) {
+        let stat = null;
+        try {
+            stat = await window.puter.fs.stat({
+                ...(isUuid(value) ? { uid: value } : { path: expand_home_path(value, window.home_path) }),
+                consistency: 'eventual',
+            });
+        } catch ( e ) {
+            // Missing, or not the user's to see: both read as not found.
+        }
+        if ( ! stat?.path ) {
+            this.$el_window.find('[data-folder="Home"]').trigger('click');
+            this.showError(i18n('error_user_or_path_not_found'));
+            return;
+        }
+
+        const folder = parent_path_for(stat.path);
+        this.pushNavHistory(folder);
+        // An item open to anyone with the link is nobody's share row; this
+        // has the Shared listing look it up.
+        if ( folder === window.shared_path ) this.pendingSharedLinks = [stat.path];
+        await this.renderDirectory(folder, { skipUrlUpdate: true });
+        const uid = String(stat.uid).toLowerCase();
+        this.selectRowsWhere((row) => String(row.getAttribute('data-uid') ?? '').toLowerCase() === uid);
     },
 
     /**
