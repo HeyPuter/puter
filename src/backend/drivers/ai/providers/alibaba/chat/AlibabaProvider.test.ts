@@ -810,6 +810,59 @@ describe('AlibabaProvider.complete non-stream output', () => {
         expect(overrides).toMatchObject({ completion_tokens: 30 * 160 });
     });
 
+    it('never splits out a negative media count when cached reads exceed the prompt', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: 10,
+                completion_tokens: 0,
+                prompt_tokens_details: { cached_tokens: 20, image_tokens: 5 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'qwen3-omni-flash',
+                messages: [{ role: 'user', content: 'describe' }],
+            }),
+        );
+
+        const [usage] = recordSpy.mock.calls[0]!;
+        expect(usage.image_tokens).toBe(0);
+    });
+
+    it('prices the credit hold of a media prompt at the multimodal output rate', () => {
+        const { provider } = makeProvider();
+        const omni = ALIBABA_MODELS.find((m) => m.id === 'qwen3-omni-flash')!;
+        const vl = ALIBABA_MODELS.find((m) => m.id === 'qwen3-vl-plus')!;
+        const image = [
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'https://example.com/a.png' },
+                    },
+                ],
+            },
+        ];
+        const text = [{ role: 'user', content: 'hi' }];
+        const pricing = (messages: unknown[], model: typeof omni) =>
+            provider.requestPricing({ messages } as never, model);
+
+        expect(pricing(image, omni)).toEqual({
+            outputKey: 'multimodal_output_tokens',
+        });
+        expect(pricing(text, omni)).toEqual({});
+        expect(pricing(image, vl)).toEqual({});
+    });
+
     it('bills streamed prompt audio at the audio rate when the live catalog lists the model', async () => {
         axiosGetMock.mockResolvedValueOnce({
             data: {
