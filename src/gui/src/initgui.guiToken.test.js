@@ -500,6 +500,26 @@ describe('a link naming an account', () => {
         expect(tokensSentTo('/whoami')).not.toContain(BOB_TOKEN);
     });
 
+    it.each([
+        ['refuses', () => [429, { code: 'too_many_requests' }]],
+        ['never answers', () => {
+            throw new TypeError('Failed to fetch');
+        }],
+    ])('stays on the active account when the server %s its cookie', async (_, syncCookie) => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        UIAlert.mockClear();
+        // Only the first read is made with the saved token.
+        let reads = 0;
+        routes['/whoami'] = () => [200, reads++ === 0 ? { ...BOB } : { ...USER }];
+        routes['/session/sync-cookie'] = syncCookie;
+        const puter = await boot({ url: `/?user_uuid=${OTHER}`, savedUsers });
+
+        expect(tokensSentTo('/session/sync-cookie')).toEqual([BOB_TOKEN]);
+        expect(signedInAs(puter)).toEqual(asAlice);
+        expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
+        expect(UIAlert).not.toHaveBeenCalled();
+    });
+
     // That token's account is confirmed with the user before it is adopted.
     it('leaves the account to a token in the URL', async () => {
         const urlToken = guiToken({ session: 'c0c0c0c0-0000-4000-8000-000000000003', user: 'c1b2c3d4-0000-4000-8000-00000000beef' });

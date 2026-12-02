@@ -125,6 +125,7 @@ import {
     runsUserAppTokenExchange,
 } from './util/popupAuth.js';
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
+import { syncSessionCookie } from './util/sessionAuth.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { readSavedAccount } from './helpers/savedAccounts.js';
@@ -139,7 +140,8 @@ const page_token_param = () => urlTokenParam(
 /**
  * Runs the page as the account its link names, when that account is saved in
  * this browser. Before anything renders, so there is nothing to reload. A link
- * naming any other account changes nothing.
+ * naming any other account changes nothing, and neither does one whose account
+ * can't have the session cookie.
  *
  * @param {string | undefined} action
  * @param {() => void} reset_fs_cache
@@ -156,7 +158,12 @@ const open_linked_account = async (action, reset_fs_cache) => {
         token: window.is_auth() ? window.auth_token : null,
         savedUsers: window.logged_in_users,
     });
-    const user = saved && await readSavedAccount({ saved, apiOrigin: window.api_origin });
+    let user = saved && await readSavedAccount({ saved, apiOrigin: window.api_origin });
+    // Nothing reloads after this, so a page whose cookie stayed behind would
+    // send its account changes to the other account.
+    if (user && !await syncSessionCookie({ origin: window.gui_origin, authToken: saved.auth_token })) {
+        user = null;
+    }
     // A share link keeps its hint, to offer signing in to the account it names.
     if (user || shared_link_recipient_uuid(window.url_query_params) === null) {
         clear_query_param(LINKED_ACCOUNT_PARAM);
@@ -164,9 +171,8 @@ const open_linked_account = async (action, reset_fs_cache) => {
     if (!user) return null;
     // What this browser cached for the account when it was last active.
     reset_fs_cache();
-    // The stored user can already be this one while the cookie isn't, and
-    // `update_auth_data` only syncs the cookie when the user changes.
-    window.user = null;
+    // Already this one, so `update_auth_data` doesn't sync the cookie again.
+    window.user = user;
     await window.update_auth_data(saved.auth_token, user);
     return user;
 };
