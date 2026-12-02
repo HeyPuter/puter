@@ -86,12 +86,11 @@ export async function resolvePuterFileParts<
             }),
         ),
     );
-    const totalBytes = resolved.reduce(
-        (sum, file) =>
-            sum +
-            (file.status === 'fulfilled' ? (file.value.fsEntry?.size ?? 0) : 0),
-        0,
-    );
+    // A row without a size counts at the per-file cap it can be read up to.
+    const totalBytes = resolved.reduce((sum, file) => {
+        if (file.status !== 'fulfilled' || !file.value.fsEntry) return sum;
+        return sum + (file.value.fsEntry.size ?? maxFileBytes);
+    }, 0);
     if (totalBytes > AI_CHAT_MAX_PUTER_FILE_BYTES) {
         throw new HttpError(
             413,
@@ -106,7 +105,8 @@ export async function resolvePuterFileParts<
             path: part.puter_path!,
             load:
                 file.status === 'fulfilled'
-                    ? () => file.value.load(file.value.fsEntry?.size ?? 0)
+                    ? () =>
+                          file.value.load(file.value.fsEntry?.size ?? undefined)
                     : () => Promise.reject(file.reason),
         };
     });
