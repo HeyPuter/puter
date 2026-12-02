@@ -134,7 +134,7 @@ import {
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
 import { SDK_TIMEOUT_MS } from './utils/sdkClient.js';
 import { fromFinishReason } from './utils/stopReason.js';
-import { AIChatStream } from './utils/Streaming.js';
+import { AIChatStream, payloadChars } from './utils/Streaming.js';
 import {
     estimateOutputTokens,
     estimatePromptTokens,
@@ -1593,9 +1593,9 @@ export class ChatCompletionDriver extends PuterDriver {
                     // there was never charged for.
                     try {
                         if (!blocked && !chatStream.reportedUsage) {
-                            this.#meterUnreportedStream({
+                            this.#meterUnreportedUsage({
                                 actor,
-                                chatStream,
+                                outputChars: chatStream.outputChars ?? 0,
                                 model,
                                 promptTokenEstimate: attemptPromptTokenEstimate,
                                 completionId,
@@ -1632,8 +1632,28 @@ export class ChatCompletionDriver extends PuterDriver {
             return streamResult as unknown as IChatCompleteResult;
         }
 
-        // The provider recorded this completion's usage before returning it,
-        // so the hold has served its purpose.
+        const reportedUsage = 'usage' in res ? res.usage : undefined;
+        if (
+            'message' in res &&
+            !(
+                reportedUsage &&
+                Object.values(reportedUsage).some(Number.isFinite)
+            )
+        ) {
+            this.#meterUnreportedUsage({
+                actor,
+                outputChars: payloadChars(res.message),
+                model,
+                promptTokenEstimate: attemptPromptTokenEstimate,
+                completionId,
+                username,
+                intendedProvider,
+                pricingTime,
+            });
+        }
+
+        // The completion's usage is recorded, so the hold has served its
+        // purpose.
         await hold.release();
 
         // Declined attempts report beside the attempt that answered.
@@ -2116,26 +2136,18 @@ export class ChatCompletionDriver extends PuterDriver {
     }
 
     /**
-     * Charge a stream that produced output but never reported usage.
+     * Charge a completion that produced output but never reported usage: a
+     * stream stopped short of its usage chunk, or a reply without a usage
+     * block. Priced off the model's cost table from the prompt estimate and the
+     * output's length, under `estimated_*` keys.
      *
-     * Providers meter from the usage they hand to `chatStream.end`, at the very
-     * end of the stream — so anything that stops the stream short of that point
-     * (an upstream error mid-response, a malformed tool-call payload, a
-     * provider that never sends a usage chunk) leaves a completion the upstream
-     * has already billed us for and the account has paid nothing for. This is
-     * the backstop: what the stream actually emitted, priced off the model's
-     * own cost table.
-     *
-     * Only when there was output. A stream that failed before producing
-     * anything cost the user nothing, and charging an estimated prompt to
-     * someone whose request we failed to serve is worse than the leak.
-     *
-     * Recorded under `estimated_*` usage keys so the numbers stay separable
-     * from provider-reported ones in the usage breakdown.
+     * Only when there was output. A request that failed before producing
+     * anything cost the user nothing.
      */
-    #meterUnreportedStream(params: {
+    #meterUnreportedUsage(params: {
         actor: Actor;
-        chatStream: AIChatStream;
+        /** Characters of model output the completion produced. */
+        outputChars: number;
         model: IChatModel;
         /** Estimated before any provider rewrote `args.messages` in place. */
         promptTokenEstimate: number;
@@ -2146,7 +2158,7 @@ export class ChatCompletionDriver extends PuterDriver {
     }): void {
         const {
             actor,
-            chatStream,
+            outputChars,
             model,
             promptTokenEstimate,
             completionId,
@@ -2155,7 +2167,7 @@ export class ChatCompletionDriver extends PuterDriver {
             pricingTime,
         } = params;
 
-        const outputTokens = estimateOutputTokens(chatStream.outputChars ?? 0);
+        const outputTokens = estimateOutputTokens(outputChars);
         if (outputTokens <= 0) return;
 
         const { inputKey, outputKey } = costKeys(model);
@@ -2182,7 +2194,7 @@ export class ChatCompletionDriver extends PuterDriver {
         );
 
         console.warn(
-            `[ai-chat] stream ended without usage; charged an estimate (${completionId}, ${model.provider}:${model.id}, ~${inputTokens} in / ~${outputTokens} out)`,
+            `[ai-chat] completion ended without usage; charged an estimate (${completionId}, ${model.provider}:${model.id}, ~${inputTokens} in / ~${outputTokens} out)`,
         );
 
         this.#emitCostCalculated({

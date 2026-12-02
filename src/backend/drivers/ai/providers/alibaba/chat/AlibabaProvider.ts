@@ -88,6 +88,7 @@ export class AlibabaProvider extends OpenAICompatProvider {
      */
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
         const metered = super.meteredUsage(source, model);
+        if (!metered) return undefined;
         const base = metered.usage;
         const usage = { ...base };
         const details = source.usage?.prompt_tokens_details as
