@@ -547,6 +547,20 @@ describe('gemini-4-argon text completion', () => {
         });
     });
 
+    it('ignores a negative count when deriving the prompt from the total', async () => {
+        generateContent.mockResolvedValueOnce(
+            textResponse('OK', {
+                candidatesTokenCount: -5,
+                totalTokenCount: 100,
+            }),
+        );
+        await complete({});
+        expect(recordSpy.mock.calls[0]![0]).toMatchObject({
+            prompt_tokens: 100,
+            completion_tokens: 0,
+        });
+    });
+
     it('meters nothing for metadata whose only count is a zero total', async () => {
         generateContent.mockResolvedValueOnce(
             textResponse('OK', { totalTokenCount: 0 }),
@@ -2513,6 +2527,27 @@ describe('Gemini usage fields', () => {
             ).toEqual([]);
         },
     );
+
+    it('charges the grounding of an OpenAI-compatible response with no usage', async () => {
+        openAICreate.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: {
+                        role: 'assistant',
+                        content: 'hi',
+                        extra_content: {
+                            grounding_metadata: { web_search_queries: ['foo'] },
+                        },
+                    },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+        await complete({ model: 'gemini-2.5-flash' });
+        expect(recordSpy.mock.calls[0]![0]).toMatchObject({
+            grounding_requests: 1,
+        });
+    });
 
     it('warns once about a native usage count metering does not read', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
