@@ -29,9 +29,9 @@ import TeePromise from './TeePromise.js';
 
 const POPUP_FEATURES = 'width=500,height=600';
 
-// Provider ids the GUI renders with dedicated branded buttons. Any other id
-// returned by `/auth/oidc/providers` (i.e. a self-hosted admin's custom OIDC
-// provider) gets a generic button built from these helpers instead.
+// Provider ids the GUI renders with dedicated branded buttons. Any other
+// provider (e.g. a self-hosted admin's custom OIDC IdP) gets a generic button
+// built from these helpers instead.
 export const KNOWN_OIDC_PROVIDERS = ['google', 'apple', 'microsoft'];
 
 // Generic key icon for OIDC providers without dedicated branding.
@@ -55,7 +55,7 @@ export const openRevalidatePopup = async (revalidateUrl) => {
     const popup = window.open(url, 'puter-revalidate', POPUP_FEATURES);
     // A blocked popup never closes, so waiting for it would never end.
     if ( ! popup ) {
-        throw new Error('Popup blocked');
+        throw Object.assign(new Error('Popup blocked'), { code: 'popup_blocked' });
     }
     const onMessage = ev => {
         if ( (ev.origin !== window.gui_origin) && (ev.origin !== window.location.origin) ) return;

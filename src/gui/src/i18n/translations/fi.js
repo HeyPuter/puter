@@ -94,7 +94,6 @@ const fi = {
         delete_account: 'Poista tilisi',
         delete_permanently: 'Poista pysyvästi',
         deleting_file: 'Poistetaan %%',
-        deploy_as_app: 'Ota käyttöön sovelluksena',
         descending: 'Laskeva',
         desktop: 'Työpöytä',
         developers: 'Kehittäjät',

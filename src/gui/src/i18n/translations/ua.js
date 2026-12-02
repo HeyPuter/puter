@@ -71,7 +71,6 @@ const ua = {
         delete_account: 'Видалити Обліковий Запис',
         delete_permanently: 'Видалити Назавжди',
         deleting_file: 'Видалення %%',
-        deploy_as_app: 'Розгорнути як додаток',
         descending: 'За спаданням',
         desktop: 'Робочий стіл',
         developers: 'Розробники',

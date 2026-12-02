@@ -23,6 +23,8 @@ import { SqliteDatabaseClient } from './clients/database/SqliteDatabaseClient';
 import type { PoolConfig } from 'pg';
 import { ADMIN_GROUP_UID } from './services/selfhosted/DefaultUserService';
 import { FULL_API_ACCESS } from './services/permission/consts';
+import { METRICS_V2_PREFIX } from './services/metering/consts';
+import type { UsageByType } from './services/metering/types';
 import { WORKER_SUBDOMAIN_PREFIX } from './stores/subdomain/SubdomainStore.js';
 import { generateDefaultFsentries } from './util/userProvisioning';
 
@@ -543,6 +545,34 @@ export const withAiCostFactorHook = async <T>(
     } finally {
         events.off('ai.cost.factor.*', hook);
     }
+};
+
+/** An account's usage record for the current month, read exactly. */
+export const actorMonthRecord = async (
+    server: PuterServer,
+    actor: Actor,
+): Promise<UsageByType | null> => {
+    const now = new Date();
+    const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    const { res } = await server.stores.meteringBuffer.readExact({
+        key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${month}`,
+    });
+    return res as UsageByType | null;
+};
+
+/** Spend an account's whole monthly allowance, leaving its storage reserve. */
+export const spendAllowance = async (
+    server: PuterServer,
+    actor: Actor,
+): Promise<void> => {
+    const { metering } = server.services;
+    const { monthUsageAllowance } = await metering.getActorSubscription(actor);
+    await metering.incrementUsage(
+        actor,
+        'egress:bytes',
+        1,
+        monthUsageAllowance,
+    );
 };
 
 /**

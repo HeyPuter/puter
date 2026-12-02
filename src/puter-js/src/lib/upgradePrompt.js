@@ -1,7 +1,8 @@
 // The upgrade prompt for refusals an upgrade would clear: no usage credit
 // (402 `insufficient_funds`), a plan without the surface (402
 // `subscription_required`), no storage (413 `storage_limit_reached`). Callers
-// prompt AND reject, never prompt instead of rejecting.
+// prompt AND reject, never prompt instead of rejecting. Also the out-of-usage
+// prompt for a call that went through anyway (see usageExhausted.js).
 
 import { showUsageLimitDialog } from '../modules/UsageLimitDialog.js';
 import { canTopUp } from './topUp.js';
@@ -44,6 +45,8 @@ const TITLES = {
 const FUNDS_MESSAGE = 'Your account does not have enough funding to complete this request.';
 const STORAGE_MESSAGE = 'Not enough storage space available.';
 const SUBSCRIPTION_FALLBACK_MESSAGE = 'This action requires a subscription.';
+// The dialog adds the "upgrade to continue" or "add credits to continue" line.
+const USAGE_EXHAUSTED_MESSAGE = 'Your account is out of usage. Your files and saved data keep working for a limited time.';
 
 /**
  * Which upgrade a rejection is asking for, or `null` when it isn't one. A
@@ -107,13 +110,60 @@ const messageFor = (reason, error, context) => {
 };
 
 /**
- * Show the upgrade prompt when `error` is a refusal an upgrade would clear.
- * Inside an app the desktop's upgrade flow is asked for (and not awaited: it
- * never answers). The SDK's own dialog covers storage refusals everywhere
- * else - the desktop leans on it for those - and funding / plan refusals on
- * websites only. On a first-party page its Upgrade button shows the upgrade
- * in a frame over the page. For an account with a plan that ran out of
- * credit, the dialog leads with Add Credits, which shows the top-up. The
+ * Show the upgrade prompt for `reason`: the desktop's upgrade flow inside an
+ * app (not awaited, it never answers), the SDK's dialog on a website, and with
+ * `inDesktop` the SDK's dialog in the desktop too.
+ *
+ * @param {UpgradeReason} reason
+ * @param {string} message One sentence saying what happened.
+ * @param {{ method?: string, title?: string, inDesktop?: boolean }} options
+ * @param {PromptingSdk | undefined} puter
+ */
+const showUpgradePrompt = (reason, message, { method, title = TITLES[reason], inDesktop = false }, puter) => {
+    if ( puter?.env === 'app' ) {
+        void (async () => {
+            try {
+                await puter.ui.requestUpgrade({ reason, method, message });
+            } catch {
+                // The prompt is advisory; a desktop that refuses it changes nothing.
+            }
+        })();
+        return;
+    }
+    if ( puter?.env !== 'web' && ! inDesktop ) return;
+    // The upgrade a first-party page already shows answers this prompt too,
+    // and a dialog over it, or over a top-up, would block it.
+    if ( puter?.ui?.upgradeFrameShowing_?.() === true ) return;
+    if ( puter?.ui?.topUpShowing_?.() === true ) return;
+    // A first-party page shows the upgrade in a frame over itself instead of
+    // a dashboard tab.
+    const framed = puter?.env === 'web' && puter.ui?.canShowUpgradeFrame_?.() === true;
+    // Credit is what ran out, and an account with a plan can buy more
+    // without changing the plan.
+    const topUp = reason === 'funds' && puter?.env === 'web' &&
+        typeof puter.ui?.showTopUp_ === 'function' && canTopUp(puter.whoami);
+    showUsageLimitDialog(message, {
+        title,
+        method,
+        reason,
+        appID: appIDOf(puter),
+        ...(topUp ? { onTopUp: () => void puter.ui.showTopUp_() } : {}),
+        ...(framed ? {
+            // The page may have stopped being able to frame it, such as by
+            // signing out, since the dialog opened.
+            onUpgrade: () => {
+                if ( puter.ui.canShowUpgradeFrame_?.() !== true ) return false;
+                puter.ui.requestUpgrade({ reason, method, message });
+                return true;
+            },
+        } : {}),
+    });
+};
+
+/**
+ * Show the upgrade prompt when `error` is a refusal an upgrade would clear:
+ * to an app's desktop, and in the SDK's dialog on websites. The desktop
+ * leans on the dialog for storage refusals, so those show it everywhere. The
  * error is not consumed; callers still reject.
  *
  * @param {unknown} error The rejection, in whatever shape it arrived.
@@ -125,41 +175,20 @@ const messageFor = (reason, error, context) => {
 export const promptIfUpgradeRequired = (error, context = {}, puter = globalThis.puter) => {
     const reason = classifyUpgradeRefusal(error);
     if ( ! reason ) return;
-
     const message = messageFor(reason, /** @type {RefusalShape} */ (error), context);
-    const { method } = context;
+    showUpgradePrompt(reason, message, { method: context.method, inDesktop: reason === 'storage' }, puter);
+};
 
-    if ( puter?.env === 'app' ) {
-        puter.ui.requestUpgrade({ reason, method, message });
-    } else if ( puter?.env === 'web' || reason === 'storage' ) {
-        // The upgrade a first-party page already shows answers this refusal
-        // too, and a dialog over it, or over a top-up, would block it.
-        if ( puter.ui?.upgradeFrameShowing_?.() === true ) return;
-        if ( puter.ui?.topUpShowing_?.() === true ) return;
-        // A first-party page shows the upgrade in a frame over itself
-        // instead of a dashboard tab.
-        const framed = puter?.env === 'web' && puter.ui?.canShowUpgradeFrame_?.() === true;
-        // Credit is what ran out, and an account with a plan can buy more
-        // without changing the plan.
-        const topUp = reason === 'funds' && puter?.env === 'web' &&
-            typeof puter.ui?.showTopUp_ === 'function' && canTopUp(puter.whoami);
-        showUsageLimitDialog(message, {
-            title: TITLES[reason],
-            method,
-            reason,
-            appID: appIDOf(puter),
-            ...(topUp ? { onTopUp: () => void puter.ui.showTopUp_() } : {}),
-            ...(framed ? {
-                // The page may have stopped being able to frame it, such as
-                // by signing out, since the dialog opened.
-                onUpgrade: () => {
-                    if ( puter.ui.canShowUpgradeFrame_?.() !== true ) return false;
-                    puter.ui.requestUpgrade({ reason, method, message });
-                    return true;
-                },
-            } : {}),
-        });
-    }
+/**
+ * Tell the user their account is out of usage, after a key-value or
+ * filesystem call that still went through on the storage reserve. Shown as a
+ * funding prompt, in the desktop as well as on websites.
+ *
+ * @param {PromptingSdk} [puter] The SDK instance the call ran against;
+ *   defaults to the global one.
+ */
+export const promptUsageExhausted = (puter = globalThis.puter) => {
+    showUpgradePrompt('funds', USAGE_EXHAUSTED_MESSAGE, { title: 'Out of Usage', inDesktop: true }, puter);
 };
 
 /**

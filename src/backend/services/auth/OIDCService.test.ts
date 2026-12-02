@@ -30,6 +30,7 @@ import {
     OIDCService as OIDCServiceClass,
     type OIDCService,
 } from './OIDCService.js';
+import { signRevalidation } from '../../core/http/middleware/userProtected.js';
 
 const TEST_ORIGIN = 'http://test.local';
 const MS_CLIENT_ID = 'ms-client';
@@ -882,20 +883,8 @@ describe('OIDCService — state tokens', () => {
         expect(oidc().verifyState(`${token}x`)).toBeNull();
     });
 
-    it('round-trips a popup-return proof', () => {
-        const token = oidc().signPopupReturn({
-            opener_origin: 'https://app.test',
-            logged_in: true,
-        });
-        expect(oidc().verifyPopupReturn(token)).toMatchObject({
-            opener_origin: 'https://app.test',
-            logged_in: true,
-        });
-        expect(oidc().verifyPopupReturn('garbage')).toBeNull();
-    });
-
     it('signs a revalidation token naming the user and purpose', () => {
-        const token = oidc().signRevalidation('user-uuid-1');
+        const token = signRevalidation(server.services.token, 'user-uuid-1');
         expect(server.services.token.verify('oidc-state', token)).toMatchObject(
             {
                 user_uuid: 'user-uuid-1',
@@ -904,28 +893,9 @@ describe('OIDCService — state tokens', () => {
         );
     });
 
-    it('does not accept a state or a revalidation token as a popup-return proof', () => {
+    it('does not accept a revalidation token as a state', () => {
         expect(
-            oidc().verifyPopupReturn(
-                oidc().signState({
-                    provider: 'google',
-                    opener_origin: 'https://app.test',
-                }),
-            ),
-        ).toBeNull();
-        expect(
-            oidc().verifyPopupReturn(oidc().signRevalidation('user-uuid-1')),
-        ).toBeNull();
-    });
-
-    it('does not accept a popup-return proof or a revalidation token as a state', () => {
-        expect(
-            oidc().verifyState(
-                oidc().signPopupReturn({ opener_origin: 'https://app.test' }),
-            ),
-        ).toBeNull();
-        expect(
-            oidc().verifyState(oidc().signRevalidation('user-uuid-1')),
+            oidc().verifyState(signRevalidation(server.services.token, 'user-uuid-1')),
         ).toBeNull();
     });
 });

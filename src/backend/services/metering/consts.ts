@@ -57,6 +57,13 @@ export const DETAIL_PATH_COUNTER = 'detailPaths';
 export const OTHER_USAGE_TYPE = 'other';
 
 /**
+ * Share of the free plan's monthly allowance that KV and file operations may
+ * still spend once allowance and purchased credit are gone; see
+ * `IConfig.meteringEnforcement.storageReserve`.
+ */
+export const DEFAULT_STORAGE_RESERVE_SHARE = 0.1;
+
+/**
  * The policies an account holds without paying for anything. Everything else —
  * the paid plans registered by an extension, and the unlimited policy a
  * deployment can turn on for itself — counts as a subscription for the purposes

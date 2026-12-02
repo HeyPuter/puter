@@ -146,6 +146,12 @@ declare global {
              * ends.
              */
             storageOps?: StorageOpCounts;
+
+            /**
+             * Uuid of the account this request was admitted for on the storage
+             * reserve. Only that account's usage here may draw on it.
+             */
+            storageReserveUser?: string;
         }
 
         interface Locals {
