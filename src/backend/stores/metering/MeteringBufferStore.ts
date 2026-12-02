@@ -2027,7 +2027,7 @@ export class MeteringBufferStore extends PuterStore {
             `Settling ${key} cost ${writeUnits} write unit(s) in one update — the item is getting large`,
             { key, writeUnits },
             'info',
-            { dedup: true, channel: 'billing' },
+            { channel: 'billing' },
         );
     }
 
@@ -2050,7 +2050,7 @@ export class MeteringBufferStore extends PuterStore {
                 `Usage could not be persisted for ${key} — the amounts are lost and the account is under-billed`,
                 { key, paths, amounts: dropped, reason },
                 'critical',
-                { dedup: true, channel: 'billing' },
+                { channel: 'billing' },
             );
             return;
         }
@@ -2060,7 +2060,7 @@ export class MeteringBufferStore extends PuterStore {
             `An aggregate usage counter could not be persisted (${key}) — reporting totals will under-count`,
             { key, paths, amounts: dropped, reason },
             'info',
-            { dedup: true, channel: 'billing' },
+            { channel: 'billing' },
         );
     }
 
@@ -2102,7 +2102,7 @@ export class MeteringBufferStore extends PuterStore {
                 `A claim on ${key} left the cache before it was persisted — the amounts are lost and the account is under-billed`,
                 { key },
                 'critical',
-                { dedup: true, channel: 'billing' },
+                { channel: 'billing' },
             );
             return;
         }
@@ -2112,7 +2112,7 @@ export class MeteringBufferStore extends PuterStore {
             `An aggregate claim (${key}) left the cache before it was persisted — reporting totals will under-count`,
             { key },
             'info',
-            { dedup: true, channel: 'billing' },
+            { channel: 'billing' },
         );
     }
 }

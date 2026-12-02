@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+const APP_LANDING = /^\/app\/[^/]+\/?$/;
+
 /**
  * Whether a page load boots the dashboard instead of the desktop. The root
  * path and `/app/<name>` boot the dashboard unless the page is an iframe embed
@@ -30,7 +32,20 @@
  */
 export function bootsDashboard ({ pathname, inIframe, embeddedInPopup }) {
     if ( pathname === '/dashboard' || pathname === '/dashboard/' ) return true;
-    const isAppLanding = /^\/app\/[^/]+\/?$/.test(pathname);
+    const isAppLanding = APP_LANDING.test(pathname);
     if ( pathname !== '/' && !isAppLanding ) return false;
     return !embeddedInPopup && !inIframe;
+}
+
+/**
+ * The file an `/app/<name>?file=` link names (what `puter.fs.getShareLink()`
+ * builds), as a uid or path, or null for any other page.
+ *
+ * @param {string} pathname
+ * @param {URLSearchParams} searchParams
+ * @returns {string | null}
+ */
+export function appLinkFile (pathname, searchParams) {
+    if ( ! APP_LANDING.test(pathname) ) return null;
+    return searchParams.get('file') || null;
 }

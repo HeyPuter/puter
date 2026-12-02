@@ -664,6 +664,90 @@ describe('BytePlusProvider.complete non-stream output', () => {
     });
 });
 
+// -- Long-prompt band ------------------------------------------------
+
+describe('BytePlusProvider long-prompt band', () => {
+    // USD per million tokens for [0, 128] K-token prompts; ModelArk lists the
+    // (128, 256] band at twice each rate.
+    // https://docs.byteplus.com/en/docs/ModelArk/1544106
+    const seedRates = [
+        ['seed-2-0-lite-260428', 0.25, 0.05, 2],
+        ['seed-2-0-mini-260428', 0.1, 0.02, 0.4],
+        ['seed-2-0-pro-260328', 0.5, 0.1, 3],
+        ['seed-2-0-code-preview-260328', 0.5, 0.1, 3],
+    ] as const;
+    const CACHED = 20_000;
+    const OUTPUT = 1_000;
+    // µ¢ for `tokens` at `usdPerMTok`: 1 ¢/MTok is 1 µ¢ per token.
+    const microCents = (tokens: number, usdPerMTok: number) =>
+        tokens * usdPerMTok * 100;
+
+    const meter = async (model: string, promptTokens: number) => {
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: promptTokens,
+                completion_tokens: OUTPUT,
+                total_tokens: promptTokens + OUTPUT,
+                prompt_tokens_details: { cached_tokens: CACHED },
+                completion_tokens_details: { reasoning_tokens: 400 },
+            },
+        });
+        const { provider } = makeProvider();
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        return recordSpy.mock.calls[0]![3];
+    };
+
+    it.each(seedRates)(
+        'bills a 128,000-token prompt to %s at the base band',
+        async (model, input, cached, output) => {
+            const costs = await meter(model, 128_000);
+            expect(costs.prompt_tokens).toBeCloseTo(
+                microCents(128_000 - CACHED, input),
+                5,
+            );
+            expect(costs.cached_tokens).toBeCloseTo(
+                microCents(CACHED, cached),
+                5,
+            );
+            expect(costs.completion_tokens).toBeCloseTo(
+                microCents(OUTPUT, output),
+                5,
+            );
+        },
+    );
+
+    it.each(seedRates)(
+        'bills a 128,001-token prompt to %s at twice every rate',
+        async (model, input, cached, output) => {
+            const costs = await meter(model, 128_001);
+            expect(costs.prompt_tokens).toBeCloseTo(
+                microCents(128_001 - CACHED, input * 2),
+                5,
+            );
+            expect(costs.cached_tokens).toBeCloseTo(
+                microCents(CACHED, cached * 2),
+                5,
+            );
+            expect(costs.completion_tokens).toBeCloseTo(
+                microCents(OUTPUT, output * 2),
+                5,
+            );
+        },
+    );
+});
+
 // -- Streaming deltas ------------------------------------------------
 
 describe('BytePlusProvider.complete streaming', () => {

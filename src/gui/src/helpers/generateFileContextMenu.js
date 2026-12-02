@@ -21,8 +21,6 @@ import UIAlert from '../UI/UIAlert.js';
 
 import UIWindowItemProperties from '../UI/UIWindowItemProperties.js';
 import open_item from './openItem.js';
-import openWithAI from './openWithAI.js';
-import launch_app from './launchApp.js';
 import path from '../lib/path.js';
 import { isWeblinkName, weblinkChangeIconMenuItem } from './weblink.js';
 import { is_owned_by_me } from './pathOwner.js';
@@ -101,18 +99,6 @@ const generate_file_context_menu = async function (options) {
     }
 
     // -------------------------------------------
-    // Open with AI
-    // -------------------------------------------
-    if ( !is_trashed && !is_trash ) {
-        menu_items.push({
-            html: i18n('open_with_ai'),
-            onClick: () => {
-                openWithAI(el_item);
-            },
-        });
-    }
-
-    // -------------------------------------------
     // Open With
     // -------------------------------------------
     if ( !is_trashed && !is_trash && (options.associated_app_name === null || options.associated_app_name === undefined) ) {
@@ -150,6 +136,7 @@ const generate_file_context_menu = async function (options) {
                 });
             },
         });
+        menu_items.push('-');
     }
 
     // -------------------------------------------
@@ -168,28 +155,6 @@ const generate_file_context_menu = async function (options) {
                 });
             },
         });
-    }
-
-    // -------------------------------------------
-    // Deploy As App
-    // -------------------------------------------
-    if ( !is_trashed && !is_trash && fsentry.is_dir ) {
-        menu_items.push({
-            html: i18n('deploy_as_app'),
-            disabled: !fsentry.is_dir,
-            onClick: async function () {
-                launch_app({
-                    name: 'dev-center',
-                    file_path: $(el_item).attr('data-path'),
-                    file_uid: $(el_item).attr('data-uid'),
-                    params: {
-                        source_path: fsentry.path,
-                    },
-                });
-            },
-        });
-
-        menu_items.push('-');
     }
 
     // -------------------------------------------

@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { parseDataUri } from '../../../../util/dataUri.js';
 import type { IChatModel } from '../types.js';
 
 /**
@@ -40,7 +41,7 @@ type Part = Record<string, unknown>;
 const isObject = (value: unknown): value is Part =>
     !!value && typeof value === 'object' && !Array.isArray(value);
 
-export { parseDataUri } from '../../../../util/dataUri.js';
+export { parseDataUri };
 
 /** The URL out of a bare string or an OpenAI-style `{ url }` object. */
 export const mediaUrlOf = (value: unknown): string | undefined => {
@@ -183,8 +184,9 @@ export const normalizeMediaParts = <T extends { content?: unknown }>(
 
 /** What a `data:` URL holds when it's audio or video, whatever part carries it. */
 const dataUrlModality = (value: unknown): MediaModality | undefined => {
-    const kind = /^data:(audio|video)\//i.exec(mediaUrlOf(value) ?? '')?.[1];
-    return kind?.toLowerCase() as MediaModality | undefined;
+    const mimeType = parseDataUri(mediaUrlOf(value) ?? '')?.mimeType;
+    return /^(audio|video)\//.exec(mimeType ?? '')?.[1] as
+        MediaModality | undefined;
 };
 
 /**

@@ -292,8 +292,8 @@ export const TOGETHER_VIDEO_GENERATION_MODELS: ITogetherVideoModel[] = [
         promptLength: null,
         promptSupported: true,
     },
-    // Wan 2.7 sizes output by `resolution` + `ratio` and quotes a flat
-    // $0.10 per 5 seconds.
+    // Wan 2.7 sizes output by `resolution` + `ratio`. Together bills $0.10/s at
+    // 720P; its model listing says "per 5 seconds", which understates that.
     {
         id: 'togetherai:Wan-AI/wan2.7-t2v',
         puterId: 'togetherai:wan-ai/wan2.7-t2v',
@@ -301,7 +301,11 @@ export const TOGETHER_VIDEO_GENERATION_MODELS: ITogetherVideoModel[] = [
         name: 'Wan 2.7 T2V',
         model: 'Wan-AI/wan2.7-t2v',
         costs_currency: 'usd-cents',
-        costs: { 'per-second': 2, 'default-duration-per-video': 10 },
+        costs: {
+            'per-second': 10,
+            'per-second-1080p': 15,
+            'default-duration-per-video': 50,
+        },
         output_cost_key: 'default-duration-per-video',
         durationSeconds: seconds(5, 2, 15),
         dimensions: ['720P', '1080P'],
@@ -318,7 +322,11 @@ export const TOGETHER_VIDEO_GENERATION_MODELS: ITogetherVideoModel[] = [
         name: 'Wan 2.7 I2V',
         model: 'Wan-AI/wan2.7-i2v',
         costs_currency: 'usd-cents',
-        costs: { 'per-second': 2, 'default-duration-per-video': 10 },
+        costs: {
+            'per-second': 10,
+            'per-second-1080p': 15,
+            'default-duration-per-video': 50,
+        },
         output_cost_key: 'default-duration-per-video',
         durationSeconds: seconds(5, 2, 15),
         dimensions: ['720P', '1080P'],
@@ -335,7 +343,11 @@ export const TOGETHER_VIDEO_GENERATION_MODELS: ITogetherVideoModel[] = [
         name: 'Wan 2.7 R2V',
         model: 'Wan-AI/wan2.7-r2v',
         costs_currency: 'usd-cents',
-        costs: { 'per-second': 2, 'default-duration-per-video': 10 },
+        costs: {
+            'per-second': 10,
+            'per-second-1080p': 15,
+            'default-duration-per-video': 50,
+        },
         output_cost_key: 'default-duration-per-video',
         durationSeconds: seconds(5, 2, 10),
         dimensions: ['720P', '1080P'],

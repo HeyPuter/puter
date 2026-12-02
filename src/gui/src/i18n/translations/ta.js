@@ -76,7 +76,6 @@ const ta = {
         delete_account: 'கணக்கை நீக்குக',
         delete_permanently: 'நிரந்தரமாக நீக்குக',
         deleting_file: 'நீக்குகிறது %%',
-        deploy_as_app: 'பயன்பாடாக வரிசைப்படுத்து',
         descending: 'இறங்குதல்',
         desktop: 'டெஸ்க்டாப்',
         developers: 'டெவலப்பர்கள்',
