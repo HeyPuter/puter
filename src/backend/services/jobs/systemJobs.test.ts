@@ -40,7 +40,12 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 const EXPECTED_JOBS = {
-    'backgroundTasks.sweep': {
+    'backgroundTasks.sweep.fs.purge': {
+        every: MINUTE,
+        scope: 'fleet',
+        nearPrimary: true,
+    },
+    'backgroundTasks.sweep.user.delete': {
         every: MINUTE,
         scope: 'fleet',
         nearPrimary: true,
