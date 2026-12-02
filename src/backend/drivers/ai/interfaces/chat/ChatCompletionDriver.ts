@@ -141,7 +141,8 @@ import {
     estimateToolTokens,
 } from './utils/usageEstimate.js';
 
-const MAX_ATTEMPTS = 3; // the first attempt plus two fallbacks
+// The first attempt plus two fallbacks, not counting rate-limited attempts.
+const MAX_ATTEMPTS = 3;
 
 /**
  * Providers built from `config.providers[configKey]` (default: `name`) when it
@@ -366,6 +367,15 @@ const isCreditExhaustion = (a: ProviderAttempt) =>
 const isRateLimit = (a: ProviderAttempt) =>
     a.status === 429 ||
     /rate[\s_-]?limit|too many requests|quota/i.test(a.error);
+
+/**
+ * Attempts that count toward `MAX_ATTEMPTS`. A rate-limited route turned the
+ * request away at once and billed nothing, so trying the next one is cheap; the
+ * bucket's size still bounds the chain. A 429 that reports exhausted credit is
+ * an account problem and counts.
+ */
+const countedAttempts = (attempts: ProviderAttempt[]) =>
+    attempts.filter((a) => !isRateLimit(a) || isCreditExhaustion(a)).length;
 
 const isModelAccessDenied = (a: ProviderAttempt) =>
     a.status === 403 && a.code === 'model_not_found';
@@ -1129,6 +1139,74 @@ export class ChatCompletionDriver extends PuterDriver {
             }
         };
 
+        // Routes this request has run on, so the chain never repeats one.
+        const tried = new Set([routeId(model.provider!, model.id)]);
+
+        /**
+         * Runs the request on the model's next routes, in the order
+         * `compareModelPreference` ranks them, until one answers. Undefined
+         * when none did; every failure is recorded in `attempts`.
+         */
+        const runFallbacks = async (
+            first: ProviderAttempt,
+        ): Promise<IChatCompleteResult | undefined> => {
+            // With `fallback: false` the caller wants this route's answer or
+            // its error, not a bill for another provider's attempt.
+            if (args.fallback === false) return undefined;
+            const bucketKey = model.id;
+            while (countedAttempts(attempts) < MAX_ATTEMPTS) {
+                const fallback = this.#findFallback(bucketKey, tried);
+                if (!fallback) return undefined;
+
+                const fbProvider = this.#providers[fallback.provider!];
+                if (!fbProvider) return undefined;
+
+                // Every attempt is a whole completion the account pays for, so
+                // each one goes through the full gate again rather than a
+                // token "do they have anything left" check: the balance may
+                // have been spent by a parallel request, and the fallback is
+                // a different model at a different price, whose output has to
+                // be capped against what is actually left.
+                // The previous attempt released its hold when it failed, so
+                // this one starts from nothing held.
+                pricingTime = new Date();
+
+                tried.add(routeId(fallback.provider!, fallback.id));
+
+                try {
+                    const served = await runAttempt(fbProvider, fallback);
+                    console.warn(
+                        `[ai-chat] fallback served (${completionId}, ${first.provider}:${first.model} -> ${fallback.provider}:${fallback.id}, first ${first.status ?? 'none'}${first.upstreamType ? `/${first.upstreamType}` : ''})`,
+                    );
+                    return served;
+                } catch (fbErr) {
+                    if (fbErr === creditGateError) throw fbErr;
+                    await hold.release();
+                    hold = NO_CREDIT_HOLD;
+                    abortSignal?.throwIfAborted();
+                    if (isModerationRefusal(fbErr)) throw fbErr;
+                    const attempt = recordFailure(fallback, fbErr);
+                    // A fallback's own 4xx is a translation gap between
+                    // vendors, not the caller's fault — stop climbing the
+                    // chain here, but still classify on whichever attempts
+                    // were actually route-level. Non-strict callers keep
+                    // falling back past a request-level failure, as main did.
+                    if (
+                        (isHttpError(fbErr) &&
+                            fbErr.statusCode < 500 &&
+                            fbErr.legacyCode !== 'bad_response') ||
+                        (strict && !isRouteLevelFailure(attempt))
+                    ) {
+                        console.warn(
+                            `[ai-chat] fallback rejected request (${completionId}, ${fallback.provider}:${fallback.id}, ${attempt.status})`,
+                        );
+                        return undefined;
+                    }
+                }
+            }
+            return undefined;
+        };
+
         try {
             res = await runAttempt(provider, model);
         } catch (e) {
@@ -1164,71 +1242,7 @@ export class ChatCompletionDriver extends PuterDriver {
             if (strict && !isRouteLevelFailure(first))
                 throw requestLevelError(first);
 
-            // Fallback loop — the bucket holds every provider that serves this
-            // model, ranked by `compareModelPreference`, so each miss walks one
-            // step down that order.
-            const bucketKey = model.id;
-            const tried = new Set([routeId(model.provider!, model.id)]);
-            let lastError: Error | null = e as Error;
-            // With `fallback: false` the caller wants this route's answer or
-            // its error, not a bill for another provider's attempt.
-            const fallbackAllowed = args.fallback !== false;
-
-            while (
-                fallbackAllowed &&
-                lastError &&
-                attempts.length < MAX_ATTEMPTS
-            ) {
-                const fallback = this.#findFallback(bucketKey, tried);
-                if (!fallback) break;
-
-                const fbProvider = this.#providers[fallback.provider!];
-                if (!fbProvider) break;
-
-                // Every attempt is a whole completion the account pays for, so
-                // each one goes through the full gate again rather than a
-                // token "do they have anything left" check: the balance may
-                // have been spent by a parallel request, and the fallback is
-                // a different model at a different price, whose output has to
-                // be capped against what is actually left.
-                // The previous attempt released its hold when it failed, so
-                // this one starts from nothing held.
-                pricingTime = new Date();
-
-                tried.add(routeId(fallback.provider!, fallback.id));
-
-                try {
-                    res = await runAttempt(fbProvider, fallback);
-                    lastError = null;
-                    console.warn(
-                        `[ai-chat] fallback served (${completionId}, ${first.provider}:${first.model} -> ${fallback.provider}:${fallback.id}, first ${first.status ?? 'none'}${first.upstreamType ? `/${first.upstreamType}` : ''})`,
-                    );
-                } catch (fbErr) {
-                    if (fbErr === creditGateError) throw fbErr;
-                    await hold.release();
-                    hold = NO_CREDIT_HOLD;
-                    abortSignal?.throwIfAborted();
-                    if (isModerationRefusal(fbErr)) throw fbErr;
-                    const attempt = recordFailure(fallback, fbErr);
-                    // A fallback's own 4xx is a translation gap between
-                    // vendors, not the caller's fault — stop climbing the
-                    // chain here, but still classify on whichever attempts
-                    // were actually route-level. Non-strict callers keep
-                    // falling back past a request-level failure, as main did.
-                    if (
-                        (isHttpError(fbErr) &&
-                            fbErr.statusCode < 500 &&
-                            fbErr.legacyCode !== 'bad_response') ||
-                        (strict && !isRouteLevelFailure(attempt))
-                    ) {
-                        console.warn(
-                            `[ai-chat] fallback rejected request (${completionId}, ${fallback.provider}:${fallback.id}, ${attempt.status})`,
-                        );
-                        break;
-                    }
-                    lastError = fbErr as Error;
-                }
-            }
+            res = await runFallbacks(first);
         }
 
         if (!res) {
@@ -1535,11 +1549,51 @@ export class ChatCompletionDriver extends PuterDriver {
             });
             Context.get('keepConcurrencySlot')?.(upstreamRunning);
 
+            /**
+             * A stream whose route failed before it wrote or reported anything
+             * moves to the model's next route, the way a request that failed
+             * before streaming does. Undefined when it can't, and then the
+             * failure is the stream's error.
+             */
+            const rerunFailedStream = async (
+                e: unknown,
+            ): Promise<IChatCompleteResult | undefined> => {
+                if (
+                    chatStream.hasOutput ||
+                    chatStream.reportedUsage ||
+                    chatStream.detached ||
+                    abortSignal?.aborted ||
+                    isModerationRefusal(e)
+                ) {
+                    return undefined;
+                }
+                tried.add(routeId(model.provider!, model.id));
+                const failed = recordFailure(model, e);
+                if (!isRouteLevelFailure(failed)) return undefined;
+                await hold.release();
+                hold = NO_CREDIT_HOLD;
+                const rerun = await runFallbacks(failed);
+                if (!rerun || !('init_chat_stream' in rerun)) return undefined;
+                chatStream.restart();
+                return rerun;
+            };
+
             // The stream writes happen async while the response is piped to
             // the client.
             (async () => {
                 try {
-                    await init({ chatStream });
+                    let populate = init;
+                    for (;;) {
+                        try {
+                            await populate({ chatStream });
+                            break;
+                        } catch (e) {
+                            const rerun = await rerunFailedStream(e);
+                            if (!rerun?.init_chat_stream) throw e;
+                            cleanups.push(rerun.finally_fn);
+                            populate = rerun.init_chat_stream;
+                        }
+                    }
                     while (declinedEnd) {
                         const { usage } = declinedEnd;
                         declinedEnd = undefined;

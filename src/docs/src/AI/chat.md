@@ -362,7 +362,7 @@ We use different providers for different models and try to use the best provider
 
 A model's `puterId` from [`puter.ai.listModels()`](/AI/listModels/), such as `openrouter:meta/muse-spark-1.2`, also picks its provider, the same way `provider` does. Other model names, such as `muse-spark-1.2` or `meta/muse-spark-1.2`, let Puter choose. With `fallback` on, a `puterId` request can start on another provider while its own provider is failing.
 
-When the provider serving a request fails, Puter retries the request on the next provider that serves the same model (up to three attempts), and you are billed for the attempt that answers. Pass `fallback: false` to turn this off, so that a failure from the first provider tried is returned to you instead:
+When the provider serving a request fails, Puter retries the request on the next provider that serves the same model, and you are billed for the attempt that answers. A request tries up to three providers. Providers that turn it away with a rate limit don't count toward the three, so a rate-limited request keeps moving down the list while providers remain. A streamed response that fails before it sends any output moves to the next provider the same way. Pass `fallback: false` to turn this off, so that a failure from the first provider tried is returned to you instead:
 
 ```js
 // Answered by Anthropic directly, or an error. Never sent to another provider.

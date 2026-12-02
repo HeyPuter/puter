@@ -1458,3 +1458,112 @@ describe('ChatCompletionDriver Azure-served OpenAI pricing', () => {
         recorded.mockRestore();
     });
 });
+
+describe('ChatCompletionDriver upstream rate limits', () => {
+    // The shape of an error event a provider sends inside an open stream:
+    // no HTTP status, only the message.
+    const rateLimited = () => new Error('Rate limit exceeded: too many requests');
+    const textChunk = (content: string) => ({
+        choices: [{ delta: { content }, finish_reason: null }],
+    });
+    const lastChunk = {
+        choices: [{ delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+    };
+    const upstreamStream = (chunks: unknown[], error?: Error) => ({
+        async *[Symbol.asyncIterator]() {
+            for (const chunk of chunks) yield chunk;
+            if (error) throw error;
+        },
+    });
+
+    const streamFor = async (extra: { fallback?: boolean } = {}) => {
+        const result = (await withTestActor(() =>
+            driver.complete({
+                model: 'deepseek-v4-pro',
+                stream: true,
+                messages: [{ role: 'user', content: 'hi' }],
+                ...extra,
+            }),
+        )) as unknown as { stream: AsyncIterable<Buffer> };
+        const chunks: Buffer[] = [];
+        for await (const chunk of result.stream) chunks.push(chunk);
+        return Buffer.concat(chunks)
+            .toString('utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as Record<string, unknown>);
+    };
+
+    beforeEach(() => createMock.mockReset());
+
+    it('moves a stream rate-limited before any output to the next route', async () => {
+        createMock
+            .mockResolvedValueOnce(upstreamStream([], rateLimited()))
+            .mockResolvedValueOnce(
+                upstreamStream([textChunk('hello'), lastChunk]),
+            );
+
+        const events = await streamFor();
+
+        expect(events.some((e) => e.type === 'error')).toBe(false);
+        expect(events).toContainEqual(
+            expect.objectContaining({ type: 'text', text: 'hello' }),
+        );
+        expect(createMock).toHaveBeenCalledTimes(2);
+        expect(createMock.mock.calls[1]![0].model).not.toBe(
+            createMock.mock.calls[0]![0].model,
+        );
+        expect(isRouteUnhealthy('deepseek', 'deepseek-v4-pro')).toBe(true);
+    });
+
+    it('keeps a rate-limited stream on its route with fallback: false', async () => {
+        createMock.mockResolvedValueOnce(upstreamStream([], rateLimited()));
+
+        const events = await streamFor({ fallback: false });
+
+        expect(events).toEqual([
+            expect.objectContaining({ type: 'error', status: 429 }),
+        ]);
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends a stream with an error once it has written output', async () => {
+        createMock.mockResolvedValueOnce(
+            upstreamStream([textChunk('partial')], rateLimited()),
+        );
+
+        const events = await streamFor();
+
+        expect(events.at(-1)).toMatchObject({ type: 'error', status: 429 });
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not count rate-limited attempts toward the three-attempt cap', async () => {
+        const limited = () =>
+            Object.assign(new Error('429 Too Many Requests'), { status: 429 });
+        createMock
+            .mockRejectedValueOnce(limited())
+            .mockRejectedValueOnce(limited())
+            .mockRejectedValueOnce(limited())
+            .mockResolvedValueOnce({
+                choices: [
+                    {
+                        message: { role: 'assistant', content: 'hi' },
+                        finish_reason: 'stop',
+                    },
+                ],
+                usage: { prompt_tokens: 1, completion_tokens: 1 },
+            });
+
+        await expect(
+            withTestActor(() =>
+                driver.complete({
+                    model: 'deepseek-v4-pro',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            ),
+        ).resolves.toMatchObject({ message: { content: 'hi' } });
+        expect(createMock).toHaveBeenCalledTimes(4);
+    });
+});
