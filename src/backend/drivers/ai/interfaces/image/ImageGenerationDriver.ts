@@ -32,7 +32,7 @@ import {
     saveGeneratedMediaToFS,
 } from '../../shared/generatedMedia.js';
 import { readPuterImageInputs } from '../../shared/mediaInput.js';
-import { emitMediaLog } from '../../shared/mediaLog.js';
+import { withMediaLog } from '../../shared/mediaLog.js';
 import { ModelCatalog } from '../../shared/modelCatalog.js';
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
@@ -325,21 +325,23 @@ export class ImageGenerationDriver extends PuterDriver {
         request.model = model.id;
         request.provider = model.provider;
 
-        // Before the upstream call, so a failed generate is logged too. The
-        // normalized request records the resolved model and size.
-        emitMediaLog(this.clients.event, {
-            kind: 'image',
-            actor,
-            parameters: request,
-            model: model.id,
-            provider: model.provider!,
-        });
-
-        // After the audit log, which records the paths rather than the bytes.
-        const result = await provider.generate(
-            request.test_mode
-                ? request
-                : await this.#withPuterImagesInlined(actor, request),
+        // The normalized request records the resolved model and size, and
+        // input image paths rather than their bytes.
+        const result = await withMediaLog(
+            this.clients.event,
+            {
+                kind: 'image',
+                actor,
+                parameters: request,
+                model: model.id,
+                provider: model.provider!,
+            },
+            async () =>
+                provider.generate(
+                    request.test_mode
+                        ? request
+                        : await this.#withPuterImagesInlined(actor, request),
+                ),
         );
 
         if (resolvedOutputPath) {

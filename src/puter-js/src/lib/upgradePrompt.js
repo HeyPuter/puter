@@ -29,7 +29,7 @@ import { canTopUp } from './topUp.js';
  * @typedef {{
  *   env?: string,
  *   ui?: { requestUpgrade: Function, canShowUpgradeFrame_?: () => boolean, upgradeFrameShowing_?: () => boolean, topUpShowing_?: () => boolean, showTopUp_?: () => Promise<unknown> },
- *   whoami?: { subscribed?: unknown, team?: { uid?: unknown } | null } | null,
+ *   whoami?: { uuid?: unknown, subscribed?: unknown, team?: { uid?: unknown } | null } | null,
  *   authToken?: string,
  *   appID?: string,
  *   getAppIDFromAuthToken?: (token: unknown) => string | null,
@@ -147,6 +147,7 @@ const showUpgradePrompt = (reason, message, { method, title = TITLES[reason], in
         method,
         reason,
         appID: appIDOf(puter),
+        user: puter?.whoami,
         ...(topUp ? { onTopUp: () => void puter.ui.showTopUp_() } : {}),
         ...(framed ? {
             // The page may have stopped being able to frame it, such as by
