@@ -36,6 +36,7 @@ const { instances } = vi.hoisted(() => ({
 }));
 
 vi.mock('miniflare', () => ({
+    Response: globalThis.Response,
     Miniflare: class {
         dispose = vi.fn(async () => {});
         ready: Promise<void>;
@@ -132,6 +133,30 @@ describe('LocalWorkerService and the instance a deploy replaces', () => {
         serving.respond(new Response(null, { status: 204 }));
         expect((await call).status).toBe(204);
         expect(serving.dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('disposes it at the drain deadline when a response it is serving stays open', async () => {
+        vi.useFakeTimers({
+            toFake: ['setTimeout', 'clearTimeout'],
+            shouldAdvanceTime: true,
+        });
+        try {
+            const serving = await deployed('held-open');
+            const call = service().cfCallLocal(
+                'held-open',
+                new Request('http://held-open.workers.puter.localhost/'),
+            );
+            serving.respond(new Response(new ReadableStream()));
+            await call;
+            await deployed('held-open');
+
+            await vi.advanceTimersByTimeAsync(29_000);
+            expect(serving.dispose).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(serving.dispose).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('serves from none of them when two overlapping redeploys both fail', async () => {

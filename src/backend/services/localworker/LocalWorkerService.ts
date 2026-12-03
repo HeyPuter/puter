@@ -436,6 +436,7 @@ export class LocalWorkerService extends PuterService {
         const disposeNow = () => {
             clearTimeout(deadline);
             draining.delete(mf);
+            inFlight.delete(mf);
             return this.#disposeInstance(mf);
         };
         const deadline = setTimeout(disposeNow, REPLACED_INSTANCE_DRAIN_MS);
