@@ -1713,6 +1713,17 @@ describe('ChatCompletionDriver retry after a rate limit', () => {
         expect(createMock).toHaveBeenCalledTimes(1);
     });
 
+    it('returns an HTTP-date retry time in seconds when it exceeds the wait cap', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+        createMock.mockRejectedValue(limited('Thu, 03 Dec 2026 12:01:00 GMT'));
+        await expect(complete()).rejects.toMatchObject({
+            statusCode: 429,
+            fields: expect.objectContaining({ retryAfter: 60 }),
+        });
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
     it('returns the 429 at once with fallback: false', async () => {
         createMock.mockRejectedValue(limited('0'));
 

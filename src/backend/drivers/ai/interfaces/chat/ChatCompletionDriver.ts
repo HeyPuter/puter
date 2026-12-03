@@ -42,6 +42,7 @@ import {
     withAiCostFactor,
 } from '../../../../util/aiCostFactor.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
+import { parseRetryAfterMs } from '../../../../util/retryBackoff.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
 import {
     isCreditExhaustion as isUpstreamCreditExhaustion,
@@ -394,14 +395,10 @@ const countedAttempts = (attempts: ProviderAttempt[]) =>
  */
 const rateLimitRetryWaitMs = (
     attempts: ProviderAttempt[],
-    now = Date.now(),
 ): number | undefined => {
     const waits = attempts.flatMap((a) => {
-        if (a.retryAfter === undefined) return [];
-        const seconds = Number(a.retryAfter);
-        if (Number.isFinite(seconds)) return [Math.max(0, seconds * 1000)];
-        const at = Date.parse(String(a.retryAfter));
-        return Number.isFinite(at) ? [Math.max(0, at - now)] : [];
+        const waitMs = parseRetryAfterMs(String(a.retryAfter ?? ''));
+        return waitMs === null ? [] : [waitMs];
     });
     const wait = waits.length
         ? Math.max(...waits)
@@ -549,9 +546,12 @@ const classifyAttempts = (
         });
     }
     if (attempts.every(isRateLimit)) {
-        const retryAfters = attempts
-            .map((a) => Number(a.retryAfter))
-            .filter(Number.isFinite);
+        const retryAfters = attempts.flatMap((a) => {
+            const waitMs = parseRetryAfterMs(String(a.retryAfter ?? ''));
+            return waitMs !== null && Number.isFinite(waitMs)
+                ? [waitMs / 1000]
+                : [];
+        });
         return new HttpError(429, 'AI provider rate limit exceeded', {
             legacyCode: 'upstream_rate_limited',
             fields: retryAfters.length
