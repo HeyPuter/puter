@@ -21,7 +21,10 @@ import { assertImagePrompt } from '../../../interfaces/image/imageValidation.js'
 import { OpenAI } from 'openai';
 import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
 import { imageEntryUrl } from '../../../interfaces/image/imageOutput.js';
-import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
+import {
+    malformedUpstreamResponse,
+    withUpstreamConnection,
+} from '../../../../util/upstreamErrors.js';
 import { closestAspectRatio } from '../../../interfaces/image/imageDimensions.js';
 import type { ImageSize } from '../../../interfaces/image/types.js';
 import { Context } from '../../../../../core/context.js';
@@ -99,6 +102,7 @@ export class BytePlusImageProvider implements IImageProvider {
             baseURL:
                 config.apiBaseUrl ??
                 'https://ark.ap-southeast.bytepluses.com/api/v3',
+            maxRetries: 0,
         });
     }
 
@@ -188,19 +192,25 @@ export class BytePlusImageProvider implements IImageProvider {
                           )
                         : undefined;
 
-                const response = (await this.#client.images.generate({
-                    model: selectedModel.id,
-                    prompt,
-                    // Ark-specific params not in the OpenAI type; passed through.
-                    ...(size ? { size } : {}),
-                    ...(image
-                        ? { image: image.length === 1 ? image[0] : image }
-                        : {}),
-                    response_format: 'url',
-                    watermark: false,
-                } as Parameters<
-                    OpenAI['images']['generate']
-                >[0])) as ArkImageResponse;
+                const response = (await withUpstreamConnection(
+                    'byteplus',
+                    'BytePlus',
+                    () =>
+                        this.#client.images.generate({
+                            model: selectedModel.id,
+                            prompt,
+                            // Ark-specific params not in the OpenAI type; passed through.
+                            ...(size ? { size } : {}),
+                            ...(image
+                                ? {
+                                      image:
+                                          image.length === 1 ? image[0] : image,
+                                  }
+                                : {}),
+                            response_format: 'url',
+                            watermark: false,
+                        } as Parameters<OpenAI['images']['generate']>[0]),
+                )) as ArkImageResponse;
 
                 const first = response?.data?.[0];
                 if (first?.error) {

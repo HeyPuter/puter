@@ -20,7 +20,10 @@
 import { Readable } from 'node:stream';
 import type { Actor } from '../../../core/actor.js';
 import { insufficientCreditsError } from '../../../services/metering/enforcement.js';
-import type { AiMeteringService } from '../../../util/aiCostFactor.js';
+import {
+    type AiMeteringService,
+    bindToAiRequestLog,
+} from '../../../util/aiCostFactor.js';
 import type { DriverStreamResult } from '../../meta.js';
 
 // Under the hold store's default TTL, so a renewal always lands first.
@@ -60,6 +63,8 @@ export async function withStreamedAiCharge(
         throw e;
     }
 
+    // The relay is read after this call returns.
+    const recordInScope = bindToAiRequestLog(record);
     let settled = false;
     const settle = (charge: boolean) => {
         if (settled) return;
@@ -75,7 +80,7 @@ export async function withStreamedAiCharge(
             }
         };
         void Promise.resolve()
-            .then(() => (charge ? record() : undefined))
+            .then(() => (charge ? recordInScope() : undefined))
             .then(release, release);
     };
     const source = result.stream;

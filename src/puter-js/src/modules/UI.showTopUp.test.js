@@ -15,7 +15,7 @@ HTMLDialogElement.prototype.close = function () {
 const GUI_ORIGIN = 'https://puter.test';
 const USER = '0b1c9a52-3f0e-4c7a-9a65-2f6d1e8b7c40';
 // On the deployment the page belongs to, where the frame would have shown it.
-const TOP_UP_TAB = `${GUI_ORIGIN}/dashboard/?topup=#usage`;
+const TOP_UP_TAB = `${GUI_ORIGIN}/dashboard/?topup=&user_uuid=${USER}#usage`;
 
 const topUpDialog = () => document.querySelector('dialog.puter-popup-frame');
 const topUpFrame = () => topUpDialog()?.querySelector('iframe') ?? null;
@@ -194,6 +194,13 @@ describe('ui.showTopUp_ elsewhere on the web', () => {
             'https://puter.com/dashboard/?topup=&topup_app=app-0b8a6d4e-6c1f-4a52-9d3e-2f7b1c9e8a10#usage',
             '_blank',
         );
+    });
+
+    it('names the page\'s user, so the dashboard opens as that account', async () => {
+        fakePuter({ guiOrigin: 'https://puter.com' });
+        globalThis.puter.whoami = { uuid: USER };
+        await makeUI().showTopUp_();
+        expect(window.open).toHaveBeenCalledWith(`https://puter.com/dashboard/?topup=&user_uuid=${USER}#usage`, '_blank');
     });
 
     it.each([

@@ -38,6 +38,7 @@ import {
     upstreamFetch,
     upstreamJson,
     UpstreamResponseError,
+    withUpstreamConnection,
 } from './upstreamErrors.js';
 
 const withStatus = (status: number) =>
@@ -109,6 +110,69 @@ describe('isUpstreamConnectionError', () => {
         );
         expect(isUpstreamConnectionError(new Error('boom'))).toBe(false);
         expect(isUpstreamConnectionError(withStatus(503))).toBe(false);
+    });
+});
+
+describe('withUpstreamConnection', () => {
+    const failWith = (err: unknown) => () => Promise.reject(err);
+
+    it('turns a dropped connection into a 502 upstream_failed', async () => {
+        const reset = new APIConnectionError({
+            cause: new TypeError('fetch failed', {
+                cause: Object.assign(new Error('read ECONNRESET'), {
+                    code: 'ECONNRESET',
+                }),
+            }),
+        });
+        await expect(
+            withUpstreamConnection('vendor', 'Vendor', failWith(reset)),
+        ).rejects.toMatchObject({
+            statusCode: 502,
+            legacyCode: 'upstream_failed',
+            fields: { provider: 'vendor' },
+        });
+    });
+
+    it('passes timeouts and other errors through unchanged', async () => {
+        const timedOut = new APIConnectionError({
+            cause: Object.assign(new Error('connect ETIMEDOUT'), {
+                code: 'ETIMEDOUT',
+            }),
+        });
+        const rejected = withStatus(503);
+        await expect(
+            withUpstreamConnection('vendor', 'Vendor', failWith(timedOut)),
+        ).rejects.toBe(timedOut);
+        await expect(
+            withUpstreamConnection('vendor', 'Vendor', failWith(rejected)),
+        ).rejects.toBe(rejected);
+    });
+
+    it('passes through a vendor status whose body names a connection code', async () => {
+        const answered = Object.assign(withStatus(503), {
+            code: 'ECONNRESET',
+        });
+        await expect(
+            withUpstreamConnection('vendor', 'Vendor', failWith(answered)),
+        ).rejects.toBe(answered);
+    });
+
+    it('passes through a multi-address connect timeout', async () => {
+        const perAddress = (address: string) =>
+            Object.assign(new Error(`connect ETIMEDOUT ${address}`), {
+                code: 'ETIMEDOUT',
+            });
+        const timedOut = new APIConnectionError({
+            cause: new TypeError('fetch failed', {
+                cause: new AggregateError([
+                    perAddress('192.0.2.1:443'),
+                    perAddress('[2001:db8::1]:443'),
+                ]),
+            }),
+        });
+        await expect(
+            withUpstreamConnection('vendor', 'Vendor', failWith(timedOut)),
+        ).rejects.toBe(timedOut);
     });
 });
 

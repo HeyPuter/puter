@@ -107,6 +107,10 @@ interface PuterGuiAddonsEvent {
  * sees the landing exactly as served. Storage being unreadable (private modes,
  * blocked site data) fails open the same way.
  *
+ * A browser with saved accounts but none active holds no token; it counts as
+ * signed in on a link whose `user_uuid` names one of them, which `initgui`
+ * signs in as.
+ *
  * The key is the one `gui/src/globals.js` boots `window.auth_token` from
  * (`AUTH_TOKEN_KEY_V2`); the retired `auth_token` key can no longer
  * authenticate, so a value under it must not hide anything.
@@ -115,8 +119,15 @@ const SESSION_GATE = `
     <style>html.has-stored-session .hide-if-logged-in{display:none!important}</style>
     <script>
     (function () {
+        // A link naming an account saved here signs in as it.
+        function namesSavedAccount() {
+            var uuid = new URLSearchParams(location.search).get('user_uuid');
+            return !!uuid && JSON.parse(localStorage.getItem('logged_in_users')).some(function (user) {
+                return !!user.auth_token && user.uuid.toLowerCase() === uuid.toLowerCase();
+            });
+        }
         try {
-            if (!localStorage.getItem('auth_token_v2')) return;
+            if (!localStorage.getItem('auth_token_v2') && !namesSavedAccount()) return;
         } catch (e) {
             // Storage unreadable - fail open and show the markup.
             return;

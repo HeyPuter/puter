@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import parse_shared_path, {
+    asks_for_share_recipient,
     clear_query_param,
     clear_share_recipient_param,
-    shared_link_account_step,
     shared_link_recipient_uuid,
 } from './parseSharedPath.js';
 
@@ -84,60 +84,47 @@ describe('shared_link_recipient_uuid', () => {
     });
 });
 
-describe('shared_link_account_step', () => {
-    const current = { uuid: CURRENT, username: 'me', auth_token: 't1' };
-    const recipient = { uuid: RECIPIENT, username: 'them', auth_token: 't2' };
-    const step = (overrides = {}) => shared_link_account_step({
+describe('asks_for_share_recipient', () => {
+    const asks = (overrides = {}) => asks_for_share_recipient({
         params: share_params(),
-        current_user: current,
-        logged_in_users: [current, recipient],
+        current_user: { uuid: CURRENT, username: 'me' },
         ...overrides,
     });
 
-    it('switches to the recipient when its session is saved', () => {
-        expect(step()).toEqual({ switch_to: recipient });
-    });
-
-    it('asks when the recipient is not saved here', () => {
-        expect(step({ logged_in_users: [current] })).toEqual({ ask: true });
-        expect(step({
-            logged_in_users: [current, { ...recipient, auth_token: '' }],
-        })).toEqual({ ask: true });
+    it('asks when another account is open', () => {
+        expect(asks()).toBe(true);
     });
 
     it('does nothing when the recipient is already open', () => {
-        expect(step({ params: share_params(CURRENT) })).toBeNull();
-        expect(step({ params: share_params(CURRENT.toUpperCase()) }))
-            .toBeNull();
+        expect(asks({ params: share_params(CURRENT) })).toBe(false);
+        expect(asks({ params: share_params(CURRENT.toUpperCase()) }))
+            .toBe(false);
     });
 
     it('does nothing without a usable hint', () => {
-        expect(step({ params: share_params(null) })).toBeNull();
-        expect(step({ params: share_params('recipient') })).toBeNull();
-        expect(step({ params: share_params(RECIPIENT, null) })).toBeNull();
-        expect(step({ params: share_params(RECIPIENT, 'x') })).toBeNull();
+        expect(asks({ params: share_params(null) })).toBe(false);
+        expect(asks({ params: share_params('recipient') })).toBe(false);
+        expect(asks({ params: share_params(RECIPIENT, null) })).toBe(false);
+        expect(asks({ params: share_params(RECIPIENT, 'x') })).toBe(false);
     });
 
     // A popup, embed or auth action belongs to whoever opened it; a link must
     // not choose its account.
     it('leaves popups, embeds and actions alone', () => {
-        expect(step({ embedded: true })).toBeNull();
-        expect(step({ action: 'sign-in' })).toBeNull();
-        expect(step({ action: 'authme' })).toBeNull();
-        expect(step({ action: 'login' })).toBeNull();
+        expect(asks({ embedded: true })).toBe(false);
+        expect(asks({ action: 'sign-in' })).toBe(false);
+        expect(asks({ action: 'authme' })).toBe(false);
+        expect(asks({ action: 'login' })).toBe(false);
     });
 
     it('leaves the desktop alone, since it does not open share links', () => {
-        expect(step({ desktop: true })).toBeNull();
+        expect(asks({ desktop: true })).toBe(false);
     });
 
     it('leaves a temporary session to the share link sign-in', () => {
-        const temp = { uuid: CURRENT, is_temp: true };
-        expect(step({ current_user: temp, logged_in_users: [temp] }))
-            .toBeNull();
-        // ...unless the recipient is saved, which beats asking to sign in.
-        expect(step({ current_user: temp, logged_in_users: [temp, recipient] }))
-            .toEqual({ switch_to: recipient });
+        expect(asks({ current_user: { uuid: CURRENT, is_temp: true } }))
+            .toBe(false);
+        expect(asks({ current_user: null })).toBe(false);
     });
 });
 

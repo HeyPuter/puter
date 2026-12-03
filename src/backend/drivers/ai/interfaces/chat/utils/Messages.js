@@ -67,6 +67,9 @@ export const normalize_single_message = (message, params = {}) => {
                     encrypted_content: message.encrypted_content,
                 },
             ],
+            ...(message.reasoning_details
+                ? { reasoning_details: message.reasoning_details }
+                : {}),
         };
     }
     if (!message.role) {

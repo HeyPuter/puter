@@ -1203,7 +1203,7 @@ describe('ImageGenerationDriver.generate Puter file inputs', () => {
 // ── Audit log ──────────────────────────────────────────────────────
 
 describe('ImageGenerationDriver.generate audit log', () => {
-    it('emits an ai.log.media event with actor, model, and resolved provider BEFORE the upstream call', async () => {
+    it('emits an ai.log.media event with actor, model, and resolved provider', async () => {
         openaiImagesGenerateMock.mockResolvedValueOnce({
             data: [{ url: 'https://oai/img.png' }],
         });
@@ -1255,9 +1255,10 @@ describe('ImageGenerationDriver.generate audit log', () => {
         }
     });
 
-    it('still emits the audit log when the upstream provider call fails (logs precede the network round-trip)', async () => {
-        const apiError = new Error('upstream blew up');
-        openaiImagesGenerateMock.mockRejectedValueOnce(apiError);
+    it('logs nothing when the upstream call fails before any charge', async () => {
+        openaiImagesGenerateMock.mockRejectedValueOnce(
+            new Error('upstream blew up'),
+        );
 
         await expect(
             withActor(() =>
@@ -1269,11 +1270,10 @@ describe('ImageGenerationDriver.generate audit log', () => {
             ),
         ).rejects.toThrow();
 
-        // Audit log fires before the throw.
         const aiLogCalls = eventEmitSpy.mock.calls.filter(
             ([eventName]) => eventName === 'ai.log.media',
         );
-        expect(aiLogCalls.length).toBe(1);
+        expect(aiLogCalls).toEqual([]);
     });
 });
 
