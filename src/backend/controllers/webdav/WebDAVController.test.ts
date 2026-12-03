@@ -2653,6 +2653,46 @@ describe('WebDAVController verbs', () => {
             expect(written.statusCode).toBe(204);
         });
 
+        it('treats a collection addressed with a trailing slash as the same lock target', async () => {
+            const { actor, username } = await makeUser();
+            const dir = `/${username}/Documents/slash-locked`;
+            expect(
+                (await dispatch({ method: 'MKCOL', path: dir, actor }))
+                    .statusCode,
+            ).toBe(201);
+            const { token } = await lockPath(actor, `${dir}/`);
+
+            const written = await dispatch({
+                method: 'PUT',
+                path: `${dir}/child.txt`,
+                actor,
+                headers: { 'content-length': '2' },
+                content: 'v1',
+            });
+            expect(written.statusCode).toBe(423);
+
+            const source = `/${username}/Documents/slash-src.txt`;
+            await putFile(actor, source, 'a');
+            const copied = await dispatch({
+                method: 'COPY',
+                path: source,
+                actor,
+                headers: {
+                    destination: `${dir}/`,
+                    host: 'dav.puter.localhost',
+                },
+            });
+            expect(copied.statusCode).toBe(423);
+
+            const unlocked = await dispatch({
+                method: 'UNLOCK',
+                path: dir,
+                actor,
+                headers: { 'lock-token': `<${token}>` },
+            });
+            expect(unlocked.statusCode).toBe(204);
+        });
+
         it('refuses to UNLOCK a token minted for a different path', async () => {
             const { actor, username } = await makeUser();
             const locked = `/${username}/Documents/other-lock.txt`;
