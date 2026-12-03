@@ -132,6 +132,7 @@ import {
     UNHEALTHY_TTL_SEC,
 } from './utils/providerHealth.js';
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
+import { abortableDelay } from '../../shared/polling.js';
 import { SDK_TIMEOUT_MS } from './utils/sdkClient.js';
 import { fromFinishReason } from './utils/stopReason.js';
 import { AIChatStream, payloadChars } from './utils/Streaming.js';
@@ -143,6 +144,12 @@ import {
 
 // The first attempt plus two fallbacks, not counting rate-limited attempts.
 const MAX_ATTEMPTS = 3;
+
+// When every route rate-limited a request, it waits this long for the
+// upstream's `Retry-After` (or the default when none was sent) and tries the
+// routes once more. A longer `Retry-After` goes back to the caller instead.
+const RATE_LIMIT_RETRY_DEFAULT_WAIT_MS = 1_000;
+const RATE_LIMIT_RETRY_MAX_WAIT_MS = 10_000;
 
 /**
  * Providers built from `config.providers[configKey]` (default: `name`) when it
@@ -376,6 +383,28 @@ const isRateLimit = (a: ProviderAttempt) =>
  */
 const countedAttempts = (attempts: ProviderAttempt[]) =>
     attempts.filter((a) => !isRateLimit(a) || isCreditExhaustion(a)).length;
+
+/**
+ * How long to wait before trying rate-limited routes again: the longest
+ * `Retry-After` among the attempts, in seconds or as an HTTP date, or the
+ * default when none sent one. Undefined when that's past the cap.
+ */
+const rateLimitRetryWaitMs = (
+    attempts: ProviderAttempt[],
+    now = Date.now(),
+): number | undefined => {
+    const waits = attempts.flatMap((a) => {
+        if (a.retryAfter === undefined) return [];
+        const seconds = Number(a.retryAfter);
+        if (Number.isFinite(seconds)) return [Math.max(0, seconds * 1000)];
+        const at = Date.parse(String(a.retryAfter));
+        return Number.isFinite(at) ? [Math.max(0, at - now)] : [];
+    });
+    const wait = waits.length
+        ? Math.max(...waits)
+        : RATE_LIMIT_RETRY_DEFAULT_WAIT_MS;
+    return wait <= RATE_LIMIT_RETRY_MAX_WAIT_MS ? wait : undefined;
+};
 
 const isModelAccessDenied = (a: ProviderAttempt) =>
     a.status === 403 && a.code === 'model_not_found';
@@ -1207,6 +1236,33 @@ export class ChatCompletionDriver extends PuterDriver {
             return undefined;
         };
 
+        // Set once the routes have been tried again after a rate limit.
+        let retriedRateLimit = false;
+        /**
+         * Waits out the rate limit every route answered with, then walks the
+         * routes once more. Undefined when the chain failed some other way, the
+         * wait is past the cap, or the routes were already retried.
+         */
+        const retryAfterRateLimit = async (): Promise<
+            IChatCompleteResult | undefined
+        > => {
+            if (
+                retriedRateLimit ||
+                args.fallback === false ||
+                attempts.length === 0 ||
+                !attempts.every((a) => isRateLimit(a) && !isCreditExhaustion(a))
+            ) {
+                return undefined;
+            }
+            const waitMs = rateLimitRetryWaitMs(attempts);
+            if (waitMs === undefined) return undefined;
+            retriedRateLimit = true;
+            await abortableDelay(waitMs, abortSignal);
+            abortSignal?.throwIfAborted();
+            tried.clear();
+            return runFallbacks(attempts.at(-1)!);
+        };
+
         try {
             res = await runAttempt(provider, model);
         } catch (e) {
@@ -1242,7 +1298,7 @@ export class ChatCompletionDriver extends PuterDriver {
             if (strict && !isRouteLevelFailure(first))
                 throw requestLevelError(first);
 
-            res = await runFallbacks(first);
+            res = (await runFallbacks(first)) ?? (await retryAfterRateLimit());
         }
 
         if (!res) {
@@ -1572,7 +1628,9 @@ export class ChatCompletionDriver extends PuterDriver {
                 if (!isRouteLevelFailure(failed)) return undefined;
                 await hold.release();
                 hold = NO_CREDIT_HOLD;
-                const rerun = await runFallbacks(failed);
+                const rerun =
+                    (await runFallbacks(failed)) ??
+                    (await retryAfterRateLimit());
                 if (!rerun || !('init_chat_stream' in rerun)) return undefined;
                 chatStream.restart();
                 return rerun;

@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 3, 2026
+
+- Changed [`puter.ai.chat()`](/AI/chat/) so a request that every provider turns away with a rate limit waits as long as the provider asks, up to 10 seconds, and tries once more instead of failing. See [Providers](/AI/chat/#providers).
+
 ## December 2, 2026
 
 - Changed [`puter.ai.chat()`](/AI/chat/) so providers that turn a request away with a rate limit don't count toward its three attempts, and a streamed response that fails before it sends any output moves to the next provider that serves the model instead of ending with an error. See [Providers](/AI/chat/#providers).
