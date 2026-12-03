@@ -371,7 +371,7 @@ Per minute unless stated:
 | Legacy `/batch` request | 256 multipart parts (fields and files combined) or 256 JSON operations, 64 files, 100 MiB per file, 1 MiB per field, 256 MiB in total | Per request |
 | Signed-URL reads | 3,000/min | Per network |
 | Signed-URL writes | 600/min | Per network |
-| Signed-URL write body | 1 file, 5 GiB per file, 16 fields, 64 KiB per field | Per request |
+| Signed-URL write body | 1 file, 5 GiB per file, 16 fields, 64 KiB per field, 5 GiB + 2 MiB total | Per request |
 | Signed-URL concurrent requests | 60 | Per network |
 | Thumbnail read URLs | Valid for at least 6 days and 23 hours, refreshed hourly | Per URL |
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |

@@ -100,6 +100,7 @@ import {
     FS_SIGNED_CONCURRENT,
     FS_SIGNED_READ_LIMIT,
     FS_SIGNED_WRITE_LIMIT,
+    FS_SIGNED_WRITE_MAX_BODY_SIZE,
     FS_SIGNED_WRITE_MAX_FIELD_SIZE,
     FS_SIGNED_WRITE_MAX_FIELDS,
     FS_SIGNED_WRITE_MAX_FILE_SIZE,
@@ -190,7 +191,7 @@ const tooLarge = (message: string): HttpError =>
     new HttpError(413, message, { legacyCode: 'too_large' });
 
 interface SignedUploadBody {
-    /** Resolves when the file part arrives; rejects if the body is refused or has none. */
+    /** Resolves when the file part arrives. */
     file: Promise<{ content: Readable; mimeType?: string }>;
     /** Why the body was refused, once it has been. */
     failure: () => Error | null;
@@ -208,6 +209,7 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
     let bb: ReturnType<typeof Busboy> | undefined;
     let fileStream: Readable | undefined;
     let content: Readable | undefined;
+    let bodyBytes = 0;
     let onFile!: (file: { content: Readable; mimeType?: string }) => void;
     let onRefused!: (err: Error) => void;
     const file = new Promise<{ content: Readable; mimeType?: string }>(
@@ -222,6 +224,7 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
     });
 
     const stopReading = () => {
+        req.off('data', countBodyBytes);
         if (bb) req.unpipe(bb);
         req.resume();
     };
@@ -240,6 +243,12 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
         onSettled();
         onRefused(err);
     };
+    const countBodyBytes = (chunk: Buffer) => {
+        bodyBytes += chunk.length;
+        if (bodyBytes > FS_SIGNED_WRITE_MAX_BODY_SIZE) {
+            fail(tooLarge('Multipart upload body is too large'));
+        }
+    };
     const handle = () => ({ file, failure: () => failure, abort });
 
     try {
@@ -247,10 +256,11 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
             headers: req.headers,
             limits: {
                 files: 1,
-                // Busboy reports a file that reaches `fileSize` as truncated.
+                // Busboy reports truncation at the configured size.
                 fileSize: FS_SIGNED_WRITE_MAX_FILE_SIZE + 1,
                 fields: FS_SIGNED_WRITE_MAX_FIELDS,
-                fieldSize: FS_SIGNED_WRITE_MAX_FIELD_SIZE,
+                fieldSize: FS_SIGNED_WRITE_MAX_FIELD_SIZE + 1,
+                parts: FS_SIGNED_WRITE_MAX_FIELDS + 2,
             },
         });
     } catch (err) {
@@ -263,9 +273,7 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
         fileStream = stream;
         stream.on('limit', () =>
             fail(
-                tooLarge(
-                    `File exceeds ${FS_SIGNED_WRITE_MAX_FILE_SIZE} bytes`,
-                ),
+                tooLarge(`File exceeds ${FS_SIGNED_WRITE_MAX_FILE_SIZE} bytes`),
             ),
         );
         stream.on('error', (err: Error) => fail(malformedMultipart(err)));
@@ -282,6 +290,7 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
         });
     });
     bb.on('filesLimit', () => fail(tooLarge('Only one file per upload')));
+    bb.on('partsLimit', () => fail(tooLarge('Too many multipart parts')));
     bb.on('fieldsLimit', () =>
         fail(tooLarge(`Too many fields (max ${FS_SIGNED_WRITE_MAX_FIELDS})`)),
     );
@@ -310,6 +319,7 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
     finished(req, (err) => {
         if (err) fail(malformedMultipart(err));
     });
+    req.on('data', countBodyBytes);
     req.pipe(bb);
     return handle();
 }

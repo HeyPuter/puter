@@ -255,6 +255,10 @@ export const FS_SIGNED_CONCURRENT: NonNullable<RouteOptions['concurrent']> = {
 export const FS_SIGNED_WRITE_MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024;
 export const FS_SIGNED_WRITE_MAX_FIELDS = 16;
 export const FS_SIGNED_WRITE_MAX_FIELD_SIZE = 64 * 1024;
+export const FS_SIGNED_WRITE_MAX_BODY_SIZE =
+    FS_SIGNED_WRITE_MAX_FILE_SIZE +
+    FS_SIGNED_WRITE_MAX_FIELDS * FS_SIGNED_WRITE_MAX_FIELD_SIZE +
+    1024 * 1024; // Multipart headers and framing.
 
 // -- WebDAV ----------------------------------------------------------
 

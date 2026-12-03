@@ -28,12 +28,14 @@ import { setupTestServer } from '../../testUtil.js';
 import { signFile } from '../../util/fileSigning.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { LegacyFSController } from './LegacyFSController.js';
+import { FS_SIGNED_WRITE_MAX_FIELD_SIZE } from './limits.js';
 
 // The real per-file cap is too large to send in a test.
 const MAX_FILE_SIZE = 1024;
 vi.mock('./limits.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./limits.js')>()),
     FS_SIGNED_WRITE_MAX_FILE_SIZE: 1024,
+    FS_SIGNED_WRITE_MAX_BODY_SIZE: 2 * 1024 * 1024 + 1024,
 }));
 
 let server: PuterServer;
@@ -111,6 +113,7 @@ const uploadReq = (
     query: Record<string, string>,
     size: number,
     body: Record<string, unknown> = {},
+    { field, epilogue }: { field?: string; epilogue?: Buffer } = {},
 ): Request => {
     const boundary = '----legacyFsSizeBoundary';
     const req = Readable.from([
@@ -120,7 +123,13 @@ const uploadReq = (
                 'Content-Type: application/octet-stream\r\n\r\n',
         ),
         Buffer.alloc(size, 'y'),
-        Buffer.from(`\r\n--${boundary}--\r\n`),
+        Buffer.from(
+            (field === undefined
+                ? ''
+                : `\r\n--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\n${field}`) +
+                `\r\n--${boundary}--\r\n`,
+        ),
+        ...(epilogue ? [epilogue] : []),
     ]) as unknown as Request;
     Object.assign(req, {
         headers: {
@@ -204,6 +213,77 @@ describe('LegacyFSController.writeFile (file size cap)', () => {
         ).rejects.toMatchObject({ statusCode: 413 });
         expect(
             await server.stores.fsEntry.getEntryByPath(`${dir}/too-big.bin`),
+        ).toBeNull();
+    });
+
+    it('accepts a field at the byte limit and refuses one byte more', async () => {
+        const { actor, username } = await makeUser();
+        const dir = `/${username}/Documents`;
+        const query = await signedQuery(dir);
+        const field = 'a'.repeat(FS_SIGNED_WRITE_MAX_FIELD_SIZE);
+        await write(
+            actor,
+            uploadReq(
+                actor,
+                query,
+                1,
+                { name: 'at-field-limit.bin' },
+                { field },
+            ),
+            makeRes().res,
+        );
+        expect(
+            (
+                await server.stores.fsEntry.getEntryByPath(
+                    `${dir}/at-field-limit.bin`,
+                )
+            )?.size,
+        ).toBe(1);
+
+        await expect(
+            write(
+                actor,
+                uploadReq(
+                    actor,
+                    query,
+                    1,
+                    { name: 'over-field-limit.bin' },
+                    {
+                        field: field + 'a',
+                    },
+                ),
+                makeRes().res,
+            ),
+        ).rejects.toMatchObject({ statusCode: 413 });
+        expect(
+            await server.stores.fsEntry.getEntryByPath(
+                `${dir}/over-field-limit.bin`,
+            ),
+        ).toBeNull();
+    });
+
+    it('counts bytes after the closing boundary toward the body cap', async () => {
+        const { actor, username } = await makeUser();
+        const dir = `/${username}/Documents`;
+        await expect(
+            write(
+                actor,
+                uploadReq(
+                    actor,
+                    await signedQuery(dir),
+                    1,
+                    { name: 'oversize-body.bin' },
+                    {
+                        epilogue: Buffer.alloc(3 * 1024 * 1024),
+                    },
+                ),
+                makeRes().res,
+            ),
+        ).rejects.toMatchObject({ statusCode: 413 });
+        expect(
+            await server.stores.fsEntry.getEntryByPath(
+                `${dir}/oversize-body.bin`,
+            ),
         ).toBeNull();
     });
 });
