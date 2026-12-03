@@ -597,6 +597,30 @@ describe('SocketService (live socket.io)', () => {
         tabB.disconnect();
     });
 
+    it('relays trash.is_empty only as a boolean, without extra fields', async () => {
+        const tabA = await connect({ auth_token: user.token });
+        const tabB = await connect({ auth_token: user.token });
+
+        const seen: unknown[] = [];
+        tabB.on('trash.is_empty', (msg: unknown) => seen.push(msg));
+
+        tabA.emit('trash.is_empty', null);
+        tabA.emit('trash.is_empty');
+        tabA.emit('trash.is_empty', 'true');
+        tabA.emit('trash.is_empty', { is_empty: 'yes' });
+        tabA.emit('trash.is_empty', { is_empty: 1 });
+        tabA.emit('trash.is_empty', [true]);
+        tabA.emit('trash.is_empty', { is_empty: false, items: ['x'] });
+
+        // Events from one socket arrive in order, so the last one landing
+        // means the dropped ones before it were never relayed.
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen).toEqual([{ is_empty: false }]);
+
+        tabA.disconnect();
+        tabB.disconnect();
+    });
+
     describe('askWithAck where the adapter cannot count servers', () => {
         const userIdOf = async () =>
             (await server.stores.user.getByUsername(user.username))!.id;
