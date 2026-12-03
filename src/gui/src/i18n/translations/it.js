@@ -77,7 +77,6 @@ const it = {
         delete_account: 'Elimina Account',
         delete_permanently: 'Elimina permanentemente',
         deleting_file: 'Eliminando %%',
-        deploy_as_app: 'Distribuisci come Applicazione',
         descending: 'Discendente',
         desktop: 'Scrivania',
         developers: 'Sviluppatori',

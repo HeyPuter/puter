@@ -90,10 +90,7 @@ export interface ActorSubscriptionStatus {
 
 /** A `provisional` answer wins but is cached only for the fallback window. */
 export type SubscriptionAnswer =
-    | string
-    | { id: string | null; provisional: boolean }
-    | null
-    | undefined;
+    string | { id: string | null; provisional: boolean } | null | undefined;
 
 export type SubscriptionResolver = (
     actor: Actor,
@@ -831,6 +828,7 @@ export class MeteringService extends PuterService {
                     actorUsages,
                     actorSubscription,
                     actorAddons,
+                    settled,
                     incrementCost: totalBatchCost,
                     batchUsages: usages,
                 });
@@ -3397,6 +3395,8 @@ export class MeteringService extends PuterService {
         /** What purchased credit paid of this spend, and of what was owed. */
         drawn: number;
         repaid: number;
+        /** What the allowance paid of what was owed. */
+        paidOff: number;
         /** Written off consumption and `overdrawn`; see `creditBalanceFrom`. */
         paired: number;
         overdrawn: number;
@@ -3415,6 +3415,7 @@ export class MeteringService extends PuterService {
                 overage: 0,
                 drawn: 0,
                 repaid: 0,
+                paidOff: 0,
                 paired: 0,
                 overdrawn: overdrawnBefore,
             };
@@ -3589,6 +3590,7 @@ export class MeteringService extends PuterService {
             overage,
             drawn,
             repaid,
+            paidOff,
             paired,
             overdrawn,
         };
@@ -3626,6 +3628,7 @@ export class MeteringService extends PuterService {
         actorUsages: UsageByType;
         actorSubscription: SubscriptionPolicy;
         actorAddons?: UsageAddons;
+        settled: { overdrawn: number; repaid: number; paidOff: number };
         incrementCost: number;
         batchUsages: UsageInput[];
     }): void {
@@ -3635,6 +3638,7 @@ export class MeteringService extends PuterService {
             actorUsages,
             actorSubscription,
             actorAddons,
+            settled,
             incrementCost,
         } = ctx;
 
@@ -3642,33 +3646,28 @@ export class MeteringService extends PuterService {
         // No metered allowance to exceed (e.g. unlimited policies) — nothing to flag.
         if (!(allowance > 0)) return;
 
-        // Purchased credit extends the budget: the actor is only genuinely
-        // "over" once they've burned through the monthly allowance AND every
-        // purchased credit. Measure usage net of the purchased credit so the
-        // allowance multiples below are counted from the point that whole budget
-        // is exhausted rather than from zero — otherwise a user actively
-        // spending down a large credit balance trips the alarm on every
-        // allowance-sized expense the moment the credit runs dry. (Purchased
-        // credit is a lifetime balance, so in the month it finally runs out this
-        // also grants a small grace window before paging.)
+        // Multiples count from where the allowance, purchased credit and owed
+        // overdraft (billed later) run out, not from zero.
         const purchasedCredits = actorAddons?.purchasedCredits || 0;
         const consumedPurchaseCredits =
             actorAddons?.consumedPurchaseCredits || 0;
-        const netUsage = actorUsages.total - purchasedCredits;
-        const previousNetUsage = netUsage - incrementCost;
+        // A payoff moves owed spend onto credit or the allowance without adding
+        // spend, so the state before this batch is taken after it.
+        const owedBefore =
+            Math.max(0, actorAddons?.overdrawn || 0) -
+            settled.repaid -
+            settled.paidOff;
+        const owed = Math.max(0, settled.overdrawn);
+        const netUsage = actorUsages.total - purchasedCredits - owed;
+        const previousNetUsage =
+            actorUsages.total - incrementCost - purchasedCredits - owedBefore;
 
         const currentMultiple = Math.floor(netUsage / allowance);
         const previousMultiple = Math.floor(previousNetUsage / allowance);
 
-        // Only alarm if the actor was ALREADY past their full budget (allowance
-        // + purchased credit) before this expense arrived. A single large
-        // request that jumps past the limit in one shot (net usage still under
-        // the allowance beforehand) is legitimate and shouldn't page.
+        // One request that jumps past the budget from under it is legitimate.
+        // Page only when already over and crossing a new multiple: 2x at the earliest.
         const wasAlreadyOverLimit = previousNetUsage >= allowance;
-        // And only when this expense crosses into a new whole multiple of the
-        // allowance beyond that budget. Being already over means the previous
-        // multiple was at least 1, so the first multiple that fires is 2x — i.e.
-        // usage has reached (purchased credit + 2 x the monthly allowance).
         const crossedMultiple = previousMultiple < currentMultiple;
 
         if (!(wasAlreadyOverLimit && crossedMultiple)) return;
@@ -3686,6 +3685,7 @@ export class MeteringService extends PuterService {
                 monthUsageAllowance: actorSubscription.monthUsageAllowance,
                 purchasedCredits,
                 consumedPurchaseCredits,
+                overdrawn: settled.overdrawn,
             },
             // Not an outage, but a chat-only record of it gets lost.
             'warning',

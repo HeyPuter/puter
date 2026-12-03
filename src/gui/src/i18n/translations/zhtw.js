@@ -86,7 +86,6 @@ const zhtw = {
         delete_account: '刪除帳戶',
         delete_permanently: '永久刪除',
         deleting_file: '正在刪除 %%',
-        deploy_as_app: '部署為應用程式',
         descending: '降序',
         desktop: '桌面',
         developers: '開發者',

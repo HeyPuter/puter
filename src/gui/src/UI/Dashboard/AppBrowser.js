@@ -135,7 +135,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
     // wait lets the drop animation finish first.
     const GROUP_CREATE_OPEN_DELAY_MS = 260;
 
-    // How long a /app/<name> landing waits for the launching app's tile to be
+    // How long an in-page launch waits for the launching app's tile to be
     // visible before giving up on the click→morph→open intro and launching with
     // the plain fade (see beginDeepLinkLaunch). The wait covers the dashboard
     // window, the app-list fetches, a possibly-deferred first render, and the
@@ -722,9 +722,8 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
             else close();
         });
 
-        // When the browser refuses the site's tab, the app opens in-page,
-        // exactly like an /app/<name> landing: the same pedagogical
-        // click→morph→open intro plays (see beginDeepLinkLaunch) — and since
+        // When the browser refuses the site's tab, the app opens in-page and
+        // the click→morph→open intro plays (see beginDeepLinkLaunch) — and since
         // choosing the AI builder is usually asking for an app the
         // grid doesn't have yet, the intro is also what INSTALLS it: the tile
         // arrives in the grid with the install choreography, and only then does
@@ -3696,7 +3695,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
             }
         },
 
-        // A direct landing on /app/<name> (see initgui's dashboard branch) plays
+        // An in-page launch the user didn't start from a tile (the add-app modal) plays
         // the same click→morph→open sequence a real tile click does, so the user
         // sees WHICH tile the app came from — and where minimize will put it
         // back. This waits for the tile to be genuinely visible (grid loaded,

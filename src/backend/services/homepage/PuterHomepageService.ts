@@ -20,7 +20,10 @@
 import { encode } from 'html-entities';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import type { Request, Response } from 'express';
+import type { EventMetadata } from '../../clients/event/types.js';
+import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { PuterService } from '../types.js';
 import { notificationsFoldInEnabled } from '../notification/notificationSocket.js';
 import type { Actor } from '../../core/actor';
@@ -104,6 +107,10 @@ interface PuterGuiAddonsEvent {
  * sees the landing exactly as served. Storage being unreadable (private modes,
  * blocked site data) fails open the same way.
  *
+ * A browser with saved accounts but none active holds no token; it counts as
+ * signed in on a link whose `user_uuid` names one of them, which `initgui`
+ * signs in as.
+ *
  * The key is the one `gui/src/globals.js` boots `window.auth_token` from
  * (`AUTH_TOKEN_KEY_V2`); the retired `auth_token` key can no longer
  * authenticate, so a value under it must not hide anything.
@@ -112,8 +119,15 @@ const SESSION_GATE = `
     <style>html.has-stored-session .hide-if-logged-in{display:none!important}</style>
     <script>
     (function () {
+        // A link naming an account saved here signs in as it.
+        function namesSavedAccount() {
+            var uuid = new URLSearchParams(location.search).get('user_uuid');
+            return !!uuid && JSON.parse(localStorage.getItem('logged_in_users')).some(function (user) {
+                return !!user.auth_token && user.uuid.toLowerCase() === uuid.toLowerCase();
+            });
+        }
         try {
-            if (!localStorage.getItem('auth_token_v2')) return;
+            if (!localStorage.getItem('auth_token_v2') && !namesSavedAccount()) return;
         } catch (e) {
             // Storage unreadable - fail open and show the markup.
             return;
@@ -132,6 +146,15 @@ const SESSION_GATE = `
     })();
     </script>`;
 
+interface CachedShell {
+    html: string;
+    gzip: Buffer;
+}
+
+// The signed-out homepage is the same for every visitor to a host, so it's
+// rendered and gzipped once a minute instead of on every request.
+const ANONYMOUS_HOME_TTL_MS = 60_000;
+
 /**
  * Serves the root HTML shell that bootstraps the Puter GUI.
  *
@@ -145,9 +168,14 @@ const SESSION_GATE = `
  *   service worker at `/sw.js` (see `src/gui/src/sw.js` for its contract).
  * - Listening for `puter.gui.addons` — mutate the event object's `bodyContent` /
  *   `headContent` / `prependHeadContent` strings to splice arbitrary markup
- *   into the shell.
+ *   into the shell. A signed-out `GET /` with no query is rendered once a
+ *   minute per host, so a listener must not vary that page per request.
  */
 export class PuterHomepageService extends PuterService {
+    #anonymousHome = new BoundedTtlMap<string, Promise<CachedShell>>({
+        maxEntries: 4,
+        ttlMs: ANONYMOUS_HOME_TTL_MS,
+    });
     #manifest: Manifest | null = null;
     #serviceScripts: string[] = [];
     #workerScripts: string[] = [];
@@ -348,7 +376,30 @@ export class PuterHomepageService extends PuterService {
             return;
         }
 
-        const html = await this.#renderShell(
+        if (
+            req.method === 'GET' &&
+            req.path === '/' &&
+            !actor &&
+            guiTokenDigest === null &&
+            !popupFrame &&
+            !req.originalUrl.includes('?')
+        ) {
+            const page = await this.#anonymousHomePage(req, meta);
+            res.vary('Accept-Encoding').type('html');
+            // Listed first, gzip wins ties, so the browsers that send
+            // `gzip, deflate, br` get the stored copy; one preferring br or
+            // identity gets HTML for the middleware to encode.
+            if (req.acceptsEncodings('gzip', 'br', 'identity') === 'gzip') {
+                // Already encoded, so the compression middleware passes it through.
+                res.setHeader('Content-Encoding', 'gzip');
+                res.send(page.gzip);
+            } else {
+                res.send(page.html);
+            }
+            return;
+        }
+
+        const { html } = await this.#renderShell(
             { req, actor: actor ?? null, guiTokenDigest },
             meta,
             popupFrame,
@@ -358,13 +409,42 @@ export class PuterHomepageService extends PuterService {
 
     // -- Internals ----------------------------------------------------
 
+    /**
+     * One render per host at a time. A failed render, or one missing an addon's
+     * markup, is served to the requests already waiting on it and not kept.
+     */
+    #anonymousHomePage(req: Request, meta: PageMeta): Promise<CachedShell> {
+        const key = `${req.protocol}://${req.hostname}`;
+        const cached = this.#anonymousHome.get(key);
+        if (cached) return cached;
+        const forget = () => {
+            if (this.#anonymousHome.get(key) === rendering)
+                this.#anonymousHome.delete(key);
+        };
+        const rendering: Promise<CachedShell> = (async () => {
+            try {
+                const { html, complete } = await this.#renderShell(
+                    { req, actor: null, guiTokenDigest: null },
+                    meta,
+                );
+                if (!complete) forget();
+                return { html, gzip: gzipSync(html) };
+            } catch (e) {
+                forget();
+                throw e;
+            }
+        })();
+        this.#anonymousHome.set(key, rendering);
+        return rendering;
+    }
+
     async #renderShell(
         ctx: Pick<ShellContext, 'req' | 'guiTokenDigest'> & {
             actor: Actor | null;
         },
         meta: PageMeta,
         popupFrame?: PopupFrame,
-    ): Promise<string> {
+    ): Promise<{ html: string; complete: boolean }> {
         const { req, actor, guiTokenDigest } = ctx;
         const env = this.config.env ?? 'prod';
         const bundled = env !== 'dev' || this.config.use_bundled_gui === true;
@@ -431,17 +511,26 @@ export class PuterHomepageService extends PuterService {
             prependBodyContent: '',
         };
 
+        // Set when a listener throws, so the page is missing its markup.
+        const emitMeta: EventMetadata = {};
+        let complete = true;
         try {
             // emitAndWait — extensions mutate `bodyContent` / `headContent` /
             // `prependHeadContent` / `prependBodyContent` on `event`, and
             // `#buildHtml` reads those fields below. Plain `emit` would
             // return before the listeners ran.
-            await this.clients.event.emitAndWait('puter.gui.addons', event, {});
+            await this.clients.event.emitAndWait(
+                'puter.gui.addons',
+                event,
+                emitMeta,
+            );
+            complete = emitMeta.listener_failed !== true;
         } catch (e) {
+            complete = false;
             console.warn('[homepage] puter.gui.addons emit failed:', e);
         }
 
-        return this.#buildHtml({
+        const html = this.#buildHtml({
             meta,
             assetDir,
             bundled,
@@ -449,6 +538,7 @@ export class PuterHomepageService extends PuterService {
             event,
             guiParams,
         });
+        return { html, complete };
     }
 
     #buildHtml(args: {

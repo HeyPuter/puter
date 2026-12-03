@@ -7,9 +7,6 @@ import {
 import type { IConfig, IPagerConfig } from '../../types';
 import type { AlarmCall, AlertPayload } from './types';
 
-const pdEvent = vi.hoisted(() => vi.fn(async () => ({})));
-vi.mock('@pagerduty/pdjs', () => ({ event: pdEvent }));
-
 const makeClient = (pager: IPagerConfig = {}) =>
     new AlarmClient({ serverId: 'test-node', pager } as unknown as IConfig);
 
@@ -17,14 +14,13 @@ const makeClient = (pager: IPagerConfig = {}) =>
 const capture = (
     client: AlarmClient,
     minSeverity?: 'critical' | 'error' | 'warning' | 'info',
-    maxSeverity?: 'critical' | 'error' | 'warning' | 'info',
 ) => {
     const seen: AlertPayload[] = [];
     client.addAlertHandler(
         async (alert) => {
             seen.push(alert);
         },
-        { name: 'capture', minSeverity, maxSeverity },
+        { name: 'capture', minSeverity },
     );
     return seen;
 };
@@ -52,7 +48,6 @@ describe('AlarmClient severity routing', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         vi.spyOn(console, 'log').mockImplementation(() => {});
-        pdEvent.mockClear();
     });
 
     it('defaults to critical when the call site says nothing', () => {
@@ -83,16 +78,6 @@ describe('AlarmClient severity routing', () => {
 
         expect(paging).toHaveLength(0);
         expect(chat).toHaveLength(1);
-    });
-
-    it('skips handlers whose ceiling the alarm exceeds', () => {
-        const client = makeClient();
-        const chat = capture(client, 'info', 'info');
-
-        client.create('rate-limit', 'a user hit a limit', {}, 'info');
-        client.create('outage', 'everything is on fire', {}, 'critical');
-
-        expect(chat.map((alert) => alert.id)).toEqual(['rate-limit']);
     });
 
     it('retiers an alarm from config', () => {
@@ -147,6 +132,7 @@ describe('AlarmClient alert payload', () => {
     beforeEach(() => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'log').mockImplementation(() => {});
     });
 
     it('reports occurrence counts across repeats', () => {
@@ -172,6 +158,154 @@ describe('AlarmClient alert payload', () => {
         expect(seen[0].shortId).toMatch(/^[a-z]+-[a-z]+-[a-z]+$/);
     });
 
+    it('points at the first frame of the error in our own code', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('boom', 'failed', { error: new Error('kaboom') });
+
+        expect(seen[0].source).toMatch(
+            /clients\/alarm\/AlarmClient\.test\.ts:\d+:\d+$/,
+        );
+        expect(seen[0].source).not.toMatch(/^\//);
+    });
+
+    it('stamps each delivered occurrence with its own event id', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('flap', 'first');
+        client.create('flap', 'second');
+
+        const uuid =
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+        expect(seen[0].eventId).toMatch(uuid);
+        expect(seen[1].eventId).toMatch(uuid);
+        expect(seen[1].eventId).not.toBe(seen[0].eventId);
+    });
+
+    it('logs the full fields on one line under the event id, summary or not', () => {
+        const client = makeClient();
+        const seen = capture(client);
+        const error = new Error('provider failed');
+
+        client.create(
+            'provider',
+            'failure\nsecond line',
+            { error, model: 'vendor/model' },
+            'info',
+            { summary: 'Model failed' },
+        );
+
+        const prefix = `[alarm] EVENT ${seen[0].eventId} `;
+        const line = vi
+            .mocked(console.log)
+            .mock.calls.map(([message]) => String(message))
+            .find((message) => message.startsWith(prefix))!;
+        expect(line).toBeDefined();
+        expect(line).not.toContain('\n');
+        expect(JSON.parse(line.slice(prefix.length))).toEqual({
+            id: 'provider',
+            severity: 'info',
+            count: 1,
+            message: 'failure\nsecond line',
+            source: seen[0].source,
+            fields: {
+                error: expect.stringContaining(error.stack!),
+                model: "'vendor/model'",
+            },
+        });
+    });
+
+    it('caps long values in the event log line', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('big', 'x', {
+            a: 'a'.repeat(10_000),
+            b: 'b'.repeat(10_000),
+        });
+
+        const prefix = `[alarm] EVENT ${seen[0].eventId} `;
+        const line = vi
+            .mocked(console.log)
+            .mock.calls.map(([message]) => String(message))
+            .find((message) => message.startsWith(prefix))!;
+        const record = JSON.parse(line.slice(prefix.length));
+        expect(record.fields.a.length).toBeLessThanOrEqual(4000);
+        expect(record.fields.b.length).toBeLessThanOrEqual(4000);
+    });
+
+    it('shrinks the values to keep an oversized event line parseable', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('big', 'x', {
+            a: 'a\n'.repeat(5000),
+            b: 'b'.repeat(5000),
+            c: 'c'.repeat(5000),
+            d: 'd'.repeat(5000),
+        });
+
+        const prefix = `[alarm] EVENT ${seen[0].eventId} `;
+        const line = vi
+            .mocked(console.log)
+            .mock.calls.map(([message]) => String(message))
+            .find((message) => message.startsWith(prefix))!;
+        const json = line.slice(prefix.length);
+        expect(json.length).toBeLessThanOrEqual(15_000);
+        expect(Object.keys(JSON.parse(json).fields)).toEqual([
+            'a',
+            'b',
+            'c',
+            'd',
+        ]);
+    });
+
+    it('routes a repeat by its latest severity and channel', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        client.create('sender:1', 'weak signal', {}, 'info', {
+            channel: 'email',
+        });
+        client.create('sender:1', 'strong signal', {}, 'warning');
+
+        expect(
+            seen.map(({ severity, channel }) => ({ severity, channel })),
+        ).toEqual([
+            { severity: 'info', channel: 'email' },
+            { severity: 'warning', channel: undefined },
+        ]);
+    });
+
+    it('reports a rerouted repeat past the repeat backoff', () => {
+        const client = makeClient();
+        const seen = capture(client);
+
+        for (let i = 0; i < 20; i++) {
+            client.create('sender:1', 'weak signal', {}, 'info');
+        }
+        expect(seen).toHaveLength(10);
+        client.create('sender:1', 'strong signal', {}, 'critical');
+        client.create('sender:1', 'strong signal', {}, 'critical');
+
+        expect(seen).toHaveLength(11);
+        expect(seen[10].severity).toBe('critical');
+    });
+
+    it("doesn't treat a config retier as a reroute", () => {
+        const client = makeClient({
+            severityOverrides: { 'noisy:*': 'info' },
+        });
+        const seen = capture(client);
+
+        for (let i = 0; i < 20; i++) {
+            client.create('noisy:thing', 'again', {}, 'critical');
+        }
+        expect(seen).toHaveLength(10);
+    });
+
     it('keeps one failing handler from starving the others', async () => {
         const client = makeClient();
         client.addAlertHandler(
@@ -186,6 +320,9 @@ describe('AlarmClient alert payload', () => {
         await Promise.resolve();
 
         expect(seen).toHaveLength(1);
+        expect(console.error).toHaveBeenCalledWith(
+            `[alarm] broken alert handler failed for ${seen[0].eventId}: transport down`,
+        );
     });
 
     it('suppresses alarms once draining', () => {
@@ -204,111 +341,47 @@ describe('AlarmClient transport registration', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         vi.spyOn(console, 'log').mockImplementation(() => {});
-        pdEvent.mockClear();
     });
 
-    it('splits info to Slack and everything above it to PagerDuty', async () => {
+    it('sends every severity to Slack', async () => {
         const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }));
         vi.stubGlobal('fetch', fetchMock);
 
         const client = makeClient({
-            pagerduty: { enabled: true, routingKey: 'rk' },
             slack: { enabled: true, webhookUrl: 'https://hooks.example/abc' },
         });
         await client.onServerStart();
 
         client.create('quiet:thing', 'informational', {}, 'info');
-        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-        expect(pdEvent).not.toHaveBeenCalled();
-
-        client.create('slow:thing', 'look at this today', {}, 'warning');
-        client.create('loud:thing', 'paging', {}, 'critical');
-        await vi.waitFor(() => expect(pdEvent).toHaveBeenCalledTimes(2));
-        // The pager has them; chat doesn't repeat them.
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+        client.create('loud:thing', 'unhandled', {}, 'critical');
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 
         vi.unstubAllGlobals();
     });
 
-    it('sends every severity to Slack when there is no pager', async () => {
+    it("drops what's below Slack's minSeverity", async () => {
         const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }));
         vi.stubGlobal('fetch', fetchMock);
 
         const client = makeClient({
-            slack: { enabled: true, webhookUrl: 'https://hooks.example/abc' },
-        });
-        await client.onServerStart();
-
-        client.create(
-            'loud:thing',
-            'nowhere else to send this',
-            {},
-            'critical',
-        );
-        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-
-        vi.unstubAllGlobals();
-    });
-
-    it('lets config widen the Slack ceiling back out', async () => {
-        const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }));
-        vi.stubGlobal('fetch', fetchMock);
-
-        const client = makeClient({
-            pagerduty: { enabled: true, routingKey: 'rk' },
             slack: {
                 enabled: true,
                 webhookUrl: 'https://hooks.example/abc',
-                maxSeverity: 'critical',
+                minSeverity: 'warning',
             },
         });
         await client.onServerStart();
 
-        client.create('loud:thing', 'paging', {}, 'critical');
+        client.create('quiet:thing', 'informational', {}, 'info');
+        client.create('slow:thing', 'look at this today', {}, 'warning');
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        const [, init] = fetchMock.mock.calls[0] as unknown as [
+            string,
+            { body: string },
+        ];
+        expect(JSON.parse(init.body).text).toContain('look at this today');
 
         vi.unstubAllGlobals();
-    });
-
-    it('gives each occurrence its own PagerDuty incident by default', async () => {
-        const client = makeClient({
-            pagerduty: { enabled: true, routingKey: 'rk' },
-        });
-        await client.onServerStart();
-
-        client.create('scan:failed', 'first', {}, 'warning');
-        client.create('scan:failed', 'second', {}, 'warning');
-        await vi.waitFor(() => expect(pdEvent).toHaveBeenCalledTimes(2));
-
-        const keys = pdEvent.mock.calls.map(
-            ([arg]: [{ data: { dedup_key: string } }]) => arg.data.dedup_key,
-        );
-        expect(keys[0]).not.toBe(keys[1]);
-    });
-
-    it('collapses repeats of a dedup alarm onto one incident', async () => {
-        const client = makeClient({
-            pagerduty: { enabled: true, routingKey: 'rk' },
-        });
-        await client.onServerStart();
-
-        const raise = () =>
-            client.create(
-                'http_500:POST:/notif/mark-ack:deadlock',
-                'HTTP 500 on POST /notif/mark-ack: deadlock',
-                {},
-                'critical',
-                { dedup: true },
-            );
-        raise();
-        raise();
-        await vi.waitFor(() => expect(pdEvent).toHaveBeenCalledTimes(2));
-
-        const keys = pdEvent.mock.calls.map(
-            ([arg]: [{ data: { dedup_key: string } }]) => arg.data.dedup_key,
-        );
-        expect(keys[0]).toBe('http_500:POST:/notif/mark-ack:deadlock');
-        expect(keys[1]).toBe(keys[0]);
     });
 
     it('refuses a Slack bot token without a default channel', async () => {
@@ -328,10 +401,9 @@ describe('AlarmClient transport registration', () => {
     });
 
     it('skips transports that are enabled but not configured', async () => {
-        const client = makeClient({
-            pagerduty: { enabled: true },
-            slack: { enabled: true },
-        });
+        const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }));
+        vi.stubGlobal('fetch', fetchMock);
+        const client = makeClient({ slack: { enabled: true } });
         await client.onServerStart();
 
         const seen = capture(client);
@@ -339,7 +411,9 @@ describe('AlarmClient transport registration', () => {
 
         // Only the capturing handler is registered.
         expect(seen).toHaveLength(1);
-        expect(pdEvent).not.toHaveBeenCalled();
+        await Promise.resolve();
+        expect(fetchMock).not.toHaveBeenCalled();
+        vi.unstubAllGlobals();
     });
 });
 
@@ -483,8 +557,6 @@ describe('AlarmClient alarm eviction', () => {
         client.create('scan:failed', 'back again');
 
         expect(seen.at(-1)).toMatchObject({ repeatCount: 1, isRepeat: false });
-        // A fresh start keeps per-occurrence incident keys from colliding.
-        expect(seen.at(-1)!.dedupKey).not.toBe(seen[0].dedupKey);
     });
 
     it('still treats a repeat inside the window as a repeat after a sweep', () => {
@@ -558,7 +630,6 @@ describe('AlarmClient repeat reporting', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         vi.spyOn(console, 'log').mockImplementation(() => {});
-        pdEvent.mockClear();
     });
 
     it('reports every occurrence up to the burst, then backs off', () => {
@@ -607,6 +678,7 @@ describe('AlarmClient channel keys', () => {
     beforeEach(() => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'log').mockImplementation(() => {});
     });
 
     afterEach(() => {
@@ -626,7 +698,7 @@ describe('AlarmClient channel keys', () => {
         expect(seen[1]).not.toHaveProperty('channel');
     });
 
-    it('keeps the channel of the first occurrence', () => {
+    it('takes the channel of the latest occurrence', () => {
         const client = makeClient();
         const seen = capture(client);
 
@@ -635,7 +707,7 @@ describe('AlarmClient channel keys', () => {
 
         expect(seen.map((alert) => alert.channel)).toEqual([
             'billing',
-            'billing',
+            'ai_providers',
         ]);
     });
 });
@@ -712,14 +784,8 @@ describe('AlarmClient calls', () => {
 
     it('takes links only from transports that took the alarm', async () => {
         const { client, calls } = callClient();
-        client.addAlertHandler(
-            async () => ({ url: 'https://pager/incident/1' }),
-            {
-                minSeverity: 'warning',
-            },
-        );
-        client.addAlertHandler(async () => ({ url: 'https://chat/msg/2' }), {
-            maxSeverity: 'info',
+        client.addAlertHandler(async () => ({ url: 'https://chat/msg/1' }), {
+            minSeverity: 'warning',
         });
 
         client.create('billing:outage', 'billing down', {}, 'critical');
@@ -730,8 +796,8 @@ describe('AlarmClient calls', () => {
             calls.map((call) => [call.alert.id, call.links]),
         );
         expect(linksById).toEqual({
-            'billing:outage': ['https://pager/incident/1'],
-            'billing:stuck': ['https://chat/msg/2'],
+            'billing:outage': ['https://chat/msg/1'],
+            'billing:stuck': [],
         });
     });
 

@@ -1530,7 +1530,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
             const check: EventMap['ai.prompt.validate'] = {
                 username: actor!.user?.username || '',
                 kind: 'realtime',
-                actor,
+                actor: actor!,
                 completionId,
                 allow: true,
                 intended_service: METERING_DRIVER,
@@ -2376,7 +2376,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
                     code,
                 },
                 'info',
-                { dedup: true, channel: 'ai_providers' },
+                { channel: 'ai_providers' },
             );
             // The holds are released once this charge is recorded.
             meter(

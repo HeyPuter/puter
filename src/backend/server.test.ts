@@ -1648,7 +1648,7 @@ describe('PuterServer HTTP alarm gate', () => {
             id: raised![0] as string,
             fields: raised![2] as Record<string, unknown>,
             severity: raised![3] as string,
-            opts: raised![4] as { dedup?: boolean; channel?: string },
+            opts: raised![4] as { channel?: string },
         };
     };
 
@@ -1739,7 +1739,6 @@ describe('PuterServer HTTP alarm gate', () => {
         );
         expect(severity).toBe('info');
         expect(opts).toEqual({
-            dedup: true,
             channel: 'ai_providers',
             summary: 'AI provider out of credits: a / m (HTTP 402)',
         });
@@ -1764,7 +1763,7 @@ describe('PuterServer HTTP alarm gate', () => {
             'http_400:GET:/model-unavailable:upstream_bad_request:Model not available: m',
         );
         expect(severity).toBe('info');
-        expect(opts).toEqual({ dedup: true, channel: 'ai_providers' });
+        expect(opts).toEqual({ channel: 'ai_providers' });
     });
 
     it.each([
@@ -1776,7 +1775,6 @@ describe('PuterServer HTTP alarm gate', () => {
             const { severity, opts } = await raisedFor(path, status);
             expect(severity).toBe('info');
             expect(opts).toEqual({
-                dedup: true,
                 channel: 'ai_providers',
                 summary: `${reason}: infron / infron:stepfun/step-3.5-flash (HTTP ${upstreamStatus})`,
             });
@@ -1814,7 +1812,7 @@ describe('PuterServer HTTP alarm gate', () => {
         expect(message.attachments[0].text).toBeUndefined();
         expect(message.attachments[0].fields).toEqual([]);
         expect(message.attachments[0].footer).toBe(
-            `${alert.shortId} • test-region`,
+            `${alert.shortId} • test-region • ${alert.eventId}`,
         );
         expect(JSON.parse(response.body)).not.toHaveProperty('summary');
     });
@@ -1822,7 +1820,7 @@ describe('PuterServer HTTP alarm gate', () => {
     it('raises an unhandled error with no channel', async () => {
         const { severity, opts } = await raisedFor('/plain');
         expect(severity).toBe('critical');
-        expect(opts).toEqual({ dedup: true });
+        expect(opts).toEqual({});
     });
 
     it('does not alarm an upstream 4xx without one', async () => {

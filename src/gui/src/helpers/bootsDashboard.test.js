@@ -18,7 +18,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { bootsDashboard } from './bootsDashboard.js';
+import { appLinkFile, bootsDashboard } from './bootsDashboard.js';
 
 const boots = (url, { inIframe = false, embeddedInPopup = false } = {}) => {
     const { pathname } = new URL(url, 'https://puter.com');
@@ -54,5 +54,24 @@ describe('bootsDashboard', () => {
         expect(boots('/app/editor?puter.fullpage=true')).toBe(true);
         expect(boots('/app/editor?puter.fullpage=false')).toBe(true);
         expect(boots('/?puter.fullpage=1')).toBe(true);
+    });
+});
+
+describe('appLinkFile', () => {
+    const file = (url) => {
+        const { pathname, searchParams } = new URL(url, 'https://puter.com');
+        return appLinkFile(pathname, searchParams);
+    };
+
+    it('reads the file an app link names', () => {
+        expect(file('/app/editor?file=0f8fad5b-d9cb-469f-a165-70867728950e')).toBe('0f8fad5b-d9cb-469f-a165-70867728950e');
+        expect(file('/app/editor/?file=%2Falice%2Fnotes.txt')).toBe('/alice/notes.txt');
+    });
+
+    it('ignores other pages and an empty value', () => {
+        expect(file('/app/editor')).toBe(null);
+        expect(file('/app/editor?file=')).toBe(null);
+        expect(file('/?file=%2Falice%2Fnotes.txt')).toBe(null);
+        expect(file('/app/editor/extra?file=%2Falice%2Fnotes.txt')).toBe(null);
     });
 });

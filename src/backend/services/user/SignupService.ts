@@ -1017,7 +1017,7 @@ export class SignupService extends PuterService {
                     ...(cause instanceof Error ? { error: cause } : {}),
                 },
                 'info',
-                { dedup: true, channel: 'email' },
+                { channel: 'email' },
             );
         } catch (e) {
             console.warn(`[${stage}] confirmation-email alarm failed:`, e);

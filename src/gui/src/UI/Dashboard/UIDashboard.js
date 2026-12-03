@@ -230,6 +230,10 @@ async function UIDashboard (options) {
         window.dashboard_initial_file_path = window.shared_path;
         window.dashboard_initial_shared_paths = window.dashboard_initial_route.shared;
         clear_shared_param('#files');
+    } else if ( window.dashboard_initial_route?.tab === 'files' && window.dashboard_initial_route?.file ) {
+        // A `getShareLink()` link: Files picks out the file it names.
+        window.dashboard_initial_linked_file = window.dashboard_initial_route.file;
+        window.history.replaceState(null, document.title, `${window.location.pathname}#files`);
     }
 
     // Initialize all tabs

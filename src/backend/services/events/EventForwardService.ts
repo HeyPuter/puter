@@ -915,7 +915,7 @@ export class EventForwardService extends PuterService {
             'Events queued for another region were dropped to stay inside the queue bound',
             { peerId, dropped: dropped.length },
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
         return markers;
     }

@@ -132,6 +132,7 @@ describe('BytePlusImageProvider construction', () => {
             apiKey: 'test-key',
             fetch: expect.any(Function),
             baseURL: 'https://ark.ap-southeast.bytepluses.com/api/v3',
+            maxRetries: 0,
         });
     });
 
@@ -143,6 +144,7 @@ describe('BytePlusImageProvider construction', () => {
             apiKey: 'test-key',
             fetch: expect.any(Function),
             baseURL: 'https://ark.eu-west.bytepluses.com/api/v3',
+            maxRetries: 0,
         });
     });
 

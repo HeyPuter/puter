@@ -96,3 +96,11 @@ export const AI_ADVISOR = {
     maxTokensDefault: 16_384,
     maxTokensCap: 32_768,
 };
+
+// -- Chat file parts --------------------------------------------------
+
+/** Most content parts one chat request may name as Puter files. */
+export const AI_CHAT_MAX_PUTER_FILE_PARTS = 1500;
+
+/** Stored size of all of one chat request's Puter file parts together. */
+export const AI_CHAT_MAX_PUTER_FILE_BYTES = 128 * 1024 * 1024;

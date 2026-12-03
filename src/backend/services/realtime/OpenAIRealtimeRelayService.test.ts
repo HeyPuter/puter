@@ -845,7 +845,7 @@ describe('OpenAIRealtimeRelayService relay', () => {
             expect.any(String),
             expect.objectContaining({ inFlight: 1 }),
             'info',
-            { dedup: true, channel: 'ai_providers' },
+            { channel: 'ai_providers' },
         );
     });
 

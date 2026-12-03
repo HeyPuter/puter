@@ -79,7 +79,6 @@ const bg = {
         delete_account: 'Изтрий акаунта',
         delete_permanently: 'Изтрий завинаги',
         deleting_file: 'Изтриване на %%',
-        deploy_as_app: 'Разгърни като приложение',
         descending: 'Низходящ',
         desktop: 'Работен плот',
         developers: 'Разработчици',

@@ -27,6 +27,7 @@
 import PuterWebComponent from '../PuterWebComponent.js';
 import { defaultFontFamily } from '../PuterDefaultStyles.js';
 import { canFrameGuiEmbed } from '../../lib/guiEmbed.js';
+import { setGuiUser } from '../../lib/guiUserParam.js';
 import { canTopUp, isSeat } from '../../lib/topUp.js';
 
 const APPS_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">${
@@ -680,7 +681,8 @@ class PuterUserMenu extends PuterWebComponent {
         this.$('.menu-email').hidden = !email;
         this._renderPlan();
         for ( const link of MENU_LINKS ) {
-            this.$(`.${link.className}`).href = new URL(link.path, globalThis.puter.defaultGUIOrigin).href;
+            const url = new URL(link.path, globalThis.puter.defaultGUIOrigin);
+            this.$(`.${link.className}`).href = setGuiUser(url, signedIn ? this.#user : null).href;
         }
         if ( avatar.hidden && !this.$('.menu').hidden ) this._closePanels();
         if ( this.#ready && this.#focusSignIn ) {

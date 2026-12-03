@@ -7025,7 +7025,7 @@ export class EventsService extends PuterService {
                 windowMs: CONSENT_SETTLE_WINDOW_MS,
             },
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
     }
 
@@ -7292,7 +7292,7 @@ export class EventsService extends PuterService {
                 'Too many undelivered events are being held here — the oldest were dropped',
                 { subId: dropped.subId, dropped: dropped.dropped },
                 'info',
-                { dedup: true, channel: 'platform' },
+                { channel: 'platform' },
             );
         }
     }
@@ -7316,7 +7316,7 @@ export class EventsService extends PuterService {
                 error: err instanceof Error ? err : new Error(String(err)),
             },
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
     }
 

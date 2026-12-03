@@ -198,7 +198,7 @@ const translateKnownClientError = (err: unknown): HttpError | null => {
 
     // Generic body-parser / http-errors convention: anything tagged
     // `expose: true` with a real 4xx statusCode is by definition meant
-    // to be returned to the client, not paged on. Honour the declared
+    // to be returned to the client, not alarmed on. Honour the declared
     // status; tag with a known code so the alarm gate skips it.
     const declaredStatus = e.statusCode ?? e.status;
     if (

@@ -257,6 +257,20 @@ const uploadNotReceivedError = (): HttpError =>
 const uploadTargetMovedError = (): HttpError =>
     new HttpError(409, 'Upload target has moved', { legacyCode: 'conflict' });
 
+const moveIntoItselfError = (): HttpError =>
+    new HttpError(400, 'Cannot move a directory into itself', {
+        legacyCode: 'cannot_move_directory_into_itself',
+    });
+
+const unreachableDestinationError = (): HttpError =>
+    new HttpError(
+        409,
+        'Destination folder is not reachable from its home folder',
+        {
+            legacyCode: 'conflict',
+        },
+    );
+
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
     if (session.status === 'pending') return;
@@ -4310,7 +4324,7 @@ export class FSService extends PuterService {
      * `#findDedupedPath` but operates on the parent+name shape.
      */
     async #findDedupedName(
-        parentEntry: FSEntry,
+        parentEntry: Pick<FSEntry, 'path'>,
         name: string,
     ): Promise<string> {
         const repo = this.stores.fsEntry;
@@ -5061,21 +5075,24 @@ export class FSService extends PuterService {
             after?: FSEntry;
             done: boolean;
         }> = [{ dirs: [root], done: false }];
+        const openDirs = new Set([root.uuid]);
         while (stack.length > 0) {
             const frame = stack[stack.length - 1]!;
             if (frame.done) {
                 stack.pop();
+                for (const dir of frame.dirs) openDirs.delete(dir.uuid);
                 // The root itself is the caller's.
                 if (stack.length > 0) await leave(frame.dirs);
                 continue;
             }
-            const page = await this.stores.fsEntry.listChildrenOfParents(
+            const listed = await this.stores.fsEntry.listChildrenOfParents(
                 frame.dirs,
                 { limit, after: frame.after },
             );
-            frame.done = page.length < limit;
+            frame.done = listed.length < limit;
+            frame.after = listed[listed.length - 1];
+            const page = listed.filter((entry) => !openDirs.has(entry.uuid));
             if (page.length === 0) continue;
-            frame.after = page[page.length - 1];
             const dirs = await visit(page);
             let batches: FSEntry[][] = [];
             for (let i = 0; i < dirs.length; i += batchSize) {
@@ -5095,8 +5112,10 @@ export class FSService extends PuterService {
                 if (empty.length > 0) await leave(empty.flat());
                 batches = batches.filter((_, i) => probes[i]?.length);
             }
-            for (const batch of batches)
+            for (const batch of batches) {
+                for (const dir of batch) openDirs.add(dir.uuid);
                 stack.push({ dirs: batch, done: false });
+            }
         }
     }
 
@@ -5373,6 +5392,56 @@ export class FSService extends PuterService {
         this.#dispatchEvents(name, entry, { movedFrom });
     }
 
+    async #undoMoveThatBreaksTree(
+        source: FSEntry,
+        destinationParent: FSEntry,
+        metadataPatched: boolean,
+    ): Promise<void> {
+        // A home folder never moves, so its chain is just itself.
+        if (
+            destinationParent.parentUid === null &&
+            destinationParent.parentId === null
+        ) {
+            return;
+        }
+        const chain = await this.stores.fsEntry.getAncestorUuidsFromPrimary(
+            destinationParent.uuid,
+        );
+        const loops = chain.uuids.includes(source.uuid);
+        if (chain.complete && !loops) return;
+        const restore = (name: string, path: string) =>
+            this.stores.fsEntry.updateEntry(source.uuid, {
+                name,
+                path,
+                userId: source.userId,
+                parentId: source.parentId,
+                parentUid: source.parentUid,
+                modified: source.modified,
+                ...(metadataPatched ? { metadata: source.metadata } : {}),
+            });
+        try {
+            await restore(source.name, source.path);
+        } catch (err) {
+            if (!isUniqueViolation(err)) throw err;
+            // Its old name was taken meanwhile; the subtree follows the new one.
+            const parentPath = pathPosix.dirname(source.path);
+            const name = await this.#findDedupedName(
+                { path: parentPath },
+                source.name,
+            );
+            const path = pathPosix.join(parentPath, name);
+            await restore(name, path);
+            await this.stores.fsEntry.updatePathPrefixForUser(
+                source.userId,
+                source.path,
+                path,
+                undefined,
+                source.uuid,
+            );
+        }
+        throw loops ? moveIntoItselfError() : unreachableDestinationError();
+    }
+
     /**
      * Move an entry to a new parent (and optionally rename in the same op).
      * Works for files and directories. Updates descendant paths when moving a
@@ -5423,9 +5492,7 @@ export class FSService extends PuterService {
             (destinationParent.uuid === source.uuid ||
                 destinationParent.path.startsWith(`${source.path}/`))
         ) {
-            throw new HttpError(400, 'Cannot move a directory into itself', {
-                legacyCode: 'cannot_move_directory_into_itself',
-            });
+            throw moveIntoItselfError();
         }
 
         // Authorized without write there, so a collision must not answer.
@@ -5528,6 +5595,13 @@ export class FSService extends PuterService {
                 );
             }
             updated = await applyMove(name);
+        }
+        if (source.isDir) {
+            await this.#undoMoveThatBreaksTree(
+                source,
+                destinationParent,
+                metadataPatch !== undefined,
+            );
         }
         const finalPath = pathIn(name);
 
