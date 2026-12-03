@@ -70,8 +70,11 @@ export interface LoadedFile {
 export interface ResolvedFileInput {
     filename: string;
     fsEntry: LoadedFile['fsEntry'];
-    /** Reads the bytes; later calls share the first read. */
-    load(): Promise<LoadedFile>;
+    /**
+     * Reads the bytes; later calls share the first read. `maxBytes` lowers the
+     * cap for a Puter file read.
+     */
+    load(maxBytes?: number): Promise<LoadedFile>;
 }
 
 /**
@@ -79,8 +82,7 @@ export interface ResolvedFileInput {
  * uuid? }`.
  */
 export type FileInputRef =
-    | string
-    | { path?: string; uid?: string; uuid?: string };
+    string | { path?: string; uid?: string; uuid?: string };
 
 export interface OpenedFileInput {
     body: Readable;
@@ -177,13 +179,16 @@ export async function resolveFileInput(
     return {
         filename: entry.name,
         fsEntry: fsEntryInfo(entry),
-        load: () =>
+        load: (maxBytes) =>
             (loading ??= (async () => {
-                const opened = await openEntryStream(stores, entry, options);
-                const buffer = await collectStream(
-                    opened.body,
-                    options.maxBytes,
-                );
+                const limit =
+                    maxBytes === undefined
+                        ? options.maxBytes
+                        : Math.min(maxBytes, options.maxBytes ?? maxBytes);
+                const opened = await openEntryStream(stores, entry, {
+                    maxBytes: limit,
+                });
+                const buffer = await collectStream(opened.body, limit);
                 return {
                     buffer,
                     filename: opened.filename,
@@ -348,7 +353,11 @@ async function openEntryStream(
             },
             stores.s3Object.resolveRegion(entry.bucketRegion),
         );
-    if (contentLength && options.maxBytes && contentLength > options.maxBytes) {
+    if (
+        contentLength &&
+        options.maxBytes !== undefined &&
+        contentLength > options.maxBytes
+    ) {
         body.destroy();
         throw fileInputTooLarge(options.maxBytes);
     }
@@ -377,7 +386,7 @@ async function collectStream(
             ? chunk
             : Buffer.from(chunk as Uint8Array);
         total += buf.byteLength;
-        if (maxBytes && total > maxBytes) {
+        if (maxBytes !== undefined && total > maxBytes) {
             body.destroy();
             throw tooLargeError(maxBytes);
         }

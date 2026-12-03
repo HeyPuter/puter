@@ -967,22 +967,54 @@ describe('SpeechToTextDriver request log', () => {
         );
     });
 
-    it('logs a translation before the provider answers it', async () => {
+    it.each([
+        ['a retired model', { model: 'whisper-1' }, 400],
+        ['a translation', { translate: true }, 400],
+    ])(
+        'logs nothing for %s the provider refuses',
+        async (_case, { model, translate }, statusCode) => {
+            const { actor } = await makeUser();
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            const args = {
+                file: dataUrl(Buffer.from('audio'), 'audio/mpeg'),
+                ...(model ? { model } : {}),
+            };
+
+            await expect(
+                withActor(actor, () =>
+                    translate
+                        ? driver.translate(args)
+                        : driver.transcribe(args),
+                ),
+            ).rejects.toMatchObject({ statusCode });
+
+            expect(emit).not.toHaveBeenCalledWith(
+                'ai.log.media',
+                expect.anything(),
+                expect.anything(),
+            );
+        },
+    );
+
+    it('logs nothing for a transcription the credit gate refuses', async () => {
         const { actor } = await makeUser();
         const emit = vi.spyOn(server.clients.event, 'emit');
+        admitSpy.mockResolvedValueOnce(null);
 
         await expect(
             withActor(actor, () =>
-                driver.translate({
+                driver.transcribe({
                     file: dataUrl(Buffer.from('audio'), 'audio/mpeg'),
+                    model: 'gpt-transcribe',
                 }),
             ),
-        ).rejects.toMatchObject({ statusCode: 400 });
+        ).rejects.toMatchObject({ statusCode: 402 });
 
-        expect(emit).toHaveBeenCalledWith(
+        expect(transcriptionsCreateMock).not.toHaveBeenCalled();
+        expect(emit).not.toHaveBeenCalledWith(
             'ai.log.media',
-            expect.objectContaining({ kind: 'stt', service_used: 'openai' }),
-            {},
+            expect.anything(),
+            expect.anything(),
         );
     });
 

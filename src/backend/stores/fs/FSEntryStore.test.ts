@@ -4553,3 +4553,42 @@ describe('FSEntryStore lookups by a value that is not a string', () => {
         }
     });
 });
+
+describe('FSEntryStore primary ancestor chain', () => {
+    let user: StoreUser;
+    beforeAll(async () => {
+        user = await makeUser();
+    });
+
+    it('lists an entry and every folder above it, ending at the home folder', async () => {
+        const leaf = await createFile(user, `${user.home}/Documents/leaf.txt`);
+        const documents = (await store.getEntryByPath(
+            `${user.home}/Documents`,
+        ))!;
+        const home = (await store.getEntryByPath(user.home))!;
+
+        expect(await store.getAncestorUuidsFromPrimary(leaf.uuid)).toEqual({
+            uuids: [leaf.uuid, documents.uuid, home.uuid],
+            complete: true,
+        });
+    });
+
+    it('reports a parent loop as an incomplete chain', async () => {
+        const a = await createFile(user, `${user.home}/Documents/loop-a.txt`);
+        const b = await createFile(user, `${user.home}/Documents/loop-b.txt`);
+        for (const [child, parent] of [
+            [a, b],
+            [b, a],
+        ] as const) {
+            await server.clients.db.write(
+                'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
+                [parent.uuid, parent.id, child.uuid],
+            );
+        }
+
+        const chain = await store.getAncestorUuidsFromPrimary(a.uuid);
+
+        expect(chain.complete).toBe(false);
+        expect(new Set(chain.uuids)).toEqual(new Set([a.uuid, b.uuid]));
+    });
+});
