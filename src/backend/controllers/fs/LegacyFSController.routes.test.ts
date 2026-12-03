@@ -2195,6 +2195,40 @@ describe('LegacyFSController.batch (multipart)', () => {
         ).toBeNull();
     });
 
+    it('accepts a multipart batch of exactly its part limit', async () => {
+        const { actor, username } = await makeUser();
+        const filler: MultipartPart[] = Array.from({ length: 255 }, () => ({
+            kind: 'field',
+            name: 'socket_id',
+            value: 'sock-1',
+        }));
+        await withActor(actor, () =>
+            controller.batch(
+                multipartReq(
+                    [
+                        ...filler,
+                        {
+                            kind: 'field',
+                            name: 'operation',
+                            value: JSON.stringify({
+                                op: 'mkdir',
+                                path: `/${username}/Documents`,
+                                name: 'at-part-limit',
+                            }),
+                        },
+                    ],
+                    { actor },
+                ),
+                makeRes().res,
+            ),
+        );
+        expect(
+            await server.stores.fsEntry.getEntryByPath(
+                `/${username}/Documents/at-part-limit`,
+            ),
+        ).not.toBeNull();
+    });
+
     it('ignores unrelated multipart fields', async () => {
         const { actor, username } = await makeUser();
         const { res, captured } = makeRes();

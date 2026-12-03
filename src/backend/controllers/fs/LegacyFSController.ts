@@ -2591,11 +2591,12 @@ export class LegacyFSController extends PuterController {
                 bb = Busboy({
                     headers: req.headers,
                     limits: {
-                        // Busboy reports a file that reaches `fileSize` as truncated.
+                        // Busboy trips `fileSize`, `parts` and `fieldSize` on
+                        // reaching them, so each is one past the published cap.
                         fileSize: BATCH_MAX_FILE_SIZE + 1,
                         files: BATCH_MAX_FILES,
-                        parts: BATCH_MAX_PARTS,
-                        fieldSize: BATCH_MAX_FIELD_SIZE,
+                        parts: BATCH_MAX_PARTS + 1,
+                        fieldSize: BATCH_MAX_FIELD_SIZE + 1,
                     },
                 });
             } catch (err) {
