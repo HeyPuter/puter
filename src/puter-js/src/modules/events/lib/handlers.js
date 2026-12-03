@@ -179,12 +179,12 @@ export class EventHandlers {
 
             const { source } = await prepareHandler(this.module.puter, item.handler);
             const ifHash = this.known.get(baseKey(appUid, name, scope));
-            const shouldReplace = item.replace !== undefined ? Boolean(item.replace) : Boolean(defaultReplace);
+            const replace = (item.replace ?? defaultReplace) === true;
             handlers.push({
                 name,
                 source,
-                ...(shouldReplace ? { replace: true } : {}),
-                ...(ifHash && !shouldReplace ? { ifHash } : {}),
+                ...(replace ? { replace: true } : {}),
+                ...(ifHash && !replace ? { ifHash } : {}),
             });
         }
 
