@@ -629,6 +629,26 @@ describe('MeteringService', () => {
             );
         });
 
+        it('does not cache a resolver result that predates invalidation', async () => {
+            let finishLookup!: () => void;
+            const blocked = new Promise<void>((resolve) => {
+                finishLookup = resolve;
+            });
+            const resolver = vi.fn(async () => {
+                await blocked;
+                return null;
+            });
+            target.registerDefaultSubscriptionResolver(resolver);
+
+            const pending = target.getActorSubscription(actor);
+            target.invalidateActorSubscription(actor.user.uuid!);
+            finishLookup();
+            await pending;
+
+            await target.getActorSubscription(actor);
+            expect(resolver).toHaveBeenCalledTimes(2);
+        });
+
         it('drops its own copy when another node announces a change', async () => {
             const stub = vi.fn(async () => null);
             target.registerSubscriptionResolver(stub);
@@ -5285,6 +5305,37 @@ describe('MeteringService', () => {
                 expect(await exactBalance()).toBe(-700);
             },
         );
+
+        it('preserves credit from a top-up after a settle read the balance', async () => {
+            const uuid = actor.user.uuid!;
+            await owing(1000);
+            await target.updateAddonCredit(uuid, 500);
+            const hold = await backedHold(200);
+            const consumedKey = `${POLICY_PREFIX}:actor:${uuid}:addonsConsumed`;
+            const realIncr = server.stores.kv.incr.bind(server.stores.kv);
+            let toppedUp = false;
+            const incrSpy = vi.spyOn(server.stores.kv, 'incr');
+            incrSpy.mockImplementation(async (...args) => {
+                if (args[0].key === consumedKey && !toppedUp) {
+                    toppedUp = true;
+                    await target.updateAddonCredit(uuid, 500);
+                }
+                return realIncr(...args);
+            });
+            try {
+                await target.incrementUsage(actor, 'kv:read', 1, 100);
+            } finally {
+                incrSpy.mockRestore();
+                await (hold as CreditHold).release();
+            }
+            expect(toppedUp).toBe(true);
+            expect(await exactAddons()).toMatchObject({
+                purchasedCredits: 1000,
+                consumedPurchaseCredits: 500,
+                overdrawn: 600,
+            });
+            expect(await exactBalance()).toBe(-100);
+        });
 
         it('owes new spend in full after a double payoff', async () => {
             await withDoublePayoff();

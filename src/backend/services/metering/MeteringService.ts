@@ -378,6 +378,7 @@ export class MeteringService extends PuterService {
             fromDefault: boolean;
         }
     >({ maxEntries: MeteringService.SUBSCRIPTION_CACHE_LIMIT });
+    #subscriptionDrops = 0;
 
     /** Uuid → last budget state sent; `rearmed` makes the next one news. */
     private creditAlertState = new BoundedTtlMap<
@@ -2514,6 +2515,7 @@ export class MeteringService extends PuterService {
     /** Local-only drop. The announcement path is `invalidateActorSubscription`. */
     #dropCachedSubscription(userUuid: string): void {
         this.subscriptionCache.delete(userUuid);
+        this.#subscriptionDrops++;
     }
 
     async getActorSubscription(actor: Actor): Promise<SubscriptionPolicy> {
@@ -2560,6 +2562,7 @@ export class MeteringService extends PuterService {
                     : undefined,
             };
 
+        const drops = this.#subscriptionDrops;
         const resolved = await this.#resolveActorSubscription(actor);
 
         // Missing the email or numeric id some resolvers key on, so the answer
@@ -2595,12 +2598,15 @@ export class MeteringService extends PuterService {
             (resolved.lookupFailed
                 ? MeteringService.SUBSCRIPTION_FALLBACK_CACHE_MS
                 : MeteringService.SUBSCRIPTION_CACHE_MS);
-        this.subscriptionCache.set(uuid, {
-            policy: resolved.policy,
-            lookupFailed: resolved.lookupFailed,
-            fromDefault: resolved.fromDefault,
-            expiresAt,
-        });
+        // A lookup that overlapped an invalidation may have read the old plan.
+        if (drops === this.#subscriptionDrops) {
+            this.subscriptionCache.set(uuid, {
+                policy: resolved.policy,
+                lookupFailed: resolved.lookupFailed,
+                fromDefault: resolved.fromDefault,
+                expiresAt,
+            });
+        }
         return {
             policy: resolved.policy,
             fromDefault: resolved.fromDefault,

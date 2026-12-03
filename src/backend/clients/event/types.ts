@@ -649,6 +649,7 @@ export type EventMap = {
     };
     'user.email-changed': {
         user_id: number;
+        userUuid?: string;
         old_email: string | null;
         new_email: string;
     };
