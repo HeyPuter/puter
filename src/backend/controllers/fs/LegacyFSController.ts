@@ -229,6 +229,8 @@ function receiveSignedUpload(req: Request): SignedUploadBody {
         stopReading();
         fileStream?.destroy();
         content?.destroy();
+        // Busboy can't close once unpiped; release a read waiting on it.
+        onSettled();
     };
     const fail = (err: Error) => {
         if (failure) return;

@@ -1854,7 +1854,9 @@ describe('LegacyFSController.writeFile operations', () => {
         expect(await readStored(path)).toBe('x');
     });
 
-    it.each(['nested/child.txt', '..', '.'])(
+    const nonChildNames = ['nested/child.txt', '/abs', '..', '.', ''];
+
+    it.each(nonChildNames)(
         'refuses a write into a directory named `%s`',
         async (name) => {
             const { actor, username } = await makeUser();
@@ -1883,20 +1885,17 @@ describe('LegacyFSController.writeFile operations', () => {
         },
     );
 
-    it('refuses `mkdir` with a nested name', async () => {
+    it.each(nonChildNames)('refuses `mkdir` named `%s`', async (name) => {
         const { actor, username } = await makeUser();
         const dir = `/${username}/Documents`;
         await server.services.fs.mkdir(actor.user!.id!, {
             path: `${dir}/nested`,
         });
         await expect(
-            runOperation(actor, dir, 'mkdir', { name: 'nested/deeper' }),
-        ).rejects.toMatchObject({
-            statusCode: 400,
-            message: 'Name cannot contain a slash',
-        });
+            runOperation(actor, dir, 'mkdir', { name }),
+        ).rejects.toMatchObject({ statusCode: 400 });
         expect(
-            await server.stores.fsEntry.getEntryByPath(`${dir}/nested/deeper`),
+            await server.stores.fsEntry.getEntryByPath(`${dir}/nested/child.txt`),
         ).toBeNull();
     });
 
