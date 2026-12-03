@@ -21,7 +21,7 @@ puter.hosting.create(options)
 
 A string containing the name of the subdomain you want to create.
 
-Both forms accept a full `<label>.puter.site` or `<label>.puter.com` host in place of the bare name. The host is reduced to its label, which can contain only lowercase letters and digits.
+Both forms also accept the site's full host, such as `example.puter.site` or `example.puter.com`, and use only the subdomain part.
 
 #### `dirPath` (String) (required)
 

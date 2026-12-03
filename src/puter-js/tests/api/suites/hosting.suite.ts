@@ -254,12 +254,15 @@ export default suite('hosting', {
     'create accepts a full host in the object form': async (t) => {
         const dir = await makeSiteDir(t, 'objform-fullhost', 'object form full host');
         const created = await t.puter.hosting.create({
-            subdomain: 'hostingsuiteobjfull.puter.site',
+            subdomain: 'hosting-suite-objfull.puter.site',
             root_dir: dir,
         });
-        t.assert.equal(created.subdomain, 'hostingsuiteobjfull');
+        t.assert.equal(created.subdomain, 'hosting-suite-objfull');
 
-        const res = await fetch(siteUrl(t, 'hostingsuiteobjfull'));
+        const byHost = await t.puter.hosting.get('hosting-suite-objfull.puter.com');
+        t.assert.equal(byHost.subdomain, 'hosting-suite-objfull');
+
+        const res = await fetch(siteUrl(t, 'hosting-suite-objfull'));
         t.assert.ok(
             (await res.text()).includes('object form full host'),
             'the object form should strip a full host and serve the directory',

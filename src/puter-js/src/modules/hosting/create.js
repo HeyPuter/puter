@@ -22,8 +22,7 @@ import { normalizeSubdomain } from './lib/args.js';
  * Accepts `create(subdomain, dirPath)` or the object form
  * `create({ subdomain, root_dir })`; both need the directory. A full
  * `sub.puter.site` or `sub.puter.com` host is accepted in place of a bare
- * subdomain and stripped to its label, when the label is only lowercase
- * letters and digits.
+ * subdomain in either form and stripped to its label.
  *
  * @this {import('./index.js').HostingModule}
  * @param {string | { subdomain: string, root_dir?: string }} subdomainOrObject
