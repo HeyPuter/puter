@@ -19,7 +19,11 @@
 
 import type { Request } from 'express';
 import { describe, expect, it } from 'vitest';
-import { isQueryKeyRepeated, parseQueryString } from './requestQuery';
+import {
+    hasRepeatedQueryKey,
+    isQueryKeyRepeated,
+    parseQueryString,
+} from './requestQuery';
 
 describe('parseQueryString', () => {
     it('keeps single values, empty ones included, decoded', () => {
@@ -53,5 +57,15 @@ describe('isQueryKeyRepeated', () => {
 
     it('is false without a query string', () => {
         expect(isQueryKeyRepeated(req('/list'), 'appUid')).toBe(false);
+    });
+});
+
+describe('hasRepeatedQueryKey', () => {
+    const req = (originalUrl: string) => ({ originalUrl }) as Request;
+
+    it('is true when any key is named more than once', () => {
+        expect(hasRepeatedQueryKey(req('/list?a=1&b=2&a=3'))).toBe(true);
+        expect(hasRepeatedQueryKey(req('/list?a=1&b=2'))).toBe(false);
+        expect(hasRepeatedQueryKey(req('/list'))).toBe(false);
     });
 });

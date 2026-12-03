@@ -34,9 +34,15 @@ export const parseQueryString = (
     return query as Record<string, string>;
 };
 
-/** Whether the request's query string names `key` more than once. */
-export const isQueryKeyRepeated = (req: Request, key: string): boolean => {
+const rawQuery = (req: Request): querystring.ParsedUrlQuery | null => {
     const at = req.originalUrl.indexOf('?');
-    if (at === -1) return false;
-    return Array.isArray(querystring.parse(req.originalUrl.slice(at + 1))[key]);
+    return at === -1 ? null : querystring.parse(req.originalUrl.slice(at + 1));
 };
+
+/** Whether the request's query string names `key` more than once. */
+export const isQueryKeyRepeated = (req: Request, key: string): boolean =>
+    Array.isArray(rawQuery(req)?.[key]);
+
+/** Whether the request's query string names any key more than once. */
+export const hasRepeatedQueryKey = (req: Request): boolean =>
+    Object.values(rawQuery(req) ?? {}).some(Array.isArray);
