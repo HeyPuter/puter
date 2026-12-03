@@ -1895,7 +1895,9 @@ describe('LegacyFSController.writeFile operations', () => {
             runOperation(actor, dir, 'mkdir', { name }),
         ).rejects.toMatchObject({ statusCode: 400 });
         expect(
-            await server.stores.fsEntry.getEntryByPath(`${dir}/nested/child.txt`),
+            await server.stores.fsEntry.getEntryByPath(
+                `${dir}/nested/child.txt`,
+            ),
         ).toBeNull();
     });
 
