@@ -1810,6 +1810,34 @@ describe('ClaudeProvider.complete streaming', () => {
         ).rejects.toBe(refused);
     });
 
+    it('restores uploaded file parts before a failed stream falls back', async () => {
+        const { provider } = makeProvider();
+        const { actor, path } = await makeUserWithFile();
+        filesUploadMock.mockResolvedValue({ id: 'file_failed_stream' });
+        const limited = Object.assign(new Error('Rate limit exceeded'), { status: 429 });
+        messagesStreamMock.mockReturnValueOnce({
+            ...makeStreamLike([]),
+            async *[Symbol.asyncIterator]() {
+                throw limited;
+            },
+        });
+        const part: Record<string, unknown> = { puter_path: path };
+        const result = await withTestActor(() => provider.complete({
+            model: 'claude-haiku-4-5-20251001',
+            messages: [{ role: 'user', content: [part] }],
+            stream: true,
+        }), actor);
+        const { chatStream } = makeCapturingChatStream();
+        if (!result.init_chat_stream) throw new Error('Expected a stream');
+        await expect(withTestActor(() => result.init_chat_stream!({ chatStream }), actor))
+            .rejects.toBe(limited);
+        expect(part).toEqual({ puter_path: path });
+        await result.finally_fn();
+        expect(filesDeleteMock).toHaveBeenCalledWith('file_failed_stream', {
+            betas: [FILES_API_BETA],
+        });
+    });
+
     it('deletes the uploaded files and hands back the puter_path when the stream is refused', async () => {
         const { provider } = makeProvider();
         const { actor, path } = await makeUserWithFile();

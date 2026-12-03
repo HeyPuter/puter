@@ -432,12 +432,17 @@ export class ClaudeProvider implements IChatProvider {
             }: {
                 chatStream: AIChatStream;
             }) => {
-                await this.#pumpStream({
-                    completion,
-                    events,
-                    chatStream,
-                    modelUsed,
-                });
+                try {
+                    await this.#pumpStream({
+                        completion,
+                        events,
+                        chatStream,
+                        modelUsed,
+                    });
+                } catch (error) {
+                    restoreUploads();
+                    throw error;
+                }
                 // A rerun of a declined request uploads the files again.
                 if (chatStream.stop?.reason === 'refusal') restoreUploads();
             };
