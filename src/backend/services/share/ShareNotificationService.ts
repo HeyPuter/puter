@@ -1066,13 +1066,15 @@ export class ShareNotificationService extends PuterService {
                                 linkApp,
                                 first.recipientUuid,
                             ),
-                            unsubscribe_url: first.recipientUuid
-                                ? unsubscribeUrl(
-                                      this.#appLink(),
-                                      first.recipientUuid,
-                                      this.config.jwt_secret_v2,
-                                  )
-                                : null,
+                            // No signing secret: send without the link.
+                            unsubscribe_url:
+                                first.recipientUuid && this.config.jwt_secret_v2
+                                    ? unsubscribeUrl(
+                                          this.#appLink(),
+                                          first.recipientUuid,
+                                          this.config.jwt_secret_v2,
+                                      )
+                                    : null,
                         },
                         { stream: 'notify' },
                     );

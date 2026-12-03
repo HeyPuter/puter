@@ -248,6 +248,7 @@ describe('ShareNotificationService email to account holders', () => {
     type Config = {
         share_email_notifications?: boolean;
         blockedEmailDomains?: string[];
+        jwt_secret_v2?: string;
     };
     const config = () =>
         (server.services.shareNotification as unknown as { config: Config })
@@ -320,7 +321,9 @@ describe('ShareNotificationService email to account holders', () => {
             limit: 10,
         });
         return (
-            Array.isArray(res) ? res : ((res as { items?: unknown[] })?.items ?? [])
+            Array.isArray(res)
+                ? res
+                : ((res as { items?: unknown[] })?.items ?? [])
         ).length;
     };
 
@@ -349,6 +352,21 @@ describe('ShareNotificationService email to account holders', () => {
             ],
         });
         expect(opts).toEqual({ stream: 'notify' });
+        expect(await queuedFor(recipient.id)).toBe(0);
+    });
+
+    it('sends without an unsubscribe link when no signing secret is set', async () => {
+        const sender = await makeUser();
+        const recipient = await makeRecipient();
+        const original = config().jwt_secret_v2;
+        config().jwt_secret_v2 = '';
+        try {
+            await notify(actorFor(sender), [shareTo(recipient)]);
+        } finally {
+            config().jwt_secret_v2 = original;
+        }
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][2]).toMatchObject({ unsubscribe_url: null });
         expect(await queuedFor(recipient.id)).toBe(0);
     });
 
