@@ -94,13 +94,14 @@ describe('/auth/check-app-acl', () => {
         );
         expect(grant.status).toBe(200);
 
-        const res = await post(
-            '/auth/check-app-acl',
+        for (const body of [
             { subject: { path }, app: app.uid },
-            token,
-        );
-        expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({ allowed: true });
+            { subject: { path }, app: app.uid, mode: null },
+        ]) {
+            const res = await post('/auth/check-app-acl', body, token);
+            expect(res.status).toBe(200);
+            expect(await res.json()).toEqual({ allowed: true });
+        }
     });
 
     it('answers every fs access mode', async () => {
@@ -126,7 +127,15 @@ describe('/auth/check-app-acl', () => {
         });
 
         for (const subject of [path, appDataPath]) {
-            for (const mode of ['delete', 'manage', 'READ', '', 5, ['read']]) {
+            for (const mode of [
+                'delete',
+                'manage',
+                'READ',
+                '',
+                5,
+                ['read'],
+                { mode: 'read' },
+            ]) {
                 const res = await post(
                     '/auth/check-app-acl',
                     { subject: { path: subject }, app: app.uid, mode },
