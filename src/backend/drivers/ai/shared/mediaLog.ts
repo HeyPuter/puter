@@ -21,10 +21,14 @@ import { randomUUID } from 'node:crypto';
 import type { EventClient } from '../../../clients/event/EventClient.js';
 import type { AiMediaKind } from '../../../clients/event/types.js';
 import type { Actor } from '../../../core/actor.js';
-import { tieChargesToMediaLog } from '../../../util/aiCostFactor.js';
+import { withHeldMediaLog } from '../../../util/aiCostFactor.js';
 
-// Deep enough for every file field the media interfaces take.
-const MAX_DEPTH = 4;
+// Deep enough for every file field the AI interfaces take, chat message parts
+// such as `messages[].content[].image_url.url` included.
+const MAX_DEPTH = 8;
+
+// `data:[<media type>][;<param>],`, so text like "data: Monday" stays as is.
+const DATA_URI = /^data:[^\s,;]*(?:;[^\s,;]*)*,/;
 
 /**
  * A request as listeners record it: data URIs and byte buffers become a short
@@ -32,7 +36,7 @@ const MAX_DEPTH = 4;
  */
 export function loggedParameters(value: unknown, depth = 0): unknown {
     if (typeof value === 'string') {
-        if (!value.startsWith('data:')) return value;
+        if (!DATA_URI.test(value)) return value;
         const end = value.search(/[;,]/);
         const type = value.slice(5, end === -1 ? 5 : Math.min(end, 105));
         return `[data URI ${type || 'unknown'}, ${value.length} chars]`;
@@ -53,10 +57,11 @@ export function loggedParameters(value: unknown, depth = 0): unknown {
 }
 
 /**
- * Reports one media request to `ai.log.media` listeners, before its upstream
- * call. The charges the request then records follow on `ai.log.media.cost`.
+ * Runs one media request and reports it to `ai.log.media` listeners once it is
+ * answered, or once it records a charge. A request that fails without costing
+ * anything isn't reported. Its charges follow on `ai.log.media.cost`.
  */
-export function emitMediaLog(
+export function withMediaLog<T>(
     events: EventClient,
     entry: {
         kind: AiMediaKind;
@@ -65,19 +70,26 @@ export function emitMediaLog(
         model: string | null;
         provider: string;
     },
-): void {
+    run: () => Promise<T>,
+): Promise<T> {
     const completionId = randomUUID().replaceAll('-', '').slice(0, 25);
-    events.emit(
-        'ai.log.media',
-        {
-            kind: entry.kind,
-            actor: entry.actor,
-            completionId,
-            parameters: loggedParameters(entry.parameters),
-            model_used: entry.model,
-            service_used: entry.provider,
-        },
-        {},
+    // Summarized now: providers may rewrite the request they're handed.
+    const parameters = loggedParameters(entry.parameters);
+    return withHeldMediaLog(
+        () =>
+            events.emit(
+                'ai.log.media',
+                {
+                    kind: entry.kind,
+                    actor: entry.actor,
+                    completionId,
+                    parameters,
+                    model_used: entry.model,
+                    service_used: entry.provider,
+                },
+                {},
+            ),
+        completionId,
+        run,
     );
-    tieChargesToMediaLog(completionId);
 }
