@@ -529,13 +529,15 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 | ----- | ----- | ----- |
 | Password sign-in requests | 10 per 15 min | Per network |
 | Password sign-in requests | 50 per 15 min | Per IP address |
+| Sign-in requests through a provider (Google, Apple, Microsoft) | 30/min | Per network |
+| Sign-in requests through a provider (Google, Apple, Microsoft) | 120/min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
 | Wrong two-factor or recovery codes | 10 per 30 min | Per account being signed into |
 | Wrong email confirmation codes | 10/hour, 20/day | Per account |
 | Email confirmation code lifetime | 1 hour from when it was sent | Per code |
 | Response time of a sign-in provider (Google, Apple, Microsoft) | 10 s, then that sign-in fails | Per call to the provider |
 
-Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing.
+Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing. A sign-in through a provider makes two requests, one when it starts and one when the provider sends the browser back.
 
 - **Wrong passwords.** Once either window is spent, password sign-in to that account answers `429` with `errorCode: "login_locked"` and `action: "reset_password"`, even for the right password, until the window passes. A browser that has signed in to the account before can still sign in, so the owner isn't locked out by someone else's guesses. Any new password ends the lockout at once, whether the owner changes it, resets it by email, or a team admin sets it. The owner is emailed when a lockout starts. An account with no email address is never locked, since it has no way to reset its password.
 - **Email confirmation codes.** A code older than an hour answers `400` with `code: "confirmation_code_expired"`; send a new one. Over the wrong-code limit, confirming answers `429` until the window passes, even for the right code. Sending a new code doesn't reset the count.

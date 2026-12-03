@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
+import type { RouteRateLimit } from '../../core/http/types.js';
 import { PuterController } from '../types.js';
 import { issueRevalidation } from '../../core/http/middleware/userProtected.js';
 import {
@@ -48,6 +49,15 @@ const OIDC_NONCE_EXPIRY_SEC = 600;
 
 // The popup branch below hard-codes this return target.
 const POPUP_RETURN_ACTION = 'sign-in';
+
+// Start and callback share both budgets, so a sign-in costs two requests.
+// The per-IP budget stops a client from minting fresh per-browser buckets by
+// rotating its headers, with room for many people signing in at once behind
+// one shared address.
+const SIGN_IN_RATE_LIMIT: RouteRateLimit[] = [
+    { scope: 'oidc-general', limit: 30, window: 60_000 },
+    { scope: 'oidc-general-ip', limit: 120, window: 60_000, key: 'ip' },
+];
 
 function signupOptionsFromState(
     stateDecoded: Record<string, unknown>,
@@ -119,7 +129,7 @@ export class OIDCController extends PuterController {
             '/auth/oidc/:provider/start',
             {
                 subdomain: '',
-                rateLimit: { scope: 'oidc-general', limit: 30, window: 60_000 },
+                rateLimit: SIGN_IN_RATE_LIMIT,
             },
             async (req: Request, res: Response) => {
                 const provider = String(req.params.provider);
@@ -270,7 +280,7 @@ export class OIDCController extends PuterController {
 
         const cbOpts = {
             subdomain: '',
-            rateLimit: { scope: 'oidc-general', limit: 30, window: 60_000 },
+            rateLimit: SIGN_IN_RATE_LIMIT,
         };
 
         const loginCb = async (req: Request, res: Response) => {
