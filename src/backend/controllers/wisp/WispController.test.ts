@@ -297,6 +297,63 @@ describe('WispController', () => {
             expect(body.allow).toBe(true);
         });
 
+        // Every request here has the same (absent) address, as checks
+        // forwarded by one relay do.
+        const VERIFY_LIMIT = 60;
+
+        it('limits checks per account, not per address', async () => {
+            const first = await freshUser();
+            const token = await relayTokenFor(first.sessionActor);
+            for (let i = 0; i < VERIFY_LIMIT; i++) {
+                expect(await verifyStatus(token)).toBe(200);
+            }
+            expect(await verifyStatus(token)).toBe(429);
+
+            // Another token for the same account spends the same budget.
+            const second = await relayTokenFor(first.apiTokenActor);
+            expect(await verifyStatus(second)).toBe(429);
+
+            const other = await freshUser();
+            expect(
+                await verifyStatus(await relayTokenFor(other.sessionActor)),
+            ).toBe(200);
+        });
+
+        it('does not charge an account for a token with a bad signature', async () => {
+            const { sessionActor } = await freshUser();
+            const token = await relayTokenFor(sessionActor);
+            const [header, payload, signature] = token.split('.');
+            const forged = `${header}.${payload}.${signature!.split('').reverse().join('')}`;
+            expect(forged).not.toBe(token);
+
+            for (let i = 0; i <= VERIFY_LIMIT; i++) {
+                expect(await verifyStatus(forged)).toBe(403);
+            }
+            expect(await verifyStatus(token)).toBe(200);
+        });
+
+        it('gives each guest token its own budget', async () => {
+            // Guest tokens minted in the same second are byte-identical, so
+            // these carry a nonce to stay apart from other tests' tokens.
+            const guestToken = () =>
+                server.services.token.sign(
+                    'wisp',
+                    {
+                        $: 'token:wisp',
+                        $v: '0.0.0',
+                        guest: true,
+                        nonce: Math.random().toString(36),
+                    },
+                    { expiresIn: '1d' },
+                );
+            const first = guestToken();
+            for (let i = 0; i < VERIFY_LIMIT; i++) {
+                expect(await verifyStatus(first)).toBe(200);
+            }
+            expect(await verifyStatus(first)).toBe(429);
+            expect(await verifyStatus(guestToken())).toBe(200);
+        });
+
         it('rejects when token is missing', async () => {
             await expect(
                 verifyHandler(makeReq({ body: {} }), makeRes().res),
