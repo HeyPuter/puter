@@ -2581,7 +2581,8 @@ export class LegacyFSController extends PuterController {
                 bb = Busboy({
                     headers: req.headers,
                     limits: {
-                        fileSize: BATCH_MAX_FILE_SIZE,
+                        // Busboy reports a file that reaches `fileSize` as truncated.
+                        fileSize: BATCH_MAX_FILE_SIZE + 1,
                         files: BATCH_MAX_FILES,
                         parts: BATCH_MAX_PARTS,
                         fieldSize: BATCH_MAX_FIELD_SIZE,
@@ -2665,7 +2666,6 @@ export class LegacyFSController extends PuterController {
                     }
                     chunks.push(chunk);
                 });
-                // Busboy emits `limit` after the first byte past `fileSize`.
                 stream.on('limit', () => {
                     chunks.length = 0;
                     fail(
