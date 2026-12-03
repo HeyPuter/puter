@@ -2,6 +2,25 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 3, 2026
+
+- Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.
+- Fixed [`puter.hosting`](/Hosting/) methods rejecting a full host whose subdomain contains a hyphen, such as `my-site.puter.site`. The host is reduced to the subdomain label like any other full host.
+
+## December 2, 2026
+
+- Fixed streamed responses from the OpenAI-compatible `/puterai/openai/v1/chat/completions` endpoint leaving out the assistant `role` in the first chunk. The official OpenAI SDK's stream helpers, such as `chat.completions.stream()` and `finalChatCompletion()`, failed with `missing role for choice 0`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when an OpenRouter model, such as `openrouter:perplexity/sonar-reasoning-pro`, answered without reporting its token usage. The call returns the response.
+- Fixed the OpenAI-compatible Responses endpoint, `/puterai/openai/v1/responses`, reporting a reply that `max_output_tokens` cut off as `completed`. The response has `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`, and a streamed one ends with a `response.incomplete` event.
+- Fixed the OpenAI-compatible Responses endpoint leaving `reasoning` items out of `output` when you ask for `include: ["reasoning.encrypted_content"]`, and sending a `reasoning` item you pass back in `input` to the model inside a user message. It reaches the model as a `reasoning` input item, so `encrypted_content` carries the model's reasoning to the next turn.
+- Removed `openrouter:openai/gpt-5.2-chat`, which OpenRouter no longer serves. Use `openrouter:openai/gpt-5.2` instead.
+- Added limits on Puter files attached to one [`puter.ai.chat()`](/AI/chat/) request. A request can attach at most 1,500 files and 128 MiB of files combined. A request with more files fails with `400 bad_request`, and one whose files are larger combined fails with `413 input_too_large`. Neither request reaches the model. See [Rate Limits and Quotas](/rate-limits-and-quotas/#ai).
+
+## December 1, 2026
+
+- Changed links from [`puter.fs.getShareLink()`](/FS/getShareLink/) to open Files on Puter with the file selected, instead of opening the app with the file. A `https://puter.com/app/<name>` link opens the Puter dashboard without opening the app.
+- Fixed calls such as [`puter.kv.set()`](/KV/set/) and [`puter.ai.chat()`](/AI/chat/) rejecting with a `ReferenceError` instead of asking the user to complete a pending account verification when the call is rejected with `phone_verification_required` or `card_verification_required`.
+
 ## November 30, 2026
 
 - Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.

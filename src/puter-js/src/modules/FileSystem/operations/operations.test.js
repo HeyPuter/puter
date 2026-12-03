@@ -29,6 +29,7 @@ class FakeXHR {
     static respondWith = null;
     static status = 200;
     static requests = [];
+    static responseHeaders = '';
 
     _listeners = {};
     responseType = '';
@@ -51,6 +52,10 @@ class FakeXHR {
             return this.responseType === 'blob' ? 'application/octet-stream' : 'application/json';
         }
         return null;
+    }
+
+    getAllResponseHeaders () {
+        return FakeXHR.responseHeaders;
     }
 
     send (body) {
@@ -110,6 +115,7 @@ beforeEach(() => {
     FakeXHR.requests = [];
     FakeXHR.respondWith = null;
     FakeXHR.status = 200;
+    FakeXHR.responseHeaders = '';
     globalThis.XMLHttpRequest = FakeXHR;
     fs = makeFS();
     globalThis.puter = {
@@ -359,6 +365,28 @@ describe('read', () => {
         const success = vi.fn();
         await fs.read('/a/file.txt', success);
         expect(success).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('a response served after the account ran out of usage', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it("resolves the read, then prompts through the module's own SDK instance", async () => {
+        vi.stubGlobal('window', globalThis);
+        const requestUpgrade = vi.fn();
+        Object.defineProperty(fs, 'puter', {
+            value: { env: 'app', APIOrigin: 'https://api.test', ui: { requestUpgrade } },
+        });
+        FakeXHR.responseHeaders = 'content-type: application/octet-stream\r\nx-puter-usage: exhausted\r\n';
+        FakeXHR.respondWith = () => new Blob(['contents']);
+
+        const blob = await fs.read('/a/file.txt');
+        expect(await blob.text()).toBe('contents');
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(requestUpgrade).toHaveBeenCalledTimes(1);
+        expect(requestUpgrade.mock.calls[0][0]).toMatchObject({ reason: 'funds' });
     });
 });
 

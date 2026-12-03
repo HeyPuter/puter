@@ -118,6 +118,48 @@ export const isUpstreamConnectionError = (err: unknown): boolean => {
     );
 };
 
+const MAX_CAUSE_DEPTH = 5;
+
+// A multi-address connect reports its per-address timeouts inside an
+// AggregateError, several causes down.
+const hasTimeoutCause = (err: unknown, depth = 0): boolean => {
+    const e = asShape(err);
+    if (!e || depth > MAX_CAUSE_DEPTH) return false;
+    if (matches(e, TIMEOUT_ERROR_NAMES, TIMEOUT_ERROR_CODES)) return true;
+    const nested = err instanceof AggregateError ? err.errors : [];
+    return [e.cause, ...nested].some((c) => hasTimeoutCause(c, depth + 1));
+};
+
+/**
+ * Runs one vendor call. A connection that drops or never opens, with no HTTP
+ * status, becomes a 502 the caller can read; timeouts and every other error
+ * pass through unchanged.
+ */
+export const withUpstreamConnection = async <T>(
+    provider: string,
+    providerLabel: string,
+    call: () => Promise<T>,
+): Promise<T> => {
+    try {
+        return await call();
+    } catch (err) {
+        const e = asShape(err);
+        if (
+            !e ||
+            upstreamStatus(e) !== undefined ||
+            hasTimeoutCause(err) ||
+            !isUpstreamConnectionError(err)
+        ) {
+            throw err;
+        }
+        throw new HttpError(502, `Lost contact with ${providerLabel}`, {
+            legacyCode: 'upstream_failed',
+            fields: { provider },
+            cause: err,
+        });
+    }
+};
+
 /**
  * A failure worth retrying on the next poll: a timeout, a dropped connection,
  * or a status the provider itself treats as temporary (408, 429, 5xx). Any

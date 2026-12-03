@@ -373,16 +373,15 @@
     // "notificationAckTimeoutMs": 5000,
 
     // ── Alarms / alerting ───────────────────────────────────────────────
-    // Where system alarms go. Severity is the routing decision — each
-    // transport takes everything at or above its own `minSeverity`:
+    // System alarms post to Slack. Severity sets how prominent the post is:
     //
-    //   critical — an unhandled server error; pages on-call.
-    //   error    — pages as well; prefer critical or warning.
-    //   warning  — look at it today; no page.
-    //   info     — a record in the chat channel only.
+    //   critical — an unhandled server error.
+    //   error    — the same urgency; prefer critical or warning.
+    //   warning  — look at it today.
+    //   info     — a record for the area that owns it.
     //
-    // Both transports are off unless enabled, so a self-hosted node just
-    // logs its alarms to the console.
+    // Slack is off unless enabled, so a self-hosted node just logs its
+    // alarms to the console. Nothing phones anyone unless `calls` says so.
     "pager": {
         // Severity for call sites that don't pick one. Default "critical".
         "defaultSeverity": "critical",
@@ -397,18 +396,6 @@
             // "http_500:GET:/some/flapping/route:*": "mute"
         },
 
-        "pagerduty": {
-            "enabled": false,
-            "routingKey": "",
-            // REST API key (read-only is enough). Lets an alarm that calls
-            // link to the incident it opened.
-            "apiToken": "",
-            // Lowest severity that reaches PagerDuty. Default "warning",
-            // which keeps `info` out of the paging system entirely.
-            "minSeverity": "warning"
-        },
-
-        // Slack — the destination for everything that shouldn't page.
         "slack": {
             "enabled": false,
             // Bot token with chat:write. Routes alarms to `channels` and
@@ -423,14 +410,17 @@
             "channels": {
                 // "billing": "#alerts-billing"
             },
+            // Severities mapped to channels. A listed severity goes there
+            // whatever the alarm's channel key.
+            "severityChannels": {
+                // "critical": "#alerts-critical",
+                // "error": "#alerts-critical",
+                // "warning": "#alerts-warning"
+            },
             // With botToken, needs the chat:write.customize scope.
             "username": "puter-alarms",
-            // Severity window posted to Slack. The ceiling defaults to
-            // "info" when PagerDuty is configured — what pages belongs in
-            // the pager, not in chat — and to "critical" when Slack is the
-            // only transport.
+            // Lowest severity posted to Slack.
             "minSeverity": "info",
-            "maxSeverity": "info",
             // Don't repost the same alarm id within this window. The first
             // occurrence always posts; the next post that gets through
             // reports how many occurrences piled up. 0 disables throttling.
@@ -624,8 +614,11 @@
     // worker has nowhere to surface a payment prompt. `subscriptions` covers
     // the separate question of surfaces reserved for paid plans (the
     // vendor-compatible AI endpoints): turn it off on a deployment with no
-    // paid plans, or every account is refused them.
-    // "meteringEnforcement": { "enabled": true, "workers": false, "subscriptions": true },
+    // paid plans, or every account is refused them. `storageReserve` is the
+    // share of the free plan's monthly allowance that KV calls and the file API
+    // (not WebDAV) may still spend each month once allowance and purchased
+    // credit are gone; 0 refuses them as soon as the rest is spent.
+    // "meteringEnforcement": { "enabled": true, "workers": false, "subscriptions": true, "storageReserve": 0.1 },
 
     // Fleet-wide spend rate, in micro-cents per minute, past which metering
     // raises the `metering:excessiveGlobalUsageRate` alarm. Omit it (the

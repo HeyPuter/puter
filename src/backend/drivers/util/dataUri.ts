@@ -19,10 +19,12 @@
 
 import { HttpError } from '../../core/http/HttpError.js';
 
-const DATA_URI_PATTERN = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s;
+// URL parsers ignore the scheme's case and leading whitespace, so a vendor
+// reads those spellings as a data URI too.
+const DATA_URI_PATTERN = /^\s*data:([^;,]*)((?:;[^;,]*)*),(.*)$/is;
 
 export interface DataUri {
-    /** Lowercased; `defaultMimeType` when the URI names none. */
+    /** Trimmed and lowercased; `defaultMimeType` when the URI names none. */
     mimeType: string;
     base64: boolean;
     data: string;
@@ -44,7 +46,7 @@ export function parseDataUri(
         .filter(Boolean)
         .map((p) => p.trim().toLowerCase());
     return {
-        mimeType: (match[1] || defaultMimeType).toLowerCase(),
+        mimeType: (match[1].trim() || defaultMimeType).toLowerCase(),
         base64: params.includes('base64'),
         data: match[3] ?? '',
     };

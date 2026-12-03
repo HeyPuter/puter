@@ -1957,27 +1957,6 @@ async function UIWindow (options) {
                     // -------------------------------------------
                     menu_items.push('-');
                     // -------------------------------------------
-                    // Deploy as App
-                    // -------------------------------------------
-                    menu_items.push({
-                        html: i18n('deploy_as_app'),
-                        disabled: !options.is_dir,
-                        onClick: async function () {
-                            launch_app({
-                                name: 'dev-center',
-                                file_path: $(el_window).attr('data-path'),
-                                file_uid: $(el_window).attr('data-uid'),
-                                params: {
-                                    source_path: $(el_window).attr('data-path'),
-                                },
-                            });
-                        },
-                    });
-                    // -------------------------------------------
-                    // -
-                    // -------------------------------------------
-                    menu_items.push('-');
-                    // -------------------------------------------
                     // Properties
                     // -------------------------------------------
                     menu_items.push({

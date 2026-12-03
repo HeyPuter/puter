@@ -276,10 +276,10 @@ export class OpenAICompatProvider implements IChatProvider {
                   }
                 : {}),
             usage_calculator: (source: UsageSource) => {
-                const { usage, meterOptions, usageDetails } = this.meteredUsage(
-                    source,
-                    model,
-                );
+                const toMeter = this.meteredUsage(source, model);
+                // Nothing reported to meter; the driver charges an estimate.
+                if (!toMeter) return undefined;
+                const { usage, meterOptions, usageDetails } = toMeter;
                 const serviceSpeed = servedServiceSpeed(source);
                 if (usageDetails)
                     source.setUsageDetails?.({
@@ -387,16 +387,20 @@ export class OpenAICompatProvider implements IChatProvider {
 
     /**
      * The usage a completion meters as, and how it's billed. `usageDetails`
-     * replaces the breakdown otherwise derived from `usage`.
+     * replaces the breakdown otherwise derived from `usage`. Undefined when the
+     * response reported no usage, so the driver charges an estimate.
      */
     protected meteredUsage(
         source: UsageSource,
         _model: IChatModel,
-    ): {
-        usage: Record<string, number>;
-        meterOptions?: MeterChatUsageOptions;
-        usageDetails?: UsageDetails;
-    } {
+    ):
+        | {
+              usage: Record<string, number>;
+              meterOptions?: MeterChatUsageOptions;
+              usageDetails?: UsageDetails;
+          }
+        | undefined {
+        if (!source.usage) return undefined;
         return { usage: OpenAIUtil.splitCachedPrompt(source.usage) };
     }
 

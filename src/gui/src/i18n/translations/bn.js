@@ -70,7 +70,6 @@ const bn = {
         delete_account: 'অ্যাকাউন্ট মুছে ফেলুন',
         delete_permanently: 'স্থায়ীভাবে মুছুন',
         deleting_file: 'ফাইল মুছে ফেলা হচ্ছে %%',
-        deploy_as_app: 'অ্যাপ্লিকেশন হিসেবে ডিপ্লয়',
         descending: 'নিম্নক্রমে',
         desktop: 'ডেস্কটপ',
         developers: 'ডেভেলপারগণ',

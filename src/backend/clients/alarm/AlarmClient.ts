@@ -18,17 +18,16 @@
  */
 
 import { inspect } from 'node:util';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { IConfig, PagerSeverity, SeverityRule } from '../../types';
 import { PuterClient } from '../types';
 import {
     meetsMinSeverity,
     resolveCallGroup,
     resolveSeverityOverride,
-    withinMaxSeverity,
 } from './severity';
-import { createPagerDutyAlertHandler } from './pagerduty';
-import { createSlackAlertHandler } from './slack';
+import { createSlackAlertHandler, truncate } from './slack';
+import { sourceLocation } from './stack';
 import type {
     Alarm,
     AlarmCall,
@@ -58,8 +57,6 @@ interface RegisteredHandler {
     name: string;
     /** Lowest severity this transport accepts. */
     minSeverity: PagerSeverity;
-    /** Highest severity this transport accepts. */
-    maxSeverity: PagerSeverity;
     handler: AlertHandler;
 }
 
@@ -89,10 +86,12 @@ const shouldReportRepeat = (count: number): boolean =>
 const CALL_REFRESH_MS = 60 * 1000;
 /** Longest a call waits on transports for links before it goes out without. */
 const CALL_LINK_WAIT_MS = 15 * 1000;
-/** Keeps `info` alarms out of the paging system unless config says otherwise. */
-const DEFAULT_PAGERDUTY_MIN_SEVERITY: PagerSeverity = 'warning';
-/** Slack's ceiling once a pager exists: chat gets what doesn't page. */
-const DEFAULT_SLACK_MAX_SEVERITY_WITH_PAGER: PagerSeverity = 'info';
+/** Longest message or field value written to an event log line. */
+const MAX_EVENT_VALUE = 4000;
+/** Longer stdout lines can reach the log store split into several entries. */
+const MAX_EVENT_LINE = 15_000;
+/** Values aren't cut below this to fit the line, however many there are. */
+const MIN_EVENT_VALUE = 100;
 
 // -- Helpers ----------------------------------------------------------
 
@@ -187,16 +186,45 @@ function cleanFields(fields: AlarmFields): Record<string, string> {
     return out;
 }
 
+/**
+ * The alert's full details on one line, so a search for the event id shown in
+ * chat finds all of them. An `error` field's inspected value carries the
+ * stack.
+ */
+function eventLogLine(alert: AlertPayload): string {
+    const prefix = `[alarm] EVENT ${alert.eventId} `;
+    const entries = Object.entries(alert.fields);
+    // Shrink the values rather than cut the JSON, so the line always parses.
+    for (let cap = MAX_EVENT_VALUE; ; cap = Math.floor(cap / 2)) {
+        const value = (text: string) =>
+            truncate(text, Math.max(cap, MIN_EVENT_VALUE));
+        const json = JSON.stringify({
+            id: value(alert.id),
+            severity: alert.severity,
+            count: alert.repeatCount,
+            message: value(alert.message),
+            ...(alert.source ? { source: alert.source } : {}),
+            fields: Object.fromEntries(
+                entries.map(([key, text]) => [key, value(text)]),
+            ),
+        });
+        const line = prefix + json;
+        if (
+            Buffer.byteLength(line) <= MAX_EVENT_LINE ||
+            cap <= MIN_EVENT_VALUE
+        ) {
+            return line;
+        }
+    }
+}
+
 // -- AlarmClient ------------------------------------------------------
 
 /**
- * Manages system alarms and routes them to alert transports by severity.
- *
- * Severity is the routing decision: each transport declares the severity window
- * it accepts, so `critical` pages on-call while `info` only reaches chat, where
- * the alarm's `channel` key picks the channel. Config can retier or mute any
- * alarm id after the fact (`pager.severityOverrides` in {@link IConfig}), and
- * can mark ids that phone someone (`pager.calls`).
+ * Manages system alarms and posts them to chat, where the alarm's `channel` key
+ * picks the channel and its severity how prominent the post is. Config can
+ * retier or mute any alarm id after the fact (`pager.severityOverrides` in
+ * {@link IConfig}), and can mark ids that phone someone (`pager.calls`).
  */
 export class AlarmClient extends PuterClient {
     /** Ordered by last occurrence: a repeat moves its alarm to the back. */
@@ -213,8 +241,7 @@ export class AlarmClient extends PuterClient {
     // -- Lifecycle ----------------------------------------------------
 
     override async onServerStart(): Promise<void> {
-        const paging = this.registerPagerDuty();
-        this.registerSlack({ paging });
+        this.registerSlack();
     }
 
     override onServerPrepareShutdown(): void {
@@ -223,38 +250,7 @@ export class AlarmClient extends PuterClient {
         console.log('[alarm] entering drain mode — suppressing new alarms');
     }
 
-    /** @returns Whether a working PagerDuty transport was registered. */
-    private registerPagerDuty(): boolean {
-        const pagerDutyConf = this.config.pager?.pagerduty;
-        if (!pagerDutyConf?.enabled) return false;
-
-        const routingKey = pagerDutyConf.routingKey;
-        if (!routingKey) {
-            console.warn(
-                '[alarm] PagerDuty enabled but no routingKey configured',
-            );
-            return false;
-        }
-
-        const minSeverity =
-            pagerDutyConf.minSeverity ?? DEFAULT_PAGERDUTY_MIN_SEVERITY;
-
-        this.addAlertHandler(
-            createPagerDutyAlertHandler({
-                routingKey,
-                apiToken: pagerDutyConf.apiToken,
-                serverId: this.config.serverId,
-            }),
-            { name: 'pagerduty', minSeverity },
-        );
-
-        console.log(
-            `[alarm] PagerDuty handler registered (min severity: ${minSeverity})`,
-        );
-        return true;
-    }
-
-    private registerSlack({ paging }: { paging: boolean }): void {
+    private registerSlack(): void {
         const slackConf = this.config.pager?.slack;
         if (!slackConf?.enabled) return;
 
@@ -270,23 +266,15 @@ export class AlarmClient extends PuterClient {
         }
 
         const minSeverity = slackConf.minSeverity ?? 'info';
-        // With a pager taking everything from `warning` up, chat is where the
-        // rest is recorded — reposting the paging tiers there only trains
-        // people to skim the channel. Without one, Slack is the only place an
-        // alarm can land, so it takes all of them.
-        const maxSeverity =
-            slackConf.maxSeverity ??
-            (paging ? DEFAULT_SLACK_MAX_SEVERITY_WITH_PAGER : 'critical');
-
         this.addAlertHandler(
             createSlackAlertHandler(slackConf, {
                 serverId: this.config.serverId,
             }),
-            { name: 'slack', minSeverity, maxSeverity },
+            { name: 'slack', minSeverity },
         );
 
         console.log(
-            `[alarm] Slack handler registered (severity ${minSeverity}..${maxSeverity})`,
+            `[alarm] Slack handler registered (min severity: ${minSeverity})`,
         );
     }
 
@@ -297,20 +285,17 @@ export class AlarmClient extends PuterClient {
      * count is incremented and a repeat alert is dispatched. An alarm idle for
      * {@link ALARM_IDLE_TTL_MS} is forgotten, so its next occurrence is new.
      *
-     * `severity` decides where the alarm lands:
-     *
-     * Critical — a real outage; pages on-call. Reserve it for unhandled server
-     * errors. error — pages on-call as well; prefer `critical` or `warning`.
-     * warning — worth a look soon, but nobody gets woken up. info — a record in
-     * the chat channel; never pages.
+     * `severity` is how urgent it is. critical — an unhandled server error.
+     * error — the same urgency; prefer `critical` or `warning`. warning — worth
+     * a look today. info — a record for the area that owns it. Nothing phones
+     * anyone unless `pager.calls` names the alarm id.
      *
      * Omit it to take `pager.defaultSeverity` (itself defaulting to
      * 'critical'). Operators can retier or mute any alarm id from config
      * afterwards, so the value here is the starting point, not the last word.
      *
-     * Pass `{ dedup: true }` when repeats of this id are one recurring fault
-     * that should collapse into a single incident, and `channel` to post it to
-     * the chat channel of the area that owns it — see {@link AlarmOptions}.
+     * Pass `channel` to post it to the chat channel of the area that owns it —
+     * see {@link AlarmOptions}.
      */
     create(
         id: string,
@@ -333,9 +318,16 @@ export class AlarmClient extends PuterClient {
         if (existing) {
             this.alarms.delete(id);
             this.alarms.set(id, existing);
+            // The latest call decides where a repeat goes, and a new route is
+            // reported past the repeat backoff, so an escalation is seen.
+            const rerouted =
+                existing.severity !== severity ||
+                existing.channel !== opts.channel;
+            existing.severity = severity;
+            existing.channel = opts.channel;
             existing.summary = opts.summary;
             this.recordOccurrence(existing, message, fields);
-            this.handleRepeat(existing);
+            this.handleRepeat(existing, rerouted);
             return;
         }
 
@@ -345,10 +337,8 @@ export class AlarmClient extends PuterClient {
             message,
             fields,
             severity,
-            dedup: opts.dedup,
             channel: opts.channel,
             summary: opts.summary,
-            started: Date.now(),
             // `recordOccurrence` below stamps the first occurrence; seeding one
             // here too would report every alarm as one occurrence ahead.
             count: 0,
@@ -373,21 +363,16 @@ export class AlarmClient extends PuterClient {
 
     /**
      * Register an additional alert handler. Handlers are called for every alarm
-     * that isn't muted by config and whose severity falls inside the handler's
-     * own `minSeverity`..`maxSeverity` window (default: everything).
+     * that isn't muted by config and is at least as severe as the handler's
+     * `minSeverity` (default: everything).
      */
     addAlertHandler(
         handler: AlertHandler,
-        opts: {
-            name?: string;
-            minSeverity?: PagerSeverity;
-            maxSeverity?: PagerSeverity;
-        } = {},
+        opts: { name?: string; minSeverity?: PagerSeverity } = {},
     ): void {
         this.alertHandlers.push({
             name: opts.name ?? `handler-${this.alertHandlers.length}`,
             minSeverity: opts.minSeverity ?? 'info',
-            maxSeverity: opts.maxSeverity ?? 'critical',
             handler,
         });
     }
@@ -442,8 +427,8 @@ export class AlarmClient extends PuterClient {
         this.dispatchAlert(alarm);
     }
 
-    private handleRepeat(alarm: Alarm): void {
-        if (!shouldReportRepeat(alarm.count)) {
+    private handleRepeat(alarm: Alarm, rerouted: boolean): void {
+        if (!rerouted && !shouldReportRepeat(alarm.count)) {
             // Too frequent to report, but still firing: keep its call open.
             if (alarm.call) this.refreshCall(alarm);
             return;
@@ -474,15 +459,9 @@ export class AlarmClient extends PuterClient {
     }
 
     private hasHandlerFor(severity: PagerSeverity): boolean {
-        for (const { minSeverity, maxSeverity } of this.alertHandlers) {
-            if (
-                meetsMinSeverity(severity, minSeverity) &&
-                withinMaxSeverity(severity, maxSeverity)
-            ) {
-                return true;
-            }
-        }
-        return false;
+        return this.alertHandlers.some(({ minSeverity }) =>
+            meetsMinSeverity(severity, minSeverity),
+        );
     }
 
     private dispatchAlert(alarm: Alarm): void {
@@ -494,53 +473,39 @@ export class AlarmClient extends PuterClient {
             }
             return;
         }
-        alarm.severity = resolved;
 
         const callGroup =
             this.callHandlers.length > 0
                 ? resolveCallGroup(alarm.id, this.config.pager?.calls?.rules)
                 : undefined;
 
-        // Build nothing for an alarm nothing takes — the payload (cleaned
-        // fields plus the stack, twice) is the expensive part.
+        // Build nothing for an alarm nothing takes; inspecting the fields is
+        // the expensive part.
         if (!callGroup && !this.hasHandlerFor(resolved)) return;
 
-        const fieldsClean = cleanFields(alarm.fields);
         const repeatCount = alarm.count;
-
-        const id = alarm.id || 'something-bad';
-
+        const trace = alarm.error?.stack;
+        const source = sourceLocation(trace);
         const payload: AlertPayload = {
-            id,
-            // A de-duplicating transport should fold repeats of a recurring
-            // fault into one incident, but everything else is a fresh event
-            // each time it fires — the start time keeps occurrence numbering
-            // from colliding with an incident left open by an earlier boot.
-            dedupKey: alarm.dedup
-                ? id
-                : `${id}#${alarm.started}.${repeatCount}`,
+            id: alarm.id || 'something-bad',
+            eventId: randomUUID(),
             shortId: alarm.shortId,
             message: alarm.message || alarm.id || 'something bad happened',
-            source: 'alarm',
             severity: resolved,
-            fields: fieldsClean,
-            trace: alarm.error?.stack,
+            fields: cleanFields(alarm.fields),
+            ...(trace ? { trace } : {}),
+            ...(source ? { source } : {}),
             repeatCount,
             isRepeat: repeatCount > 1,
             ...(alarm.channel ? { channel: alarm.channel } : {}),
             ...(alarm.summary ? { summary: alarm.summary } : {}),
             ...(callGroup ? { callGroup } : {}),
-            custom: {
-                fields: fieldsClean,
-                trace: alarm.error?.stack,
-                repeat_count: repeatCount,
-            },
         };
+        console.log(eventLogLine(payload));
 
         const deliveries: Promise<AlertDelivery | undefined>[] = [];
         for (const registered of this.alertHandlers) {
             if (!meetsMinSeverity(resolved, registered.minSeverity)) continue;
-            if (!withinMaxSeverity(resolved, registered.maxSeverity)) continue;
             deliveries.push(deliver(registered, payload));
         }
 
@@ -616,7 +581,7 @@ async function deliver(
         return (await handler(payload)) as AlertDelivery | undefined;
     } catch (err) {
         console.error(
-            `[alarm] ${name} alert handler failed: ${(err as Error)?.message}`,
+            `[alarm] ${name} alert handler failed for ${payload.eventId}: ${(err as Error)?.message}`,
         );
     }
 }

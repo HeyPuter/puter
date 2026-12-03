@@ -8,14 +8,24 @@ import {
     vi,
 } from 'vitest';
 import { Actor, makeActor as buildActor } from '../../core/actor.ts';
+import type { Request } from 'express';
 import { runWithContext } from '../../core/context.ts';
 import { PuterServer } from '../../server.ts';
+import {
+    DEFAULT_FREE_SUBSCRIPTION,
+    DEFAULT_STORAGE_RESERVE_SHARE,
+} from '../../services/metering/consts.ts';
 import {
     APP_DATA_KV_METHOD_OPS,
     appDataPermission,
 } from '../../services/permission/appDataScopes.ts';
 import { kvNamespace } from '../../stores/systemKv/SystemKVStore.ts';
-import { createTestUser, setupTestServer } from '../../testUtil.ts';
+import {
+    actorMonthRecord,
+    createTestUser,
+    setupTestServer,
+    spendAllowance,
+} from '../../testUtil.ts';
 import type { IConfig } from '../../types.ts';
 import { sealCursor, unsealCursor } from '../../util/pagination.ts';
 import { KV_COSTS } from './costs.ts';
@@ -2053,20 +2063,127 @@ describe('KVStoreDriver', () => {
     // ── Budget enforcement ───────────────────────────────────────────
 
     describe('budget enforcement', () => {
-        // Spend the actor's whole monthly allowance, so the next call is the
-        // first one it can't afford.
-        const exhaust = async (spender: Actor) => {
-            const sub =
-                await server.services.metering.getActorSubscription(spender);
-            await server.services.metering.incrementUsage(
-                spender,
-                'kv:read',
-                1,
-                sub.monthUsageAllowance,
+        const reserveSize = () =>
+            Math.floor(
+                server.services.metering.getRegisteredPolicy(
+                    DEFAULT_FREE_SUBSCRIPTION,
+                )!.monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
             );
+
+        // Spend the actor's whole monthly allowance and, unless told not to,
+        // the storage reserve after it, so the next call is the first one it
+        // can't afford.
+        const exhaust = async (
+            spender: Actor,
+            { reserve = true }: { reserve?: boolean } = {},
+        ) => {
+            await spendAllowance(server, spender);
+            if (!reserve) return;
+            // Only usage of a call admitted on the reserve may draw on it.
+            await server.services.metering.batchIncrementUsages(spender, [
+                {
+                    usageType: 'kv:read',
+                    usageAmount: 1,
+                    costOverride: reserveSize(),
+                    storageReserveCost: reserveSize(),
+                },
+            ]);
         };
 
-        it('refuses reads and writes once the allowance is spent', async () => {
+        /** A response the driver can stamp, reached as `req.res`. */
+        const fakeResponse = () => {
+            const headers = new Map<string, string>();
+            const res = {
+                headersSent: false,
+                setHeader: (name: string, value: string) => {
+                    headers.set(name.toLowerCase(), value);
+                },
+            };
+            return { res, headers };
+        };
+        const inRequest = <T>(
+            fn: () => T | Promise<T>,
+            res: unknown,
+            withActor: Actor = actor,
+        ) =>
+            runWithContext(
+                { actor: withActor, req: { res } as unknown as Request },
+                fn,
+            );
+
+        it('serves reads and writes on the storage reserve once the allowance is spent, and says so', async () => {
+            await inCtx(() => target.set({ key: 'k', value: 'v' }));
+            await exhaust(actor, { reserve: false });
+
+            const read = fakeResponse();
+            await expect(
+                inRequest(() => target.get({ key: 'k' }), read.res),
+            ).resolves.toBe('v');
+            expect(read.headers.get('x-puter-usage')).toBe('exhausted');
+            expect(read.headers.get('access-control-expose-headers')).toBe(
+                'X-Puter-Usage',
+            );
+
+            const write = fakeResponse();
+            await expect(
+                inRequest(
+                    () => target.set({ key: 'k2', value: 'v' }),
+                    write.res,
+                ),
+            ).resolves.toBe(true);
+            expect(write.headers.get('x-puter-usage')).toBe('exhausted');
+
+            const listing = fakeResponse();
+            await inRequest(() => target.list({}), listing.res);
+            expect(listing.headers.get('x-puter-usage')).toBe('exhausted');
+        });
+
+        it('charges what a call admitted on the reserve writes to the reserve', async () => {
+            await exhaust(actor, { reserve: false });
+            await inRequest(
+                () => target.set({ key: 'k', value: 'v' }),
+                fakeResponse().res,
+            );
+            await vi.waitFor(async () =>
+                expect(
+                    (await actorMonthRecord(server, actor))?.storageReserveUsed,
+                ).toBeGreaterThan(0),
+            );
+        });
+
+        it('leaves a worker session off the reserve', async () => {
+            const worker = makeActor({
+                session: { uid: 'worker-session', kind: 'worker' },
+            });
+            await exhaust(worker, { reserve: false });
+            await inRequest(
+                () => target.set({ key: 'k', value: 'v' }),
+                fakeResponse().res,
+                worker,
+            );
+            // The worker's write has settled, past its spent allowance.
+            const { monthUsageAllowance } =
+                await server.services.metering.getActorSubscription(worker);
+            await vi.waitFor(async () =>
+                expect(
+                    (await actorMonthRecord(server, worker))?.total,
+                ).toBeGreaterThan(monthUsageAllowance),
+            );
+            expect(
+                (await actorMonthRecord(server, worker))?.storageReserveUsed,
+            ).toBeUndefined();
+        });
+
+        it('leaves a response unstamped while the allowance lasts', async () => {
+            const res = fakeResponse();
+            await inRequest(
+                () => target.set({ key: 'k', value: 'v' }),
+                res.res,
+            );
+            expect(res.headers.size).toBe(0);
+        });
+
+        it('refuses reads and writes once the reserve is spent too', async () => {
             await inCtx(() => target.set({ key: 'k', value: 'v' }));
             await exhaust(actor);
 
@@ -2149,6 +2266,22 @@ describe('KVStoreDriver', () => {
                 { actor },
             );
             expect(stored.res).toEqual({});
+        });
+
+        it('hands the value back from remove while the reserve lasts', async () => {
+            await inCtx(() =>
+                target.set({ key: 'obj', value: { a: 1, b: 2 } }),
+            );
+            await exhaust(actor, { reserve: false });
+
+            const res = fakeResponse();
+            expect(
+                await inRequest(
+                    () => target.remove({ key: 'obj', paths: ['a'] }),
+                    res.res,
+                ),
+            ).toEqual({ b: 2 });
+            expect(res.headers.get('x-puter-usage')).toBe('exhausted');
         });
 
         it('exempts a worker session', async () => {

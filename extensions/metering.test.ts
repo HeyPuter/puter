@@ -288,6 +288,11 @@ describe('metering extension — handleMeteringGlobalUsage', () => {
     });
 });
 
+// Faked clocks run ahead of the real one: the catalogue cache is warmed at
+// real time and only expires as the clock moves forward.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FUTURE_MIDNIGHT = (Math.floor(Date.now() / DAY_MS) + 2) * DAY_MS;
+
 describe('metering extension — handleMeteringAllCosts', () => {
     it('returns a { costs: [...] } payload', async () => {
         const { res, captured } = makeRes();
@@ -313,10 +318,10 @@ describe('metering extension — handleMeteringAllCosts', () => {
     it('refreshes a warm catalogue at the UTC price boundary', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(new Date('2026-11-30T23:59:59Z'));
+            vi.setSystemTime(FUTURE_MIDNIGHT - 1000);
             const before = makeRes();
             await handleMeteringAllCosts(makeReq(), before.res);
-            vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+            vi.setSystemTime(FUTURE_MIDNIGHT);
             const after = makeRes();
             await handleMeteringAllCosts(makeReq(), after.res);
             expect(
@@ -331,7 +336,7 @@ describe('metering extension — handleMeteringAllCosts', () => {
     it('collects the catalogue again once the cache expires', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(new Date('2026-12-02T00:00:00Z'));
+            vi.setSystemTime(FUTURE_MIDNIGHT + DAY_MS);
             const a = makeRes();
             const b = makeRes();
             await handleMeteringAllCosts(makeReq(), a.res);

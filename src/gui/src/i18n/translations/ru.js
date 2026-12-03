@@ -76,7 +76,6 @@ const ru = {
         delete_account: 'Удалить учетную запись',
         delete_permanently: 'Удалить безвозвратно',
         deleting_file: 'Удаление %%',
-        deploy_as_app: 'Развернуть как приложение',
         descending: 'По убыванию',
         desktop: 'Рабочий стол',
         developers: 'Разработчики',

@@ -915,12 +915,11 @@ export class PuterServer {
         this.#app.use(
             createErrorHandler({
                 onError: (err, req) => {
-                    // Page on 5xx only — skip 4xx HttpErrors, which are
+                    // Alarm on 5xx only — skip 4xx HttpErrors, which are
                     // expected client-caused failures. Non-HttpError values
-                    // are treated as unexpected 500s. De-dupe alarms by
-                    // route + error signature so a hot loop of the same
-                    // crash lands as a single alarm with N occurrences
-                    // instead of N pages.
+                    // are treated as unexpected 500s. The alarm id is route +
+                    // error signature, so a hot loop of the same crash lands
+                    // as a single alarm with N occurrences.
                     //
                     // FORCED_ALERT_CODES override the 5xx-only rule: a
                     // status < 500 still alarms if its legacyCode is in
@@ -928,7 +927,7 @@ export class PuterServer {
                     // even though we expose them as 4xx to users (e.g.
                     // sustained upstream provider rate limits). They are
                     // not our own crashes, so each maps to the severity and
-                    // chat channel it deserves rather than paging.
+                    // chat channel it deserves rather than `critical`.
                     //
                     // SKIP_ALERT_PREFIXES override the 5xx rule the other
                     // direction: an error tagged as caused by an upstream
@@ -1020,13 +1019,8 @@ export class PuterServer {
                                 ? actorUid(alarmActor)
                                 : undefined,
                         },
-                        // An unhandled server error is the one thing that
-                        // still pages on-call.
                         forcedSeverity ?? 'critical',
-                        // The id pins route + error signature, so repeats are
-                        // the same fault and belong on one incident.
                         {
-                            dedup: true,
                             ...(channel ? { channel } : {}),
                             ...(isHttp
                                 ? { summary: upstreamAlarmSummary(err) }
@@ -1372,6 +1366,7 @@ export class PuterServer {
                 requireCreditsGate(
                     this.services.metering,
                     this.#config,
+                    opts.requireCredits,
                     this.clients.event,
                 ),
             );
@@ -1463,6 +1458,7 @@ export class PuterServer {
                         userStore: this.stores.user,
                         oidcService: this.services.oidc,
                         tokenService: this.services.token,
+                        eventClient: this.clients.event,
                     },
                     opts.userProtected === true ? {} : opts.userProtected,
                 ),

@@ -48,8 +48,9 @@ import { isEntryVisible, isHiddenName, showHiddenFiles } from './hiddenFiles.js'
 import { icons } from '../../helpers/actionIcons.js';
 import list_all_shared from '../../helpers/listAllShared.js';
 import { can_restructure, can_share, remember_shared_root, remember_shared_roots, shared_root_for } from '../../helpers/sharedAccess.js';
-import { parent_path_for, parse_shared_path, shared_uids_from_paths } from '../../helpers/sharePaths.js';
+import { isUuid, parent_path_for, parse_shared_path, shared_uids_from_paths } from '../../helpers/sharePaths.js';
 import resolve_shared_item from '../../helpers/resolveSharedItem.js';
+import { expand_home_path } from '../../helpers/expandHomePath.js';
 import { is_owned_by_me } from '../../helpers/pathOwner.js';
 import parse_item_metadata from '../../helpers/parseItemMetadata.js';
 import { compareSharers, filterBySharer, fitSharedByWidth, sharerFilterHtml, sharerOf, summarizeSharers } from './sharedBy.js';
@@ -254,8 +255,7 @@ const TabFiles = {
                     _this.showRowIcon($(row).find('.item-icon > img').first(), icon);
                 });
             },
-            // The row kept its old thumbnail for a new one that isn't
-            // coming. The same item in an open file dialog kept it too.
+            // The row kept its old thumbnail for a new one that isn't coming.
             onDropped: (row, fsentry) => {
                 if ( ! row.isConnected ) return;
                 _this.rowIcon(fsentry).then(icon => {
@@ -733,6 +733,10 @@ const TabFiles = {
             // A share link names what was just shared; pick it out once the
             // listing is up, the way an upload lands highlighted.
             if ( sharedPaths ) rendered.then(() => this.selectSharedRows(sharedPaths));
+        } else if ( window.dashboard_initial_linked_file ) {
+            const linkedFile = window.dashboard_initial_linked_file;
+            delete window.dashboard_initial_linked_file;
+            this.revealLinkedFile(linkedFile);
         } else {
             // Auto-select Home folder on initialization
             const homeFolder = $el_window.find('[data-folder="Home"]');
@@ -1954,9 +1958,12 @@ const TabFiles = {
      */
     followRename ($row, fsentry, oldPath) {
         this.insertAtSortedPosition($row, fsentry);
-        this.rowIcon(fsentry).then(icon => {
-            this.showRowIcon($row.find('.item-icon > img').first(), icon);
-        });
+        // A row waiting on its new thumbnail keeps the old one.
+        if ( ! this.fillMissingThumbnail($row[0], fsentry) ) {
+            this.rowIcon(fsentry).then(icon => {
+                this.showRowIcon($row.find('.item-icon > img').first(), icon);
+            });
+        }
         if ( fsentry.is_dir && oldPath && fsentry.path && fsentry.path !== oldPath ) {
             this.folderMoved(oldPath, fsentry.path);
         }
@@ -2989,6 +2996,8 @@ const TabFiles = {
         const isSameDirRefresh = typeof target === 'string' && target === this.currentPath;
         this.refreshInFlight = isSameDirRefresh;
         const $files = this.$el_window.find('.files-tab .files');
+        // The thumbnails on screen, for files whose new one is still being made.
+        const shownThumbs = new Map();
         const prevScrollTop = isSameDirRefresh ? $files.scrollTop() : 0;
 
         const clearListing = () => {
@@ -3240,6 +3249,7 @@ const TabFiles = {
         }
 
         const sortedContents = this.sortFiles(directoryContents);
+        if ( isSameDirRefresh ) this.carryThumbnails(sortedContents);
         // Icons resolve at different speeds (weblinks and .app files read
         // theirs from the file) and a row is appended once its icon lands, so
         // resolve every icon first and append in sorted order. allSettled so
@@ -3265,6 +3275,9 @@ const TabFiles = {
                     direction: editor.selectionDirection,
                 };
             }
+            $files.find('.item .item-icon > img.row-thumb').each((_, img) => {
+                shownThumbs.set($(img).closest('.item').attr('data-uid'), img);
+            });
             clearListing();
         }
 
@@ -3289,7 +3302,7 @@ const TabFiles = {
                 ? iconResults[i].value
                 : { image: window.icons['file.svg'], type: 'icon' };
             try {
-                await this.renderItem(sortedContents[i], iconResult);
+                await this.renderItem(sortedContents[i], iconResult, shownThumbs.get(sortedContents[i].uid));
             } catch ( err ) {
                 console.error('Failed to render item:', err);
             }
@@ -3309,6 +3322,26 @@ const TabFiles = {
         this.hideSpinner();
         this.renderingDirectory = false;
         if ( openEditor ) this.reopenNameEditor(openEditor);
+    },
+
+    /**
+     * Gives listed entries the thumbnail their row already has for the same
+     * version of the file: one stored while the listing was being fetched
+     * isn't in it.
+     *
+     * @param {Object[]} entries - The fresh listing, updated in place
+     * @returns {void}
+     */
+    carryThumbnails (entries) {
+        const known = new Map();
+        this.$el_window.find('.files-tab .files .item').each((_, row) => {
+            const fsentry = $(row).data('fsentry');
+            if ( fsentry?.thumbnail ) known.set(fsentry.uid, fsentry);
+        });
+        for ( const entry of entries ) {
+            const before = known.get(entry.uid);
+            if ( ! entry.thumbnail && before?.modified === entry.modified ) entry.thumbnail = before.thumbnail;
+        }
     },
 
     /**
@@ -3425,9 +3458,11 @@ const TabFiles = {
      * @param {Object} file - The file/folder object from the filesystem API
      * @param {{ image: string, type: string }} [iconResult] - A pre-resolved
      *     icon (see renderDirectory); looked up here when omitted
+     * @param {HTMLImageElement} [shownThumb] - The thumbnail the file's row
+     *     showed before a refresh, kept while a new one is made
      * @returns {void}
      */
-    async renderItem (file, iconResult = null) {
+    async renderItem (file, iconResult = null, shownThumb = undefined) {
         // A trashed item's raw name is its uid; the breadcrumbs of a trashed
         // folder opened from here show the name it had instead.
         const metadata = parse_item_metadata(file.metadata);
@@ -3441,7 +3476,11 @@ const TabFiles = {
         if ( this.currentPath === window.shared_path ) paintAvatars(row);
 
         this.createItemListeners(row, file);
-        this.fillMissingThumbnail(row, file);
+        // The image itself, not its URL: an overwrite deletes the old
+        // thumbnail, so its URL may not load again.
+        if ( this.fillMissingThumbnail(row, file, { showsOld: !!shownThumb }) && shownThumb ) {
+            row.querySelector('.item-icon > img').replaceWith(shownThumb);
+        }
     },
 
     /**
@@ -3807,6 +3846,10 @@ const TabFiles = {
                 if ( ! _this.applyHiddenRule($(el_item), fsentry.name ?? new_name) ) return;
                 $(el_item).attr('data-type', fsentry.type ?? '');
                 _this.insertAtSortedPosition($(el_item), fsentry);
+                // rename_file gave the row's own entry its new name and path.
+                file.type = fsentry.type;
+                // A row waiting on its new thumbnail keeps the old one.
+                if ( _this.fillMissingThumbnail(el_item, file) ) return;
                 _this.rowIcon(fsentry).then(icon => {
                     _this.showRowIcon($(el_item).find('.item-icon > img').first(), icon);
                 });
@@ -5867,6 +5910,40 @@ const TabFiles = {
         }).catch(() => {
             // A failure is reported by the error callback above; a cancel needs no word.
         });
+    },
+
+    /**
+     * Shows the item a `?file=` link names, by uid or path, selected in the
+     * folder it's in. An item shared with the user directly shows in Shared.
+     * One the user can't reach shows Home and says it wasn't found.
+     *
+     * @param {string} value - the link's `file` value
+     * @returns {Promise<void>}
+     */
+    async revealLinkedFile (value) {
+        let stat = null;
+        try {
+            stat = await window.puter.fs.stat({
+                ...(isUuid(value) ? { uid: value } : { path: expand_home_path(value, window.home_path) }),
+                consistency: 'eventual',
+            });
+        } catch ( e ) {
+            // Missing, or not the user's to see: both read as not found.
+        }
+        if ( ! stat?.path ) {
+            this.$el_window.find('[data-folder="Home"]').trigger('click');
+            this.showError(i18n('error_user_or_path_not_found'));
+            return;
+        }
+
+        const folder = parent_path_for(stat.path);
+        this.pushNavHistory(folder);
+        // An item open to anyone with the link is nobody's share row; this
+        // has the Shared listing look it up.
+        if ( folder === window.shared_path ) this.pendingSharedLinks = [stat.path];
+        await this.renderDirectory(folder, { skipUrlUpdate: true });
+        const uid = String(stat.uid).toLowerCase();
+        this.selectRowsWhere((row) => String(row.getAttribute('data-uid') ?? '').toLowerCase() === uid);
     },
 
     /**

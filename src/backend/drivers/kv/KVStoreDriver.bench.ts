@@ -1,9 +1,11 @@
 import { describe } from 'vitest';
 import { useBenchEnv, type BenchEnv } from '../../benchUtil.js';
 import { makeActor } from '../../core/actor.js';
+import { createTestUser } from '../../testUtil.js';
 
 describe('kv', () => {
     let appToken = '';
+    let reserveToken = '';
 
     const kv = (
         method: string,
@@ -53,6 +55,28 @@ describe('kv', () => {
             app.uid,
         );
         await put(['single'], appToken);
+
+        // An account whose allowance is spent, left on the storage reserve.
+        const spent = await createTestUser(env.server, {
+            username: 'kv-bench-reserve',
+            password: 'kv-bench-reserve',
+        });
+        reserveToken = spent.token;
+        const spentUser = await env.server.stores.user.getByUsername(
+            spent.username,
+        );
+        // Inline rather than from testUtil: the base side of a bench compare
+        // runs these seeds against its own testUtil.
+        const spentActor = makeActor({ user: spentUser! });
+        const { metering } = env.server.services;
+        const { monthUsageAllowance } =
+            await metering.getActorSubscription(spentActor);
+        await metering.incrementUsage(
+            spentActor,
+            'kv:write',
+            1,
+            monthUsageAllowance,
+        );
     };
 
     const env = useBenchEnv({ seed });
@@ -90,5 +114,16 @@ describe('kv', () => {
 
     env.scenario('get a key as an app', async () => {
         await kv('get', { key: 'single' }, appToken);
+    });
+
+    env.scenario('set a key on the storage reserve', async () => {
+        const res = await kv(
+            'set',
+            { key: 'written', value: 'a small value' },
+            reserveToken,
+        );
+        if (res.headers.get('x-puter-usage') !== 'exhausted') {
+            throw new Error('set was not served from the storage reserve');
+        }
     });
 });

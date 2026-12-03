@@ -280,8 +280,10 @@ export interface RouteOptions {
      * 402 `insufficient_funds` when the account has no usage budget left. For
      * routes that spend metered resources, not for the ones that let an account
      * see or free up what it has. Anonymous callers and worker sessions pass.
+     * `'storageReserve'`, for file routes only, also admits the account on the
+     * storage reserve and stamps the response `X-Puter-Usage: exhausted`.
      */
-    requireCredits?: boolean;
+    requireCredits?: boolean | 'storageReserve';
 
     /**
      * 402 `subscription_required` unless the plan qualifies: `true` accepts any

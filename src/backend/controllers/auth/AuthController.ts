@@ -139,6 +139,10 @@ import {
 import type { ReauthReason } from '../../services/auth/AuthService';
 import { normalizeAbsolutePath } from '../../services/fs/resolveNode.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
+import {
+    PreludeRequestError,
+    type PreludeRefusal,
+} from '../../clients/prelude/PreludeClient.js';
 import { PuterController } from '../types.js';
 import type { SignInInput } from '../../services/auth/SignInService.js';
 import { claimOnce } from '../../util/kvClaim.js';
@@ -147,6 +151,7 @@ import {
     failureBudgetOpen,
     type FailureLimit,
 } from '../../util/failureBudget.js';
+import { secretsEqual } from '../../util/secureCompare.js';
 import { knownDeviceStatus } from './knownDevice.js';
 import {
     rememberProvenDevice,
@@ -154,7 +159,11 @@ import {
     signInOf,
     startWebSession,
 } from './webSession.js';
-import { completeOidcLoginReturn } from './oidcLoginReturn.js';
+import {
+    completeOidcLoginReturn,
+    OIDC_POPUP_RETURN_COOKIE_NAME,
+    verifyOidcPopupReturn,
+} from './oidcLoginReturn.js';
 
 const FINGERPRINT_MAX_LENGTH = 128;
 // One consent prompt covers a handful of scopes at most. The cap keeps a
@@ -345,6 +354,30 @@ const OTP_LOGIN_TOKEN_USED_WINDOW_MS = 10 * 60_000;
 // How long a failed-SMS-send record stays readable by its error_id — long
 // enough to cover the typical support round-trip.
 const SMS_SEND_ERROR_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** How a send answers a Prelude refusal; any other Prelude error is a 502. */
+const PRELUDE_REFUSAL_RESPONSES: Record<
+    PreludeRefusal,
+    { status: number; message: string; legacyCode: string }
+> = {
+    rate_limited: {
+        status: 429,
+        message:
+            'Too many codes were requested for this number. Wait a few minutes and try again.',
+        legacyCode: 'too_many_requests',
+    },
+    country: {
+        status: 400,
+        message: 'Phone verification is not available for this country.',
+        legacyCode: 'phone_country_not_supported',
+    },
+    number: {
+        status: 400,
+        message:
+            "Codes can't be sent to this number. Check it, or use a different mobile number.",
+        legacyCode: 'bad_request',
+    },
+};
 
 /**
  * Auth controller — login/logout, permission grants/revokes, session
@@ -750,6 +783,83 @@ export class AuthController extends PuterController {
             'otp',
             decoded.oidcContinuation,
         );
+    }
+
+    // -- SSO revalidation landing ------------------------------------
+
+    /**
+     * Where a revalidation popup lands once the identity provider has
+     * re-confirmed the user: tell the opener, then close. A constant page, so
+     * it gets its own generous bucket instead of sharing the sign-in routes'.
+     */
+    @Get('/auth/revalidate-done', {
+        subdomain: '',
+        rateLimit: {
+            scope: 'oidc-revalidate-done',
+            limit: 600,
+            window: 60_000,
+        },
+    })
+    async handleRevalidateDone(_req: Request, res: Response): Promise<void> {
+        const origin = this.config.origin ?? '';
+        res.set('Content-Type', 'text/html; charset=utf-8');
+        res.send(`<!DOCTYPE html><html><head><title>Re-validated</title></head><body><script>
+(function(){
+var origin = ${JSON.stringify(origin)};
+if (window.opener) {
+  try { window.opener.postMessage({ type: 'puter-revalidate-done' }, origin); } catch (e) {}
+  window.close();
+} else {
+  document.body.innerHTML = '<p>Re-validated. You can close this tab.</p>';
+}
+})();
+</script><p>Re-validated. Closing&hellip;</p></body></html>`);
+    }
+
+    // -- SSO popup return --------------------------------------------
+
+    /**
+     * Hand back what a popup-return proof attests. The popup can't trust the
+     * opener origin in its own query string, so it redeems the signed proof
+     * here. Public on purpose, and on the GUI origin too since the binding
+     * cookie is host-only.
+     */
+    @Post('/auth/oidc/verify-popup-return', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'oidc-verify-popup-return',
+            limit: 60,
+            window: 60_000,
+        },
+    })
+    async handleVerifyPopupReturn(req: Request, res: Response): Promise<void> {
+        const proof = req.body?.opener_state;
+        if (typeof proof !== 'string' || !proof) {
+            throw new HttpError(400, 'Missing `opener_state`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        const decoded = verifyOidcPopupReturn(this.services.token, proof);
+        const cookieNonce = req.cookies?.[OIDC_POPUP_RETURN_COOKIE_NAME];
+        if (
+            !decoded ||
+            typeof decoded.nonce !== 'string' ||
+            typeof cookieNonce !== 'string' ||
+            !secretsEqual(cookieNonce, decoded.nonce)
+        ) {
+            throw new HttpError(400, 'Invalid `opener_state`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        // Single-use; a rejected call must not burn the cookie.
+        res.clearCookie(OIDC_POPUP_RETURN_COOKIE_NAME, { path: '/' });
+        res.json({
+            opener_origin: decoded.opener_origin ?? null,
+            msg_id: decoded.msg_id ?? null,
+            action: decoded.action ?? null,
+            oidc_login: decoded.oidc_login === true,
+            user_uuid: decoded.user_uuid ?? null,
+        });
     }
 
     // -- Login: recovery code ----------------------------------------
@@ -1685,6 +1795,21 @@ export class AuthController extends PuterController {
             }
         } catch (e) {
             if (e instanceof HttpError) throw e;
+            if (e instanceof PreludeRequestError && e.refusal) {
+                const answer = PRELUDE_REFUSAL_RESPONSES[e.refusal];
+                throw await this.smsSendError(
+                    answer.status,
+                    answer.message,
+                    `prelude_${e.code}`,
+                    {
+                        userId: user.id,
+                        userUid: user.uuid,
+                        country: parsed.country,
+                        detail: e,
+                    },
+                    { legacyCode: answer.legacyCode, fields: fallbackFields },
+                );
+            }
             throw await this.smsSendError(
                 502,
                 'Could not send verification code.',
@@ -1797,6 +1922,15 @@ export class AuthController extends PuterController {
                 String(code),
             ));
         } catch (e) {
+            if (
+                e instanceof PreludeRequestError &&
+                e.refusal === 'rate_limited'
+            )
+                throw new HttpError(
+                    429,
+                    'Too many attempts for this code. Request a new code.',
+                    { legacyCode: 'too_many_requests' },
+                );
             console.warn('[confirm-phone] checkVerification failed:', e);
             throw new HttpError(502, 'Could not verify code.', {
                 legacyCode: 'upstream_error' as never,
@@ -2297,8 +2431,8 @@ export class AuthController extends PuterController {
     }
 
     /**
-     * Pages on a recovery request for a built-in admin account. `dedup` per IP,
-     * so one source retrying is one incident.
+     * Raises a critical alarm on a recovery request for a built-in admin
+     * account.
      */
     #adminRecoveryAttempted(req: Request, target: string): void {
         const ip = requestIp(req);
@@ -2314,7 +2448,6 @@ export class AuthController extends PuterController {
                     requester_username: req.actor?.user?.username ?? null,
                 },
                 'critical',
-                { dedup: true },
             );
         } catch (e) {
             console.warn('[send-pass-recovery-email] admin alarm failed:', e);
@@ -5162,7 +5295,7 @@ export class AuthController extends PuterController {
                 ? undefined
                 : completeOidcLoginReturn(res, resolvedUser, oidcContinuation, {
                       config: this.config,
-                      oidc: this.services.oidc,
+                      token: this.services.token,
                   });
         // The row it hands back carries the gates the sign-in just set, so
         // the client opens the right verification flow straight away.

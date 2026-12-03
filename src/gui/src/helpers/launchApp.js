@@ -100,9 +100,9 @@ const runLaunch = async (options) => {
     // for it to be ready.
     // Explorer is a special case, it's not an app per se, so it doesn't need a transaction.
     if ( options?.name !== 'explorer' ) {
-        // Attribute the timing: the same span covers a tile click on a warm
-        // dashboard and a cold landing on /app/<name>, which are different
-        // enough that a combined percentile describes neither.
+        // Attribute the timing: the same span covers launches from the
+        // dashboard and from the desktop, which are different enough that a
+        // combined percentile describes neither.
         const launchAttributes = {
             'launch.app': options?.name ?? options?.app_obj?.name ?? 'unknown',
             'launch.dashboard_mode': !! window.is_dashboard_mode,

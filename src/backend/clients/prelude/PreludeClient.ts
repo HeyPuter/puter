@@ -79,6 +79,39 @@ export type PreludeCheckStatus =
     | 'transaction_mismatch';
 
 /**
+ * What a Prelude error refuses: sends to this number too soon or too often, the
+ * number's country, or the number itself.
+ */
+export type PreludeRefusal = 'rate_limited' | 'country' | 'number';
+
+/** Prelude error codes that refuse the number or country rather than fail. */
+const PRELUDE_REFUSALS = new Map<string, PreludeRefusal>([
+    ['premature_retry', 'rate_limited'],
+    ['too_many_attempts', 'rate_limited'],
+    ['too_many_checks', 'rate_limited'],
+    ['region_blocked_by_customer', 'country'],
+    ['unsupported_country', 'country'],
+    ['invalid_phone_number', 'number'],
+    ['unassigned_phone_number', 'number'],
+    ['invalid_line_type', 'number'],
+]);
+
+/** A non-2xx reply from Prelude. `code` is Prelude's error code, when sent. */
+export class PreludeRequestError extends Error {
+    readonly refusal: PreludeRefusal | null;
+
+    constructor(
+        readonly status: number,
+        readonly code: string | undefined,
+        message: string,
+    ) {
+        super(message);
+        this.name = 'PreludeRequestError';
+        this.refusal = (code && PRELUDE_REFUSALS.get(code)) || null;
+    }
+}
+
+/**
  * Prelude Verify v2 client (https://docs.prelude.so/verify/v2). Sends and
  * checks SMS one-time codes — Prelude generates, delivers, and validates the
  * code, so we never store one ourselves. No-ops with a warning when no API key
@@ -222,9 +255,12 @@ export class PreludeClient extends PuterClient {
             unknown
         >;
         if (!res.ok) {
-            throw new Error(
+            const { code, message } = json;
+            throw new PreludeRequestError(
+                res.status,
+                typeof code === 'string' ? code : undefined,
                 `Prelude ${path} failed: ${res.status} ${
-                    (json as { message?: string })?.message ?? ''
+                    typeof message === 'string' ? message : ''
                 }`.trim(),
             );
         }

@@ -70,7 +70,6 @@ const zh = {
         delete_account: '删除账号',
         delete_permanently: '永久删除',
         deleting_file: '正在删除文件 %%',
-        deploy_as_app: '部署为应用',
         descending: '降序',
         desktop: '桌面',
         developers: '开发人员',

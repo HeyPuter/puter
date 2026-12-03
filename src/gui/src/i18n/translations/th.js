@@ -69,7 +69,6 @@ const th = {
         delete_account: 'ลบบัญชี',
         delete_permanently: 'ลบอย่างถาวร',
         deleting_file: 'กำลังลบ %%',
-        deploy_as_app: 'นำไปใช้เป็นแอป',
         descending: 'เรียงจากมากไปน้อย',
         desktop: 'เดสก์ท็อป',
         developers: 'นักพัฒนา',

@@ -37,6 +37,15 @@ Usage is charged against the account's monthly allowance at real cost.
 - Every account gets a free monthly allowance ([shown in the dashboard](https://puter.com/dashboard#usage)). Paid plans get more; see the [plans page](https://puter.com/dashboard#billing).
 - The allowance resets monthly and doesn't roll over. Purchased credits never expire and are spent after the allowance runs out.
 
+When the allowance and purchased credits are both spent, calls that cost credit fail with `402 insufficient_funds`. Key-value and filesystem calls keep working on a reserve of one tenth of the free plan's monthly allowance, so an app can still load and save the user's data. The reserve resets with the allowance, and it isn't shown in the dashboard or in [`puter.auth.getMonthlyUsage()`](/Auth/getMonthlyUsage/). Once the reserve is spent too, these calls fail with `402 insufficient_funds` as well.
+
+The reserve covers these calls:
+
+- The key-value methods [`get()`](/KV/get/), [`set()`](/KV/set/), [`update()`](/KV/update/), [`add()`](/KV/add/), [`incr()`](/KV/incr/), [`decr()`](/KV/decr/), [`expire()`](/KV/expire/) and [`expireAt()`](/KV/expireAt/), and [`list()`](/KV/list/) when it returns values or a total. While the reserve lasts, [`remove()`](/KV/remove/) resolves to the updated value. The methods [`del()`](/KV/del/), [`remove()`](/KV/remove/), [`flush()`](/KV/flush/) and a keys-only [`list()`](/KV/list/) need no credit at all.
+- Reading, writing and copying files with [`puter.fs.read()`](/FS/read/), [`puter.fs.write()`](/FS/write/), [`puter.fs.upload()`](/FS/upload/) and [`puter.fs.copy()`](/FS/copy/), signing file URLs, and reading a file through a URL from [`puter.fs.getReadURL()`](/FS/getReadURL/).
+
+Only these calls spend the reserve. Other usage, such as a hosted site's traffic or AI calls, never draws on it.
+
 The main costs:
 
 - **Egress**: every byte sent to a client, on all responses, not just file downloads. This is the one developers underestimate.
@@ -75,8 +84,10 @@ A chat completion counts as a concurrent request until the model finishes it, ev
 | Video URL in a chat message, Gemini models     | 20 MB            |
 | File attached to a chat message, Claude models | 30 MB            |
 | File attached to a chat message, OpenAI models | 5 MB             |
+| Puter files per chat request                   | 1,500            |
+| Puter files per chat request, combined size    | 128 MiB          |
 
-An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
+An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request with more Puter files than the limit fails with `400 bad_request`, and one whose Puter files are larger than the limit combined fails with `413 input_too_large`. In both cases no file is read and the model isn't called. Each attachment counts, even when several name the same file. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
 
 A URL given as the audio for [`speech2txt()`](/AI/speech2txt/) or [`speech2speech()`](/AI/speech2speech/), or as the input for [`img2txt()`](/AI/img2txt/), has 60 seconds to finish downloading. A slower one fails with `400 bad_request`.
 
@@ -999,18 +1010,22 @@ A read that times out is retried once. A write or AI call that times out is neve
 | Status | `code`                  | Meaning                               | What to do |
 | ------ | ----------------------- | ------------------------------------- | ---------- |
 | `429`  | `too_many_requests`     | Rate or concurrency limit             | Back off and retry. Windows are at most 60 s, or 1 h for sustained filesystem mutations; [sign-in](#sign-in) limits run up to a day. The uploads-in-progress limit clears only when uploads finish, are cancelled, or expire. |
-| `402`  | `insufficient_funds`    | Monthly credit spent                  | The user buys credit or upgrades; the allowance resets next month. |
+| `402`  | `insufficient_funds`    | Monthly credit spent, and for key-value and filesystem calls the [reserve](#usage-credit) too | The user buys credit or upgrades; the allowance resets next month. |
 | `402`  | `subscription_required` | The endpoint requires a paid plan     | The user upgrades. Retrying or waiting doesn't help. |
 | `413`  | `storage_limit_reached` | Storage quota reached                 | The user deletes files or upgrades. |
 | none   | `request_timeout`       | No progress within the [request timeout](#request-timeouts) | Retry if the call is safe to repeat. A write or AI call may already have run. |
 
 Errors are JSON: `{ "error": …, "message": …, "code": … }`.
 
+A key-value or filesystem call that runs on the [reserve](#usage-credit) succeeds, and its response has the header `X-Puter-Usage: exhausted`.
+
 ### What Puter.js already does for you
 
 For `insufficient_funds`, `subscription_required` and `storage_limit_reached`, the SDK shows the user an upgrade dialog automatically: through `puter.ui.requestUpgrade()` in an app, or a dialog the SDK renders on the web. The dialog names the refused call and, for a plan gate, what needs the plan (the SDK's own wording where it has one, otherwise the server's `message`).
 
 The promise still rejects with the error above. An app that writes files should handle `storage_limit_reached` so a save doesn't fail silently, and anything running in a loop should back off on `429`.
+
+When a key-value or filesystem call runs on the [reserve](#usage-credit), the SDK tells the user their account is out of usage the same way, at most once every 5 minutes in each browser tab. The call still resolves with its normal result. In Node.js and workers the SDK shows nothing.
 
 ## Checking usage from your app
 
