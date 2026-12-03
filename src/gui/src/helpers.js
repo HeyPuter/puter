@@ -820,17 +820,15 @@ window.load_user_preferences = async function () {
         show_hidden_files: window.user_preferences.show_hidden_files,
         language: window.user_preferences.language,
     };
-    try {
-        user_preferences.show_hidden_files = JSON.parse(await puter.kv.get('user_preferences.show_hidden_files'));
-    } catch (e) {
-        console.error('Error loading show_hidden_files', e);
-    }
-    try {
-        user_preferences.language = await puter.kv.get('user_preferences.language');
-    } catch (e) {
-        console.error('Error loading language', e);
-    }
-    const entries = await puter.kv.list('user_preferences.default_apps.*', true).catch(() => []);
+    const [entries] = await Promise.all([
+        puter.kv.list('user_preferences.default_apps.*', true).catch(() => []),
+        (async () => {
+            user_preferences.show_hidden_files = JSON.parse(await puter.kv.get('user_preferences.show_hidden_files'));
+        })().catch(e => console.error('Error loading show_hidden_files', e)),
+        (async () => {
+            user_preferences.language = await puter.kv.get('user_preferences.language');
+        })().catch(e => console.error('Error loading language', e)),
+    ]);
     for ( const entry of entries ) {
         user_preferences[entry.key.substring(17)] = entry.value;
     }

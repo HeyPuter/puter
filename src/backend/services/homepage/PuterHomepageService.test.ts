@@ -576,6 +576,7 @@ describe('PuterHomepageService — pre-paint session gate', () => {
     const runGate = (
         html: string,
         storage: { getItem: (k: string) => string | null },
+        search = '',
     ): string[] => {
         const classes = new Set<string>();
         const documentElement = {
@@ -589,8 +590,9 @@ describe('PuterHomepageService — pre-paint session gate', () => {
             'localStorage',
             'document',
             'window',
+            'location',
             gateScript(html),
-        )(storage, { documentElement }, { addEventListener: () => {} });
+        )(storage, { documentElement }, { addEventListener: () => {} }, { search });
         return [...classes];
     };
 
@@ -607,6 +609,31 @@ describe('PuterHomepageService — pre-paint session gate', () => {
     it('leaves the markup visible for anonymous visitors and crawlers', async () => {
         const html = await render(makeService());
         expect(runGate(html, { getItem: () => null })).toEqual([]);
+    });
+
+    it('hides it when the link names an account saved in this browser', async () => {
+        const html = await render(makeService());
+        const uuid = 'a1b2c3d4-0000-4000-8000-00000000beef';
+        const gate = (search: string, saved: unknown) =>
+            runGate(
+                html,
+                {
+                    getItem: (k) =>
+                        k === 'logged_in_users' ? JSON.stringify(saved) : null,
+                },
+                search,
+            );
+        const saved = [{ uuid, auth_token: 'tok' }];
+        const hidden = ['has-stored-session'];
+
+        expect(gate(`?topup=&user_uuid=${uuid}`, saved)).toEqual(hidden);
+        expect(gate(`?user_uuid=${uuid.toUpperCase()}`, saved)).toEqual(hidden);
+
+        expect(gate('', saved)).toEqual([]);
+        expect(gate('?user_uuid=', saved)).toEqual([]);
+        expect(gate('?user_uuid=someone-else', saved)).toEqual([]);
+        expect(gate(`?user_uuid=${uuid}`, [{ uuid }])).toEqual([]);
+        expect(gate(`?user_uuid=${uuid}`, null)).toEqual([]);
     });
 
     it('ignores a value under the retired token key', async () => {
