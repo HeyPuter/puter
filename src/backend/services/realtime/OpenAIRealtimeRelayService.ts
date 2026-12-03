@@ -1532,7 +1532,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
             const check: EventMap['ai.prompt.validate'] = {
                 username: actor!.user?.username || '',
                 kind: 'realtime',
-                actor,
+                actor: actor!,
                 completionId,
                 allow: true,
                 intended_service: METERING_DRIVER,

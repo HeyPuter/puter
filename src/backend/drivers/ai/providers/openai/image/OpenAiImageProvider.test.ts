@@ -146,6 +146,7 @@ describe('OpenAiImageProvider construction', () => {
         expect(openAICtor).toHaveBeenCalledWith({
             apiKey: 'test-key',
             fetch: expect.any(Function),
+            maxRetries: 0,
         });
     });
 });

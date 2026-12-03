@@ -35,7 +35,9 @@ import type { DriverStreamResult } from '../../../meta.js';
 import { PuterDriver } from '../../../types.js';
 import {
     type AiMeteringService,
+    type AiRequestLog,
     factoredTotal,
+    holdAiRequestLog,
     requestAiCosts,
     withAiCostFactor,
 } from '../../../../util/aiCostFactor.js';
@@ -113,6 +115,7 @@ import {
     toolChoiceFromWire,
 } from '../../protocols/openaiCompatible/openaiParams.js';
 import { assertScalarOptions } from '../../shared/scalarOptions.js';
+import { loggedParameters } from '../../shared/mediaLog.js';
 import { catalogPrice } from '../../shared/catalogPrice.js';
 import {
     costKeys,
@@ -915,6 +918,7 @@ export class ChatCompletionDriver extends PuterDriver {
             allow: true,
             intended_service: intendedProvider,
             parameters: args,
+            deferLog: true,
         };
 
         await this.clients.event.emitAndWait(
@@ -922,6 +926,19 @@ export class ChatCompletionDriver extends PuterDriver {
             validateEvent,
             {},
         );
+
+        // A prompt that fails without costing anything is never logged. The
+        // request is summarized now: attempts rewrite it, inlining Puter files.
+        let requestLog: AiRequestLog | null = null;
+        if (validateEvent.allow && validateEvent.deferLog) {
+            const loggedEvent = {
+                ...validateEvent,
+                parameters: loggedParameters(validateEvent.parameters),
+            };
+            requestLog = holdAiRequestLog(() =>
+                this.clients.event.emit('ai.log.prompt', loggedEvent, {}),
+            );
+        }
 
         // Blocked prompts get rerouted to fake-chat. With `event.abuse` we
         // pick the `abuse` model, which embeds `event.custom` (phone-home
@@ -1512,6 +1529,7 @@ export class ChatCompletionDriver extends PuterDriver {
                         enrichedUsage.cost = charged();
                     }
                 }
+                requestLog?.emit();
                 // A completion nobody received isn't announced, but it still
                 // gets its cost row.
                 if (!chatStream.detached) {
@@ -1744,6 +1762,8 @@ export class ChatCompletionDriver extends PuterDriver {
             return streamResult as unknown as IChatCompleteResult;
         }
 
+        // Before any cost event, which updates the logged row.
+        requestLog?.emit();
         const reportedUsage = 'usage' in res ? res.usage : undefined;
         if (
             'message' in res &&

@@ -22,7 +22,10 @@ import type { Actor } from '../../../../../core/actor.js';
 import type { FSService } from '../../../../../services/fs/FSService.js';
 import type { FSEntryStore } from '../../../../../stores/fs/FSEntryStore.js';
 import type { S3ObjectStore } from '../../../../../stores/fs/S3ObjectStore.js';
-import { loadFileInput } from '../../../../util/fileInput.js';
+import {
+    resolvePuterFileParts,
+    type PuterFilePart,
+} from '../../../interfaces/chat/utils/puterFileParts.js';
 
 export const FILES_API_BETA = 'files-api-2025-04-14';
 // Claude's documented per-file cap is 500MB, but pulling huge objects
@@ -52,7 +55,7 @@ export interface ClaudeUploadResult {
  * to Anthropic's Files API and rewriting each part to reference the returned
  * `file_id`. Parts that fail (too large, missing, etc.) are swapped for an
  * inline `text` error so the model can explain rather than the whole request
- * failing.
+ * failing. A request over the caps in {@link resolvePuterFileParts} fails.
  *
  * Callers MUST pass `betas: [FILES_API_BETA]` on the subsequent
  * `beta.messages.create`/`.stream` call when any files were uploaded, and
@@ -65,29 +68,19 @@ export async function processPuterPathUploads(
     fsService: FSService,
     actor: Actor | undefined,
 ): Promise<ClaudeUploadResult> {
-    const parts: ContentPart[] = [];
-    for (const message of messages) {
-        if (!Array.isArray(message.content)) continue;
-        for (const part of message.content as ContentPart[]) {
-            if (part?.puter_path) parts.push(part);
-        }
-    }
-    if (parts.length === 0) return { fileIds: [], restore: () => {} };
+    const files = await resolvePuterFileParts<ContentPart>(
+        messages,
+        stores,
+        fsService,
+        actor,
+        MAX_FILE_SIZE,
+    );
+    if (files.length === 0) return { fileIds: [], restore: () => {} };
 
     const fileIds: string[] = [];
     const restores: Array<() => void> = [];
     await Promise.all(
-        parts.map((part) =>
-            processPart(
-                part,
-                anthropic,
-                stores,
-                fsService,
-                actor,
-                fileIds,
-                restores,
-            ),
-        ),
+        files.map((file) => processPart(file, anthropic, fileIds, restores)),
     );
     return {
         fileIds,
@@ -98,15 +91,11 @@ export async function processPuterPathUploads(
 }
 
 async function processPart(
-    part: ContentPart,
+    { part, path, load }: PuterFilePart<ContentPart>,
     anthropic: Anthropic,
-    stores: { fsEntry: FSEntryStore; s3Object: S3ObjectStore },
-    fsService: FSService,
-    actor: Actor | undefined,
     fileIds: string[],
     restores: Array<() => void>,
 ): Promise<void> {
-    const path = part.puter_path!;
     // Only the path needs to come back: `type`/`source` on success and
     // `type`/`text` on failure are the sole fields written below, and the
     // next provider's uploader keys off `puter_path` alone. Undoing those by
@@ -119,15 +108,8 @@ async function processPart(
     });
     delete part.puter_path;
 
-    if (!actor?.user?.id) {
-        setTextError(part, 'unauthenticated caller cannot resolve puter_path');
-        return;
-    }
-
     try {
-        const loaded = await loadFileInput(stores, fsService, actor, path, {
-            maxBytes: MAX_FILE_SIZE,
-        });
+        const loaded = await load();
         const mimeType = loaded.mimeType ?? 'application/octet-stream';
         const uploaded = await anthropic.beta.files.upload({
             file: await toFile(loaded.buffer, loaded.filename, {

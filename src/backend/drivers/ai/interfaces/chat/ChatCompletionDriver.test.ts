@@ -991,6 +991,165 @@ describe('ChatCompletionDriver.complete validation event routing', () => {
     });
 });
 
+// -- Request log --
+
+describe('ChatCompletionDriver.complete request log', () => {
+    /** Every emitted event key, in order, with its payload. */
+    const recordEmits = () => {
+        const calls: Array<[string, unknown]> = [];
+        vi.spyOn(server.clients.event, 'emit').mockImplementation(
+            (key, data) => {
+                calls.push([String(key), data]);
+            },
+        );
+        return calls;
+    };
+    const keysOf = (calls: Array<[string, unknown]>) =>
+        calls.map(([key]) => key);
+    const ask = (model = 'fake', stream = false) =>
+        withTestActor(() =>
+            driver.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+                ...(stream ? { stream } : {}),
+            }),
+        );
+
+    it('reports an answered prompt on ai.log.prompt with its validate decision, before ai.prompt.complete', async () => {
+        let validated: Record<string, unknown> | undefined;
+        vi.spyOn(server.clients.event, 'emitAndWait').mockImplementation(
+            async (key, data) => {
+                if (key === 'ai.prompt.validate')
+                    validated = data as Record<string, unknown>;
+            },
+        );
+        const calls = recordEmits();
+
+        await ask();
+
+        const keys = keysOf(calls);
+        expect(keys.filter((key) => key === 'ai.log.prompt')).toHaveLength(1);
+        expect(keys.indexOf('ai.log.prompt')).toBeLessThan(
+            keys.indexOf('ai.prompt.complete'),
+        );
+        const [, logged] = calls.find(([key]) => key === 'ai.log.prompt')!;
+        expect(logged).toMatchObject({
+            completionId: validated!.completionId,
+            actor: validated!.actor,
+            allow: true,
+            deferLog: true,
+            parameters: {
+                messages: [{ content: [{ type: 'text', text: 'hi' }] }],
+            },
+        });
+    });
+
+    it('logs the request as validated, not as an attempt rewrote it', async () => {
+        const complete = FakeChatProvider.prototype.complete;
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockImplementation(
+            function (this: FakeChatProvider, args) {
+                // As inlining a Puter file into the message would.
+                const [message] = args.messages as Array<{
+                    content: Array<{ text?: string }>;
+                }>;
+                message!.content[0]!.text = 'data:image/png;base64,AAAA';
+                return complete.call(this, args);
+            },
+        );
+        const calls = recordEmits();
+
+        await ask();
+
+        const [, logged] = calls.find(([key]) => key === 'ai.log.prompt')!;
+        expect(JSON.stringify(logged)).not.toContain('base64');
+        expect(logged).toMatchObject({
+            parameters: {
+                messages: [{ content: [{ type: 'text', text: 'hi' }] }],
+            },
+        });
+    });
+
+    it('reports a reply that came without usage before its estimated cost', async () => {
+        const complete = FakeChatProvider.prototype.complete;
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockImplementation(
+            async function (this: FakeChatProvider, args) {
+                const { usage: _usage, ...reply } = (await complete.call(
+                    this,
+                    args,
+                )) as Record<string, unknown>;
+                return reply as never;
+            },
+        );
+        const calls = recordEmits();
+
+        await ask();
+
+        const keys = keysOf(calls);
+        expect(keys).toContain('ai.prompt.cost-calculated');
+        expect(keys.indexOf('ai.log.prompt')).toBeLessThan(
+            keys.indexOf('ai.prompt.cost-calculated'),
+        );
+    });
+
+    it('reports a streamed prompt once the stream ends', async () => {
+        const calls = recordEmits();
+
+        const result = (await ask('costly', true)) as unknown as {
+            stream: Readable;
+        };
+        expect(keysOf(calls)).not.toContain('ai.log.prompt');
+        await collectStream(result.stream);
+
+        expect(
+            keysOf(calls).filter((key) => key === 'ai.log.prompt'),
+        ).toHaveLength(1);
+    }, 10_000);
+
+    it('logs nothing for a prompt every route fails before any charge', async () => {
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockRejectedValue(
+            new Error('upstream down'),
+        );
+        const calls = recordEmits();
+
+        await expect(ask()).rejects.toThrow();
+
+        expect(keysOf(calls)).not.toContain('ai.log.prompt');
+    });
+
+    it('logs nothing for a prompt the credit gate refuses', async () => {
+        vi.spyOn(
+            server.services.metering,
+            'getUsageHeadroom',
+        ).mockResolvedValue({ balance: 0, held: 0 });
+        const calls = recordEmits();
+
+        await expect(ask('costly')).rejects.toMatchObject({ statusCode: 402 });
+
+        expect(keysOf(calls)).not.toContain('ai.log.prompt');
+    });
+
+    it.each([
+        ['logged', { deferLog: false }],
+        ['refused', { allow: false }],
+    ])(
+        'leaves a prompt a listener %s to that listener',
+        async (_case, decision) => {
+            vi.spyOn(server.clients.event, 'emitAndWait').mockImplementation(
+                async (key, data) => {
+                    if (key === 'ai.prompt.validate')
+                        Object.assign(data as object, decision);
+                },
+            );
+            const calls = recordEmits();
+
+            await ask();
+
+            expect(keysOf(calls)).toContain('ai.prompt.complete');
+            expect(keysOf(calls)).not.toContain('ai.log.prompt');
+        },
+    );
+});
+
 // ── Credit gate + max_tokens cap ────────────────────────────────────
 
 describe('ChatCompletionDriver.complete credit gate and max_tokens cap', () => {

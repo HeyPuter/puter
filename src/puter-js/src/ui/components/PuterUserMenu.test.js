@@ -203,13 +203,25 @@ describe('<puter-user-menu>', () => {
             rel: link.rel,
         }));
         expect(links).toEqual([
-            { label: 'Manage account', href: 'https://puter.com/dashboard/#account', target: '_blank', rel: 'noopener' },
-            { label: 'Usage', href: 'https://puter.com/dashboard/#usage', target: '_blank', rel: 'noopener' },
-            { label: 'Open Puter', href: 'https://puter.com/', target: '_blank', rel: 'noopener' },
+            { label: 'Manage account', href: `https://puter.com/dashboard/?user_uuid=${USER.uuid}#account`, target: '_blank', rel: 'noopener' },
+            { label: 'Usage', href: `https://puter.com/dashboard/?user_uuid=${USER.uuid}#usage`, target: '_blank', rel: 'noopener' },
+            { label: 'Open Puter', href: `https://puter.com/?user_uuid=${USER.uuid}`, target: '_blank', rel: 'noopener' },
         ]);
 
         part(el, '.usage').dispatchEvent(new MouseEvent('click', { cancelable: true }));
         expect(shown(el, '.menu')).toBe(false);
+    });
+
+    it('names the new account in its links after the page switches accounts, and no one signed out', async () => {
+        const sdk = fakePuter({ token: 'app-token', user: USER });
+        vi.stubGlobal('puter', sdk);
+        const el = await mount();
+        sdk.signInAs('other-token', OTHER);
+        await settle();
+        expect(part(el, '.open-puter').href).toBe(`https://puter.com/?user_uuid=${OTHER.uuid}`);
+        sdk.signInAs(null);
+        await settle();
+        expect(part(el, '.open-puter').href).toBe('https://puter.com/');
     });
 
     it('hides the email line when the account has none to show', async () => {
