@@ -742,7 +742,9 @@ describe('share email', () => {
         const row = await env.server.stores.user.getByUsername(
             recipient.username,
         );
-        expect(mail.html).toContain(`/unsubscribe?user_uuid=${row!.uuid}`);
+        expect(mail.html).toContain(
+            `/unsubscribe?user_uuid=${row!.uuid}&token=`,
+        );
 
         // Only the mail stops: the share and the in-app notification stand.
         await env.server.stores.user.update(row!.id, { unsubscribed: 1 });

@@ -338,7 +338,9 @@ describe('ShareNotificationService email to account holders', () => {
         expect(template).toBe('file_shared_with_you');
         expect(params).toMatchObject({
             recipient: recipient.username,
-            unsubscribe_uuid: recipient.uuid,
+            unsubscribe_url: expect.stringContaining(
+                `/unsubscribe?user_uuid=${recipient.uuid}&token=`,
+            ),
             shares: [
                 expect.objectContaining({
                     sender: sender.username,
