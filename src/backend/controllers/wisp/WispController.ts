@@ -18,7 +18,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import {
@@ -35,11 +35,8 @@ import {
 } from '../../services/metering/consts.js';
 
 /**
- * Token checks per account, charged once the signature holds. Every check
- * arrives from the relay, so a per-address bucket would be one shared by all
- * of its users. The relay checks once per connection and reads a refusal as a
- * bad token, so this sits well above the mint limit to leave room for
- * reconnects across an account's pages and devices.
+ * The relay checks once per connection. Leave room for reconnects across an
+ * account's devices and give guests a separate budget per token.
  */
 export const WISP_VERIFY_LIMIT: RouteRateLimit = {
     scope: 'wisp-token-verify',
@@ -112,7 +109,7 @@ export class WispController extends PuterController {
                     $v: '0.0.0',
                     guest: true,
                 },
-                { expiresIn: '1d' },
+                { expiresIn: '1d', jwtid: randomUUID() },
             );
             res.json({ token, server: wispCfg.server ?? null });
         }

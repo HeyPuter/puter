@@ -333,25 +333,21 @@ describe('WispController', () => {
         });
 
         it('gives each guest token its own budget', async () => {
-            // Guest tokens minted in the same second are byte-identical, so
-            // these carry a nonce to stay apart from other tests' tokens.
-            const guestToken = () =>
-                server.services.token.sign(
-                    'wisp',
-                    {
-                        $: 'token:wisp',
-                        $v: '0.0.0',
-                        guest: true,
-                        nonce: Math.random().toString(36),
-                    },
-                    { expiresIn: '1d' },
-                );
-            const first = guestToken();
+            vi.useFakeTimers({ toFake: ['Date'] });
+            let first: string;
+            let second: string;
+            try {
+                first = await relayTokenFor(undefined);
+                second = await relayTokenFor(undefined);
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(first).not.toBe(second);
             for (let i = 0; i < VERIFY_LIMIT; i++) {
                 expect(await verifyStatus(first)).toBe(200);
             }
             expect(await verifyStatus(first)).toBe(429);
-            expect(await verifyStatus(guestToken())).toBe(200);
+            expect(await verifyStatus(second)).toBe(200);
         });
 
         it('rejects when token is missing', async () => {
