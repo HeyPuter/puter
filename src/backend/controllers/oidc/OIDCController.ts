@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
+import { isQueryKeyRepeated } from '../../core/http/requestQuery.js';
 import type { RouteRateLimit } from '../../core/http/types.js';
 import { PuterController } from '../types.js';
 import { issueRevalidation } from '../../core/http/middleware/userProtected.js';
@@ -140,11 +141,12 @@ export class OIDCController extends PuterController {
                         legacyCode: 'not_found',
                     });
 
-                const flow = String(
-                    Array.isArray(req.query.flow)
-                        ? req.query.flow[0]
-                        : (req.query.flow ?? 'login'),
-                );
+                if (isQueryKeyRepeated(req, 'flow')) {
+                    throw new HttpError(400, 'Only one OIDC flow is allowed.', {
+                        legacyCode: 'bad_request',
+                    });
+                }
+                const flow = String(req.query.flow ?? 'login');
                 const origin = (this.config.origin ?? '').replace(/\/$/, '');
 
                 const flowRedirects: Record<string, string> = {

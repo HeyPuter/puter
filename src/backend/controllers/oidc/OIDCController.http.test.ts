@@ -64,6 +64,20 @@ describe('OIDC sign-in per-IP budget', () => {
             headers: asNewBrowser(address),
         });
 
+    it('refuses an ambiguous flow instead of starting a login', async () => {
+        const response = await fetch(
+            new URL(
+                '/auth/oidc/custom/start?flow=revalidate&flow=login',
+                env.origin,
+            ),
+            {
+                redirect: 'manual',
+                headers: asNewBrowser('203.0.113.9'),
+            },
+        );
+        expect(response.status).toBe(400);
+    });
+
     it('holds a client rotating its headers to the address budget, start and callback together', async () => {
         const address = '203.0.113.7';
         for (let i = 0; i < IP_BUDGET; i++) {
