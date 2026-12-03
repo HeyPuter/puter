@@ -74,8 +74,15 @@ export function parseFsUidPermission(
     return { uid, mode };
 }
 
+/** The access modes of the `fs:` family, weakest first; `manage` is separate. */
+export const FS_ACCESS_MODES = ['see', 'list', 'read', 'write'] as const;
+export type FsAccessMode = (typeof FS_ACCESS_MODES)[number];
+
+export const isFsAccessMode = (value: unknown): value is FsAccessMode =>
+    (FS_ACCESS_MODES as readonly unknown[]).includes(value);
+
 /** The `fs:` scopes ACL answers; anything else keeps the permission scan. */
-const ACL_ANSWERABLE_MODES = new Set(['see', 'list', 'read', 'write']);
+const ACL_ANSWERABLE_MODES = new Set<string>(FS_ACCESS_MODES);
 
 /**
  * The entry and mode of an `fs:` scope ACL answers, in either spelling, so the

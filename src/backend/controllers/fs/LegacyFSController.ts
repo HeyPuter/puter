@@ -67,6 +67,10 @@ import {
     appDataRootPath,
     appDataScopeForActor,
 } from '../../services/permission/appDataScopes.js';
+import {
+    FS_ACCESS_MODES,
+    isFsAccessMode,
+} from '../../services/permission/fsPathPermission.js';
 import { clientParentUid } from '../../services/fs/rootListing.js';
 import {
     buildHostedBackingDenial,
@@ -1951,15 +1955,17 @@ export class LegacyFSController extends PuterController {
 
         const subjectRef = body.subject;
         const appRef = body.app;
-        const mode = (getString(body, 'mode') ?? 'read') as
-            | 'see'
-            | 'list'
-            | 'read'
-            | 'write';
+        const mode = body.mode ?? 'read';
         if (!subjectRef || !appRef)
             throw new HttpError(400, '`subject` and `app` are required', {
                 legacyCode: 'bad_request',
             });
+        if (!isFsAccessMode(mode))
+            throw new HttpError(
+                400,
+                `\`mode\` must be one of: ${FS_ACCESS_MODES.join(', ')}`,
+                { legacyCode: 'bad_request' },
+            );
 
         // A missing subject and one the caller can't see get the same 404,
         // so this can't be used to probe for other users' entries.

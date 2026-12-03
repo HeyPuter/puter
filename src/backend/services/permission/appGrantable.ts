@@ -31,13 +31,11 @@ import {
     type AppDataStore,
 } from './appDataScopes.js';
 import { MANAGE_PERM_PREFIX, NOTIFICATIONS_PUSH_PERMISSION } from './consts.js';
+import { FS_ACCESS_MODES, type FsAccessMode } from './fsPathPermission.js';
 import { PermissionUtil } from './permissionUtil.js';
 
 const ACCESS_LEVELS = ['read', 'write'] as const;
 type AccessLevel = (typeof ACCESS_LEVELS)[number];
-
-const FS_MODES = ['see', 'list', 'read', 'write'] as const;
-type FsMode = (typeof FS_MODES)[number];
 
 /**
  * A permission a user may grant an app through the consent prompt, parsed. No
@@ -45,7 +43,7 @@ type FsMode = (typeof FS_MODES)[number];
  * apps already request it. `SubdomainDriver` honors `subdomains-of-user`.
  */
 export type AppGrantablePermission =
-    | { family: 'fs'; target: string; mode: FsMode }
+    | { family: 'fs'; target: string; mode: FsAccessMode }
     | { family: 'email' }
     | { family: 'apps' | 'subdomains'; access: AccessLevel }
     | {
@@ -135,7 +133,7 @@ export const parseAppGrantablePermission = (
 
     if (head === 'fs') {
         const [, target, mode] = parts;
-        if (parts.length !== 3 || !target || !isOneOf(FS_MODES, mode)) {
+        if (parts.length !== 3 || !target || !isOneOf(FS_ACCESS_MODES, mode)) {
             return null;
         }
         if (!target.startsWith('/') && !validateUuid(target)) return null;

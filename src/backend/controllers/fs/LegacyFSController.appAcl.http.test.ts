@@ -84,6 +84,62 @@ describe('/auth/check-app-acl', () => {
         expect(await res.json()).toEqual({ allowed: false });
     });
 
+    it('defaults to read when no mode is given', async () => {
+        const { token } = env.users.user;
+        const { path, entry, app } = await makeDirAndApp();
+        const grant = await post(
+            '/auth/grant-user-app',
+            { app_uid: app.uid, permission: `fs:${entry.uuid}:read` },
+            token,
+        );
+        expect(grant.status).toBe(200);
+
+        const res = await post(
+            '/auth/check-app-acl',
+            { subject: { path }, app: app.uid },
+            token,
+        );
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ allowed: true });
+    });
+
+    it('answers every fs access mode', async () => {
+        const { path, app } = await makeDirAndApp();
+        for (const mode of ['see', 'list', 'read', 'write']) {
+            const res = await post(
+                '/auth/check-app-acl',
+                { subject: { path }, app: app.uid, mode },
+                env.users.user.token,
+            );
+            expect(res.status).toBe(200);
+            expect(await res.json()).toEqual({ allowed: false });
+        }
+    });
+
+    it('refuses a mode outside the fs access modes', async () => {
+        const { user, path, app } = await makeDirAndApp();
+        // The app's own AppData folder is allowed without looking at the mode.
+        const appDataPath = `/${user.username}/AppData/${app.uid}`;
+        await env.server.services.fs.mkdir(user.id, {
+            path: appDataPath,
+            createMissingParents: true,
+        });
+
+        for (const subject of [path, appDataPath]) {
+            for (const mode of ['delete', 'manage', 'READ', '', 5, ['read']]) {
+                const res = await post(
+                    '/auth/check-app-acl',
+                    { subject: { path: subject }, app: app.uid, mode },
+                    env.users.user.token,
+                );
+                expect(res.status).toBe(400);
+                expect(await res.json()).toMatchObject({
+                    code: 'bad_request',
+                });
+            }
+        }
+    });
+
     it('refuses app and access tokens', async () => {
         const { token, apiToken } = env.users.user;
         const { path, entry, app } = await makeDirAndApp();
