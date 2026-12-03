@@ -1602,6 +1602,73 @@ describe('ChatCompletionDriver retry after a rate limit', () => {
         createMock.mockReset();
     });
 
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('waits one second when the upstream gives no retry time', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        createMock.mockRejectedValueOnce(limited()).mockResolvedValueOnce(reply);
+        const pending = complete();
+        await vi.waitFor(() => expect(isRouteUnhealthy('infron', 'infron:qwen/qwq-max')).toBe(true));
+        await vi.advanceTimersByTimeAsync(800);
+        expect(createMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(pending).resolves.toMatchObject({ message: { content: 'hi' } });
+        expect(createMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for the longest retry time across all routes', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        createMock
+            .mockRejectedValueOnce(limited('0'))
+            .mockRejectedValueOnce(limited('1'))
+            .mockRejectedValueOnce(limited('2'))
+            .mockRejectedValueOnce(limited('0'))
+            .mockResolvedValueOnce(reply);
+        const pending = withTestActor(() => driver.complete({
+            model: 'deepseek-v4-pro',
+            messages: [{ role: 'user', content: 'hi' }],
+        }));
+        await vi.waitFor(() => expect(isRouteUnhealthy('infron', 'infron:deepseek/deepseek-v4-pro')).toBe(true));
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(createMock).toHaveBeenCalledTimes(4);
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(pending).resolves.toMatchObject({ message: { content: 'hi' } });
+        expect(createMock).toHaveBeenCalledTimes(5);
+    });
+
+    it('does not retry a chain mixing rate limits with other failures', async () => {
+        createMock
+            .mockRejectedValueOnce(limited('0'))
+            .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }))
+            .mockRejectedValueOnce(limited('0'))
+            .mockRejectedValueOnce(limited('0'));
+        await expect(withTestActor(() => driver.complete({
+            model: 'deepseek-v4-pro',
+            messages: [{ role: 'user', content: 'hi' }],
+        }))).rejects.toBeInstanceOf(HttpError);
+        expect(createMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('cancels the wait without sending another upstream request', async () => {
+        const controller = new AbortController();
+        createMock.mockRejectedValue(limited('10'));
+        const pending = withTestActor(() => {
+            Context.set('abortSignal', controller.signal);
+            return driver.complete({
+                model: ONE_ROUTE,
+                messages: [{ role: 'user', content: 'hi' }],
+            });
+        });
+        const cancelled = new Error('Caller disconnected');
+        const rejected = expect(pending).rejects.toBe(cancelled);
+        await vi.waitFor(() => expect(isRouteUnhealthy('infron', 'infron:qwen/qwq-max')).toBe(true));
+        controller.abort(cancelled);
+        await rejected;
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
     it('waits out Retry-After and tries the route again', async () => {
         createMock
             .mockRejectedValueOnce(limited('0'))
