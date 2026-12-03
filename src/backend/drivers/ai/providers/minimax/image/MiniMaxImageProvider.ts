@@ -195,7 +195,26 @@ export class MiniMaxImageProvider implements IImageProvider {
                             : 'MiniMax image generation failed';
                     const code =
                         Number(image?.error?.code) || parseCode(detail);
-                    throw minimaxError(code, detail, response.status);
+                    const error = minimaxError(code, detail, response.status);
+                    // The public SDK normally waits out a 429 and replays the call.
+                    // Once H3 has received generation, a second POST can bill again.
+                    if ('status' in error && error.status === 429) {
+                        throw new HttpError(
+                            429,
+                            'MiniMax image generation is rate limited',
+                            {
+                                legacyCode: 'upstream_rate_limited',
+                                fields: {
+                                    provider: 'minimax',
+                                    upstreamStatus: 429,
+                                    upstreamCode: code,
+                                    retryable: false,
+                                },
+                                cause: error,
+                            },
+                        );
+                    }
+                    throw error;
                 }
                 const url = imageEntryUrl(image, 'image/jpeg');
                 const size =

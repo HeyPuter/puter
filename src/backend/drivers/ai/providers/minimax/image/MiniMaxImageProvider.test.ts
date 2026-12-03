@@ -151,7 +151,7 @@ describe('MiniMax image generation', () => {
         [
             429,
             { error: { message: 'rate limit exceeded (1002)' } },
-            { status: 429 },
+            { statusCode: 429, fields: { retryable: false } },
         ],
         [500, { error: { message: 'internal error' } }, { status: 500 }],
         [200, { data: [] }, { statusCode: 502 }],
