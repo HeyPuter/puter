@@ -19,6 +19,8 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setupPuterTestEnv, type PuterTestEnv } from '../../testUtil.js';
+import type { IConfig } from '../../types.js';
+import { unsubscribeUrl } from '../../util/unsubscribeLink.js';
 
 describe('POST /auth/email-notifications', () => {
     let env: PuterTestEnv;
@@ -72,13 +74,45 @@ describe('POST /auth/email-notifications', () => {
         expect((await whoami(token)).email_notifications).toBe(true);
     });
 
-    it('resubscribes an account that used the unsubscribe link', async () => {
+    it('ignores an unsubscribe link without a token', async () => {
         const { token, username } = env.users.user;
         const user = await env.server.stores.user.getByUsername(username);
         const link = new URL('/unsubscribe', env.origin);
         link.searchParams.set('user_uuid', user!.uuid);
+        for (const method of ['GET', 'POST']) {
+            const page = await fetch(link, { method });
+            expect(page.status).toBe(403);
+            expect(await page.text()).toContain('/dashboard#account');
+        }
+        expect((await whoami(token)).email_notifications).toBe(true);
+    });
+
+    it('resubscribes an account that used the unsubscribe link', async () => {
+        const { token, username } = env.users.user;
+        const user = await env.server.stores.user.getByUsername(username);
+        const secret = (
+            env.server.controllers.staticPages as unknown as {
+                config: IConfig;
+            }
+        ).config.jwt_secret_v2;
+        const link = unsubscribeUrl(env.origin, user!.uuid, secret);
+
+        // Opening the link only asks; the form's POST unsubscribes.
         const page = await fetch(link);
-        expect(await page.text()).toContain('/dashboard#account');
+        expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+        expect(page.headers.get('cache-control')).toBe('no-store');
+        expect(await page.text()).toContain('<form method="post"');
+        expect((await whoami(token)).email_notifications).toBe(true);
+
+        const posted = await fetch(link, {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: '',
+        });
+        expect(posted.status).toBe(200);
+        expect(posted.headers.get('referrer-policy')).toBe('no-referrer');
+        expect(posted.headers.get('cache-control')).toBe('no-store');
+        expect(await posted.text()).toContain('/dashboard#account');
         expect((await whoami(token)).email_notifications).toBe(false);
 
         const res = await setNotifications(token, { enabled: true });

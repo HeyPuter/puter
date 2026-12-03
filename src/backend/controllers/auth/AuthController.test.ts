@@ -8169,6 +8169,7 @@ describe('AuthController user-protected mutations (validation paths)', () => {
         expect(res.sent).toMatch(/Email changed successfully/);
         expect(heard).toContainEqual({
             user_id: user.id,
+            userUuid: user.uuid,
             old_email: user.email ?? null,
             new_email: newEmail,
         });

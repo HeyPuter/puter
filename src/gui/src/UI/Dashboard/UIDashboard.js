@@ -359,6 +359,7 @@ async function UIDashboard (options) {
 
     // Trash status updates
     window.socket.on('trash.is_empty', async (msg) => {
+        if ( typeof msg?.is_empty !== 'boolean' ) return;
         // Update sidebar Trash icon
         window.update_trash_icons(msg.is_empty);
 

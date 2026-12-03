@@ -22,6 +22,7 @@ import type { Actor } from '../../core/actor.js';
 import { Controller, Delete, Get, Post } from '../../core/http/decorators.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
 import { bodyRecord } from '../../core/http/requestBody.js';
+import { isQueryKeyRepeated } from '../../core/http/requestQuery.js';
 import type {
     ResolvedShare,
     ShareRecipient,
@@ -274,7 +275,7 @@ export class ShareController extends PuterController {
         rateLimit: SHARE_LIST_LIMIT,
     })
     async listSharedByMe(req: Request, res: Response): Promise<void> {
-        const appUid = this.#appUidFilter(this.#query(req));
+        const appUid = this.#appUidFilter(req);
         await this.#listSharePage(req, res, (actor, opts) =>
             this.services.share.listSharedByMe(actor, { ...opts, appUid }),
         );
@@ -594,13 +595,14 @@ export class ShareController extends PuterController {
      * issued, or undefined for all of them. `NO_APP` is the drill-in for the
      * group the summary reports with a null `appUid`.
      *
-     * Malformed input is refused rather than read as "unscoped": a duplicated
-     * query param arrives as an array and an empty string names nothing, and a
+     * Malformed input is refused rather than read as "unscoped": `req.query`
+     * leaves a repeated param out and an empty string names nothing, and a
      * caller who believes they filtered must not silently receive everything.
      */
-    #appUidFilter(query: Record<string, unknown>): string | null | undefined {
-        const value = query.appUid;
-        if (value === undefined) return undefined;
+    #appUidFilter(req: Request): string | null | undefined {
+        const value = this.#query(req).appUid;
+        if (value === undefined && !isQueryKeyRepeated(req, 'appUid'))
+            return undefined;
         if (typeof value !== 'string' || value === '') {
             throw new HttpError(400, '`appUid` must be a single app uid', {
                 legacyCode: 'bad_request',

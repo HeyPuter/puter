@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PuterRouter } from '../../core/http/PuterRouter.js';
 import { PuterServer } from '../../server.js';
 import { createTestUser, setupTestServer } from '../../testUtil.js';
-import type { WispController } from './WispController.js';
+import { WISP_VERIFY_LIMIT, type WispController } from './WispController.js';
 
 let server: PuterServer;
 let controller: WispController;
@@ -295,6 +295,59 @@ describe('WispController', () => {
             expect(captured.statusCode).toBe(200);
             const body = captured.body as { allow: boolean };
             expect(body.allow).toBe(true);
+        });
+
+        // Every request here has the same (absent) address, as checks
+        // forwarded by one relay do.
+        const VERIFY_LIMIT = WISP_VERIFY_LIMIT.limit;
+
+        it('limits checks per account, not per address', async () => {
+            const first = await freshUser();
+            const token = await relayTokenFor(first.sessionActor);
+            for (let i = 0; i < VERIFY_LIMIT; i++) {
+                expect(await verifyStatus(token)).toBe(200);
+            }
+            expect(await verifyStatus(token)).toBe(429);
+
+            // Another token for the same account spends the same budget.
+            const second = await relayTokenFor(first.apiTokenActor);
+            expect(await verifyStatus(second)).toBe(429);
+
+            const other = await freshUser();
+            expect(
+                await verifyStatus(await relayTokenFor(other.sessionActor)),
+            ).toBe(200);
+        });
+
+        it('does not charge an account for a token with a bad signature', async () => {
+            const { sessionActor } = await freshUser();
+            const token = await relayTokenFor(sessionActor);
+            const [header, payload, signature] = token.split('.');
+            const forged = `${header}.${payload}.${signature!.split('').reverse().join('')}`;
+            expect(forged).not.toBe(token);
+
+            for (let i = 0; i <= VERIFY_LIMIT; i++) {
+                expect(await verifyStatus(forged)).toBe(403);
+            }
+            expect(await verifyStatus(token)).toBe(200);
+        });
+
+        it('gives each guest token its own budget', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            let first: string;
+            let second: string;
+            try {
+                first = await relayTokenFor(undefined);
+                second = await relayTokenFor(undefined);
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(first).not.toBe(second);
+            for (let i = 0; i < VERIFY_LIMIT; i++) {
+                expect(await verifyStatus(first)).toBe(200);
+            }
+            expect(await verifyStatus(first)).toBe(429);
+            expect(await verifyStatus(second)).toBe(200);
         });
 
         it('rejects when token is missing', async () => {

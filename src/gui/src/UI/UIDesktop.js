@@ -152,6 +152,7 @@ async function UIDesktop () {
     });
 
     window.socket.on('trash.is_empty', async (msg) => {
+        if ( typeof msg?.is_empty !== 'boolean' ) return;
         window.update_trash_icons(msg.is_empty);
         // empty trash windows if needed
         if ( msg.is_empty )

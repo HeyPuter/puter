@@ -1142,14 +1142,18 @@ export class SocketService extends PuterService {
             // none of those things.
             if (isAppActor(actor)) return;
 
-            // Peer-echo: one tab notifies others that trash is empty.
+            // Peer-echo: one tab notifies others that trash is empty. Only a
+            // boolean is relayed, in a fresh object.
             socket.on('trash.is_empty', (msg: unknown) => {
+                const isEmpty = (msg as { is_empty?: unknown } | null)
+                    ?.is_empty;
+                if (typeof isEmpty !== 'boolean') return;
                 void this.#allowSocketEvent(userId, 'trash.is_empty').then(
                     (ok) => {
                         if (!ok) return;
                         socket.broadcast
                             .to(userRoom)
-                            .emit('trash.is_empty', msg);
+                            .emit('trash.is_empty', { is_empty: isEmpty });
                     },
                 );
             });

@@ -17,17 +17,19 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { Request, Response } from 'express';
 import { PuterController } from '../types.js';
 import type { PuterRouter } from '../../core/http/PuterRouter';
 import { HttpError } from '../../core/http/HttpError.js';
+import { unsubscribeTokenValid } from '../../util/unsubscribeLink.js';
 
 /**
  * One-off user-facing pages.
  *
  * /robots.txt — static text /sitemap.xml — docs + approved apps /unsubscribe —
- * toggles `user.unsubscribed` from an email link /confirm-email-by-token —
- * email-link confirmation flow (distinct from the POST /confirm-email JSON API
- * used by the in-app code-entry form)
+ * sets `user.unsubscribed` from a signed email link (GET confirms, POST
+ * applies) /confirm-email-by-token — email-link confirmation flow (distinct
+ * from the POST /confirm-email JSON API used by the in-app code-entry form)
  *
  * All root-subdomain-only, all unauthenticated (the confirm/unsubscribe tokens
  * in the query string are the auth).
@@ -46,6 +48,11 @@ const TOKEN_LINK_LIMIT = {
 /** A sitemap holds at most 50,000 URLs; one goes to the docs. */
 const SITEMAP_MAX_APPS = 49_999;
 
+const protectUnsubscribeResponse = (res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+};
+
 export class StaticPagesController extends PuterController {
     registerRoutes(router: PuterRouter) {
         const origin = this.config.origin ?? '';
@@ -59,6 +66,7 @@ export class StaticPagesController extends PuterController {
             title: string,
             msg: string,
             color: string,
+            action = '',
         ) => `
 <!DOCTYPE html>
 <html lang="en">
@@ -118,6 +126,18 @@ export class StaticPagesController extends PuterController {
     font-weight: 500;
     text-underline-offset: 2px;
   }
+  form { margin-top: 24px; }
+  button {
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: #111;
+    border: 0;
+    border-radius: 8px;
+    padding: 12px 28px;
+    cursor: pointer;
+  }
   .links {
     position: fixed;
     bottom: 0;
@@ -142,6 +162,7 @@ export class StaticPagesController extends PuterController {
     <div class="icon">${icon}</div>
     <h1>${title}</h1>
     <p>${msg}</p>
+    ${action}
   </div>
   <div class="links">
     <a href="${origin}">Home</a>
@@ -212,33 +233,94 @@ export class StaticPagesController extends PuterController {
         );
 
         // -- /unsubscribe --------------------------------------------
+        // Mail scanners and link previews fetch GET links, so GET only asks
+        // and the form's POST makes the change. A link must carry a token
+        // that verifies for its user_uuid; one without changes nothing.
+        const accountSettings = `<a href="${origin}/dashboard#account">account settings</a>`;
+        const resubscribe = `You can turn them back on in your ${accountSettings}.`;
+        const linkNotValid = page(
+            '!',
+            'Link not valid',
+            `This unsubscribe link isn't valid. To stop notification emails, <a href="${origin}/action/login">log in</a> and turn them off in your ${accountSettings}.`,
+            '#dd6b20',
+        );
+
+        /** The link's user and token, or null unless the token verifies. */
+        const signedLink = (req: Request) => {
+            const userUuid =
+                typeof req.query.user_uuid === 'string'
+                    ? req.query.user_uuid
+                    : '';
+            const token =
+                typeof req.query.token === 'string' ? req.query.token : '';
+            if (
+                !userUuid ||
+                !token ||
+                !unsubscribeTokenValid(
+                    userUuid,
+                    token,
+                    this.config.jwt_secret_v2,
+                )
+            ) {
+                return null;
+            }
+            return { userUuid, token };
+        };
+
         router.get(
             '/unsubscribe',
             { rateLimit: TOKEN_LINK_LIMIT },
             async (req, res) => {
-                const userUuid =
-                    typeof req.query.user_uuid === 'string'
-                        ? req.query.user_uuid
-                        : undefined;
-                if (!userUuid) {
-                    res.send(err('user_uuid is required'));
+                protectUnsubscribeResponse(res);
+                const link = signedLink(req);
+                if (!link) {
+                    res.status(403).send(linkNotValid);
                     return;
                 }
-
-                const user = await this.stores.user.getByUuid(userUuid);
+                const user = await this.stores.user.getByUuid(link.userUuid);
                 if (!user) {
                     res.send(err('User not found.'));
                     return;
                 }
-                const resubscribe = `You can turn them back on in your <a href="${origin}/dashboard#account">account settings</a>.`;
                 if (user.unsubscribed) {
                     res.send(
                         ok(`You are already unsubscribed. ${resubscribe}`),
                     );
                     return;
                 }
+                const formAction = `/unsubscribe?user_uuid=${encodeURIComponent(link.userUuid)}&amp;token=${encodeURIComponent(link.token)}`;
+                res.send(
+                    page(
+                        '&#9993;',
+                        'Unsubscribe',
+                        'Stop notification and marketing emails to this account?',
+                        '#3182ce',
+                        `<form method="post" action="${formAction}"><button type="submit">Unsubscribe</button></form>`,
+                    ),
+                );
+            },
+        );
 
-                await this.stores.user.update(user.id, { unsubscribed: 1 });
+        router.post(
+            '/unsubscribe',
+            { rateLimit: TOKEN_LINK_LIMIT },
+            async (req, res) => {
+                protectUnsubscribeResponse(res);
+                const link = signedLink(req);
+                if (!link) {
+                    res.status(403).send(linkNotValid);
+                    return;
+                }
+                const user = await this.stores.user.getByUuid(link.userUuid);
+                if (!user) {
+                    res.send(err('User not found.'));
+                    return;
+                }
+                if (!user.unsubscribed) {
+                    await this.stores.user.update(user.id, {
+                        unsubscribed: 1,
+                    });
+                }
                 res.send(
                     ok(
                         `You have successfully unsubscribed from notification and marketing emails. ${resubscribe}`,

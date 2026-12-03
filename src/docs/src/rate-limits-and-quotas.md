@@ -371,6 +371,7 @@ Per minute unless stated:
 | Legacy `/batch` request | 256 multipart parts (fields and files combined) or 256 JSON operations, 64 files, 100 MiB per file, 1 MiB per field, 256 MiB in total | Per request |
 | Signed-URL reads | 3,000/min | Per network |
 | Signed-URL writes | 600/min | Per network |
+| Signed-URL write body | 1 file, 5 GiB per file, 16 fields, 64 KiB per field, 5 GiB + 2 MiB total | Per request |
 | Signed-URL concurrent requests | 60 | Per network |
 | Thumbnail read URLs | Valid for at least 6 days and 23 hours, refreshed hourly | Per URL |
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |
@@ -379,7 +380,7 @@ Per minute unless stated:
 
 Non-write operations (mkdir/shortcut/move/delete) inside a legacy `/batch` request also count against the Mutations limits above.
 
-A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`). `puter.fs.upload()` already splits larger uploads into requests of 500.
+A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`). `puter.fs.upload()` already splits larger uploads into requests of 500. A signed-URL write body over its cap fails with `413` and leaves the file as it was.
 
 An upload is in progress from `startWrite`/`startBatchWrite` (which `puter.fs.upload()` and `puter.fs.write()` use) until it completes, is cancelled, or expires. The count includes uploads by collaborators into the account's folders. Over the limit, new uploads fail with `429 too_many_requests` until some finish.
 
@@ -528,13 +529,15 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 | ----- | ----- | ----- |
 | Password sign-in requests | 10 per 15 min | Per network |
 | Password sign-in requests | 50 per 15 min | Per IP address |
+| Sign-in requests through a provider (Google, Apple, Microsoft) | 30/min | Per network |
+| Sign-in requests through a provider (Google, Apple, Microsoft) | 120/min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
 | Wrong two-factor or recovery codes | 10 per 30 min | Per account being signed into |
 | Wrong email confirmation codes | 10/hour, 20/day | Per account |
 | Email confirmation code lifetime | 1 hour from when it was sent | Per code |
 | Response time of a sign-in provider (Google, Apple, Microsoft) | 10 s, then that sign-in fails | Per call to the provider |
 
-Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing.
+Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing. A sign-in through a provider makes two requests, one when it starts and one when the provider sends the browser back.
 
 - **Wrong passwords.** Once either window is spent, password sign-in to that account answers `429` with `errorCode: "login_locked"` and `action: "reset_password"`, even for the right password, until the window passes. A browser that has signed in to the account before can still sign in, so the owner isn't locked out by someone else's guesses. Any new password ends the lockout at once, whether the owner changes it, resets it by email, or a team admin sets it. The owner is emailed when a lockout starts. An account with no email address is never locked, since it has no way to reset its password.
 - **Email confirmation codes.** A code older than an hour answers `400` with `code: "confirmation_code_expired"`; send a new one. Over the wrong-code limit, confirming answers `429` until the window passes, even for the right code. Sending a new code doesn't reset the count.
@@ -953,7 +956,7 @@ When the holder's balance runs out, deliveries stop and persistent subscriptions
 | ------------------------- | ---- | ---- | --------- |
 | Relay tokens per minute   | 60   | 30   | 10        |
 
-The relay checks each token against Puter, at most **300 checks/min** per relay IP.
+The relay checks a token with Puter each time it opens a connection, at most **300 checks/min** per account. Every token an account creates counts toward that one limit. A connection over the limit is refused the same way as one with an invalid token.
 
 ### Peer connections
 

@@ -3142,12 +3142,13 @@ if (window.opener) {
 
         try {
             this.clients.event?.emit(
-                'user.email-changed' as never,
+                'user.email-changed',
                 {
                     user_id: user.id,
+                    userUuid: user.uuid,
                     old_email: user.email ?? null,
                     new_email: newEmail,
-                } as never,
+                },
                 {},
             );
         } catch {

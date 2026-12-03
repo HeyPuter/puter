@@ -168,6 +168,17 @@ describe('MeteringService', () => {
     const waitFor = (fn: () => unknown | Promise<unknown>) =>
         vi.waitFor(fn, { timeout: 2000, interval: 10 });
 
+    /** Counts reads of `uuid`'s addons record from here on. */
+    const watchAddonsReads = (uuid: string) => {
+        const key = `${POLICY_PREFIX}:actor:${uuid}:addons`;
+        const getSpy = vi.spyOn(server.stores.kv, 'get');
+        return {
+            count: () =>
+                getSpy.mock.calls.filter(([args]) => args.key === key).length,
+            restore: () => getSpy.mockRestore(),
+        };
+    };
+
     // ── Subscriptions ────────────────────────────────────────────────
 
     describe('getActorSubscription', () => {
@@ -616,6 +627,26 @@ describe('MeteringService', () => {
                 'outer.pubsub.metering.subscription-changed',
                 seen,
             );
+        });
+
+        it('does not cache a resolver result that predates invalidation', async () => {
+            let finishLookup!: () => void;
+            const blocked = new Promise<void>((resolve) => {
+                finishLookup = resolve;
+            });
+            const resolver = vi.fn(async () => {
+                await blocked;
+                return null;
+            });
+            target.registerDefaultSubscriptionResolver(resolver);
+
+            const pending = target.getActorSubscription(actor);
+            target.invalidateActorSubscription(actor.user.uuid!);
+            finishLookup();
+            await pending;
+
+            await target.getActorSubscription(actor);
+            expect(resolver).toHaveBeenCalledTimes(2);
         });
 
         it('drops its own copy when another node announces a change', async () => {
@@ -1195,11 +1226,11 @@ describe('MeteringService', () => {
         it('reads addons once while no purchased credit is left, again after a grant', async () => {
             const spender: Actor = { user: makeUser() };
             const sub = await target.getActorSubscription(spender);
-            const addonsSpy = vi.spyOn(target, 'getActorAddons');
+            const addonsReads = watchAddonsReads(spender.user.uuid!);
             try {
                 await target.incrementUsage(spender, 'kv:read', 1, 10);
                 await target.incrementUsage(spender, 'kv:read', 1, 10);
-                expect(addonsSpy).toHaveBeenCalledTimes(1);
+                expect(addonsReads.count()).toBe(1);
 
                 // A grant drops it, and the next overage draws on the grant.
                 await target.updateAddonCredit(spender.user.uuid!, 5_000_000);
@@ -1209,26 +1240,26 @@ describe('MeteringService', () => {
                     1,
                     sub.monthUsageAllowance,
                 );
-                expect(addonsSpy).toHaveBeenCalledTimes(2);
-                await waitFor(async () => {
-                    const addons = await target.getActorAddons(spender);
-                    expect(addons.consumedPurchaseCredits).toBe(20);
-                });
+                expect(addonsReads.count()).toBe(2);
             } finally {
-                addonsSpy.mockRestore();
+                addonsReads.restore();
             }
+            await waitFor(async () => {
+                const addons = await target.getActorAddons(spender);
+                expect(addons.consumedPurchaseCredits).toBe(20);
+            });
         });
 
         it('reads addons on every increment while purchased credit is left', async () => {
             const holder: Actor = { user: makeUser() };
             await target.updateAddonCredit(holder.user.uuid!, 5_000_000);
-            const addonsSpy = vi.spyOn(target, 'getActorAddons');
+            const addonsReads = watchAddonsReads(holder.user.uuid!);
             try {
                 await target.incrementUsage(holder, 'kv:read', 1, 10);
                 await target.incrementUsage(holder, 'kv:read', 1, 10);
-                expect(addonsSpy).toHaveBeenCalledTimes(2);
+                expect(addonsReads.count()).toBe(2);
             } finally {
-                addonsSpy.mockRestore();
+                addonsReads.restore();
             }
         });
 
@@ -2999,7 +3030,7 @@ describe('MeteringService', () => {
         it('shares one refresh across concurrent callers with nothing cached', async () => {
             expect(creditCache().has(actor.user.uuid!)).toBe(false);
 
-            const addonsSpy = vi.spyOn(target, 'getActorAddons');
+            const addonsReads = watchAddonsReads(actor.user.uuid!);
             const answers = await Promise.all(
                 Array.from({ length: 8 }, () =>
                     target.hasAnyUsageCached(actor),
@@ -3010,9 +3041,9 @@ describe('MeteringService', () => {
             // Without single-flight this is one read per caller — the cache is
             // empty until the first refresh resolves, so every one of them
             // misses.
-            expect(addonsSpy).toHaveBeenCalledTimes(1);
+            expect(addonsReads.count()).toBe(1);
             expect(creditRefreshes().size).toBe(0);
-            addonsSpy.mockRestore();
+            addonsReads.restore();
         });
 
         it('drops the cached answer when credit is added', async () => {
@@ -5181,15 +5212,129 @@ describe('MeteringService', () => {
                     target.incrementUsage(actor, 'kv:read', 1, 10),
                 ),
             );
-            expect((await exactAddons()).overdrawn).toBeLessThan(0);
-            expect(await exactBalance()).toBe(0);
-
-            // The next settle writes the double payoff off both counters.
-            await target.incrementUsage(actor, 'kv:read', 1, 10);
             const addons = await exactAddons();
             expect(addons.overdrawn).toBe(0);
             expect(addons.consumedPurchaseCredits).toBe(1500);
             expect(await exactBalance()).toBe(0);
+        });
+
+        it('repays what a top-up smaller than the debt covers', async () => {
+            await owing(1000);
+            await target.updateAddonCredit(actor.user.uuid!, 500);
+            const hold = await backedHold(100);
+            const consumedKey = `${POLICY_PREFIX}:actor:${actor.user.uuid}:addonsConsumed`;
+            const incrSpy = vi.spyOn(server.stores.kv, 'incr');
+            try {
+                await target.incrementUsage(actor, 'kv:read', 1, 100);
+                // Nothing to take back.
+                expect(
+                    incrSpy.mock.calls.filter(
+                        ([args]) => args.key === consumedKey,
+                    ),
+                ).toHaveLength(1);
+            } finally {
+                incrSpy.mockRestore();
+            }
+            await (hold as CreditHold).release();
+
+            const addons = await exactAddons();
+            expect(addons.consumedPurchaseCredits).toBe(500);
+            expect(addons.overdrawn).toBe(600);
+            expect(await exactBalance()).toBe(-600);
+        });
+
+        it.each([
+            [
+                'a top-up',
+                () => target.updateAddonCredit(actor.user.uuid!, 500),
+                500,
+            ],
+            [
+                'credit bought before consumption moved off the addons record',
+                async () => {
+                    await server.stores.kv.incr({
+                        key: `${POLICY_PREFIX}:actor:${actor.user.uuid}:addons`,
+                        pathAndAmountMap: {
+                            purchasedCredits: 2000,
+                            consumedPurchaseCredits: 1500,
+                        },
+                    });
+                    target.invalidateActorCredits(actor.user.uuid!);
+                },
+                2000,
+            ],
+        ])(
+            'repays a debt larger than %s once when concurrent settles read the same balance',
+            async (_label, topUp, purchased) => {
+                await owing(1000);
+                await topUp();
+                expect(await exactBalance()).toBe(-500);
+                const hold = await backedHold(200);
+
+                // Both settles read the balance before either writes.
+                const consumedKey = `${POLICY_PREFIX}:actor:${actor.user.uuid}:addonsConsumed`;
+                const realGet = server.stores.kv.get.bind(server.stores.kv);
+                let reads = 0;
+                let bothRead!: () => void;
+                const read = new Promise<void>((r) => (bothRead = r));
+                const getSpy = vi
+                    .spyOn(server.stores.kv, 'get')
+                    .mockImplementation(async (...args) => {
+                        const result = await realGet(...args);
+                        if (args[0].key === consumedKey) {
+                            if (++reads === 2) bothRead();
+                            await read;
+                        }
+                        return result;
+                    });
+                try {
+                    await Promise.all([
+                        target.incrementUsage(actor, 'kv:read', 1, 100),
+                        target.incrementUsage(actor, 'kv:read', 1, 100),
+                    ]);
+                } finally {
+                    getSpy.mockRestore();
+                }
+                expect(reads).toBe(2);
+                await (hold as CreditHold).release();
+
+                // 1000 owed, less 500 repaid, plus 200 spent.
+                const addons = await exactAddons();
+                expect(addons.overdrawn).toBe(700);
+                expect(addons.consumedPurchaseCredits).toBe(purchased);
+                expect(await exactBalance()).toBe(-700);
+            },
+        );
+
+        it('preserves credit from a top-up after a settle read the balance', async () => {
+            const uuid = actor.user.uuid!;
+            await owing(1000);
+            await target.updateAddonCredit(uuid, 500);
+            const hold = await backedHold(200);
+            const consumedKey = `${POLICY_PREFIX}:actor:${uuid}:addonsConsumed`;
+            const realIncr = server.stores.kv.incr.bind(server.stores.kv);
+            let toppedUp = false;
+            const incrSpy = vi.spyOn(server.stores.kv, 'incr');
+            incrSpy.mockImplementation(async (...args) => {
+                if (args[0].key === consumedKey && !toppedUp) {
+                    toppedUp = true;
+                    await target.updateAddonCredit(uuid, 500);
+                }
+                return realIncr(...args);
+            });
+            try {
+                await target.incrementUsage(actor, 'kv:read', 1, 100);
+            } finally {
+                incrSpy.mockRestore();
+                await (hold as CreditHold).release();
+            }
+            expect(toppedUp).toBe(true);
+            expect(await exactAddons()).toMatchObject({
+                purchasedCredits: 1000,
+                consumedPurchaseCredits: 500,
+                overdrawn: 600,
+            });
+            expect(await exactBalance()).toBe(-100);
         });
 
         it('owes new spend in full after a double payoff', async () => {
@@ -5198,7 +5343,9 @@ describe('MeteringService', () => {
             await target.incrementUsage(actor, 'kv:read', 1, 250);
             await (hold as CreditHold).release();
 
-            expect((await exactAddons()).overdrawn).toBe(250);
+            const addons = await exactAddons();
+            expect(addons.overdrawn).toBe(250);
+            expect(addons.consumedPurchaseCredits).toBe(1000);
             expect(await exactBalance()).toBe(-250);
             expect(await backedHold(OVERDRAFT - 250 + 1)).toBeNull();
         });

@@ -52,6 +52,7 @@ import {
 import { blocksAllShares } from './shareBlocks.js';
 import type { ResolvedShare } from './ShareService';
 import { withRedisLock } from '../../util/redisLock.js';
+import { unsubscribeUrl } from '../../util/unsubscribeLink.js';
 
 /**
  * How long one sharer stays quiet after reaching a recipient, and how long a
@@ -1065,11 +1066,15 @@ export class ShareNotificationService extends PuterService {
                                 linkApp,
                                 first.recipientUuid,
                             ),
-                            // The template composes the unsubscribe URL from
-                            // the origin, so `?` and `=` stay literal instead
-                            // of escaping to `&#x3D;`.
-                            origin: this.#appLink(),
-                            unsubscribe_uuid: first.recipientUuid ?? null,
+                            // No signing secret: send without the link.
+                            unsubscribe_url:
+                                first.recipientUuid && this.config.jwt_secret_v2
+                                    ? unsubscribeUrl(
+                                          this.#appLink(),
+                                          first.recipientUuid,
+                                          this.config.jwt_secret_v2,
+                                      )
+                                    : null,
                         },
                         { stream: 'notify' },
                     );

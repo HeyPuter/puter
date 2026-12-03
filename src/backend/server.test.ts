@@ -773,6 +773,9 @@ describe('PuterServer request parsing', () => {
             req.ua = { browser: { name: 'set' }, os: {}, device: {} };
             res.json({ ua: req.ua });
         });
+        extension.get('/query-probe', (req: Request, res: Response) => {
+            res.json({ first: req.query, second: req.query });
+        });
         extension.post('/raw-probe', (req: Request, res: Response) => {
             res.json({
                 isBuffer: Buffer.isBuffer(req.rawBody),
@@ -925,6 +928,19 @@ describe('PuterServer request parsing', () => {
             'user-agent': 'curl/8.0',
         });
         expect(JSON.parse(res.body).ua.browser).toEqual({ name: 'set' });
+    });
+
+    it('leaves a repeated query key out of every read of req.query', async () => {
+        const res = await rawRequest(
+            port,
+            '/query-probe?q=a&q=b&single=x&empty=',
+            { host: host() },
+        );
+        const expected = { single: 'x', empty: '' };
+        expect(JSON.parse(res.body)).toEqual({
+            first: expected,
+            second: expected,
+        });
     });
 
     it('keeps the exact JSON bytes next to the parsed body', async () => {

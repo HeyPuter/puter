@@ -18,18 +18,31 @@
  */
 
 import type { Request, Response } from 'express';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import {
     assertNotSuspended,
     assertVerifiedAccount,
 } from '../../core/http/middleware/gates.js';
+import { consumeRouteRateLimit } from '../../core/http/middleware/rateLimit.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
+import type { RouteRateLimit } from '../../core/http/types.js';
 import { PuterController } from '../types.js';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
 } from '../../services/metering/consts.js';
+
+/**
+ * The relay checks once per connection. Leave room for reconnects across an
+ * account's devices and give guests a separate budget per token.
+ */
+export const WISP_VERIFY_LIMIT: RouteRateLimit = {
+    scope: 'wisp-token-verify',
+    limit: 300,
+    window: 60_000,
+};
 
 /**
  * WISP relay token controller — create and verify short-lived JWT tokens for
@@ -96,7 +109,7 @@ export class WispController extends PuterController {
                     $v: '0.0.0',
                     guest: true,
                 },
-                { expiresIn: '1d' },
+                { expiresIn: '1d', jwtid: randomUUID() },
             );
             res.json({ token, server: wispCfg.server ?? null });
         }
@@ -128,6 +141,21 @@ export class WispController extends PuterController {
         }
 
         const isGuest = Boolean(decoded.guest);
+        // A token without an account gets a bucket of its own.
+        const bucket =
+            !isGuest && decoded.user_uid
+                ? `user:${String(decoded.user_uid)}`
+                : `token:${createHash('sha256').update(bodyToken).digest('base64url')}`;
+        const allowed = await consumeRouteRateLimit(req, {
+            ...WISP_VERIFY_LIMIT,
+            key: () => bucket,
+        });
+        if (!allowed) {
+            throw new HttpError(429, 'Too many requests.', {
+                legacyCode: 'too_many_requests',
+            });
+        }
+
         const user = isGuest ? null : await this.#liveUserFor(decoded);
 
         // Build policy event — extensions can deny via extension.on('wisp.get-policy')
