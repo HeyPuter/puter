@@ -722,6 +722,39 @@ export class UserStore extends PuterStore {
         );
     }
 
+    /** Replaces a pending address while the account has no confirmed address. */
+    async retargetUnconfirmedEmail(
+        userId: number,
+        {
+            email,
+            cleanEmail,
+            code,
+            token,
+        }: {
+            email: string | null;
+            cleanEmail: string | null;
+            code: string | null;
+            token: string | null;
+        },
+    ): Promise<boolean> {
+        const unconfirmed =
+            "(`email` IS NULL OR `email` = '' OR `email_confirmed` = " +
+            this.clients.db.booleanLiteral(false) +
+            ')';
+        return this.#write(
+            userId,
+            {
+                email,
+                clean_email: cleanEmail,
+                requires_email_confirmation: Boolean(code),
+                email_confirmed: false,
+                email_confirm_code: code,
+                email_confirm_token: token,
+            },
+            unconfirmed,
+        );
+    }
+
     /**
      * Assign a referral code to an account that doesn't have one yet.
      *
