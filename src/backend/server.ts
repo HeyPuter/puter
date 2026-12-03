@@ -36,6 +36,7 @@ import { createAuthProbe } from './core/http/middleware/authProbe';
 import { createRequestContextMiddleware } from './core/http/middleware/requestContext';
 import { createFingerprintMiddleware } from './core/http/middleware/fingerprint';
 import { createErrorHandler } from './core/http/middleware/errorHandler';
+import { parseQueryString } from './core/http/requestQuery';
 import { createJsonBodyParser } from './core/http/middleware/jsonBody';
 import {
     createLargeJsonBodyParser,
@@ -293,6 +294,9 @@ export class PuterServer {
             'subdomain offset',
             subdomainOffsetForDomain(this.#config.domain),
         );
+        // Express re-parses `req.query` on every read, so dropping repeated
+        // keys has to happen in the parser itself.
+        this.#app.set('query parser', parseQueryString);
         this.#installGlobalMiddleware();
 
         // Instantiate drivers BEFORE controllers so controllers can receive
@@ -465,23 +469,6 @@ export class PuterServer {
         // until the hosting layer lands — it requires UA + context gating.
         this.#app.use((_req, res, next) => {
             res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-            next();
-        });
-
-        // -- Query param sanitization --------------------------------
-        // Strip non-primitive query values. Express 5's default simple
-        // parser mostly avoids these, but when `extended` qs is enabled
-        // (or a client tricks the parser) arrays/objects can sneak in.
-        this.#app.use((req, _res, next) => {
-            if (req.query) {
-                const allowed = ['string', 'number', 'boolean'];
-                for (const k of Object.keys(req.query)) {
-                    const v = req.query[k];
-                    if (v != null && !allowed.includes(typeof v)) {
-                        delete req.query[k];
-                    }
-                }
-            }
             next();
         });
 
