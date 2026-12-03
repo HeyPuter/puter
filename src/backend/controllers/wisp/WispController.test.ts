@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PuterRouter } from '../../core/http/PuterRouter.js';
 import { PuterServer } from '../../server.js';
 import { createTestUser, setupTestServer } from '../../testUtil.js';
-import type { WispController } from './WispController.js';
+import { WISP_VERIFY_LIMIT, type WispController } from './WispController.js';
 
 let server: PuterServer;
 let controller: WispController;
@@ -299,7 +299,7 @@ describe('WispController', () => {
 
         // Every request here has the same (absent) address, as checks
         // forwarded by one relay do.
-        const VERIFY_LIMIT = 60;
+        const VERIFY_LIMIT = WISP_VERIFY_LIMIT.limit;
 
         it('limits checks per account, not per address', async () => {
             const first = await freshUser();

@@ -954,7 +954,7 @@ When the holder's balance runs out, deliveries stop and persistent subscriptions
 | ------------------------- | ---- | ---- | --------- |
 | Relay tokens per minute   | 60   | 30   | 10        |
 
-The relay checks a token with Puter each time it opens a connection, at most **60 checks/min** per account. Every token an account creates counts toward that one limit.
+The relay checks a token with Puter each time it opens a connection, at most **300 checks/min** per account. Every token an account creates counts toward that one limit. A connection over the limit is refused the same way as one with an invalid token.
 
 ### Peer connections
 

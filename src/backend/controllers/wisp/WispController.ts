@@ -37,11 +37,13 @@ import {
 /**
  * Token checks per account, charged once the signature holds. Every check
  * arrives from the relay, so a per-address bucket would be one shared by all
- * of its users.
+ * of its users. The relay checks once per connection and reads a refusal as a
+ * bad token, so this sits well above the mint limit to leave room for
+ * reconnects across an account's pages and devices.
  */
-const WISP_VERIFY_LIMIT: RouteRateLimit = {
+export const WISP_VERIFY_LIMIT: RouteRateLimit = {
     scope: 'wisp-token-verify',
-    limit: 60,
+    limit: 300,
     window: 60_000,
 };
 
