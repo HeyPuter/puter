@@ -1503,6 +1503,118 @@ describe('MeteringService', () => {
             );
             alarmSpy.mockRestore();
         });
+
+        it('counts owed overdraft as budget, but not spend past it', async () => {
+            const owingActor: Actor = { user: makeUser() };
+            const allowance = (await target.getActorSubscription(owingActor))
+                .monthUsageAllowance;
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+
+            const headroom = await target.getUsageHeadroom(owingActor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(owingActor, allowance * 3, {
+                within: { ...headroom, overdraft: allowance * 3 },
+            });
+            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
+            for (let i = 0; i < 3; i++) {
+                await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            }
+            await (hold as CreditHold).release();
+            expect(
+                (
+                    await target.getActorAddons(owingActor, {
+                        consistentRead: true,
+                    })
+                ).overdrawn,
+            ).toBe(allowance * 3);
+            expect(wasOveruseAlarmed(alarmSpy)).toBe(false);
+
+            // Nothing backs this one, so it is dropped rather than owed.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            expect(alarmSpy).toHaveBeenCalledWith(
+                expect.stringContaining('usage exceeded'),
+                expect.stringContaining('(2x their monthly credits)'),
+                expect.objectContaining({ overdrawn: allowance * 3 }),
+                'warning',
+            );
+            alarmSpy.mockRestore();
+        });
+
+        it('does not count credit that repays owed spend twice', async () => {
+            const owingActor: Actor = { user: makeUser() };
+            const allowance = (await target.getActorSubscription(owingActor))
+                .monthUsageAllowance;
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            const headroom = await target.getUsageHeadroom(owingActor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(owingActor, allowance * 2, {
+                within: { ...headroom, overdraft: allowance * 2 },
+            });
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            await (hold as CreditHold).release();
+            // Dropped, which takes net usage to 2x.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+
+            await target.updateAddonCredit(owingActor.user.uuid!, allowance);
+            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
+            // Repays `allowance` of the debt; net usage stays at 2x.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, 1_000);
+
+            expect(
+                (
+                    await target.getActorAddons(owingActor, {
+                        consistentRead: true,
+                    })
+                ).overdrawn,
+            ).toBe(allowance);
+            expect(wasOveruseAlarmed(alarmSpy)).toBe(false);
+            alarmSpy.mockRestore();
+        });
+
+        it('does not count owed spend the allowance pays off as new usage', async () => {
+            const policy = {
+                id: 'overuse-allowance-raise',
+                monthUsageAllowance: 50_000_000,
+                monthlyStorageAllowance: 1024 * 1024 * 1024,
+            };
+            target.registerPolicy(policy);
+            target.registerSubscriptionResolver(async () => policy.id);
+            const owingActor: Actor = { user: makeUser() };
+            const allowance = policy.monthUsageAllowance;
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            const headroom = await target.getUsageHeadroom(owingActor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(owingActor, allowance * 2, {
+                within: { ...headroom, overdraft: allowance * 2 },
+            });
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            await (hold as CreditHold).release();
+            // Dropped, which takes net usage to 3x.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+
+            // A plan change doubles the allowance, and its headroom pays off
+            // half the debt. Net usage stays at 2x the new allowance.
+            await target.setMonthAllowance(
+                owingActor.user.uuid!,
+                policy.id,
+                allowance * 2,
+            );
+            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
+            await target.incrementUsage(owingActor, 'ai:chat', 1, 1_000);
+
+            expect(
+                (
+                    await target.getActorAddons(owingActor, {
+                        consistentRead: true,
+                    })
+                ).overdrawn,
+            ).toBe(allowance);
+            expect(wasOveruseAlarmed(alarmSpy)).toBe(false);
+            alarmSpy.mockRestore();
+        });
     });
 
     // ── batchIncrementUsages ─────────────────────────────────────────
