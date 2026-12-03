@@ -2,6 +2,11 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 3, 2026
+
+- Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.
+- Fixed [`puter.hosting`](/Hosting/) methods rejecting a full host whose subdomain contains a hyphen, such as `my-site.puter.site`. The host is reduced to the subdomain label like any other full host.
+
 ## December 2, 2026
 
 - Fixed streamed responses from the OpenAI-compatible `/puterai/openai/v1/chat/completions` endpoint leaving out the assistant `role` in the first chunk. The official OpenAI SDK's stream helpers, such as `chat.completions.stream()` and `finalChatCompletion()`, failed with `missing role for choice 0`.
