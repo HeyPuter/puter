@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { PuterController } from '../types.js';
 import type { PuterRouter } from '../../core/http/PuterRouter';
 import { HttpError } from '../../core/http/HttpError.js';
@@ -47,6 +47,11 @@ const TOKEN_LINK_LIMIT = {
 
 /** A sitemap holds at most 50,000 URLs; one goes to the docs. */
 const SITEMAP_MAX_APPS = 49_999;
+
+const protectUnsubscribeResponse = (res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+};
 
 export class StaticPagesController extends PuterController {
     registerRoutes(router: PuterRouter) {
@@ -266,6 +271,7 @@ export class StaticPagesController extends PuterController {
             '/unsubscribe',
             { rateLimit: TOKEN_LINK_LIMIT },
             async (req, res) => {
+                protectUnsubscribeResponse(res);
                 const link = signedLink(req);
                 if (!link) {
                     res.status(403).send(linkNotValid);
@@ -299,6 +305,7 @@ export class StaticPagesController extends PuterController {
             '/unsubscribe',
             { rateLimit: TOKEN_LINK_LIMIT },
             async (req, res) => {
+                protectUnsubscribeResponse(res);
                 const link = signedLink(req);
                 if (!link) {
                     res.status(403).send(linkNotValid);

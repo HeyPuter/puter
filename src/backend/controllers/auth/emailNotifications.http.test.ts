@@ -99,6 +99,8 @@ describe('POST /auth/email-notifications', () => {
 
         // Opening the link only asks; the form's POST unsubscribes.
         const page = await fetch(link);
+        expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+        expect(page.headers.get('cache-control')).toBe('no-store');
         expect(await page.text()).toContain('<form method="post"');
         expect((await whoami(token)).email_notifications).toBe(true);
 
@@ -108,6 +110,8 @@ describe('POST /auth/email-notifications', () => {
             body: '',
         });
         expect(posted.status).toBe(200);
+        expect(posted.headers.get('referrer-policy')).toBe('no-referrer');
+        expect(posted.headers.get('cache-control')).toBe('no-store');
         expect(await posted.text()).toContain('/dashboard#account');
         expect((await whoami(token)).email_notifications).toBe(false);
 
