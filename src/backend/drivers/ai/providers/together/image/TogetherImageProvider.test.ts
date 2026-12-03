@@ -113,6 +113,7 @@ describe('TogetherImageProvider construction', () => {
         expect(togetherCtor).toHaveBeenCalledWith({
             apiKey: 'test-key',
             fetch: expect.any(Function),
+            maxRetries: 0,
         });
     });
 

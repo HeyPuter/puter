@@ -28,7 +28,7 @@ import {
 } from '../../../../util/aiCostFactor.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
 import { assertScalarOptions } from '../../shared/scalarOptions.js';
-import { emitMediaLog } from '../../shared/mediaLog.js';
+import { withMediaLog } from '../../shared/mediaLog.js';
 import { resolveFileInput } from '../../../util/fileInput.js';
 import {
     type ProviderCatalog,
@@ -205,15 +205,17 @@ export class OCRDriver extends PuterDriver {
             },
         );
 
-        emitMediaLog(this.clients.event, {
-            kind: 'ocr',
-            actor,
-            parameters: args,
-            model: model.id,
-            provider: model.provider,
-        });
-
-        return provider.recognize(resolved, args, model, actor);
+        return withMediaLog(
+            this.clients.event,
+            {
+                kind: 'ocr',
+                actor,
+                parameters: args,
+                model: model.id,
+                provider: model.provider,
+            },
+            () => provider.recognize(resolved, args, model, actor),
+        );
     }
 
     /**

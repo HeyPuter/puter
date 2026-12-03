@@ -26,7 +26,7 @@ import {
 } from '../../../../util/aiCostFactor.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
 import { assertScalarOptions } from '../../shared/scalarOptions.js';
-import { emitMediaLog } from '../../shared/mediaLog.js';
+import { withMediaLog } from '../../shared/mediaLog.js';
 import { ProviderRegistry } from '../../shared/providerRegistry.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
 import {
@@ -139,9 +139,12 @@ export class SpeechToTextDriver extends PuterDriver {
         assertScalarOptions(args, SCALAR_OPTIONS);
         const provider = this.#provider(args);
         const providerArgs = this.#providerArgs(args);
+        const run = () => provider[method](providerArgs);
         const actor = Context.get('actor');
-        if (actor) {
-            emitMediaLog(this.clients.event, {
+        if (!actor) return run();
+        return withMediaLog(
+            this.clients.event,
+            {
                 kind: 'stt',
                 actor,
                 parameters: providerArgs,
@@ -150,9 +153,9 @@ export class SpeechToTextDriver extends PuterDriver {
                         ? providerArgs.model
                         : null,
                 provider: provider.providerName,
-            });
-        }
-        return provider[method](providerArgs);
+            },
+            run,
+        );
     }
 
     // -- Provider routing --------------------------------------------

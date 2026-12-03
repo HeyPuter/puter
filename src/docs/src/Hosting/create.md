@@ -21,6 +21,8 @@ puter.hosting.create(options)
 
 A string containing the name of the subdomain you want to create.
 
+Both forms also accept the site's full host, such as `example.puter.site` or `example.puter.com`, and use only the subdomain part.
+
 #### `dirPath` (String) (required)
 
 A string containing the path to the directory you want to serve.

@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { EventClient } from '../clients/event/EventClient.js';
 import type { Actor } from '../core/actor';
 import { Context } from '../core/context.js';
@@ -111,39 +112,108 @@ const scaleCost = (cost: number, factor: number): number =>
 /** Context key for the pre-factor µ¢ of each AI charge the request recorded. */
 const REQUEST_COSTS_KEY = 'aiRecordedCosts';
 
-/** Context key for the completion id of the media request being served. */
-const MEDIA_LOG_KEY = 'aiMediaLogCompletionId';
+/** An AI request's log entry, held until the request is answered or charged. */
+export interface AiRequestLog {
+    /** Emits the entry. Only the first call does anything. */
+    emit(): void;
+    /** A media request's completion id, which its charges are reported under. */
+    readonly mediaCompletionId?: string;
+}
 
 /**
- * Ties the AI charges the rest of the current request records to the media
- * request logged under `completionId`: each is reported on
- * `ai.log.media.cost`.
+ * The held log entry of the AI call being served. Its own scope rather than a
+ * `Context` key, so AI calls that overlap in one request each keep theirs.
  */
-export const tieChargesToMediaLog = (completionId: string): void => {
-    if (Context.current()) Context.set(MEDIA_LOG_KEY, completionId);
+const requestLogs = new AsyncLocalStorage<AiRequestLog>();
+
+const newRequestLog = (
+    emitEntry: () => void,
+    mediaCompletionId?: string,
+): AiRequestLog => {
+    let pending: (() => void) | null = emitEntry;
+    return {
+        emit: () => {
+            const run = pending;
+            pending = null;
+            run?.();
+        },
+        mediaCompletionId,
+    };
 };
 
 /**
- * Notes what each usage will cost before the factor, as the ledger counts it,
- * and reports the charge when it belongs to a logged media request.
+ * Holds an AI call's log entry until `emit` is called on the result or the call
+ * records a charge, so a call that fails without costing anything is never
+ * logged. Covers the rest of the calling async function and the work it starts;
+ * call it after an await, or the entry reaches the caller too.
+ */
+export const holdAiRequestLog = (emitEntry: () => void): AiRequestLog => {
+    const log = newRequestLog(emitEntry);
+    requestLogs.enterWith(log);
+    return log;
+};
+
+/**
+ * Runs `run` with its log entry held as `holdAiRequestLog` does, and emits the
+ * entry once `run` resolves. Charges are reported on `ai.log.media.cost` under
+ * `mediaCompletionId`.
+ */
+export const withHeldMediaLog = <T>(
+    emitEntry: () => void,
+    mediaCompletionId: string,
+    run: () => Promise<T>,
+): Promise<T> => {
+    const log = newRequestLog(emitEntry, mediaCompletionId);
+    return requestLogs.run(log, async () => {
+        const result = await run();
+        log.emit();
+        return result;
+    });
+};
+
+/**
+ * `fn`, bound to the held log of the AI call it's created in: a charge it
+ * records after the call returns, such as when a streamed reply is read, still
+ * reaches that call's log.
+ */
+export const bindToAiRequestLog = <A extends unknown[], R>(
+    fn: (...args: A) => R,
+): ((...args: A) => R) => {
+    const log = requestLogs.getStore();
+    if (!log) return fn;
+    return (...args) => requestLogs.run(log, () => fn(...args));
+};
+
+/**
+ * Notes what each usage will cost before the factor, as the ledger counts it. A
+ * charge releases the held log entry of the AI call making it and, for a media
+ * call, is reported under it.
  */
 const noteRequestCosts = (events: EventClient, usages: UsageInput[]): void => {
-    if (!Context.current()) return;
-    let costs = Context.get(REQUEST_COSTS_KEY) as number[] | undefined;
-    if (!costs) {
-        costs = [];
-        Context.set(REQUEST_COSTS_KEY, costs);
+    let costs: number[] | undefined;
+    if (Context.current()) {
+        costs = Context.get(REQUEST_COSTS_KEY) as number[] | undefined;
+        if (!costs) {
+            costs = [];
+            Context.set(REQUEST_COSTS_KEY, costs);
+        }
     }
     let charged = 0;
     for (const { usageAmount, costOverride } of usages) {
         // The ledger skips a zero amount and charges nothing for no price.
         if (usageAmount === 0 || !Number.isFinite(costOverride)) continue;
-        costs.push(costOverride as number);
+        costs?.push(costOverride as number);
         charged += costOverride as number;
     }
-    const completionId = Context.get(MEDIA_LOG_KEY);
-    if (typeof completionId === 'string' && charged > 0) {
-        events.emit('ai.log.media.cost', { completionId, ucents: charged }, {});
+    const log = requestLogs.getStore();
+    if (!log || !(charged > 0)) return;
+    log.emit();
+    if (log.mediaCompletionId) {
+        events.emit(
+            'ai.log.media.cost',
+            { completionId: log.mediaCompletionId, ucents: charged },
+            {},
+        );
     }
 };
 
