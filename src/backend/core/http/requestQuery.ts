@@ -20,6 +20,11 @@
 import querystring from 'node:querystring';
 import type { Request } from 'express';
 
+// The HTTP request line bounds the input. Repeats past querystring's default
+// key limit must still be seen by both the parser and the rejection checks.
+const parseRawQuery = (raw: string) =>
+    querystring.parse(raw, '&', '=', { maxKeys: 0 });
+
 /**
  * The app's `query parser`: express's default parser minus repeated keys, so
  * every `req.query` value is a single string.
@@ -27,7 +32,7 @@ import type { Request } from 'express';
 export const parseQueryString = (
     raw: string | null | undefined,
 ): Record<string, string> => {
-    const query = querystring.parse(raw ?? '');
+    const query = parseRawQuery(raw ?? '');
     for (const key of Object.keys(query)) {
         if (Array.isArray(query[key])) delete query[key];
     }
@@ -35,8 +40,9 @@ export const parseQueryString = (
 };
 
 const rawQuery = (req: Request): querystring.ParsedUrlQuery | null => {
-    const at = req.originalUrl.indexOf('?');
-    return at === -1 ? null : querystring.parse(req.originalUrl.slice(at + 1));
+    const url = req.originalUrl ?? req.url ?? '';
+    const at = url.indexOf('?');
+    return at === -1 ? null : parseRawQuery(url.slice(at + 1));
 };
 
 /** Whether the request's query string names `key` more than once. */

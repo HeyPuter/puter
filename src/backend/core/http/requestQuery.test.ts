@@ -68,4 +68,13 @@ describe('hasRepeatedQueryKey', () => {
         expect(hasRepeatedQueryKey(req('/list?a=1&b=2'))).toBe(false);
         expect(hasRepeatedQueryKey(req('/list'))).toBe(false);
     });
+
+    it('sees repeats beyond the default querystring key limit', () => {
+        const padding = Array.from({ length: 999 }, (_, i) => `p${i}=1`);
+        const raw = ['appUid=a', ...padding, 'appUid=b'].join('&');
+        const request = req(`/list?${raw}`);
+        expect(parseQueryString(raw).appUid).toBeUndefined();
+        expect(isQueryKeyRepeated(request, 'appUid')).toBe(true);
+        expect(hasRepeatedQueryKey(request)).toBe(true);
+    });
 });
