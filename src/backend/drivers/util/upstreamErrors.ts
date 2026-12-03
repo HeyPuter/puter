@@ -20,6 +20,9 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 
+import { HttpError } from '../../core/http/HttpError.js';
+import { readBoundedBody } from './fileInput.js';
+
 // -- Transport failures --
 
 // Transport timeouts carry no HTTP status. The Stainless SDKs (OpenAI,
@@ -115,6 +118,48 @@ export const isUpstreamConnectionError = (err: unknown): boolean => {
     );
 };
 
+const MAX_CAUSE_DEPTH = 5;
+
+// A multi-address connect reports its per-address timeouts inside an
+// AggregateError, several causes down.
+const hasTimeoutCause = (err: unknown, depth = 0): boolean => {
+    const e = asShape(err);
+    if (!e || depth > MAX_CAUSE_DEPTH) return false;
+    if (matches(e, TIMEOUT_ERROR_NAMES, TIMEOUT_ERROR_CODES)) return true;
+    const nested = err instanceof AggregateError ? err.errors : [];
+    return [e.cause, ...nested].some((c) => hasTimeoutCause(c, depth + 1));
+};
+
+/**
+ * Runs one vendor call. A connection that drops or never opens, with no HTTP
+ * status, becomes a 502 the caller can read; timeouts and every other error
+ * pass through unchanged.
+ */
+export const withUpstreamConnection = async <T>(
+    provider: string,
+    providerLabel: string,
+    call: () => Promise<T>,
+): Promise<T> => {
+    try {
+        return await call();
+    } catch (err) {
+        const e = asShape(err);
+        if (
+            !e ||
+            upstreamStatus(e) !== undefined ||
+            hasTimeoutCause(err) ||
+            !isUpstreamConnectionError(err)
+        ) {
+            throw err;
+        }
+        throw new HttpError(502, `Lost contact with ${providerLabel}`, {
+            legacyCode: 'upstream_failed',
+            fields: { provider },
+            cause: err,
+        });
+    }
+};
+
 /**
  * A failure worth retrying on the next poll: a timeout, a dropped connection,
  * or a status the provider itself treats as temporary (408, 429, 5xx). Any
@@ -170,10 +215,11 @@ export const isCreditExhaustion = (
  * routes) can ask for more room.
  */
 export const sanitizeUpstreamMessage = (
-    raw: string,
+    raw: unknown,
     maxLength: number = MAX_UPSTREAM_MESSAGE_LENGTH,
 ): string => {
-    const text = raw
+    // A provider can put an object where its docs promise a message.
+    const text = (typeof raw === 'string' ? raw : '')
         .replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ')
         .replace(/<[^>]*>/g, ' ')
         .replace(/https?:\/\/\S+/gi, ' ')
@@ -294,6 +340,79 @@ export async function upstreamFetch(
     } finally {
         clearTimeout(streamDeadline);
     }
+}
+
+/** A provider answered 2xx with a body the driver can't use. */
+export const malformedUpstreamResponse = (
+    provider: string,
+    providerLabel: string,
+): HttpError =>
+    new HttpError(502, `${providerLabel} returned an unexpected response`, {
+        legacyCode: 'upstream_failed',
+        fields: { provider },
+    });
+
+/** A provider answered with more than the caller reads. */
+const upstreamTooLarge = (
+    provider: string,
+    providerLabel: string,
+    maxBytes: number,
+): HttpError =>
+    new HttpError(502, `${providerLabel} response exceeds ${maxBytes} bytes`, {
+        legacyCode: 'upstream_failed',
+        fields: { provider },
+    });
+
+/** The JSON body of a provider's 2xx answer, read up to `maxBytes`. */
+export const upstreamJson = async (
+    provider: string,
+    providerLabel: string,
+    response: Response,
+    maxBytes: number,
+): Promise<unknown> => {
+    const body = await readBoundedBody(response, maxBytes, () =>
+        upstreamTooLarge(provider, providerLabel, maxBytes),
+    );
+    try {
+        // Decoded as `Response.json()` decodes, BOM dropped.
+        return JSON.parse(new TextDecoder().decode(body));
+    } catch {
+        throw malformedUpstreamResponse(provider, providerLabel);
+    }
+};
+
+/**
+ * `fetch` against a provider API whose verdict is in its JSON envelope: the
+ * body comes back parsed whatever the status, or as `{}` when it isn't a JSON
+ * object or array. `timeoutMs` bounds the body read too; a body over `maxBytes`
+ * rejects with `tooLarge`.
+ */
+export async function fetchBoundedJson<T extends object>(
+    url: string | URL,
+    init: RequestInit,
+    {
+        timeoutMs,
+        maxBytes,
+        tooLarge,
+    }: {
+        timeoutMs: number;
+        maxBytes: number;
+        tooLarge: (maxBytes: number) => Error;
+    },
+): Promise<{ response: Response; payload: Partial<T> }> {
+    const response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    const raw = await readBoundedBody(response, maxBytes, tooLarge);
+    let payload: Partial<T> = {};
+    try {
+        const parsed: unknown = JSON.parse(raw.toString('utf8'));
+        if (parsed && typeof parsed === 'object') payload = parsed as T;
+    } catch {
+        // Not JSON; the status alone decides.
+    }
+    return { response, payload };
 }
 
 /**

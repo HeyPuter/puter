@@ -16,10 +16,14 @@ import type { MeteringService } from '../services/metering/MeteringService.ts';
 import {
     type AiMeteringService,
     aiModelKey,
+    type AiRequestLog,
+    bindToAiRequestLog,
     factoredTotal,
+    holdAiRequestLog,
     requestAiCosts,
     withAiCostFactor,
     withAiCreditHold,
+    withHeldMediaLog,
 } from './aiCostFactor.ts';
 
 type Listener = (
@@ -154,6 +158,28 @@ describe('AI cost factor', () => {
         expect(result.total).toBe(1040 + 2080);
     });
 
+    it('records nothing for a count that is not a positive number', async () => {
+        const recorded = vi.spyOn(metering, 'batchIncrementUsages');
+
+        await scoped.utilRecordUsageObject(
+            {
+                input_tokens: 100,
+                output_tokens: '5',
+                cached_tokens: -1,
+                reasoning_tokens: NaN,
+                audio_tokens: 1e308,
+            } as unknown as Record<string, number>,
+            actor,
+            'claude:sonnet',
+        );
+
+        const amounts = recorded.mock.calls[0]![1].map(
+            ({ usageAmount }) => usageAmount,
+        );
+        recorded.mockRestore();
+        expect(amounts).toEqual([100, 0, 0, 0, 0]);
+    });
+
     it('records a usage object as it stood when recording began', async () => {
         listen(2);
         const recorded = vi.spyOn(metering, 'batchIncrementUsages');
@@ -205,6 +231,196 @@ describe('AI cost factor', () => {
             expect(ledger).toBe(1602 + 533);
         } finally {
             recorded.mockRestore();
+        }
+    });
+
+    /** A chat-style call: holds its log after an await, as the driver does. */
+    const heldCall = async (
+        logged: () => void,
+        body: (log: AiRequestLog) => Promise<void>,
+    ) => {
+        await null;
+        const log = holdAiRequestLog(logged);
+        await body(log);
+    };
+
+    it('reports each charge of a logged media request, before the factor', async () => {
+        listen(1.6);
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        try {
+            await runWithContext({ actor }, async () => {
+                // A charge before the request is logged belongs to no media log.
+                await scoped.incrementUsage(actor, 'xai:stt:second', 1, 50);
+                await withHeldMediaLog(
+                    () => {},
+                    'media-cuid',
+                    async () => {
+                        await scoped.utilRecordUsageObject(
+                            { input_tokens: 100, output_tokens: 0 },
+                            actor,
+                            'claude:sonnet',
+                            { input_tokens: 1001, output_tokens: 7 },
+                        );
+                        await scoped.incrementUsage(
+                            actor,
+                            'xai:stt:second',
+                            3,
+                            333,
+                        );
+                        // Unpriced and zero-amount usage charges nothing.
+                        await scoped.incrementUsage(
+                            actor,
+                            'xai:stt:second',
+                            0,
+                            9,
+                        );
+                        await scoped.incrementUsage(actor, 'xai:stt:second', 2);
+                    },
+                );
+                // The media log's scope ended with it.
+                await scoped.incrementUsage(actor, 'xai:stt:second', 1, 70);
+            });
+            const reported = emit.mock.calls.filter(
+                ([key]) => key === 'ai.log.media.cost',
+            );
+            expect(reported.map(([, event]) => event)).toEqual([
+                { completionId: 'media-cuid', ucents: 1001 },
+                { completionId: 'media-cuid', ucents: 333 },
+            ]);
+        } finally {
+            emit.mockRestore();
+        }
+    });
+
+    it('reports no media cost for a chat-style held log', async () => {
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        try {
+            await runWithContext({ actor }, () =>
+                heldCall(
+                    () => {},
+                    async () => {
+                        await scoped.incrementUsage(
+                            actor,
+                            'xai:stt:second',
+                            3,
+                            333,
+                        );
+                    },
+                ),
+            );
+            expect(
+                emit.mock.calls.some(([key]) => key === 'ai.log.media.cost'),
+            ).toBe(false);
+        } finally {
+            emit.mockRestore();
+        }
+    });
+
+    it("releases a held request log on the call's first charge, once", async () => {
+        const logged = vi.fn();
+        await runWithContext({ actor }, () =>
+            heldCall(logged, async (log) => {
+                // Unpriced and zero-amount usage charges nothing.
+                await scoped.incrementUsage(actor, 'xai:stt:second', 0, 9);
+                await scoped.incrementUsage(actor, 'xai:stt:second', 2);
+                expect(logged).not.toHaveBeenCalled();
+                await scoped.incrementUsage(actor, 'xai:stt:second', 3, 333);
+                await scoped.batchIncrementUsages(actor, [
+                    {
+                        usageType: 'xai:stt:second',
+                        usageAmount: 1,
+                        costOverride: 5,
+                    },
+                ]);
+                log.emit();
+            }),
+        );
+        expect(logged).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a held request log that is never answered or charged', async () => {
+        const logged = vi.fn();
+        await runWithContext({ actor }, async () => {
+            await heldCall(logged, async () => {
+                await scoped.incrementUsage(actor, 'xai:stt:second', 0, 9);
+            });
+            // The caller's own charge belongs to no held log.
+            await scoped.incrementUsage(actor, 'xai:stt:second', 3, 333);
+        });
+        expect(logged).not.toHaveBeenCalled();
+    });
+
+    it("reports a charge made after a media call returns under that call's log", async () => {
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        try {
+            await runWithContext({ actor }, async () => {
+                // As a streamed reply charges once it's read.
+                const charge = await withHeldMediaLog(
+                    () => {},
+                    'media-cuid',
+                    async () =>
+                        bindToAiRequestLog(() =>
+                            scoped.incrementUsage(
+                                actor,
+                                'xai:stt:second',
+                                1,
+                                25,
+                            ),
+                        ),
+                );
+                await charge();
+            });
+            expect(
+                emit.mock.calls
+                    .filter(([key]) => key === 'ai.log.media.cost')
+                    .map(([, event]) => event),
+            ).toEqual([{ completionId: 'media-cuid', ucents: 25 }]);
+        } finally {
+            emit.mockRestore();
+        }
+    });
+
+    it('keeps overlapping calls in one request on their own logs', async () => {
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        const logged: string[] = [];
+        const tick = () => new Promise((r) => setTimeout(r, 5));
+        try {
+            await runWithContext({ actor }, () =>
+                Promise.allSettled([
+                    // Charged, then fails after the other call started.
+                    withHeldMediaLog(
+                        () => logged.push('media'),
+                        'media-cuid',
+                        async () => {
+                            await tick();
+                            await tick();
+                            await scoped.incrementUsage(
+                                actor,
+                                'xai:stt:second',
+                                1,
+                                10,
+                            );
+                            throw new Error('stream broke');
+                        },
+                    ),
+                    // Fails without a charge.
+                    heldCall(
+                        () => logged.push('chat'),
+                        async () => {
+                            await tick();
+                            throw new Error('unsupported model');
+                        },
+                    ),
+                ]),
+            );
+            expect(logged).toEqual(['media']);
+            expect(
+                emit.mock.calls
+                    .filter(([key]) => key === 'ai.log.media.cost')
+                    .map(([, event]) => event),
+            ).toEqual([{ completionId: 'media-cuid', ucents: 10 }]);
+        } finally {
+            emit.mockRestore();
         }
     });
 
@@ -593,6 +809,29 @@ describe('AI cost factor', () => {
                     ),
                 ).rejects.toBe(boom);
                 expect(await metering.getOutstandingHolds(actor)).toBe(0);
+            } finally {
+                check.mockRestore();
+            }
+        });
+
+        it('passes a hold lifetime through to the reservation', async () => {
+            const check = vi
+                .spyOn(metering, 'reserveCreditsIfAffordable')
+                .mockImplementation((who, amount, opts) =>
+                    metering.reserveCredits(who, amount, opts),
+                );
+            try {
+                await withAiCreditHold(
+                    scoped,
+                    actor,
+                    usageType,
+                    1000,
+                    async () => 'done',
+                    { ttlMs: 60_000 },
+                );
+                expect(check).toHaveBeenCalledWith(actor, 1000, {
+                    ttlMs: 60_000,
+                });
             } finally {
                 check.mockRestore();
             }

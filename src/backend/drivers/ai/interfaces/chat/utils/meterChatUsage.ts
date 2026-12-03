@@ -19,9 +19,10 @@
 
 import type { Actor } from '../../../../../core/actor.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
+import { BoundedTtlMap } from '../../../../../util/boundedTtlMap.js';
 import type { IChatModel, ServiceSpeed } from '../types.js';
 import { serviceSpeedBillingModel } from './serviceSpeed.js';
-import { buildCostsOverride } from './pricing.js';
+import { priceTrackedUsage, type UnpricedUsageKey } from './pricing.js';
 
 /** Microcents per US dollar. */
 const MICROCENTS_PER_USD = 100_000_000;
@@ -37,6 +38,102 @@ export interface MeterChatUsageOptions {
     /** Per-key µ¢ costs that win over the model's rates. */
     costOverrides?: Record<string, number>;
 }
+
+/**
+ * `${provider}\u0000${fieldPath}` pairs already warned about. Vendors name the
+ * fields, an open set behind aggregators, so past 1,000 pairs the least
+ * recently seen is forgotten and can warn once more.
+ */
+const warnedUnread = new BoundedTtlMap<string, true>({ maxEntries: 1000 });
+
+/** Depth, entries visited and warnings per call: vendor usage is shallow. */
+const MAX_DEPTH = 6;
+const MAX_VISITS = 1000;
+const MAX_WARNINGS = 20;
+
+/**
+ * Warns, once per process for each provider (the metering key's prefix) and
+ * field path, that a vendor's raw usage carries a count its metering doesn't
+ * read: usage the catalog has no rate for yet. `read` holds dotted paths; a
+ * listed path covers everything under it. The walk is iterative, bounded and
+ * guarded, so no payload can throw or flood the log.
+ */
+export const warnUnreadUsageFields = (
+    meteringKey: string,
+    usage: unknown,
+    read: ReadonlySet<string>,
+): void => {
+    try {
+        const provider = meteringKey.split(':', 1)[0];
+        const objectEntries = (value: unknown) =>
+            typeof value === 'object' && value !== null && !Array.isArray(value)
+                ? Object.entries(value).values()
+                : undefined;
+        const root = objectEntries(usage);
+        if (!root) return;
+        // One entry iterator per level, so fields come out in the vendor's order.
+        const levels = [{ entries: root, prefix: '' }];
+        let visits = 0;
+        let warnings = 0;
+        for (let level = levels.at(-1); level; level = levels.at(-1)) {
+            const next = level.entries.next();
+            if (next.done) {
+                levels.pop();
+                continue;
+            }
+            if (++visits > MAX_VISITS) return;
+            const [key, value] = next.value;
+            const path = level.prefix + key;
+            if (read.has(path)) continue;
+            if (typeof value === 'number') {
+                if (!Number.isFinite(value) || value === 0) continue;
+                const pair = `${provider}\u0000${path}`;
+                if (!warnedUnread.shouldEmit(pair)) continue;
+                console.warn(
+                    `[ai-chat] usage field ${path} on ${meteringKey} is not read by metering`,
+                );
+                if (++warnings >= MAX_WARNINGS) return;
+                continue;
+            }
+            const entries =
+                levels.length < MAX_DEPTH ? objectEntries(value) : undefined;
+            if (entries) levels.push({ entries, prefix: `${path}.` });
+        }
+    } catch {
+        // A diagnostic: it never fails a completion whose usage is recorded.
+    }
+};
+
+/**
+ * `${meteringKey}\u0000${usageKey}` pairs already warned about. The cap sits
+ * far above the catalog's metering keys times the usage keys vendors report, so
+ * eviction only bounds memory.
+ */
+const warnedUnpriced = new BoundedTtlMap<string, true>({ maxEntries: 10_000 });
+
+/**
+ * Warns, once per process for each metering key and usage key, that a usage key
+ * was billed at the model's base rate because the model lists no rate for it.
+ * Keys in `costOverrides` are priced by the caller and stay quiet.
+ */
+export const warnUnpricedUsage = (
+    meteringKey: string,
+    unpriced: UnpricedUsageKey[],
+    costOverrides?: Record<string, number>,
+): void => {
+    try {
+        for (const { key, fallsBackTo } of unpriced) {
+            if (costOverrides && Object.hasOwn(costOverrides, key)) continue;
+            const pair = `${meteringKey}\u0000${key}`;
+            if (!warnedUnpriced.shouldEmit(pair)) continue;
+            console.warn(
+                `[ai-chat] no rate for usage key ${key} on ${meteringKey}; billed at the model's ${fallsBackTo} rate`,
+            );
+        }
+    } catch {
+        // A diagnostic: it never fails a completion whose usage is recorded.
+    }
+};
 
 /**
  * Splits `total` whole µ¢ across the keys in proportion to their weights,
@@ -82,14 +179,13 @@ export const meterChatUsage = (
         serviceSpeed = 'standard',
     }: MeterChatUsageOptions = {},
 ): { usage: Record<string, number>; costs: Record<string, number> } => {
-    const priced = {
-        ...buildCostsOverride(
-            usage,
-            serviceSpeedBillingModel(model, serviceSpeed),
-            pricingTime,
-        ),
-        ...costOverrides,
-    };
+    const billingModel = serviceSpeedBillingModel(model, serviceSpeed);
+    const { costs, unpriced } = priceTrackedUsage(
+        usage,
+        billingModel,
+        pricingTime,
+    );
+    const priced = { ...costs, ...costOverrides };
     if (authoritativeUsd !== undefined) {
         const billed = { ...usage, billedUsage: 1 };
         const recorded: Record<string, number> = Object.fromEntries(
@@ -107,5 +203,6 @@ export const meterChatUsage = (
         };
     }
     metering.utilRecordUsageObject(usage, actor!, meteringKey, priced);
+    warnUnpricedUsage(meteringKey, unpriced, costOverrides);
     return { usage, costs: priced };
 };

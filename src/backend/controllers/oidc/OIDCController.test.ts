@@ -36,6 +36,10 @@ import type { OIDCService } from '../../services/auth/OIDCService.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
 import { KNOWN_DEVICE_COOKIE_NAME } from '../auth/knownDevice.js';
+import {
+    signOidcPopupReturn,
+    verifyOidcPopupReturn,
+} from '../auth/oidcLoginReturn.js';
 
 const TEST_ORIGIN = 'http://test.local';
 
@@ -88,6 +92,7 @@ beforeAll(async () => {
     } as never);
     router = new PuterRouter();
     server.controllers.oidc.registerRoutes(router);
+    server.controllers.auth.registerRoutes(router);
     server.clients.event.on(
         'puter.signup.validate',
         (_k: unknown, data: unknown) => {
@@ -340,6 +345,34 @@ describe('OIDCController GET /auth/oidc/:provider/start', () => {
             '/action/sign-in?embedded_in_popup=true',
         );
         expect(String(decoded?.redirect_uri)).toContain('msg_id=msg-42');
+    });
+
+    it.each([
+        ['same-origin', true],
+        ['cross-site', undefined],
+        [undefined, undefined],
+    ])('marks a popup flow with a %s start as started in Puter sign-in: %s', async (site, expected) => {
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/auth/oidc/:provider/start',
+            makeReq({
+                params: { provider: 'custom' },
+                query: {
+                    embedded_in_popup: 'true',
+                    msg_id: 'msg-43',
+                    opener_origin: 'https://opener.test',
+                },
+                headers: site ? { 'sec-fetch-site': site } : {},
+            }),
+            res,
+        );
+        const state = new URL(captured.redirectUrl ?? '').searchParams.get(
+            'state',
+        );
+        expect(oidc().verifyState(state!)?.startedInPuterSignIn).toBe(
+            expected,
+        );
     });
 
     it('propagates referrer into state when supplied', async () => {
@@ -1001,7 +1034,7 @@ describe('OIDCController login callback', () => {
         expect(captured.cookies).toHaveLength(0);
     });
 
-    it('appends oidc_login=true and uses popup-style URL when state is from a popup flow', async () => {
+    it("attests the login in the proof when Puter's sign-in screen started the popup flow", async () => {
         const sub = `sub-${Math.random().toString(36).slice(2, 8)}`;
         const email = `oidc-${Math.random().toString(36).slice(2, 8)}@test.local`;
         const popupRedirect = `${TEST_ORIGIN}/action/sign-in?embedded_in_popup=true&msg_id=msg-1`;
@@ -1010,6 +1043,7 @@ describe('OIDCController login callback', () => {
             redirect_uri: popupRedirect,
             embedded_in_popup: true,
             msg_id: 'msg-1',
+            startedInPuterSignIn: true,
         });
         vi.spyOn(oidc(), 'exchangeCodeForTokens').mockResolvedValue({
             access_token: 'access',
@@ -1036,7 +1070,10 @@ describe('OIDCController login callback', () => {
         const openerState = new URL(captured.redirectUrl!).searchParams.get(
             'opener_state',
         );
-        const proof = oidc().verifyPopupReturn(openerState!);
+        const proof = verifyOidcPopupReturn(
+            server.services.token,
+            openerState!,
+        );
         expect(proof?.oidc_login).toBe(true);
         const user = await server.stores.user.getByEmail(email);
         expect(user?.uuid).toBeTruthy();
@@ -1050,6 +1087,42 @@ describe('OIDCController login callback', () => {
         expect(binding?.value).toBeTruthy();
         expect(proof?.nonce).toBe(binding!.value);
         expect(proof?.action).toBe('sign-in');
+    });
+
+    it('leaves the login unattested when the popup flow was started off Puter', async () => {
+        const sub = `sub-${Math.random().toString(36).slice(2, 8)}`;
+        const email = `oidc-${Math.random().toString(36).slice(2, 8)}@test.local`;
+        const state = oidc().signState({
+            provider: 'custom',
+            redirect_uri: `${TEST_ORIGIN}/action/sign-in?embedded_in_popup=true&msg_id=msg-2`,
+            embedded_in_popup: true,
+            msg_id: 'msg-2',
+            opener_origin: 'https://opener.test',
+        });
+        vi.spyOn(oidc(), 'exchangeCodeForTokens').mockResolvedValue({
+            access_token: 'access',
+            id_token: 'id',
+        } as never);
+        vi.spyOn(oidc(), 'getUserInfo').mockResolvedValue({
+            sub,
+            email,
+            email_verified: true,
+        } as never);
+
+        const { res, captured } = makeRes();
+        await callRoute(
+            'get',
+            '/auth/oidc/callback/login',
+            makeReq({ query: { code: 'c', state } }),
+            res,
+        );
+        const proof = verifyOidcPopupReturn(
+            server.services.token,
+            new URL(captured.redirectUrl!).searchParams.get('opener_state')!,
+        );
+        // The popup shows the account picker, which names the site.
+        expect(proof?.oidc_login).toBe(false);
+        expect(proof?.opener_origin).toBe('https://opener.test');
     });
 
     it('uses popup-style error URL (msg_id + opener_origin) when the popup-state user is suspended', async () => {
@@ -1102,7 +1175,8 @@ describe('OIDCController login callback', () => {
 
         // The error leg must stamp the action its own redirect names.
         const url = new URL(captured.redirectUrl!);
-        const proof = oidc().verifyPopupReturn(
+        const proof = verifyOidcPopupReturn(
+            server.services.token,
             url.searchParams.get('opener_state')!,
         );
         expect(proof?.oidc_login).toBe(false);
@@ -1867,7 +1941,7 @@ describe('OIDCController signup callback', () => {
 
     it('redirects to action=signup with auth_error when user resolution fails (unconfirmed email)', async () => {
         // Seed an UNCONFIRMED password account so the email-match path
-        // in #resolveOrCreateOIDCUser refuses to link.
+        // in OIDCService.resolveOrCreateUser refuses to link.
         const email = `pending-${Math.random().toString(36).slice(2, 8)}@test.local`;
         await server.stores.user.create({
             username: `pending-${Math.random().toString(36).slice(2, 8)}`,
@@ -2205,7 +2279,7 @@ describe('OIDCController POST /auth/oidc/verify-popup-return', () => {
     const NONCE = 'binding-nonce';
 
     const mint = (payload: Record<string, unknown>) =>
-        server.services.oidc.signPopupReturn({
+        signOidcPopupReturn(server.services.token, {
             nonce: NONCE,
             action: 'sign-in',
             ...payload,

@@ -556,9 +556,11 @@ export class UIModule extends EventListener {
     // we start from 1 because 0 is falsy and we want to avoid that for the message id
     #messageID = 1;
 
-    // Read once at load: an app's router may rewrite the URL afterwards.
-    #guiFeatures = new URLSearchParams(globalThis.location?.search ?? '')
-        .get('puter.gui_features')?.split(',') ?? [];
+    // Read once at load: an app's router may rewrite the URL afterwards, and
+    // an app tab's launch params are cleared from its address bar.
+    #launchParams = new URLSearchParams(globalThis.location?.search ?? '');
+
+    #guiFeatures = this.#launchParams.get('puter.gui_features')?.split(',') ?? [];
 
     // Set while the framed feedback dialog is open on a first-party page.
     #feedbackEmbedOpen = false;
@@ -1274,7 +1276,7 @@ export class UIModule extends EventListener {
      * @returns {FSItem|null}
      */
     #launchItem () {
-        let URLParams = new URLSearchParams(globalThis.location.search);
+        let URLParams = this.#launchParams;
         if ( !hasLaunchItemParams(URLParams) && puter.openerLaunchItem_ ) {
             URLParams = puter.openerLaunchItem_;
         }
@@ -1344,7 +1346,7 @@ export class UIModule extends EventListener {
      * @returns {boolean}
      */
     wasLaunchedWithItems () {
-        const URLParams = new URLSearchParams(globalThis.location.search);
+        const URLParams = this.#launchParams;
         if ( hasLaunchItemParams(URLParams) || puter.openerLaunchItem_ ) {
             return true;
         }
@@ -1828,7 +1830,7 @@ export class UIModule extends EventListener {
      */
     showUpgrade_ () {
         if ( this.canShowUpgradeFrame_() ) return this.#showUpgradeFrame({});
-        return this.#openUpgradeTab(upgradeUrl({ appID: appIDOf(puter) })).then(() => ({ upgraded: false }));
+        return this.#openUpgradeTab(upgradeUrl({ appID: appIDOf(puter), user: puter.whoami })).then(() => ({ upgraded: false }));
     }
 
     /**
@@ -1913,7 +1915,7 @@ export class UIModule extends EventListener {
                     }
                 }
                 if ( framed ) return framed;
-                await this.#openUpgradeTab(upgradeUrl({ reason, method, appID: appIDOf(puter) }));
+                await this.#openUpgradeTab(upgradeUrl({ reason, method, appID: appIDOf(puter), user }));
                 return { upgraded: false };
             } finally {
                 this.#upgradeFrame = null;
@@ -1959,7 +1961,7 @@ export class UIModule extends EventListener {
                 onMessage: () => {},
             });
             if ( framed ) return framed;
-            await this.#openUpgradeTab(topUpUrl(puter.defaultGUIOrigin, appIDOf(puter)), 'This website wants to open the Puter top-up page.');
+            await this.#openUpgradeTab(topUpUrl(puter.defaultGUIOrigin, appIDOf(puter), user ?? puter.whoami), 'This website wants to open the Puter top-up page.');
             return { toppedUp: false };
         })();
         this.#topUpFrame = showing;

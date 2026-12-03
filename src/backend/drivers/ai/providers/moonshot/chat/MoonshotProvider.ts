@@ -32,6 +32,7 @@ import {
     type ChatProviderConfig,
     OpenAICompatProvider,
 } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
+import * as OpenAIUtil from '../../../protocols/openaiCompatible/OpenAIUtil.js';
 import { MOONSHOT_MODELS } from './models.js';
 
 /**
@@ -62,6 +63,11 @@ export class MoonshotProvider extends OpenAICompatProvider {
             defaultModel: 'kimi-k2.6',
             models: () => MOONSHOT_MODELS,
             meteringPrefix: 'moonshotai',
+            usageFields: new Set([
+                ...OpenAIUtil.OPENAI_USAGE_FIELDS,
+                // Repeats `prompt_tokens_details.cached_tokens`.
+                'cached_tokens',
+            ]),
             // Moonshot's vision API doesn't fetch http(s) URLs.
             inlineImages: 'vision',
         });

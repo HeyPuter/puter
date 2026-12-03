@@ -24,6 +24,7 @@ import type { FSService } from '../../../../../services/fs/FSService.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type { FSEntryStore } from '../../../../../stores/fs/FSEntryStore.js';
 import type { S3ObjectStore } from '../../../../../stores/fs/S3ObjectStore.js';
+import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
 import { upstreamUserIdentifier } from '../../../shared/upstreamIdentifier.js';
 import type {
     IChatModel,
@@ -43,7 +44,15 @@ import {
     isToolChoice,
     toolChoiceFromWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
-import { buildCostsOverride } from '../../../interfaces/chat/utils/pricing.js';
+import {
+    warnUnpricedUsage,
+    warnUnreadUsageFields,
+} from '../../../interfaces/chat/utils/meterChatUsage.js';
+import {
+    buildCostsOverride,
+    priceTrackedUsage,
+    type UnpricedUsageKey,
+} from '../../../interfaces/chat/utils/pricing.js';
 import { serviceSpeedCosts } from '../../../interfaces/chat/utils/serviceSpeed.js';
 import type {
     AIChatStream,
@@ -234,6 +243,23 @@ const iterationDetails = (it: any) => ({
         0,
     cacheWrite1hTokens: it?.cache_creation?.ephemeral_1h_input_tokens ?? 0,
 });
+
+/** The raw Anthropic usage fields `#meter` reads. */
+export const ANTHROPIC_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens',
+    'output_tokens',
+    'cache_creation_input_tokens',
+    'cache_creation.ephemeral_5m_input_tokens',
+    'cache_creation.ephemeral_1h_input_tokens',
+    'cache_read_input_tokens',
+    'output_tokens_details.thinking_tokens',
+    'thinking_tokens',
+    'server_tool_use.web_search_requests',
+    'server_tool_use.web_fetch_requests',
+    'iterations',
+    'speed',
+    'service_tier',
+]);
 
 const COUNT_TOKENS_FIELDS = [
     'model',
@@ -431,34 +457,23 @@ export class ClaudeProvider implements IChatProvider {
                 : this.anthropic.messages.create(sdkParams as never, {
                       signal: Context.get('upstreamSignal'),
                   }));
+            // A 2xx that isn't a message object is no answer.
+            if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+                throw malformedUpstreamResponse('claude', 'Anthropic');
+            }
             const nativeMsg = msg as unknown as Message & {
                 stop_sequence?: string | null;
                 stop_details?: Record<string, unknown> | null;
                 safeguard_results?: unknown[];
                 context_management?: Record<string, unknown> | null;
             };
-            const { usage, costs, details, advisorModel } = this.#meter(
-                (msg as Message).usage,
-                modelUsed,
-                {
-                    reason: nativeMsg.stop_reason,
-                    details: nativeMsg.stop_details,
-                },
-            );
-            this.#meteringService.utilRecordUsageObject(
-                usage.executor,
-                Context.get('actor'),
-                this.meteringModelKey(modelUsed.id),
-                costs.executor,
-            );
-            if (usage.advisor) {
-                this.#meteringService.utilRecordUsageObject(
-                    usage.advisor,
-                    Context.get('actor'),
-                    this.meteringModelKey((advisorModel ?? modelUsed).id),
-                    costs.advisor,
-                );
-            }
+            const metered = this.#meter((msg as Message).usage, modelUsed, {
+                reason: nativeMsg.stop_reason,
+                details: nativeMsg.stop_details,
+            });
+            const { usage, costs, details } = metered;
+            this.#record(metered, modelUsed, Context.get('actor'));
+            this.#warnUnread((msg as Message).usage, modelUsed);
 
             // A rerun of a declined request uploads the files again.
             if (nativeMsg.stop_reason === 'refusal') restoreUploads();
@@ -1383,7 +1398,12 @@ export class ClaudeProvider implements IChatProvider {
             .finalMessage()
             .catch((): null => null);
         if (finalMessage) {
+            const deltaIterations = finalUsage?.iterations;
             finalUsage = finalMessage.usage ?? finalUsage;
+            // The non-beta SDK accumulator omits iterations from message_delta.
+            if (deltaIterations != null) {
+                finalUsage = { ...finalUsage, iterations: deltaIterations };
+            }
             if (!emittedCompaction) {
                 const block = ((finalMessage.content as unknown[]) ?? []).find(
                     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1404,31 +1424,28 @@ export class ClaudeProvider implements IChatProvider {
         // Metered before `end`: handing usage to `end` is what tells the
         // driver this completion has been charged for, so anything that
         // throws between the two would leave it charged to nobody.
-        const { usage, costs, details, advisorModel } = this.#meter(
-            finalUsage ?? {},
-            modelUsed,
-            stop,
-        );
-        this.#meteringService.utilRecordUsageObject(
-            usage.executor,
-            actor,
-            this.meteringModelKey(modelUsed.id),
-            costs.executor,
-        );
-        if (usage.advisor) {
-            this.#meteringService.utilRecordUsageObject(
-                usage.advisor,
-                actor,
-                this.meteringModelKey((advisorModel ?? modelUsed).id),
-                costs.advisor,
-            );
-        }
+        const metered = this.#meter(finalUsage ?? {}, modelUsed, stop);
+        const { usage, costs, details } = metered;
+        this.#record(metered, modelUsed, actor);
         chatStream.setUsageDetails(details);
         chatStream.setUsageCosts({
             ...costs.executor,
             ...(costs.advisor ?? {}),
         });
         chatStream.end({ ...usage.executor, ...(usage.advisor ?? {}) });
+        this.#warnUnread(finalUsage, modelUsed);
+    }
+
+    /**
+     * After the charge is recorded, so the check can't cost a completion its
+     * bill.
+     */
+    #warnUnread(raw: unknown, modelUsed: IChatModel): void {
+        warnUnreadUsageFields(
+            this.meteringModelKey(modelUsed.id),
+            raw,
+            ANTHROPIC_USAGE_FIELDS,
+        );
     }
 
     #warnUnknownBlockOnce(type: string) {
@@ -1452,6 +1469,45 @@ export class ClaudeProvider implements IChatProvider {
      *
      * A refusal Anthropic does not bill keeps its usage and costs nothing.
      */
+    /** Records the executor's usage, and the advisor's when one was consulted. */
+    #record(
+        {
+            usage,
+            costs,
+            advisorModel,
+            unpriced,
+        }: {
+            usage: {
+                executor: Record<string, number>;
+                advisor?: Record<string, number>;
+            };
+            costs: {
+                executor: Record<string, number>;
+                advisor?: Record<string, number>;
+            };
+            advisorModel?: IChatModel;
+            unpriced: UnpricedUsageKey[];
+        },
+        modelUsed: IChatModel,
+        actor: Parameters<MeteringService['utilRecordUsageObject']>[1],
+    ): void {
+        this.#meteringService.utilRecordUsageObject(
+            usage.executor,
+            actor,
+            this.meteringModelKey(modelUsed.id),
+            costs.executor,
+        );
+        if (usage.advisor) {
+            this.#meteringService.utilRecordUsageObject(
+                usage.advisor,
+                actor,
+                this.meteringModelKey((advisorModel ?? modelUsed).id),
+                costs.advisor,
+            );
+        }
+        warnUnpricedUsage(this.meteringModelKey(modelUsed.id), unpriced);
+    }
+
     #meter(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         raw: any,
@@ -1472,6 +1528,8 @@ export class ClaudeProvider implements IChatProvider {
          * priciest-fallback).
          */
         advisorModel?: IChatModel;
+        /** Executor keys billed at a base rate; none for an unbilled refusal. */
+        unpriced: UnpricedUsageKey[];
     } {
         raw = raw ?? {};
         // Reported as upstream sent it; the folded totals below are for billing.
@@ -1488,6 +1546,48 @@ export class ClaudeProvider implements IChatProvider {
             cache_read_input_tokens: raw.cache_read_input_tokens ?? 0,
             output_tokens: raw.output_tokens ?? 0,
         };
+
+        const iterations = raw.iterations as
+            Anthropic.Beta.Messages.BetaIterationsUsage | undefined;
+        const messageIterations =
+            iterations?.filter((iteration) => iteration.type === 'message') ??
+            [];
+        if (
+            messageIterations.length > 0 &&
+            messageIterations.every(
+                (iteration) =>
+                    iteration.cache_creation != null ||
+                    iteration.cache_creation_input_tokens === 0,
+            )
+        ) {
+            const write5m = messageIterations.reduce(
+                (total, iteration) =>
+                    total +
+                    (iteration.cache_creation?.ephemeral_5m_input_tokens ?? 0),
+                0,
+            );
+            const write1h = messageIterations.reduce(
+                (total, iteration) =>
+                    total +
+                    (iteration.cache_creation?.ephemeral_1h_input_tokens ?? 0),
+                0,
+            );
+            // The SDK retains message_start's split while the aggregate grows.
+            // Replace it only with reported lifetimes covering the full total.
+            if (write5m + write1h === raw.cache_creation_input_tokens) {
+                exec.ephemeral_5m_input_tokens = write5m;
+                exec.ephemeral_1h_input_tokens = write1h;
+            }
+        }
+        // Writes the split doesn't cover (e.g. after a server tool ran in a
+        // stream without iterations) are billed at the 5m rate.
+        const uncoveredWrites =
+            (raw.cache_creation_input_tokens ?? 0) -
+            exec.ephemeral_5m_input_tokens -
+            exec.ephemeral_1h_input_tokens;
+        if (uncoveredWrites > 0) {
+            exec.ephemeral_5m_input_tokens += uncoveredWrites;
+        }
 
         let advisorInput = 0;
         let advisorW5m = 0;
@@ -1550,8 +1650,11 @@ export class ClaudeProvider implements IChatProvider {
         const billed =
             stop.reason !== 'refusal' ||
             isRefusalBilled(stop.details, exec.output_tokens);
-        const executorCosts = billed
-            ? buildCostsOverride(executorUsage, billingModel)
+        const pricedExecutor = billed
+            ? priceTrackedUsage(executorUsage, billingModel)
+            : undefined;
+        const executorCosts = pricedExecutor
+            ? pricedExecutor.costs
             : Object.fromEntries(
                   Object.keys(executorUsage).map((key) => [key, 0]),
               );
@@ -1636,6 +1739,7 @@ export class ClaudeProvider implements IChatProvider {
             },
             details,
             advisorModel,
+            unpriced: pricedExecutor?.unpriced ?? [],
         };
     }
 

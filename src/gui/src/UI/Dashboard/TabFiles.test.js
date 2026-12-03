@@ -23,7 +23,10 @@ import jQuery from '../../lib/jquery-3.6.1/jquery-3.6.1.min.js';
 
 // The tab's window and dialog plumbing isn't what these tests exercise.
 vi.mock('../UIWindow.js', () => ({ default: vi.fn() }));
-vi.mock('../UIAlert.js', () => ({ default: vi.fn() }));
+vi.mock('./UIDashboardDialog.js', async (importOriginal) => ({
+    ...(await importOriginal()),
+    default: vi.fn(),
+}));
 vi.mock('../UIWindowProgress.js', () => ({ default: vi.fn() }));
 vi.mock('../UIContextMenu.js', () => ({ default: vi.fn() }));
 vi.mock('../../helpers/generateFileContextMenu.js', () => ({ default: vi.fn(async () => []) }));
@@ -94,6 +97,28 @@ describe('TabFiles emptying the Trash', () => {
         expect(footer()).toContain('0 items');
     });
 
+    it('asks in the dashboard\'s own dialog and empties only on confirm', async () => {
+        mountListing(['a.txt']);
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        const answers = [];
+        window.empty_trash = vi.fn(async ({ confirm }) => {
+            answers.push(await confirm());
+        });
+
+        UIDashboardDialog.mockClear();
+        UIDashboardDialog.mockResolvedValueOnce(false);
+        await TabFiles.emptyTrash();
+        UIDashboardDialog.mockResolvedValueOnce(true);
+        await TabFiles.emptyTrash();
+
+        expect(UIDashboardDialog).toHaveBeenCalledWith(expect.objectContaining({
+            tone: 'danger',
+            $container: TabFiles.$el_window,
+        }));
+        expect(UIDashboardDialog.mock.calls[0][0].message).toMatch(/permanently delete the items in Trash/);
+        expect(answers).toEqual([false, true]);
+    });
+
     it('leaves a Trash the user chose not to empty as it was', async () => {
         mountListing(['a.txt']);
         window.empty_trash = vi.fn(async () => {});
@@ -127,8 +152,8 @@ describe('TabFiles restoring from the Trash', () => {
     afterEach(() => vi.restoreAllMocks());
 
     it('says in the user\'s language when an item has no record of where it came from', async () => {
-        const { default: UIAlert } = await import('../UIAlert.js');
-        UIAlert.mockClear();
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        UIDashboardDialog.mockClear();
         mountListing(['uid-1']);
         const row = $('.files .row')[0];
         row.setAttribute('data-name', 'notes.txt');
@@ -138,7 +163,9 @@ describe('TabFiles restoring from the Trash', () => {
         await TabFiles.restoreRows([row]);
 
         expect(puter.fs.move).not.toHaveBeenCalled();
-        expect(UIAlert).toHaveBeenCalledWith('“notes.txt” can’t be restored because where it was deleted from isn’t known.');
+        expect(UIDashboardDialog).toHaveBeenCalledWith(expect.objectContaining({
+            message: '“notes.txt” can’t be restored because where it was deleted from isn’t known.',
+        }));
         expect($('.files .row')).toHaveLength(1);
     });
 });
@@ -248,7 +275,7 @@ describe('failedUploadsMessage', () => {
             { name: 'b.txt' },
             { requestIndex: 3 },
         ] });
-        // UIAlert keeps <br> and encodes the rest; a "\n" would collapse into a space.
+        // A "\n" would collapse into a space in the dialog's HTML.
         expect(message.split('<br>').slice(1)).toEqual([
             '- /alice/a.txt (Too large)',
             '- b.txt',
@@ -413,6 +440,61 @@ describe('TabFiles opening a folder that fails to list', () => {
     });
 });
 
+describe('TabFiles beside a file picker', () => {
+    beforeEach(() => {
+        window.user = { username: 'alice', directories: {} };
+        window.home_path = '/alice';
+        window.trash_path = TRASH;
+        window.shared_path = 'puter://shared';
+        window.puter = { fs: { readdir: vi.fn(async () => []) } };
+        window.dashboard_nav_history = ['/alice/Documents'];
+        window.dashboard_nav_history_current_position = 0;
+        $.fn.droppable ??= function () {
+            return this;
+        };
+    });
+
+    it('leaves the picker\'s crumbs and selection alone, though they share its markup', async () => {
+        mountListing(['a.txt'], '/alice/Documents');
+        $('.window').first().find('.files-tab').prepend('<div class="path-breadcrumbs"></div>');
+        $('body').append(`
+            <div class="window window-filedialog">
+                <div class="files-tab">
+                    <div class="path-breadcrumbs">picker crumbs</div>
+                    <div class="files"><div class="row item selected" data-uid="p1"></div></div>
+                </div>
+            </div>`);
+        TabFiles.renderingDirectory = false;
+        TabFiles.trashedNames ??= new Map();
+
+        await TabFiles.renderDirectory('/alice/Pictures');
+
+        expect($('.window-filedialog .path-breadcrumbs').text()).toBe('picker crumbs');
+        expect($('.window-filedialog .row').hasClass('selected')).toBe(true);
+        expect($('.window').first().find('.path-breadcrumbs .dirname').last().text()).toBe('Pictures');
+    });
+
+    it('leaves the keyboard on the picker\'s crumb when the Files tab lists its folder again', async () => {
+        mountListing(['a.txt'], '/alice/Documents');
+        $('.window').first().find('.files-tab').prepend('<div class="path-breadcrumbs"></div>');
+        $('body').append(`
+            <div class="window window-filedialog">
+                <div class="files-tab">
+                    <div class="path-breadcrumbs"><span class="dirname" tabindex="0" data-path="/alice/Desktop">Desktop</span></div>
+                </div>
+            </div>`);
+        TabFiles.renderingDirectory = false;
+        TabFiles.trashedNames ??= new Map();
+        const pickerCrumb = $('.window-filedialog .dirname')[0];
+        pickerCrumb.focus();
+        expect(pickerCrumb.matches(':focus-visible')).toBe(true);
+
+        await TabFiles.renderDirectory('/alice/Pictures');
+
+        expect(document.activeElement).toBe(pickerCrumb);
+    });
+});
+
 describe('TabFiles opening a folder during a refresh', () => {
     beforeEach(() => {
         window.user = { username: 'alice', directories: {} };
@@ -514,8 +596,8 @@ describe('TabFiles New Folder', () => {
     });
 
     it('says so when the network fails, rather than vanishing', async () => {
-        const { default: UIAlert } = await import('../UIAlert.js');
-        UIAlert.mockClear();
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        UIDashboardDialog.mockClear();
         mountListing([], '/alice/Documents');
         TabFiles.renderingDirectory = false;
         TabFiles._creatingItem = 0;
@@ -527,7 +609,7 @@ describe('TabFiles New Folder', () => {
         await TabFiles.createFolderInstant('/alice/Documents');
 
         expect($('.files .row')).toHaveLength(0);
-        expect(UIAlert).toHaveBeenCalledWith('An unknown error occurred.');
+        expect(UIDashboardDialog).toHaveBeenCalledWith(expect.objectContaining({ message: 'An unknown error occurred.' }));
     });
 
     it('is made, not dropped, while the folder is refreshing', async () => {
@@ -608,6 +690,85 @@ describe('TabFiles refreshing a folder during a refresh of it', () => {
 
         expect($('.files .row').map((_, r) => r.getAttribute('data-name')).get().sort()).toEqual(['a.txt', 'b.txt']);
         expect(TabFiles.renderingDirectory).toBe(false);
+    });
+});
+
+describe('TabFiles drawing a file whose new thumbnail is still being made', () => {
+    const OLD = 'https://thumbnails.example/old';
+    const photo = (overrides = {}) => ({
+        uid: 'photo', name: 'photo.png', path: '/alice/Pictures/photo.png', type: 'image/png',
+        is_dir: false, size: 4, modified: 1, thumbnail: OLD, ...overrides,
+    });
+    const img = () => $('.files .item .item-icon > img')[0];
+    let observe;
+
+    beforeEach(async () => {
+        window.user = { username: 'alice', directories: {} };
+        window.home_path = '/alice';
+        window.trash_path = TRASH;
+        window.appdata_path = '/alice/AppData';
+        window.shared_path = 'puter://shared';
+        window.icons = { 'file.svg': 'file.svg', 'file-image.svg': 'file-image.svg' };
+        window.byte_format = bytes => `${bytes} B`;
+        window.determine_website_url = () => null;
+        // Stubbed by the tests above.
+        vi.mocked(TabFiles.renderItem).mockRestore?.();
+        vi.spyOn(TabFiles, 'createItemListeners').mockImplementation(() => {});
+        mountListing([], '/alice/Pictures');
+        TabFiles.renderingDirectory = false;
+        TabFiles.currentView = 'grid';
+        TabFiles.trashedNames ??= new Map();
+        observe = vi.fn((_row, _fsentry, _place, options) => !! options?.showsOld);
+        TabFiles.missingThumbnails = { observe, reset: vi.fn() };
+        await TabFiles.renderItem(photo());
+    });
+
+    afterEach(() => {
+        vi.mocked(TabFiles.createItemListeners).mockRestore();
+        TabFiles.missingThumbnails = undefined;
+        TabFiles.currentView = 'list';
+        window.icons = {};
+    });
+
+    const refreshWith = (entry) => {
+        window.puter = { fs: { readdir: vi.fn(async () => [entry]) } };
+        return TabFiles.renderDirectory('/alice/Pictures');
+    };
+
+    it('keeps the old one on screen through refreshes of the folder', async () => {
+        const shown = img();
+        await refreshWith(photo({ modified: 2, thumbnail: null }));
+        expect(img()).toBe(shown);
+        await refreshWith(photo({ modified: 2, thumbnail: null }));
+        expect(img()).toBe(shown);
+        expect($('.files .item .item-icon > img')).toHaveLength(1);
+    });
+
+    it('shows the type icon when no new one is coming', async () => {
+        observe.mockReturnValue(false);
+        await refreshWith(photo({ modified: 2, thumbnail: null }));
+        expect(img().classList.contains('row-thumb')).toBe(false);
+    });
+
+    it('shows the new one when the listing has it', async () => {
+        observe.mockReturnValue(false);
+        await refreshWith(photo({ modified: 2, thumbnail: 'https://thumbnails.example/new' }));
+        expect(img().getAttribute('src')).toBe('https://thumbnails.example/new');
+    });
+
+    it('keeps one stored while the listing was being fetched', async () => {
+        observe.mockReturnValue(false);
+        await refreshWith(photo({ thumbnail: null }));
+        expect(img().getAttribute('src')).toBe(OLD);
+    });
+
+    it('keeps the old one when the file is renamed', async () => {
+        const $row = $('.files .item');
+        const fsentry = Object.assign($row.data('fsentry'), { name: 'b.png', path: '/alice/Pictures/b.png', thumbnail: null });
+        observe.mockReturnValue(true);
+        TabFiles.followRename($row, fsentry, '/alice/Pictures/photo.png');
+        await new Promise(resolve => setTimeout(resolve));
+        expect(img().getAttribute('src')).toBe(OLD);
     });
 });
 
@@ -1190,28 +1351,51 @@ describe('TabFiles permanent delete', () => {
     });
 
     it('asks about "this item" for one row and "these items" for several', async () => {
-        const { default: UIAlert } = await import('../UIAlert.js');
-        UIAlert.mockClear();
-        UIAlert.mockResolvedValue('delete');
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        UIDashboardDialog.mockClear();
+        UIDashboardDialog.mockResolvedValue(true);
         mountListing(['a', 'b'], TRASH);
         const rows = $('.files .row').toArray();
 
         await TabFiles.deleteRowsPermanently([rows[0]]);
-        expect(UIAlert.mock.calls[0][0].message).toMatch(/this item/);
+        expect(UIDashboardDialog.mock.calls[0][0].message).toMatch(/this item/);
         expect(window.delete_item).toHaveBeenCalledTimes(1);
 
         await TabFiles.deleteRowsPermanently(rows);
-        expect(UIAlert.mock.calls[1][0].message).toMatch(/these items/);
+        expect(UIDashboardDialog.mock.calls[1][0].message).toMatch(/these items/);
         expect(window.delete_item).toHaveBeenCalledTimes(3);
     });
 
     it('deletes nothing when cancelled', async () => {
-        const { default: UIAlert } = await import('../UIAlert.js');
-        UIAlert.mockResolvedValue('cancel');
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        UIDashboardDialog.mockResolvedValue(false);
         mountListing(['a'], TRASH);
 
         await TabFiles.deleteRowsPermanently($('.files .row').toArray());
         expect(window.delete_item).not.toHaveBeenCalled();
+    });
+});
+
+describe('TabFiles name conflict', () => {
+    it('leaves the item where it is when the dialog is dismissed', async () => {
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        UIDashboardDialog.mockResolvedValue(false);
+
+        expect(await TabFiles.askNameConflict('a.txt', false)).toBe('cancel');
+        expect(await TabFiles.askNameConflict('a.txt', true)).toBe('skip');
+    });
+
+    it('offers Replace all and Skip only for a batch', async () => {
+        const { default: UIDashboardDialog } = await import('./UIDashboardDialog.js');
+        UIDashboardDialog.mockClear();
+        UIDashboardDialog.mockResolvedValue('replace');
+
+        expect(await TabFiles.askNameConflict('a.txt', false)).toBe('replace');
+        await TabFiles.askNameConflict('a.txt', true);
+
+        const values = call => UIDashboardDialog.mock.calls[call][0].buttons.map(b => b.value);
+        expect(values(0)).toEqual(['cancel', 'keep_both', 'replace']);
+        expect(values(1)).toEqual(['skip', 'keep_both', 'replace_all', 'replace']);
     });
 });
 
@@ -1750,7 +1934,7 @@ describe('TabFiles listSharedView', () => {
 });
 
 describe('TabFiles path field', () => {
-    let UIAlert;
+    let UIDashboardDialog;
 
     /** The tab's real header and an empty listing, its listeners bound. */
     const mountHeader = (currentPath = '/alice/Documents') => {
@@ -1774,8 +1958,8 @@ describe('TabFiles path field', () => {
     const keydown = (el, key) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
 
     beforeEach(async () => {
-        ({ default: UIAlert } = await import('../UIAlert.js'));
-        UIAlert.mockClear();
+        ({ default: UIDashboardDialog } = await import('./UIDashboardDialog.js'));
+        UIDashboardDialog.mockClear();
         window.user = { username: 'alice', directories: {} };
         window.home_path = '/alice';
         window.trash_path = TRASH;
@@ -1864,7 +2048,7 @@ describe('TabFiles path field', () => {
             expect(TabFiles.currentPath).toBe('/');
         }
         expect(window.puter.fs.stat).not.toHaveBeenCalled();
-        expect(UIAlert).not.toHaveBeenCalled();
+        expect(UIDashboardDialog).not.toHaveBeenCalled();
     });
 
     it('opens a typed file\'s folder with the file selected', async () => {
@@ -1904,30 +2088,27 @@ describe('TabFiles path field', () => {
         TabFiles.openPathEditor();
         editor().value = '/alice/Gone';
         // The alert takes the focus, which must not close the field.
-        UIAlert.mockImplementation(async ({ window_options }) => {
+        UIDashboardDialog.mockImplementation(async () => {
             editor().blur();
-            window_options.on_close();
             return true;
         });
 
         await TabFiles.submitPathEditor();
 
-        expect(UIAlert.mock.calls[0][0].message).toContain('/alice/Gone');
+        expect(UIDashboardDialog.mock.calls[0][0].message).toContain('/alice/Gone');
         expect(render).not.toHaveBeenCalled();
         expect(editing()).toBe(true);
         expect(editor().getAttribute('aria-invalid')).toBe('true');
         expect(document.activeElement).toBe(editor());
     });
 
-    it('takes the field back when the alert is closed without its button', async () => {
+    it('takes the field back when the alert is dismissed', async () => {
         mountHeader();
         TabFiles.openPathEditor();
         editor().value = '/alice/Gone';
-        // Escape removes the alert, and what UIAlert returns never settles.
-        UIAlert.mockImplementation(({ window_options }) => {
+        UIDashboardDialog.mockImplementation(async () => {
             editor().blur();
-            window_options.on_close();
-            return new Promise(() => {});
+            return false;
         });
 
         await TabFiles.submitPathEditor();
@@ -1941,12 +2122,12 @@ describe('TabFiles path field', () => {
         mountHeader();
         TabFiles.openPathEditor();
         editor().value = '/alice/Gone';
-        UIAlert.mockImplementation(async ({ window_options }) => window_options.on_close());
+        UIDashboardDialog.mockResolvedValue(true);
 
         await Promise.all([TabFiles.submitPathEditor(), TabFiles.submitPathEditor()]);
 
         expect(window.puter.fs.stat).toHaveBeenCalledTimes(1);
-        expect(UIAlert).toHaveBeenCalledTimes(1);
+        expect(UIDashboardDialog).toHaveBeenCalledTimes(1);
     });
 
     it('calls off a lookup on Escape, and takes a new path at once', async () => {
@@ -1968,7 +2149,7 @@ describe('TabFiles path field', () => {
         await calledOff;
 
         expect(render.mock.calls).toEqual([['/alice/Pictures']]);
-        expect(UIAlert).not.toHaveBeenCalled();
+        expect(UIDashboardDialog).not.toHaveBeenCalled();
     });
 
     it('leaves Enter and Escape to an IME composing a name', () => {
@@ -1994,5 +2175,75 @@ describe('TabFiles path field', () => {
         TabFiles.openPathEditor();
         editor().blur();
         expect(editing()).toBe(false);
+    });
+});
+
+describe('TabFiles.revealLinkedFile', () => {
+    const NOTES_UID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const notes = { uid: NOTES_UID, name: 'notes.txt', path: '/alice/Documents/notes.txt', is_dir: false, size: 10, modified: 0 };
+    const other = { uid: 'f-2', name: 'todo.txt', path: '/alice/Documents/todo.txt', is_dir: false, size: 10, modified: 0 };
+
+    beforeEach(() => {
+        window.user = { username: 'alice', directories: {} };
+        window.home_path = '/alice';
+        window.trash_path = TRASH;
+        window.shared_path = 'puter://shared';
+        window.byte_format = bytes => `${bytes} B`;
+        window.determine_website_url = () => null;
+        window.dashboard_nav_history = [];
+        window.dashboard_nav_history_current_position = -1;
+        window.puter = { fs: {
+            stat: vi.fn(async () => notes),
+            readdir: vi.fn(async () => [other, notes]),
+        } };
+        $.fn.droppable ??= function () {
+            return this;
+        };
+        mountListing([], '/alice');
+        TabFiles.renderingDirectory = false;
+        TabFiles.trashedNames ??= new Map();
+    });
+
+    const selectedUids = () => $('.files .row.selected').map((_, row) => row.getAttribute('data-uid')).get();
+
+    it('opens the folder a file is in, with the file selected', async () => {
+        await TabFiles.revealLinkedFile(NOTES_UID);
+
+        expect(window.puter.fs.stat).toHaveBeenCalledWith({ uid: NOTES_UID, consistency: 'eventual' });
+        expect(TabFiles.currentPath).toBe('/alice/Documents');
+        expect(selectedUids()).toEqual([NOTES_UID]);
+    });
+
+    it('reads a path value as a path, from the home folder', async () => {
+        await TabFiles.revealLinkedFile('~/Documents/notes.txt');
+
+        expect(window.puter.fs.stat).toHaveBeenCalledWith({ path: '/alice/Documents/notes.txt', consistency: 'eventual' });
+        expect(selectedUids()).toEqual([NOTES_UID]);
+    });
+
+    it('opens Shared for an item shared with the user directly', async () => {
+        const shared = { ...notes, path: `/bob/${NOTES_UID}/notes.txt` };
+        window.puter.fs.stat = vi.fn(async () => shared);
+        const render = vi.spyOn(TabFiles, 'renderDirectory').mockResolvedValue();
+
+        await TabFiles.revealLinkedFile(NOTES_UID);
+
+        expect(render).toHaveBeenCalledWith('puter://shared', { skipUrlUpdate: true });
+        expect(TabFiles.pendingSharedLinks).toEqual([shared.path]);
+        render.mockRestore();
+        TabFiles.pendingSharedLinks = null;
+    });
+
+    it('says the file wasn\'t found when the user can\'t reach it', async () => {
+        window.puter.fs.stat = vi.fn(async () => {
+            throw { code: 'subject_does_not_exist' };
+        });
+        const showError = vi.spyOn(TabFiles, 'showError').mockResolvedValue();
+
+        await TabFiles.revealLinkedFile(NOTES_UID);
+
+        expect(showError).toHaveBeenCalledWith(i18n('error_user_or_path_not_found'));
+        expect(TabFiles.currentPath).toBe('/alice');
+        showError.mockRestore();
     });
 });

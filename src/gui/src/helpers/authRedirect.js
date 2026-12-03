@@ -26,8 +26,8 @@ import parse_shared_path, {
 /**
  * Where to send the user after a successful login/signup started from the
  * current page. Keeps the user on the page they authenticated from — most
- * importantly direct app landings (`/app/<name>`), so they end up in the app
- * they came for instead of the dashboard.
+ * importantly app links (`/app/<name>?file=`), so they end up at the file
+ * the link names.
  *
  * Standalone auth pages (`/action/login`, `/action/signup`, ...) have no page
  * to return to, so they go to the root dashboard. Auth-flow query params
@@ -104,8 +104,8 @@ const oidc_return_path = () => {
  * The `return_to` to send along when starting an OIDC flow, or null if the
  * current page isn't one the backend will return to. The backend strictly
  * whitelists these (never a client-supplied URL): `/dashboard` and direct app
- * landings (`/app/<name>`), so OIDC login started from an app landing comes
- * back to the app.
+ * landings (`/app/<name>`), so OIDC login started from an app link comes
+ * back to it.
  *
  * A share link (`?shared=`, from an email) is carried along with the path: the
  * recipient usually has to sign in before they can see what was shared, and an

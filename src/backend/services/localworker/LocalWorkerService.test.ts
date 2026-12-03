@@ -20,7 +20,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     WORKER_SUBDOMAIN_PREFIX,
     type SubdomainRow,
@@ -254,6 +254,191 @@ describe('LocalWorkerService.cfCallLocal', () => {
         expect(await res.text()).toBe('up');
         await localWorkers.cfDeleteLocal(name);
     });
+
+    it('serves concurrent first requests from a single deploy', async () => {
+        const name = `lws-cold-${Date.now()}`;
+        const src = await writeSource(
+            `${name}.js`,
+            "router.get('/', () => new Response('up'));",
+        );
+        await seedWorkerRow(name, { root_dir_id: src.id });
+        const deploy = vi.spyOn(localWorkers, 'cfDeployLocal');
+        try {
+            const responses = await Promise.all(
+                Array.from({ length: 8 }, () =>
+                    localWorkers.cfCallLocal(
+                        name,
+                        new Request('http://x.localhost/'),
+                    ),
+                ),
+            );
+            const bodies = await Promise.all(responses.map((r) => r.text()));
+            expect(bodies).toEqual(Array(8).fill('up'));
+            expect(deploy).toHaveBeenCalledTimes(1);
+        } finally {
+            deploy.mockRestore();
+            await localWorkers.cfDeleteLocal(name);
+        }
+    }, 60_000);
+
+    it('answers 502 for a worker whose script the runtime rejects', async () => {
+        const name = `lws-broken-${Date.now()}`;
+        const src = await writeSource(
+            `${name}.js`,
+            "router.get('/', () => {",
+        );
+        await seedWorkerRow(name, { root_dir_id: src.id });
+        const res = await localWorkers.cfCallLocal(
+            name,
+            new Request('http://x.localhost/'),
+        );
+        expect(res.status).toBe(502);
+    }, 60_000);
+
+    it('retries the deploy on the request after a failed first one', async () => {
+        const name = `lws-retry-${Date.now()}`;
+        const src = await writeSource(
+            `${name}.js`,
+            "router.get('/', () => new Response('up'));",
+        );
+        const row = await seedWorkerRow(name, { root_dir_id: src.id });
+        const call = () =>
+            localWorkers.cfCallLocal(name, new Request('http://x.localhost/'));
+
+        // With no source file the deploy throws for every waiting request.
+        await server.stores.subdomain.update(row.uuid as string, {
+            root_dir_id: null,
+        });
+        const failed = await Promise.allSettled([call(), call()]);
+        expect(failed.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+
+        await server.stores.subdomain.update(row.uuid as string, {
+            root_dir_id: src.id,
+        });
+        const res = await call();
+        expect(await res.text()).toBe('up');
+        await localWorkers.cfDeleteLocal(name);
+    }, 60_000);
+});
+
+describe('LocalWorkerService deploy of a script the runtime rejects', () => {
+    it('reports the failure and keeps no instance', async () => {
+        const name = `lws-unloadable-${Date.now()}`;
+        const deployed = await localWorkers.cfDeployLocal(
+            name,
+            'test-authorization',
+            'addEventListener("fetch", (e) => {',
+        );
+        expect(deployed.success).toBe(false);
+        expect(deployed.url).toBeNull();
+        // The runtime's own message, so the developer learns why.
+        expect(deployed.errors).toHaveLength(1);
+        expect(deployed.errors[0]).toContain('SyntaxError');
+        // Nothing resident, so a call looks the worker up and finds no row.
+        const res = await localWorkers.cfCallLocal(
+            name,
+            new Request('http://x.localhost/'),
+        );
+        expect(res.status).toBe(404);
+    }, 60_000);
+
+    it('cuts a long runtime message short', async () => {
+        const deployed = await localWorkers.cfDeployLocal(
+            `lws-loud-${Date.now()}`,
+            'test-authorization',
+            'throw new Error("x".repeat(50000));',
+        );
+        expect(deployed.success).toBe(false);
+        expect(deployed.errors[0]).toContain('xxxx');
+        expect(deployed.errors[0].length).toBeLessThanOrEqual(2000);
+    }, 60_000);
+});
+
+describe('LocalWorkerService.cfCallLocal with a worker that redirects', () => {
+    const name = `lws-redirect-${Date.now()}`;
+    const followed: string[] = [];
+    const target = createServer((req, res) => {
+        followed.push(`${req.method} ${req.url}`);
+        res.end('followed');
+    });
+    let targetPort: number;
+
+    const call = (path: string, init?: RequestInit) =>
+        localWorkers.cfCallLocal(
+            name,
+            new Request(`http://${name}.workers.puter.localhost${path}`, init),
+        );
+
+    beforeAll(async () => {
+        await new Promise<void>((r) => target.listen(0, '127.0.0.1', r));
+        targetPort = (target.address() as AddressInfo).port;
+        await localWorkers.cfDeployLocal(
+            name,
+            'auth',
+            `addEventListener('fetch', (e) => {
+                const redirect = (status, headers) =>
+                    e.respondWith(new Response(null, { status, headers }));
+                const { pathname } = new URL(e.request.url);
+                if (pathname === '/login') {
+                    redirect(302, { Location: '/home', 'Set-Cookie': 'sid=abc; Path=/' });
+                } else if (pathname === '/out') {
+                    redirect(302, { Location: 'http://127.0.0.1:${targetPort}/landing' });
+                } else if (pathname === '/form') {
+                    redirect(307, { Location: '/accept' });
+                } else {
+                    e.respondWith(new Response('followed inside the worker'));
+                }
+            });`,
+        );
+    }, 60_000);
+    afterAll(async () => {
+        await localWorkers.cfDeleteLocal(name);
+        target.close();
+    });
+
+    it('returns a 302 with its Location and Set-Cookie', async () => {
+        const res = await call('/login');
+        expect(res.status).toBe(302);
+        expect(res.headers.get('location')).toBe('/home');
+        expect(res.headers.get('set-cookie')).toBe('sid=abc; Path=/');
+    });
+
+    it('does not fetch the address a redirect points to', async () => {
+        const res = await call('/out');
+        expect(res.status).toBe(302);
+        expect(res.headers.get('location')).toBe(
+            `http://127.0.0.1:${targetPort}/landing`,
+        );
+        expect(followed).toEqual([]);
+    });
+
+    it('returns a 307 that answers a request with a body', async () => {
+        const res = await call('/form', { method: 'POST', body: 'a=1' });
+        expect(res.status).toBe(307);
+        expect(res.headers.get('location')).toBe('/accept');
+    });
+
+    it('does not fetch the address an events worker redirects to', async () => {
+        const eventsName = `${name}-events`;
+        await localWorkers.cfDeployLocalEvents(
+            eventsName,
+            'auth',
+            `addEventListener('fetch', (e) => e.respondWith(new Response(null, {
+                status: 303,
+                headers: { Location: 'http://127.0.0.1:${targetPort}/landing' },
+            })));`,
+        );
+
+        const res = await localWorkers.dispatchEventsWorker(
+            new Request(`http://${eventsName}.events.puter.localhost/`, {
+                method: 'POST',
+                body: '{}',
+            }),
+        );
+
+        expect(res?.status).toBe(303);
+        expect(followed).toEqual([]);
+    }, 60_000);
 });
 
 describe('LocalWorkerService.cfDeleteLocal', () => {
@@ -296,6 +481,51 @@ describe('LocalWorkerService.cfDeployLocal', () => {
             new Request('http://worker.localhost/hi'),
         );
         expect(after.status).toBe(404);
+    }, 60_000);
+
+    it('serves a request that arrives while a redeploy is in progress', async () => {
+        const name = `lws-swap-${Date.now()}`;
+        const respond = (text: string) =>
+            `addEventListener('fetch', (e) => e.respondWith(new Response('${text}')));`;
+        const call = () =>
+            localWorkers.cfCallLocal(name, new Request('http://x.localhost/'));
+        try {
+            await localWorkers.cfDeployLocal(name, 'auth', respond('v1'));
+            expect(await (await call()).text()).toBe('v1');
+
+            const redeploy = localWorkers.cfDeployLocal(
+                name,
+                'auth',
+                respond('v2'),
+            );
+            const during = await call();
+            expect(await during.text()).toBe('v2');
+            expect((await redeploy).success).toBe(true);
+        } finally {
+            await localWorkers.cfDeleteLocal(name);
+        }
+    }, 60_000);
+
+    it('keeps serving the last good deploy when a redeploy cannot start', async () => {
+        const name = `lws-keep-${Date.now()}`;
+        const call = () =>
+            localWorkers.cfCallLocal(name, new Request('http://x.localhost/'));
+        try {
+            await localWorkers.cfDeployLocal(
+                name,
+                'auth',
+                "addEventListener('fetch', (e) => e.respondWith(new Response('v1')));",
+            );
+            const redeploy = await localWorkers.cfDeployLocal(
+                name,
+                'auth',
+                "addEventListener('fetch', (e) => {",
+            );
+            expect(redeploy.success).toBe(false);
+            expect(await (await call()).text()).toBe('v1');
+        } finally {
+            await localWorkers.cfDeleteLocal(name);
+        }
     }, 60_000);
 
     it('reaches this machine, but not link-local or LAN addresses by default', async () => {
@@ -341,6 +571,9 @@ describe('LocalWorkerService.cfDeployLocal', () => {
             // constructor validates eagerly and throws.
             undefined as unknown as string,
         );
-        expect(result).toEqual({ success: false, errors: [], url: null });
+        expect(result.success).toBe(false);
+        expect(result.url).toBeNull();
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).not.toBe('');
     });
 });

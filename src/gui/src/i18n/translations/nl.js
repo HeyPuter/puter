@@ -70,7 +70,6 @@ const nl = {
         delete_account: 'Account Verwijderen',
         delete_permanently: 'Permanent Verwijderen',
         deleting_file: 'Bestand Verwijderen %%',
-        deploy_as_app: 'Uitrollen als app',
         descending: 'Aflopend',
         desktop: 'Bureaublad',
         developers: 'Ontwikkelaars',

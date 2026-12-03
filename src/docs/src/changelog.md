@@ -2,12 +2,66 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 3, 2026
+
+- Fixed [`puter.events.handlers.publishAll()`](/Events/handlers/) ignoring `replace: true` in its `options` argument. It applies to every handler in the set that doesn't set its own `replace`.
+- Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.
+- Fixed [`puter.hosting`](/Hosting/) methods rejecting a full host whose subdomain contains a hyphen, such as `my-site.puter.site`. The host is reduced to the subdomain label like any other full host.
+
+## December 2, 2026
+
+- Fixed streamed responses from the OpenAI-compatible `/puterai/openai/v1/chat/completions` endpoint leaving out the assistant `role` in the first chunk. The official OpenAI SDK's stream helpers, such as `chat.completions.stream()` and `finalChatCompletion()`, failed with `missing role for choice 0`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when an OpenRouter model, such as `openrouter:perplexity/sonar-reasoning-pro`, answered without reporting its token usage. The call returns the response.
+- Fixed the OpenAI-compatible Responses endpoint, `/puterai/openai/v1/responses`, reporting a reply that `max_output_tokens` cut off as `completed`. The response has `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`, and a streamed one ends with a `response.incomplete` event.
+- Fixed the OpenAI-compatible Responses endpoint leaving `reasoning` items out of `output` when you ask for `include: ["reasoning.encrypted_content"]`, and sending a `reasoning` item you pass back in `input` to the model inside a user message. It reaches the model as a `reasoning` input item, so `encrypted_content` carries the model's reasoning to the next turn.
+- Removed `openrouter:openai/gpt-5.2-chat`, which OpenRouter no longer serves. Use `openrouter:openai/gpt-5.2` instead.
+- Added limits on Puter files attached to one [`puter.ai.chat()`](/AI/chat/) request. A request can attach at most 1,500 files and 128 MiB of files combined. A request with more files fails with `400 bad_request`, and one whose files are larger combined fails with `413 input_too_large`. Neither request reaches the model. See [Rate Limits and Quotas](/rate-limits-and-quotas/#ai).
+
+## December 1, 2026
+
+- Changed links from [`puter.fs.getShareLink()`](/FS/getShareLink/) to open Files on Puter with the file selected, instead of opening the app with the file. A `https://puter.com/app/<name>` link opens the Puter dashboard without opening the app.
+- Fixed calls such as [`puter.kv.set()`](/KV/set/) and [`puter.ai.chat()`](/AI/chat/) rejecting with a `ReferenceError` instead of asking the user to complete a pending account verification when the call is rejected with `phone_verification_required` or `card_verification_required`.
+
+## November 30, 2026
+
+- Fixed media published on a [`PuterPeerConnection`](/Objects/puterpeerconnection/) not arriving on either side in some browsers when the [`puter.peer.serve()`](/Peer/serve/) host and the [`puter.peer.connect()`](/Peer/connect/) guest published the same kinds of media at the same moment, such as a microphone on each side. The connection still opened and messages still arrived.
+
+## November 29, 2026
+
+- Added the `senderEmail` field to the [`User`](/Objects/user/) object from [`puter.auth.getUser()`](/Auth/getUser/). It's the email address to use when your app sends mail for the user. For an account a team created, it's the user's Puter mail address.
+
+## November 26, 2026
+
+- Changed Puter.js on a website to open the [`puter.auth.signIn()`](/Auth/signIn/) window when a call is rejected with `phone_verification_required` or `card_verification_required` because the user's account has a verification pending. The call is retried once the user completes it, and rejects with the same error if the user closes the window.
+
+## November 24, 2026
+
+- Fixed missing `usageDetails.iterations` and incomplete cache-write counts in streamed responses from Claude models through [`puter.ai.chat()`](/AI/chat/). See [ChatResponseChunk](/Objects/chatresponsechunk/#usagedetails).
+
+## November 23, 2026
+
+- Changed Puter.js in an app that Puter opens in its own browser tab to remove the `puter.*` launch parameters from the address bar once the page has loaded, keeping the app's other query parameters and its URL hash. Code that reads them from `location.search` has to do so before or during the `load` event.
+- Fixed [`puter.ui.onLaunchedWithItems()`](/UI/onLaunchedWithItems/) and [`puter.ui.wasLaunchedWithItems()`](/UI/wasLaunchedWithItems/) missing the opened item when the app changed its URL before calling them.
+- Fixed a private app that Puter opens in its own browser tab missing the opened item from [`puter.ui.onLaunchedWithItems()`](/UI/onLaunchedWithItems/) when the user had to sign in to the app first.
+- Restricted direct Kling models to `kling-4.0` and `kling-4.0-flash` for [`puter.ai.txt2vid()`](/AI/txt2vid/). Removed direct Kling image generation and text-to-speech models.
+- Fixed the `stats_period` values `month_to_date`, `year_to_date` and `last_12_months` of [`puter.apps.get()`](/Apps/get/) returning all-time counts. A `stats_period` that isn't one of the listed values is rejected with `bad_request`.
+
+## November 22, 2026
+
+- Fixed [`puter.fs.getReadURL()`](/FS/getReadURL/) refusing files that the app or user can read through access to a parent folder, such as a folder shared with the user.
+- Fixed [`puter.fs.write()`](/FS/write/) answering `dest_does_not_exist` when the path spelled an existing folder in another letter case or Unicode form. The file is written into that folder.
+- Fixed launch arguments passed with [`puter.ui.launchApp()`](/UI/launchApp/) reaching the app with their percent-escapes decoded, so `%20` arrived as a space. A `%` that isn't part of an escape also stopped Puter.js from loading in the launched app.
+
 ## November 21, 2026
 
-- Fixed [`puter.events.handlers.publishAll()`](/Events/handlers/) ignoring `replace: true` in its `options` argument.
+- Changed the pickers that [`puter.ui.showOpenFilePicker()`](/UI/showOpenFilePicker/), [`puter.ui.showSaveFilePicker()`](/UI/showSaveFilePicker/) and [`puter.ui.showDirectoryPicker()`](/UI/showDirectoryPicker/) open to look and work like the Files tab of the Puter dashboard, with its folders sidebar, breadcrumbs, list and grid views, sorting, and keyboard navigation.
+- Fixed `undefinedOnCancel` of those pickers not resolving in a Puter app when the user closed the picker with Escape or its close button.
+- Fixed [`puter.ui.showDirectoryPicker()`](/UI/showDirectoryPicker/) giving the folder the picker was open in a path with the username in it. Its path starts with `~/`, as a selected folder's does.
 
 ## November 20, 2026
 
+- Changed [`puter.ai.chat()`](/AI/chat/) to reject audio with `bad_request` when the model does not support audio input. This covers audio parts, audio from a Puter file, and audio or video `data:` URLs sent in an image part.
+- Fixed video and Puter file audio input in [`puter.ai.chat()`](/AI/chat/) on Gemini models.
 - Added the `senderAuth` field to the [`EmailMessage`](/Objects/emailmessage/) from [`puter.email.get()`](/Email/get/). It holds the result of Puter's check that mail naming a Puter domain as its sender really came from that domain.
 
 ## November 18, 2026

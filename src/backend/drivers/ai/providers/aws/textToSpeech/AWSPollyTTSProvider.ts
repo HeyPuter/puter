@@ -26,6 +26,7 @@ import {
     type VoiceId,
 } from '@aws-sdk/client-polly';
 import { HttpError } from '../../../../../core/http/HttpError.js';
+import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
 import { Context } from '../../../../../core/context.js';
 import type { AwsCredentials } from '../../../../../util/awsCredentials.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
@@ -41,10 +42,12 @@ import { cachedRemoteCatalog } from '../../../shared/cachedRemoteCatalog.js';
 import {
     characterCostReport,
     meterPerCharacter,
+    TTS_UPSTREAM_TIMEOUT_MS,
 } from '../../../interfaces/textToSpeech/common.js';
 import { AWS_POLLY_COSTS } from './costs.js';
 import { fetchPollyPriceList, type PollyRates } from './pricing.js';
 import { isAwsPriceRegion } from '../priceList.js';
+import { sendWithDeadline } from '../sendWithDeadline.js';
 
 const VALID_ENGINES = ['standard', 'neural', 'long-form', 'generative'];
 
@@ -69,9 +72,11 @@ interface PollyVoicesResponse {
 export class AWSPollyTTSProvider implements ITTSProvider {
     readonly providerName = 'aws-polly';
 
-    private clients: Record<string, PollyClient> = {};
-    private voicesCache: { data: PollyVoicesResponse; expires: number } | null =
-        null;
+    private client: PollyClient | undefined;
+    private voicesCache: {
+        data: Promise<PollyVoicesResponse>;
+        expires: number;
+    } | null = null;
 
     /** The region every synthesis call goes to, and so the one it's priced in. */
     private readonly region: string;
@@ -106,38 +111,31 @@ export class AWSPollyTTSProvider implements ITTSProvider {
             : async () => AWS_POLLY_COSTS;
     }
 
-    private getClient(region?: string): PollyClient {
-        const cfg = this.config;
-        const resolvedRegion = region ?? this.region;
-
-        if (this.clients[resolvedRegion]) {
-            return this.clients[resolvedRegion];
-        }
-
-        this.clients[resolvedRegion] = new PollyClient({
-            credentials: cfg.credentials,
-            region: resolvedRegion,
+    private getClient(): PollyClient {
+        this.client ??= new PollyClient({
+            credentials: this.config.credentials,
+            region: this.region,
         });
-
-        return this.clients[resolvedRegion];
+        return this.client;
     }
 
+    /** Cached for 10 minutes; concurrent callers share one request. */
     private async describeVoices(): Promise<PollyVoicesResponse> {
-        // Simple in-memory cache with 10-minute TTL
-        if (this.voicesCache && Date.now() < this.voicesCache.expires) {
-            return this.voicesCache.data;
+        const cached = this.voicesCache;
+        if (cached && Date.now() < cached.expires) return cached.data;
+
+        const data = sendWithDeadline(TTS_UPSTREAM_TIMEOUT_MS, (abortSignal) =>
+            this.getClient().send(new DescribeVoicesCommand({}), {
+                abortSignal,
+            }),
+        ) as Promise<PollyVoicesResponse>;
+        this.voicesCache = { data, expires: Date.now() + 10 * 60 * 1000 };
+        try {
+            return await data;
+        } catch (e) {
+            if (this.voicesCache?.data === data) this.voicesCache = null;
+            throw e;
         }
-
-        const client = this.getClient();
-        const command = new DescribeVoicesCommand({});
-        const response = await client.send(command);
-
-        this.voicesCache = {
-            data: response as PollyVoicesResponse,
-            expires: Date.now() + 10 * 60 * 1000,
-        };
-
-        return response as PollyVoicesResponse;
     }
 
     private async getLanguageAppropriateVoice(
@@ -309,7 +307,14 @@ export class AWSPollyTTSProvider implements ITTSProvider {
                 };
 
                 const command = new SynthesizeSpeechCommand(params);
-                const response = await client.send(command);
+                // The deadline ends at the headers; the audio streams on.
+                const response = await sendWithDeadline(
+                    TTS_UPSTREAM_TIMEOUT_MS,
+                    (abortSignal) => client.send(command, { abortSignal }),
+                );
+                if (!response?.AudioStream) {
+                    throw malformedUpstreamResponse('aws-polly', 'AWS Polly');
+                }
 
                 return {
                     dataType: 'stream',

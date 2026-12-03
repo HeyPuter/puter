@@ -458,6 +458,13 @@ Calls driven by a deployed worker are exempt from enforcement by default,
 because a worker has no prompt to show and nobody watching it fail. Set
 `"meteringEnforcement": { "workers": true }` to include them.
 
+Once an account's allowance and purchased credit are spent, KV calls and the
+file API keep working on a monthly reserve of a tenth of the free plan's
+allowance, and their responses carry `X-Puter-Usage: exhausted`. Only those
+requests spend the reserve. Other operations that need credit, WebDAV included,
+are refused. Set `meteringEnforcement.storageReserve` to change
+that share (0 to 1), or to `0` to turn the reserve off.
+
 Monthly usage records expire on their own once they're old enough to be of no
 further use — `meteringRetentionMonths` full months past the month they
 belong to, 3 by default. Set it to `0` to keep every month's records forever:
@@ -468,6 +475,9 @@ belong to, 3 by default. Set it to `0` to keep every month's records forever:
 
 Changing it, including to `0`, applies to records first written after the
 change; records already stamped keep their expiry.
+
+The total across all accounts is the exception: once a month has ended, a
+daily job stores its total as one record that never expires.
 
 ### Captcha on signup / login
 

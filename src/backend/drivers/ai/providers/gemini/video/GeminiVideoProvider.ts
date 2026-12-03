@@ -21,7 +21,6 @@ import { randomUUID } from 'node:crypto';
 import type { Actor } from '../../../../../core/actor.js';
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
-import { insufficientCreditsError } from '../../../../../services/metering/enforcement.js';
 import type { UsageInput } from '../../../../../services/metering/types.js';
 import { normalizeRawBase64ImageString } from '../../../../../util/appIcon.js';
 import {
@@ -29,14 +28,17 @@ import {
     sniffImageMime,
     sniffVideoMime,
 } from '../../../../../util/mediaSniff.js';
-import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import {
+    type AiMeteringService,
+    withAiCreditHold,
+} from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import {
     geminiUpstreamFailure,
     postGeminiJson,
     type StreamedBase64,
-    geminiTokenCount as tokenCount,
 } from '../geminiRest.js';
+import { catalogTokenCount as tokenCount } from '../../../shared/catalogPrice.js';
 import { fetchImageBytes, isHttpUrl } from '../../../shared/imageInput.js';
 import { openVideoInput } from '../../../shared/mediaInput.js';
 import type {
@@ -47,6 +49,7 @@ import { VideoProvider } from '../../../interfaces/video/VideoProvider.js';
 import {
     GEMINI_OMNI_COSTS,
     GEMINI_OMNI_MODEL,
+    GEMINI_OMNI_MODEL_COSTS,
     GEMINI_VIDEO_GENERATION_MODELS,
 } from './models.js';
 
@@ -122,6 +125,7 @@ interface OmniSize {
 }
 
 interface OmniRequest extends OmniSize {
+    model: string;
     prompt: string;
     inputReference?: string;
     inputVideo?: string;
@@ -193,8 +197,7 @@ interface Interaction {
 }
 
 type CountTokensPart =
-    | { text: string }
-    | { inlineData: { mimeType: string; data: string } };
+    { text: string } | { inlineData: { mimeType: string; data: string } };
 
 interface CountTokensRequest {
     contents: { parts: CountTokensPart[] }[];
@@ -330,6 +333,7 @@ export class GeminiVideoProvider extends VideoProvider {
                 : await this.#loadImage(actor, request.inputReference, signal);
 
         const inputTokens = await this.#countTokens(
+            request.model,
             request.prompt,
             image,
             signal,
@@ -344,7 +348,7 @@ export class GeminiVideoProvider extends VideoProvider {
 
         // The video allowance covers verified 4K usage, with a separate text
         // and thinking allowance. Neither is a guaranteed spending bound.
-        const costs = GEMINI_OMNI_COSTS;
+        const costs = GEMINI_OMNI_MODEL_COSTS[request.model];
         const videoInputAllowance =
             request.inputVideo === undefined
                 ? 0
@@ -354,76 +358,82 @@ export class GeminiVideoProvider extends VideoProvider {
             VIDEO_RESERVATION_ALLOWANCE * costs.outputVideo +
             TEXT_RESERVATION_ALLOWANCE * costs.outputText;
         const metering = this.#deps.metering;
-        const usagePrefix = `gemini-video-generation:${GEMINI_OMNI_MODEL}`;
-        const hold = await metering.reserveAiCredits(
+        const usagePrefix = `gemini-video-generation:${request.model}`;
+        return withAiCreditHold(
+            metering,
             actor,
             usagePrefix,
             holdAmount,
+            async () => {
+                // Opened only once credit is held, and streamed, never held whole.
+                const sourceVideo =
+                    request.inputVideo === undefined
+                        ? undefined
+                        : await this.#openVideo(
+                              actor,
+                              request.inputVideo,
+                              signal,
+                          );
+                const interaction = await this.#postInteraction(
+                    this.#interactionRequest(request, image, sourceVideo),
+                    sourceVideo,
+                    signal,
+                );
+                const videoBlock = this.#findVideo(interaction);
+
+                // Usage the reply reports is charged before the reply is checked,
+                // so a failed or videoless generation still pays for its tokens.
+                const billed = billedTokens(
+                    interaction.usage,
+                    videoBlock !== undefined,
+                );
+                if (billed) {
+                    const usages: UsageInput[] = [
+                        {
+                            usageType: `${usagePrefix}:input`,
+                            usageAmount: billed.input,
+                            costOverride: billed.input * costs.input,
+                        },
+                        {
+                            usageType: `${usagePrefix}:output:video`,
+                            usageAmount: billed.video,
+                            costOverride: billed.video * costs.outputVideo,
+                        },
+                        {
+                            usageType: `${usagePrefix}:output:text`,
+                            usageAmount: billed.text,
+                            costOverride: billed.text * costs.outputText,
+                        },
+                    ].filter((usage) => usage.usageAmount > 0);
+                    await metering.batchIncrementUsages(actor, usages);
+                }
+
+                if (interaction.status !== 'completed') {
+                    throw geminiUpstreamFailure(
+                        'Gemini video generation did not complete the request',
+                    );
+                }
+                const video = await this.#readVideo(videoBlock);
+                if (!billed) {
+                    throw geminiUpstreamFailure(
+                        'Gemini video generation returned unusable usage',
+                    );
+                }
+
+                return `data:video/mp4;base64,${video}`;
+            },
             { ttlMs: GEMINI_OMNI_HOLD_TTL_MS },
         );
-        if (!hold) throw insufficientCreditsError();
-
-        try {
-            // Opened only once credit is held, and streamed, never held whole.
-            const sourceVideo =
-                request.inputVideo === undefined
-                    ? undefined
-                    : await this.#openVideo(actor, request.inputVideo, signal);
-            const interaction = await this.#postInteraction(
-                this.#interactionRequest(request, image, sourceVideo),
-                sourceVideo,
-                signal,
-            );
-            const videoBlock = this.#findVideo(interaction);
-
-            // Usage the reply reports is charged before the reply is checked,
-            // so a failed or videoless generation still pays for its tokens.
-            const billed = billedTokens(
-                interaction.usage,
-                videoBlock !== undefined,
-            );
-            if (billed) {
-                const usages: UsageInput[] = [
-                    {
-                        usageType: `${usagePrefix}:input`,
-                        usageAmount: billed.input,
-                        costOverride: billed.input * costs.input,
-                    },
-                    {
-                        usageType: `${usagePrefix}:output:video`,
-                        usageAmount: billed.video,
-                        costOverride: billed.video * costs.outputVideo,
-                    },
-                    {
-                        usageType: `${usagePrefix}:output:text`,
-                        usageAmount: billed.text,
-                        costOverride: billed.text * costs.outputText,
-                    },
-                ].filter((usage) => usage.usageAmount > 0);
-                await metering.batchIncrementUsages(actor, usages);
-            }
-
-            if (interaction.status !== 'completed') {
-                throw geminiUpstreamFailure(
-                    'Gemini video generation did not complete the request',
-                );
-            }
-            const video = await this.#readVideo(videoBlock);
-            if (!billed) {
-                throw geminiUpstreamFailure(
-                    'Gemini video generation returned unusable usage',
-                );
-            }
-
-            return `data:video/mp4;base64,${video}`;
-        } finally {
-            await hold.release();
-        }
     }
 
     /** Validates every option before any I/O, test mode included. */
     #readRequest(params: IGenerateVideoParams): OmniRequest {
-        if (params.model !== undefined && params.model !== GEMINI_OMNI_MODEL) {
+        if (
+            params.model !== undefined &&
+            !GEMINI_VIDEO_GENERATION_MODELS.some(
+                (model) => model.id === params.model,
+            )
+        ) {
             throw badRequest(
                 `Unsupported model: ${String(params.model)}. Expected: ${GEMINI_OMNI_MODEL}`,
             );
@@ -472,6 +482,7 @@ export class GeminiVideoProvider extends VideoProvider {
             );
         }
         return {
+            model: params.model ?? GEMINI_OMNI_MODEL,
             prompt,
             ...this.#readSize(params),
             ...(isSet(inputReference)
@@ -642,6 +653,7 @@ export class GeminiVideoProvider extends VideoProvider {
 
     /** Input tokens for the prompt and image, counted as they will be sent. */
     async #countTokens(
+        model: string,
         prompt: string,
         image: InlineImage | undefined,
         signal: AbortSignal | undefined,
@@ -652,7 +664,7 @@ export class GeminiVideoProvider extends VideoProvider {
         const request: CountTokensRequest = { contents: [{ parts }] };
         const reply = await postGeminiJson<CountTokensReply>(
             this.#apiKey,
-            `models/${GEMINI_OMNI_MODEL}:countTokens`,
+            `models/${model}:countTokens`,
             request,
             {
                 label: 'Gemini token count',
@@ -687,7 +699,7 @@ export class GeminiVideoProvider extends VideoProvider {
                   data: image.data,
               };
         const body: InteractionRequest = {
-            model: GEMINI_OMNI_MODEL,
+            model: request.model,
             input: media
                 ? [media, { type: 'text', text: request.prompt }]
                 : request.prompt,

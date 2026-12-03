@@ -22,7 +22,10 @@ import { HttpError } from '../../../../../core/http/HttpError.js';
 import { Context } from '../../../../../core/context.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
 import type { DriverStreamResult } from '../../../../meta.js';
-import { upstreamFetch } from '../../../../util/upstreamErrors.js';
+import {
+    upstreamFetch,
+    upstreamJson,
+} from '../../../../util/upstreamErrors.js';
 import { SAMPLE_AUDIO_URL } from '../../../shared/testMode.js';
 import type {
     ITTSVoice,
@@ -43,6 +46,8 @@ const CALLER_HEADER = 'Speechify-Caller';
 const CALLER_VALUE = 'puter';
 
 const DEFAULT_MODEL = 'simba-3.2';
+/** The clip arrives as base64 inside the JSON reply. */
+const MAX_AUDIO_REPLY_BYTES = 64 * 1024 * 1024;
 const DEFAULT_VOICE = 'geffen_32';
 
 const SPEECHIFY_TTS_MODELS = [{ id: 'simba-3.2', name: 'Simba 3.2' }];
@@ -56,6 +61,15 @@ const SPEECHIFY_TTS_VOICES = [
     { id: 'hugh_32', name: 'Hugh', description: 'Calm, professional' },
     { id: 'imogen_32', name: 'Imogen', description: 'Clear, neutral' },
 ];
+
+/**
+ * Plain text goes inside `<speak>`, so an `&` that starts no XML entity and a
+ * `<` that starts no complete tag are escaped.
+ */
+const escapeSsmlText = (text: string): string =>
+    text
+        .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);)/gi, '&amp;')
+        .replace(/<(?!\/?[a-z][\w:.-]*(?:\s[^<>]*)?\/?>)/gi, '&lt;');
 
 const CONTENT_TYPES: Record<string, string> = {
     mp3: 'audio/mpeg',
@@ -152,7 +166,7 @@ export class SpeechifyTTSProvider implements ITTSProvider {
         // callers can keep passing bare strings like every other provider.
         const input = /<speak[\s>]/i.test(text)
             ? text
-            : `<speak>${text}</speak>`;
+            : `<speak>${escapeSsmlText(text)}</speak>`;
 
         return meterPerCharacter(
             this.meteringService,
@@ -185,8 +199,13 @@ export class SpeechifyTTSProvider implements ITTSProvider {
                 );
 
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const data: any = await response.json();
-                if (!data?.audio_data) {
+                const data: any = await upstreamJson(
+                    'speechify',
+                    'Speechify TTS',
+                    response,
+                    MAX_AUDIO_REPLY_BYTES,
+                );
+                if (typeof data?.audio_data !== 'string' || !data.audio_data) {
                     throw new HttpError(
                         400,
                         'Speechify TTS did not return audio data',
@@ -200,8 +219,12 @@ export class SpeechifyTTSProvider implements ITTSProvider {
                 return {
                     dataType: 'stream',
                     content_type:
-                        CONTENT_TYPES[data.audio_format ?? format] ||
-                        'audio/mpeg',
+                        (Object.hasOwn(
+                            CONTENT_TYPES,
+                            data.audio_format ?? format,
+                        )
+                            ? CONTENT_TYPES[data.audio_format ?? format]
+                            : undefined) || 'audio/mpeg',
                     chunked: true,
                     stream: Readable.from(
                         Buffer.from(data.audio_data, 'base64'),

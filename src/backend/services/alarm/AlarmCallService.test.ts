@@ -55,10 +55,9 @@ describe('AlarmCallService', () => {
         links,
         alert: {
             id,
-            dedupKey: id,
+            eventId: 'evt-1',
             shortId: 'amber-delta-fox',
             message: 'x'.repeat(500),
-            source: 'alarm',
             severity: 'warning',
             fields: {},
             repeatCount: 4,
@@ -180,10 +179,9 @@ describe('AlarmCallService ttl', () => {
                     links: [],
                     alert: {
                         id: 'billing:x',
-                        dedupKey: 'billing:x',
+                        eventId: 'evt-1',
                         shortId: 'a-b-c',
                         message: 'x',
-                        source: 'alarm',
                         severity: 'info',
                         fields: {},
                         repeatCount: 1,

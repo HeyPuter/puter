@@ -18,6 +18,7 @@
  */
 
 import { randomInt } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import murmurhash from 'murmurhash';
 import type { Actor } from '../../core/actor';
 import { isSystemActor } from '../../core/actor';
@@ -37,7 +38,6 @@ import {
     POLICY_PREFIX,
     UNLIMITED_SUBSCRIPTION,
     USAGE_DETAIL_SHARD_COUNT,
-    V1_CLAIM_THROUGH_MONTH,
     isFreeSubscription,
     registerFreeSubscription,
 } from './consts';
@@ -49,8 +49,8 @@ import type {
     UsageByType,
     UsageInput,
 } from './types';
-import { creditsRefilled } from './enforcement';
-import { NO_CREDIT_HOLD } from './types';
+import { creditRelief, storageReserveShare } from './enforcement';
+import { NO_CREDIT_HOLD, type UsageHeadroom } from './types';
 import {
     addUsageDetail,
     decodeUsageDetail,
@@ -59,11 +59,13 @@ import {
     scalarsOf,
     type FlatUsageDetail,
 } from './usageDetail.js';
+import { DEFAULT_HOLD_TTL_MS } from '../../stores/metering/CreditHoldStore';
 import type { RecursiveRecord } from '../../stores/systemKv/SystemKVStore';
 
 import { LOCAL_UNLIMITED_USER } from '../../data/subPolicies/localUnlimitedUserPolicy.js';
 import { SUB_POLICIES } from '../../data/subPolicies/index.js';
 import { REGISTERED_USER_FREE } from '../../data/subPolicies/registeredUserFreePolicy.js';
+import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
 
 // -- Types ------------------------------------------------------------
@@ -107,18 +109,35 @@ type TypeAmounts = { units: number; cost: number; count: number };
 /**
  * What the write path hands back to the caller: the actor month's running view
  * (as `stores.kv.incr` returns it) plus the decoded per-type detail this call
- * actually touched. `exactUsageNearAllowance` reads `res`/`exact` only.
+ * actually touched. The detail is still being written when this resolves, so
+ * settling doesn't wait on it; it never rejects.
  */
 type UsageWriteResult = {
     res: RecursiveRecord<number>;
     exact: boolean;
-    detail?: FlatUsageDetail;
+    detail: Promise<FlatUsageDetail>;
 };
+
+/** Every month's global shard sits under this, as `<shard>:<YYYY-MM>`. */
+const GLOBAL_USAGE_PREFIX = `${METRICS_V2_PREFIX}:puter:`;
+const GLOBAL_SHARD_KEY_RE = /^\d+:(\d{4}-\d{2})$/;
+/** A closed month's total, one item beside the shards as `total:<YYYY-MM>`. */
+const GLOBAL_MONTH_TOTAL_KEY_RE = /^total:(\d{4}-\d{2})$/;
+/**
+ * Read units a sweep of the global shards draws per second. Their partition
+ * serves 3,000 and every request's metering reads share it.
+ */
+const SHARD_SWEEP_READ_UNITS_PER_SECOND = 1000;
 
 /** Compares fleet-wide spend against `maxGlobalUsagePerMinute`. */
 const GLOBAL_RATE_CHECK_JOB = 'metering.globalRateCheck';
 const GLOBAL_RATE_CHECK_EVERY_MS = 25 * 60 * 1000;
 const GLOBAL_RATE_CHECK_LEASE_MS = 5 * 60 * 1000;
+
+/** Stores closed months' global totals whether or not anything reads them. */
+const GLOBAL_MONTH_CLOSE_JOB = 'metering.closeGlobalMonths';
+const GLOBAL_MONTH_CLOSE_EVERY_MS = 24 * 60 * 60 * 1000;
+const GLOBAL_MONTH_CLOSE_LEASE_MS = 30 * 60 * 1000;
 
 // -- Helpers ----------------------------------------------------------
 
@@ -144,6 +163,15 @@ function actorLabel(actor: Actor): string {
         'unknown-user'
     );
 }
+
+/** The part of `cost` a usage may draw from the storage reserve. */
+const storageReserveCostOf = (
+    storageReserveCost: number | undefined,
+    cost: number,
+): number =>
+    Number.isFinite(storageReserveCost) && (storageReserveCost as number) > 0
+        ? Math.min(cost, storageReserveCost as number)
+        : 0;
 
 /**
  * A group of usage types as one `incr` path map, `detailPathOf` plus its
@@ -182,6 +210,30 @@ export class MeteringService extends PuterService {
      */
     static GLOBAL_SHARD_COUNT = 10000;
     static APP_SHARD_COUNT = 10000;
+    /** Off while nothing reads the per-app aggregate; flip it on with a reader. */
+    static TRACK_APP_AGGREGATE = false;
+    /** Shards one page of a sweep reads; the pause between pages is the pacing. */
+    static SHARD_SWEEP_PAGE_ITEMS = 1000;
+    /**
+     * How long after a month ends its global total is stored as one item. Usage
+     * is written under the month it happened in, so this only has to outlast
+     * buffered counters and replication between deployments.
+     */
+    static GLOBAL_MONTH_CLOSE_GRACE_MS = 24 * 60 * 60 * 1000;
+    /**
+     * Off until every version a deployment can roll back to reads stored month
+     * totals: an older one sums the shards, and reports a deleted month as
+     * zero.
+     */
+    static DELETE_CLOSED_SHARDS = false;
+    /**
+     * How long a stored month total stands before its shards are deleted, so no
+     * sweep that began without the total sums a partly deleted month.
+     */
+    static CLOSED_SHARD_DELETE_DELAY_MS = 60 * 60 * 1000;
+    /** Closed shards deleted per call, and the write units drawn per second. */
+    static CLOSED_SHARD_DELETE_PAGE_ITEMS = 100;
+    static CLOSED_SHARD_DELETE_UNITS_PER_SECOND = 100;
 
     /**
      * Share of the allowance past which an approximate running total is no
@@ -198,7 +250,7 @@ export class MeteringService extends PuterService {
      */
     static FORCE_EXACT_READ_MS = 15_000;
 
-    /** Bound for `#forceExactUntil`, same FIFO posture as the other actor maps. */
+    /** Bound for `#forceExactUntil`, like the other per-actor maps. */
     static FORCE_EXACT_MEMO_LIMIT = 10_000;
 
     /**
@@ -309,7 +361,7 @@ export class MeteringService extends PuterService {
     private pendingAuxPromises = new Set<Promise<unknown>>();
 
     /** Uuid → resolved policy + expiry; `lookupFailed` marks a fallback. */
-    private subscriptionCache = new Map<
+    private subscriptionCache = new BoundedTtlMap<
         string,
         {
             policy: SubscriptionPolicy;
@@ -318,33 +370,49 @@ export class MeteringService extends PuterService {
             /** No explicit subscription answered, so this is a default. */
             fromDefault: boolean;
         }
-    >();
+    >({ maxEntries: MeteringService.SUBSCRIPTION_CACHE_LIMIT });
 
     /** Uuid → last budget state sent; `rearmed` makes the next one news. */
-    private creditAlertState = new Map<
+    private creditAlertState = new BoundedTtlMap<
         string,
         'ok' | 'near-limit' | 'exhausted' | 'rearmed'
-    >();
+    >({ maxEntries: MeteringService.CREDIT_CACHE_LIMIT });
 
-    /** Uuid → whether the actor had budget left. See CREDIT_CACHE_MS. */
-    private creditCache = new Map<
+    /**
+     * Uuid → whether the actor had budget left, and whether the storage reserve
+     * still had some. See CREDIT_CACHE_MS.
+     */
+    private creditCache = new BoundedTtlMap<
         string,
-        { hasCredits: boolean; expiresAt: number }
-    >();
+        { hasCredits: boolean; hasStorageReserve: boolean; expiresAt: number }
+    >({ maxEntries: MeteringService.CREDIT_CACHE_LIMIT });
+
+    /** `#storageReserveFor`'s size; dropped when a policy is registered. */
+    #storageReserveSize: number | undefined;
 
     /**
      * Uuid → an addons record with no purchased credit left, for the increment
-     * path. Only a grant changes one, since nothing draws on an empty pool, and
-     * every grant announces `credits-changed`, which drops it and holds off
-     * caching for the force-exact window. A record with credit left is always
-     * read fresh: other nodes draw it down unannounced.
+     * path. Only a grant or a change to what is owed alters one, since nothing
+     * draws on an empty pool, and both announce `credits-changed`, which drops
+     * it and holds off caching for the force-exact window. A record with credit
+     * left is always read fresh: other nodes draw it down unannounced.
      */
-    #spentAddons = new Map<
+    #spentAddons = new BoundedTtlMap<
         string,
         { addons: UsageAddons; expiresAt: number }
-    >();
+    >({ maxEntries: MeteringService.CREDIT_CACHE_LIMIT });
     /** Bumped on every drop, so a read that straddles one isn't cached. */
     #spentAddonsDrops = 0;
+
+    /**
+     * Uuid → the holds this node's running requests took on an overdraft: the
+     * overdraft each was admitted on, and when it lapses if never released.
+     * Spend past the balance is recorded as owed only while one is live.
+     */
+    #overdraftBacked = new BoundedTtlMap<
+        string,
+        Map<symbol, { limit: number; expiresAt: number }>
+    >({ maxEntries: MeteringService.CREDIT_CACHE_LIMIT });
 
     /** Running sum reported by `#alarmSettleReadFailed`. */
     #unchargedSinceStart = 0;
@@ -356,7 +424,9 @@ export class MeteringService extends PuterService {
      * so the next near-allowance decision reads exact unconditionally instead
      * of trusting a throttled answer.
      */
-    #forceExactUntil = new Map<string, number>();
+    #forceExactUntil = new BoundedTtlMap<string, number>({
+        maxEntries: MeteringService.FORCE_EXACT_MEMO_LIMIT,
+    });
 
     /**
      * Uuid → the refresh currently running for it, so concurrent requests share
@@ -382,7 +452,9 @@ export class MeteringService extends PuterService {
      * landed. The retry sends the same token, so it can tell. Bounded by
      * MONTHLY_CHARGE_MEMO_LIMIT.
      */
-    private pendingClaimTokens = new Map<string, number>();
+    private pendingClaimTokens = new BoundedTtlMap<string, number>({
+        maxEntries: MeteringService.MONTHLY_CHARGE_MEMO_LIMIT,
+    });
 
     /**
      * Usage waiting to be written, keyed by actor and app so each bucket
@@ -394,7 +466,11 @@ export class MeteringService extends PuterService {
         string,
         {
             actor: Actor;
-            amounts: Map<string, { units: number; cost: number }>;
+            /** `storageReserveCost` is the part of `cost` that may draw on it. */
+            amounts: Map<
+                string,
+                { units: number; cost: number; storageReserveCost: number }
+            >;
         }
     >();
 
@@ -421,10 +497,17 @@ export class MeteringService extends PuterService {
             'outer.pubsub.metering.credits-changed',
             (_key, data) => {
                 if (!data?.userUuid) return;
-                this.#dropCachedCredits(data.userUuid);
+                this.#dropCachedCredits(data.userUuid, data.rearm !== false);
                 this.#rememberForceExact(data.userUuid);
             },
         );
+
+        this.services.jobs.register(GLOBAL_MONTH_CLOSE_JOB, {
+            every: GLOBAL_MONTH_CLOSE_EVERY_MS,
+            scope: 'fleet',
+            leaseMs: GLOBAL_MONTH_CLOSE_LEASE_MS,
+            run: ({ signal }) => this.closeGlobalMonths(signal),
+        });
 
         const maxPerMinute = this.config.maxGlobalUsagePerMinute;
         if (maxPerMinute && maxPerMinute > 0) {
@@ -515,6 +598,7 @@ export class MeteringService extends PuterService {
         this.extraPolicies.push(
             policy.noAllowance ? { ...policy, monthUsageAllowance: 0 } : policy,
         );
+        this.#storageReserveSize = undefined;
     }
 
     /**
@@ -614,11 +698,13 @@ export class MeteringService extends PuterService {
                 { units: number; cost: number; count: number }
             > = {};
             let totalBatchCost = 0;
+            let storageReserveCost = 0;
 
             for (const {
                 usageType,
                 usageAmount: usageAmountRaw,
                 costOverride: costOverrideRaw,
+                storageReserveCost: storageReserveCostRaw,
             } of usages) {
                 const usageAmount =
                     !Number.isFinite(usageAmountRaw) || usageAmountRaw < 0
@@ -653,6 +739,10 @@ export class MeteringService extends PuterService {
 
                 const totalCost = costOverride ?? 0;
                 totalBatchCost += totalCost;
+                storageReserveCost += storageReserveCostOf(
+                    storageReserveCostRaw,
+                    totalCost,
+                );
 
                 const escaped = String(usageType).replace(/\./g, PERIOD_ESCAPE);
                 const byTypeEntry = byType[escaped] ?? {
@@ -694,7 +784,7 @@ export class MeteringService extends PuterService {
                         return await this.#addonsForSettle(actor);
                     } catch (e) {
                         settleReadError = e as Error;
-                        return null;
+                        return undefined;
                     }
                 })(),
             ]);
@@ -717,28 +807,21 @@ export class MeteringService extends PuterService {
             // After a failed read only the allowance share is charged:
             // purchased credit is never drawn against an unread balance.
             const readAddons = settleReadError ? null : actorAddons;
-            const settledAllowanceUsed = await this.settleIncrementCharges(
+            const forcingBefore = this.#isForcingExactReads(userId);
+            const settled = await this.settleIncrementCharges(
                 userId,
                 actorUsageKey,
                 actorUsages,
                 actorSubscription,
-                readAddons ?? ({} as UsageAddons),
+                readAddons ?? null,
                 totalBatchCost,
+                storageReserveCost,
             );
             // Before any hold this usage stands for is released.
             await this.stores.creditHold.bump(userId);
 
             // What the allowance did not cover of this batch.
-            const overage = Math.max(
-                0,
-                totalBatchCost -
-                    (settledAllowanceUsed -
-                        MeteringService.allowanceUsedBefore(
-                            actorUsages,
-                            actorSubscription.monthUsageAllowance,
-                            totalBatchCost,
-                        )),
-            );
+            const { overage } = settled;
             if (!readAddons) {
                 this.#alarmSettleReadFailed(actor, settleReadError, overage);
             } else {
@@ -748,6 +831,7 @@ export class MeteringService extends PuterService {
                     actorUsages,
                     actorSubscription,
                     actorAddons,
+                    settled,
                     incrementCost: totalBatchCost,
                     batchUsages: usages,
                 });
@@ -755,27 +839,31 @@ export class MeteringService extends PuterService {
                 // `actorAddons` was read before this batch drew on it. Right
                 // after a credits change it may predate that too, and counting
                 // the draw could report credit that just landed as spent.
-                const consumed = actorAddons?.consumedPurchaseCredits || 0;
-                const unspent = Math.max(
-                    0,
-                    (actorAddons?.purchasedCredits || 0) - consumed,
-                );
-                const drawn = this.#isForcingExactReads(userId)
-                    ? 0
-                    : Math.min(overage, unspent);
+                // A settle that changed what is owed opened the window itself.
+                const forcingExact =
+                    forcingBefore ||
+                    (settled.overdrawn === (actorAddons?.overdrawn || 0) &&
+                        this.#isForcingExactReads(userId));
                 this.rememberRemainingCredits(
                     userId,
-                    settledAllowanceUsed,
+                    settled.allowanceUsed,
+                    settled.storageReserveUsed,
                     actorSubscription,
                     actorAddons && {
                         ...actorAddons,
-                        consumedPurchaseCredits: consumed + drawn,
+                        consumedPurchaseCredits:
+                            (actorAddons.consumedPurchaseCredits || 0) +
+                            settled.repaid -
+                            settled.paired +
+                            (forcingExact ? 0 : settled.drawn),
+                        // Moves with `allowanceUsed` and `repaid`.
+                        overdrawn: settled.overdrawn,
                     },
                     provisionalUntil,
                 );
             }
 
-            const own = this.#withDetail(actorUsages, usageResult.detail);
+            const own = this.#withDetail(actorUsages, await usageResult.detail);
             const charged = await this.applyMonthlyCharges(
                 actor,
                 currentMonth,
@@ -783,9 +871,7 @@ export class MeteringService extends PuterService {
             );
             // Where the call and a charge touched the same type, the charge's
             // running record is the newer one.
-            return charged && usageResult.detail
-                ? ({ ...own, ...charged } as UsageByType)
-                : (charged ?? own);
+            return charged ? ({ ...own, ...charged } as UsageByType) : own;
         } catch (e) {
             // Part of the usage may have landed before the failure.
             if (actor?.user?.uuid) {
@@ -843,26 +929,30 @@ export class MeteringService extends PuterService {
             pathAndAmountMap: { total: appTotalCost },
         });
 
-        let detail: FlatUsageDetail = {};
-        try {
-            detail = await this.#recordDetail({
-                userId,
-                appId,
-                month: currentMonth,
-                byType,
-                knownPaths:
-                    (totals.res as unknown as UsageByType).detailPaths ?? 0,
-                appTotalCost,
-                appCallCount,
-                includeAppAggregate: appId !== GLOBAL_APP_KEY,
-            });
-        } catch (e) {
-            // The total is already settled — a detail failure must never
-            // take the billing decision that depends on it down too.
-            console.warn(
-                `[metering] usage detail write failed for ${userId}: ${(e as Error).message}`,
-            );
-        }
+        const detail = (async (): Promise<FlatUsageDetail> => {
+            try {
+                return await this.#recordDetail({
+                    userId,
+                    appId,
+                    month: currentMonth,
+                    byType,
+                    knownPaths:
+                        (totals.res as unknown as UsageByType).detailPaths ?? 0,
+                    appTotalCost,
+                    appCallCount,
+                    includeAppAggregate:
+                        MeteringService.TRACK_APP_AGGREGATE &&
+                        appId !== GLOBAL_APP_KEY,
+                });
+            } catch (e) {
+                // The total is already settled — a detail failure must never
+                // take the billing decision that depends on it down too.
+                console.warn(
+                    `[metering] usage detail write failed for ${userId}: ${(e as Error).message}`,
+                );
+                return {};
+            }
+        })();
 
         return { res: totals.res, exact: totals.exact, detail };
     }
@@ -1160,7 +1250,12 @@ export class MeteringService extends PuterService {
             this.usageBuffer.set(key, bucket);
         }
 
-        for (const { usageType, usageAmount, costOverride } of usages) {
+        for (const {
+            usageType,
+            usageAmount,
+            costOverride,
+            storageReserveCost,
+        } of usages) {
             if (!usageType) continue;
             if (!Number.isFinite(usageAmount) || usageAmount <= 0) continue;
             const cost =
@@ -1171,9 +1266,14 @@ export class MeteringService extends PuterService {
             const amount = bucket.amounts.get(usageType) ?? {
                 units: 0,
                 cost: 0,
+                storageReserveCost: 0,
             };
             amount.units += usageAmount;
             amount.cost += cost;
+            amount.storageReserveCost += storageReserveCostOf(
+                storageReserveCost,
+                cost,
+            );
             bucket.amounts.set(usageType, amount);
         }
 
@@ -1211,11 +1311,16 @@ export class MeteringService extends PuterService {
             ({ actor, amounts }) =>
                 this.batchIncrementUsages(
                     actor,
-                    [...amounts].map(([usageType, { units, cost }]) => ({
-                        usageType,
-                        usageAmount: units,
-                        costOverride: cost,
-                    })),
+                    [...amounts].map(
+                        ([usageType, { units, cost, storageReserveCost }]) => ({
+                            usageType,
+                            usageAmount: units,
+                            costOverride: cost,
+                            ...(storageReserveCost > 0
+                                ? { storageReserveCost }
+                                : {}),
+                        }),
+                    ),
                 ),
         )
             .then((): void => undefined)
@@ -1258,37 +1363,40 @@ export class MeteringService extends PuterService {
             };
         }
 
-        const monthKey = `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${currentMonth}`;
+        const userId = actor.user.uuid;
+        const monthKey = `${METRICS_V2_PREFIX}:actor:${userId}:${currentMonth}`;
 
-        const { res } = await this.stores.meteringBuffer.get({
-            key: monthKey,
-        });
-        const usage = res as UsageByType | null;
+        const readUsage = async (): Promise<UsageByType> => {
+            const { res } = await this.stores.meteringBuffer.get({
+                key: monthKey,
+            });
+            const usage = res as UsageByType | null;
 
-        // Reading the month is one of the two things that settles its
-        // recurring charges.
-        const charged = await this.applyMonthlyCharges(
-            actor,
-            currentMonth,
-            usage,
-        );
-        const resolvedUsage = await this.#composeShardedUsage(
-            this.#actorDetailKeys(actor.user.uuid, currentMonth),
-            monthKey,
-            // `charged` already carries shard detail, which composing reads
-            // again; keep only its scalars.
-            charged
-                ? ({
-                      ...(usage ?? {}),
-                      ...scalarsOf(charged),
-                  } as unknown as UsageByType)
-                : usage,
-        );
+            // Reading the month is one of the two things that settles its
+            // recurring charges.
+            const charged = await this.applyMonthlyCharges(
+                actor,
+                currentMonth,
+                usage,
+            );
+            return this.#composeShardedUsage(
+                this.#actorDetailKeys(userId, currentMonth),
+                monthKey,
+                // `charged` already carries shard detail, which composing reads
+                // again; keep only its scalars.
+                charged
+                    ? ({
+                          ...(usage ?? {}),
+                          ...scalarsOf(charged),
+                      } as unknown as UsageByType)
+                    : usage,
+            );
+        };
 
-        const appTotals = await this.#actorAppTotals(
-            actor.user.uuid,
-            currentMonth,
-        );
+        const [resolvedUsage, appTotals] = await Promise.all([
+            readUsage(),
+            this.#actorAppTotals(userId, currentMonth),
+        ]);
 
         return { usage: resolvedUsage, appTotals };
     }
@@ -1407,12 +1515,15 @@ export class MeteringService extends PuterService {
         // clamp. The credit pool is deliberately untouched; admin moves it
         // through `updateAddonCredit`.
         const subscription = await this.getActorSubscription(actor);
+        // A payoff of overdrawn spend is not part of the total, and stays.
+        const usage = current as UsageByType | null;
         const allowanceUsedDelta =
             normalizedTotal -
-            MeteringService.allowanceUsedFrom(
-                current as UsageByType | null,
+            (MeteringService.allowanceUsedFrom(
+                usage,
                 subscription.monthUsageAllowance,
-            );
+            ) -
+                (usage ? MeteringService.overdraftSettledFrom(usage) : 0));
 
         // The record already reads as asked, so there is nothing to write — but
         // an adjustment is also how a cached view that has drifted from the
@@ -1566,12 +1677,23 @@ export class MeteringService extends PuterService {
      */
     async getUsageHeadroom(
         actor: Actor,
-    ): Promise<{ balance: number; held: number }> {
+        opts: { versioned?: boolean } = {},
+    ): Promise<UsageHeadroom> {
+        const userId = actor?.user?.uuid;
+        // Read before the balance, so a write the balance misses bumps it.
+        const version =
+            opts.versioned && userId
+                ? await this.stores.creditHold.version(userId)
+                : undefined;
         const [{ remaining }, held] = await Promise.all([
             this.getAllowedUsage(actor),
             this.getOutstandingHolds(actor),
         ]);
-        return { balance: remaining || 0, held };
+        return {
+            balance: remaining || 0,
+            held,
+            ...(version !== undefined ? { version } : {}),
+        };
     }
 
     /**
@@ -1592,15 +1714,59 @@ export class MeteringService extends PuterService {
      * being able to reach the cache is our problem, and turning it into failed
      * requests for everyone spending money is worse than the overshoot it would
      * prevent.
+     *
+     * With `within`, the headroom the caller sized the operation from, the hold
+     * is taken only if it still fits: null when another operation took the room
+     * since that read, `'stale'` when the balance changed. Either way the
+     * caller reads the headroom again and sizes the operation anew.
      */
     async reserveCredits(
         actor: Actor,
         amount: number,
-        opts: { ttlMs?: number } = {},
-    ): Promise<CreditHold> {
+        opts?: { ttlMs?: number },
+    ): Promise<CreditHold>;
+    async reserveCredits(
+        actor: Actor,
+        amount: number,
+        opts: { ttlMs?: number; within: UsageHeadroom },
+    ): Promise<CreditHold | 'stale' | null>;
+    async reserveCredits(
+        actor: Actor,
+        amount: number,
+        opts: { ttlMs?: number; within?: UsageHeadroom } = {},
+    ): Promise<CreditHold | 'stale' | null> {
         const userId = actor?.user?.uuid;
         if (!userId || isSystemActor(actor) || !(amount > 0)) {
             return NO_CREDIT_HOLD;
+        }
+
+        if (opts.within) {
+            const { balance, version, overdraft = 0 } = opts.within;
+            const backed = (hold: CreditHold): CreditHold =>
+                overdraft > 0
+                    ? this.#backOverdraft(userId, overdraft, hold, opts.ttlMs)
+                    : hold;
+            // The cache couldn't answer the read either; the caller's own
+            // check of the balance stands.
+            if (version === null) return backed(NO_CREDIT_HOLD);
+            const result = await this.stores.creditHold.reserve(
+                userId,
+                // Rounded down: the amount was sized to fit the headroom, and
+                // rounding up could put it a unit past it.
+                Math.max(1, Math.floor(amount)),
+                balance + overdraft,
+                version ?? '',
+                opts.ttlMs,
+            );
+            if (result.outcome === 'accepted') {
+                return backed(
+                    this.#holdHandle(userId, result.member, opts.ttlMs),
+                );
+            }
+            if (result.outcome === 'unavailable') {
+                return backed(NO_CREDIT_HOLD);
+            }
+            return result.outcome === 'stale' ? 'stale' : null;
         }
 
         const member = await this.stores.creditHold.take(
@@ -1618,25 +1784,55 @@ export class MeteringService extends PuterService {
      * step in the cache, and a usage write or release that lands after the
      * balance read sends the reservation back to read it again. When the cache
      * can't answer, the balance alone decides and nothing is held. A listener
-     * that tops the actor up at the moment of refusal gets one more try.
+     * that tops the actor up at the moment of refusal, or lets them run below
+     * zero, gets one more try. A try on an overdraft that another request took
+     * first asks the listeners once more, from a read that includes its hold.
      */
     async reserveCreditsIfAffordable(
         actor: Actor,
         amount: number,
         opts: { ttlMs?: number } = {},
     ): Promise<CreditHold | null> {
-        const hold = await this.#reserveIfAffordable(actor, amount, opts);
-        if (hold || !(await creditsRefilled(this.clients.event, actor))) {
-            return hold;
+        let result = await this.#reserveIfAffordable(actor, amount, opts);
+        for (
+            let ask = 1;
+            ask <= MeteringService.RELIEF_ASKS && !result.hold;
+            ask++
+        ) {
+            const { refilled, overdraft } = await creditRelief(
+                this.clients.event,
+                actor,
+                result.balance === undefined
+                    ? undefined
+                    : {
+                          balance: result.balance,
+                          held: result.held ?? 0,
+                          required: amount,
+                      },
+            );
+            if (!refilled && !overdraft) return null;
+            const next = await this.#reserveIfAffordable(actor, amount, {
+                ...opts,
+                overdraft,
+            });
+            if (next.hold || !overdraft) return next.hold;
+            result = next;
         }
-        return this.#reserveIfAffordable(actor, amount, opts);
+        return result.hold;
     }
 
+    /** Times a fixed-price reservation asks listeners for relief. */
+    private static readonly RELIEF_ASKS = 2;
+
+    /**
+     * `balance` and `held` are what a refused reservation read, where it read
+     * them.
+     */
     async #reserveIfAffordable(
         actor: Actor,
         amount: number,
-        opts: { ttlMs?: number },
-    ): Promise<CreditHold | null> {
+        opts: { ttlMs?: number; overdraft?: number },
+    ): Promise<{ hold: CreditHold | null; balance?: number; held?: number }> {
         const userId = actor?.user?.uuid;
         if (
             !userId ||
@@ -1645,18 +1841,26 @@ export class MeteringService extends PuterService {
             !(amount > 0)
         ) {
             // Nothing to hold; the plain check decides, as it always has.
-            return (await this.hasEnoughCredits(actor, amount))
-                ? NO_CREDIT_HOLD
-                : null;
+            return {
+                hold: (await this.hasEnoughCredits(actor, amount))
+                    ? NO_CREDIT_HOLD
+                    : null,
+            };
         }
 
+        const overdraft = opts.overdraft ?? 0;
+        const backed = (hold: CreditHold): CreditHold =>
+            overdraft > 0
+                ? this.#backOverdraft(userId, overdraft, hold, opts.ttlMs)
+                : hold;
         for (let attempt = 1; ; attempt++) {
             const version = await this.stores.creditHold.version(userId);
             // Read after the version, so a write it misses bumps the version.
             const { remaining } = await this.getAllowedUsage(actor, {
                 exact: true,
             });
-            const budget = remaining || 0;
+            const balance = remaining || 0;
+            const budget = balance + overdraft;
             const result =
                 version === null
                     ? ({ outcome: 'unavailable' } as const)
@@ -1669,11 +1873,17 @@ export class MeteringService extends PuterService {
                       );
             switch (result.outcome) {
                 case 'accepted':
-                    return this.#holdHandle(userId, result.member, opts.ttlMs);
+                    return {
+                        hold: backed(
+                            this.#holdHandle(userId, result.member, opts.ttlMs),
+                        ),
+                    };
                 case 'insufficient':
-                    return null;
+                    return { hold: null, balance, held: result.held };
                 case 'unavailable':
-                    return budget >= amount ? NO_CREDIT_HOLD : null;
+                    return budget >= amount
+                        ? { hold: backed(NO_CREDIT_HOLD) }
+                        : { hold: null, balance };
                 case 'stale':
                     break;
             }
@@ -1683,7 +1893,7 @@ export class MeteringService extends PuterService {
                 console.warn(
                     `[metering] credit reservation refused for ${userId}: balance kept changing`,
                 );
-                return null;
+                return { hold: null };
             }
             await new Promise((resolve) =>
                 setTimeout(
@@ -1714,6 +1924,62 @@ export class MeteringService extends PuterService {
                 await this.stores.creditHold.refresh(userId, member, ttlMs);
             },
         };
+    }
+
+    /**
+     * `hold`, marking the actor as running on an overdraft of `limit` until it
+     * is released. Usage that settles on this node meanwhile may be recorded as
+     * owed; see `settleIncrementCharges`.
+     */
+    #backOverdraft(
+        userId: string,
+        limit: number,
+        hold: CreditHold,
+        ttlMs: number = DEFAULT_HOLD_TTL_MS,
+    ): CreditHold {
+        const id = Symbol();
+        // Also puts back an entry that lapsed and was pruned.
+        const mark = () => {
+            const backing =
+                this.#overdraftBacked.get(userId) ??
+                new Map<symbol, { limit: number; expiresAt: number }>();
+            backing.set(id, { limit, expiresAt: Date.now() + ttlMs });
+            this.#overdraftBacked.set(userId, backing);
+        };
+        mark();
+        let released = false;
+        return {
+            release: async () => {
+                if (!released) {
+                    released = true;
+                    const backing = this.#overdraftBacked.get(userId);
+                    backing?.delete(id);
+                    if (backing?.size === 0) {
+                        this.#overdraftBacked.delete(userId);
+                    }
+                }
+                await hold.release();
+            },
+            extend: async () => {
+                if (released) return;
+                mark();
+                await hold.extend?.();
+            },
+        };
+    }
+
+    /** The largest overdraft a live hold of the actor's was admitted on. */
+    #liveOverdraft(userId: string): number {
+        const backing = this.#overdraftBacked.get(userId);
+        if (!backing) return 0;
+        const now = Date.now();
+        let limit = 0;
+        for (const [id, held] of backing) {
+            if (held.expiresAt <= now) backing.delete(id);
+            else limit = Math.max(limit, held.limit);
+        }
+        if (backing.size === 0) this.#overdraftBacked.delete(userId);
+        return limit;
     }
 
     /** Budget this actor has committed to requests that are still running. */
@@ -1757,9 +2023,10 @@ export class MeteringService extends PuterService {
     }
 
     /**
-     * The actor's month record, total and allowance fields only — what
-     * `getAllowedUsage` and `#refreshCredits` need, without the shard/app-total
-     * reads `getActorCurrentMonthUsageDetails` also does.
+     * The actor's month record, with any monthly charge this read settled —
+     * what `getAllowedUsage` and `#refreshCredits` need, without the
+     * shard/app-total reads `getActorCurrentMonthUsageDetails` also does. Never
+     * returned to a caller: it carries `storageReserveUsed`.
      */
     private async currentMonthTotals(actor: Actor): Promise<UsageByType> {
         const userId = actor.user?.uuid;
@@ -1772,15 +2039,16 @@ export class MeteringService extends PuterService {
 
         const currentMonth = this.monthYearString();
         const key = `${METRICS_V2_PREFIX}:actor:${userId}:${currentMonth}`;
-        const { res: totals } = await this.stores.meteringBuffer.get({ key });
+        const { res } = await this.stores.meteringBuffer.get({ key });
+        const totals = res as UsageByType | null;
         const charged = await this.applyMonthlyCharges(
             actor,
             currentMonth,
-            totals as UsageByType | null,
+            totals,
         );
-        return (charged ??
-            totals ??
-            ({ total: 0 } as UsageByType)) as UsageByType;
+        return charged
+            ? ({ ...totals, ...charged } as UsageByType)
+            : (totals ?? ({ total: 0 } as UsageByType));
     }
 
     /**
@@ -1802,11 +2070,26 @@ export class MeteringService extends PuterService {
     ): number {
         if (!usage) return 0;
         const total = usage.total || 0;
-        return Math.min(
-            usage.allowanceUsed ??
-                Math.min(total, Math.max(0, monthUsageAllowance || 0)),
-            total,
+        return (
+            Math.min(
+                usage.allowanceUsed ??
+                    Math.min(total, Math.max(0, monthUsageAllowance || 0)),
+                total,
+            ) + MeteringService.overdraftSettledFrom(usage)
         );
+    }
+
+    /**
+     * Overdrawn spend this month's allowance paid off. Not counted in
+     * `allowanceUsed`, so it sits outside the clamp to the month's total.
+     */
+    private static overdraftSettledFrom(usage: UsageByType): number {
+        return Math.max(0, usage.overdraftSettled || 0);
+    }
+
+    /** This month's spend the storage reserve covered. */
+    private static storageReserveUsedFrom(usage: UsageByType): number {
+        return Math.max(0, usage.storageReserveUsed || 0);
     }
 
     /**
@@ -1822,10 +2105,15 @@ export class MeteringService extends PuterService {
     ): number {
         if (!usage) return 0;
         const totalBefore = Math.max(0, (usage.total || 0) - incrementCost);
-        return Math.min(
-            usage.allowanceUsed ??
-                Math.min(totalBefore, Math.max(0, monthUsageAllowance || 0)),
-            totalBefore,
+        return (
+            Math.min(
+                usage.allowanceUsed ??
+                    Math.min(
+                        totalBefore,
+                        Math.max(0, monthUsageAllowance || 0),
+                    ),
+                totalBefore,
+            ) + MeteringService.overdraftSettledFrom(usage)
         );
     }
 
@@ -1835,8 +2123,22 @@ export class MeteringService extends PuterService {
     }
 
     /**
+     * What KV and file operations may spend past allowance and credit this
+     * month: a share of the free plan's allowance, the same on every metered
+     * plan that grants one.
+     */
+    #storageReserveFor(policy: SubscriptionPolicy): number {
+        if (MeteringService.isUnmetered(policy) || policy.noAllowance) return 0;
+        this.#storageReserveSize ??= Math.floor(
+            this.getRegisteredPolicy(DEFAULT_FREE_SUBSCRIPTION)!
+                .monthUsageAllowance * storageReserveShare(this.config),
+        );
+        return this.#storageReserveSize;
+    }
+
+    /**
      * What's left of an actor's budget: what remains of the monthly allowance
-     * plus what remains of the lifetime credit pool.
+     * plus what remains of the lifetime credit pool, less what they owe.
      *
      * The pools are independent and each spend lands in exactly one of them
      * (allowance first — see `settleIncrementCharges`), so this is a plain sum.
@@ -1844,6 +2146,9 @@ export class MeteringService extends PuterService {
      * netted against: the total also contains credit-charged overage, which
      * must not bill the allowance too — visibly so when a plan change raises
      * the allowance mid-month.
+     *
+     * Negative for an actor who owes more than both pools hold. `overdrawn` is
+     * signed, and not clamped here; see `UsageAddons.overdrawn`.
      */
     private static remainingFrom(
         allowanceUsed: number,
@@ -1854,16 +2159,34 @@ export class MeteringService extends PuterService {
             0,
             (monthUsageAllowance || 0) - (allowanceUsed || 0),
         );
-        const remainingPurchasedCredits = Math.max(
-            0,
-            (addons?.purchasedCredits || 0) -
-                (addons?.consumedPurchaseCredits || 0),
-        );
-        return remainingAllowance + remainingPurchasedCredits;
+        const { unspent, refund, owed } =
+            MeteringService.creditBalanceFrom(addons);
+        return remainingAllowance + unspent + refund - owed;
     }
 
-    async hasAnyUsage(actor: Actor): Promise<boolean> {
-        return (await this.getRemainingUsage(actor)) > 0;
+    /**
+     * Purchased credit left, credit from `overdrawn` below zero, and what is
+     * owed. A payoff that runs more than once drives `overdrawn` below zero and
+     * consumption past purchased credit by the same amount; `paired` is that
+     * amount, which cancels out rather than counting as either.
+     */
+    private static creditBalanceFrom(addons: UsageAddons | null | undefined): {
+        unspent: number;
+        refund: number;
+        owed: number;
+        paired: number;
+    } {
+        const credit =
+            (addons?.purchasedCredits || 0) -
+            (addons?.consumedPurchaseCredits || 0);
+        const overdrawn = addons?.overdrawn || 0;
+        const paired = Math.min(Math.max(0, -credit), Math.max(0, -overdrawn));
+        return {
+            unspent: Math.max(0, credit),
+            refund: Math.max(0, -overdrawn) - paired,
+            owed: Math.max(0, overdrawn),
+            paired,
+        };
     }
 
     async hasEnoughCredits(actor: Actor, amount: number): Promise<boolean> {
@@ -1885,24 +2208,43 @@ export class MeteringService extends PuterService {
      * that presents as every account being out of credit.
      */
     async hasAnyUsageCached(actor: Actor): Promise<boolean> {
+        return (await this.creditStateCached(actor)).hasCredits;
+    }
+
+    /**
+     * `hasAnyUsageCached`, plus whether the storage reserve has some left for
+     * an actor without credits. Only the KV and file gates admit on the
+     * reserve. Never throws; an actor without a user has credits.
+     */
+    async creditStateCached(
+        actor: Actor,
+    ): Promise<{ hasCredits: boolean; hasStorageReserve: boolean }> {
         const uuid = actor?.user?.uuid;
-        if (!uuid) return true;
+        if (!uuid) return { hasCredits: true, hasStorageReserve: false };
 
         const now = Date.now();
         const cached = this.creditCache.get(uuid);
         if (cached) {
-            if (cached.expiresAt > now) return cached.hasCredits;
             // Stale: answer with what we have and replace it behind the
             // request. Waiting on the refresh would put the store read this
             // cache exists to avoid back on the hot path, once per window per
             // actor, for an answer that is about to be one increment out of
             // date either way.
-            void this.#refreshCreditsOnce(actor, uuid);
-            return cached.hasCredits;
+            if (cached.expiresAt <= now) {
+                void this.#refreshCreditsOnce(actor, uuid);
+            }
+            return {
+                hasCredits: cached.hasCredits,
+                hasStorageReserve: cached.hasStorageReserve,
+            };
         }
 
         await this.#refreshCreditsOnce(actor, uuid);
-        return this.creditCache.get(uuid)?.hasCredits ?? true;
+        const fresh = this.creditCache.get(uuid);
+        return {
+            hasCredits: fresh?.hasCredits ?? true,
+            hasStorageReserve: fresh?.hasStorageReserve ?? false,
+        };
     }
 
     /**
@@ -1926,22 +2268,28 @@ export class MeteringService extends PuterService {
      * anything that adds to what they may spend — a credit purchase, an admin
      * grant — so it applies now rather than at the end of the cache window.
      */
-    invalidateActorCredits(userUuid: string): void {
-        this.#dropCachedCredits(userUuid);
+    invalidateActorCredits(
+        userUuid: string,
+        { rearm = true }: { rearm?: boolean } = {},
+    ): void {
+        this.#dropCachedCredits(userUuid, rearm);
         this.clients.event.emit(
             'outer.pubsub.metering.credits-changed',
-            { userUuid },
+            { userUuid, ...(rearm ? {} : { rearm }) },
             {},
         );
     }
 
-    /** Local-only drop. The announcement path is `invalidateActorCredits`. */
-    #dropCachedCredits(userUuid: string): void {
+    /**
+     * Local-only drop. The announcement path is `invalidateActorCredits`.
+     * `rearm` is false for a change that added nothing to spend.
+     */
+    #dropCachedCredits(userUuid: string, rearm = true): void {
         this.creditCache.delete(userUuid);
         this.#spentAddons.delete(userUuid);
         this.#spentAddonsDrops++;
         // Added capacity re-arms the alert: the next exhaustion is news again.
-        if (this.creditAlertState.has(userUuid))
+        if (rearm && this.creditAlertState.has(userUuid))
             this.creditAlertState.set(userUuid, 'rearmed');
     }
 
@@ -1950,14 +2298,6 @@ export class MeteringService extends PuterService {
      * `#forceExactUntil`.
      */
     #rememberForceExact(userUuid: string): void {
-        if (
-            this.#forceExactUntil.size >=
-                MeteringService.FORCE_EXACT_MEMO_LIMIT &&
-            !this.#forceExactUntil.has(userUuid)
-        ) {
-            const oldest = this.#forceExactUntil.keys().next().value;
-            if (oldest !== undefined) this.#forceExactUntil.delete(oldest);
-        }
         this.#forceExactUntil.set(
             userUuid,
             Date.now() + MeteringService.FORCE_EXACT_READ_MS,
@@ -1977,7 +2317,7 @@ export class MeteringService extends PuterService {
                 await this.#actorSubscriptionWithStatus(actor);
             // Nothing to run out of, so no reason to pay for the reads below.
             if (MeteringService.isUnmetered(subscription)) {
-                this.rememberHasCredits(uuid, true, provisionalUntil);
+                this.rememberHasCredits(uuid, true, false, provisionalUntil);
                 return;
             }
             const [addons, totals] = await Promise.all([
@@ -1990,6 +2330,7 @@ export class MeteringService extends PuterService {
                     totals,
                     subscription.monthUsageAllowance,
                 ),
+                MeteringService.storageReserveUsedFrom(totals),
                 subscription,
                 addons,
                 provisionalUntil,
@@ -2001,6 +2342,7 @@ export class MeteringService extends PuterService {
             if (!stale || stale.expiresAt <= Date.now()) {
                 this.creditCache.set(uuid, {
                     hasCredits: true,
+                    hasStorageReserve: false,
                     expiresAt:
                         Date.now() +
                         MeteringService.SUBSCRIPTION_FALLBACK_CACHE_MS,
@@ -2025,12 +2367,13 @@ export class MeteringService extends PuterService {
     private rememberRemainingCredits(
         userId: string,
         allowanceUsed: number,
+        storageReserveUsed: number,
         subscription: SubscriptionPolicy,
         addons: UsageAddons | null | undefined,
         provisionalUntil: number | undefined,
     ): void {
         if (MeteringService.isUnmetered(subscription)) {
-            this.rememberHasCredits(userId, true, provisionalUntil);
+            this.rememberHasCredits(userId, true, false, provisionalUntil);
             return;
         }
         const { monthUsageAllowance } = subscription;
@@ -2039,7 +2382,12 @@ export class MeteringService extends PuterService {
             monthUsageAllowance,
             addons,
         );
-        this.rememberHasCredits(userId, remaining > 0, provisionalUntil);
+        this.rememberHasCredits(
+            userId,
+            remaining > 0,
+            storageReserveUsed < this.#storageReserveFor(subscription),
+            provisionalUntil,
+        );
         // A provisional plan may not be this actor's; don't alert on it.
         if (provisionalUntil !== undefined) return;
         this.#noteCreditState(
@@ -2086,14 +2434,6 @@ export class MeteringService extends PuterService {
                   : 'ok';
 
         if (this.creditAlertState.get(userUuid) === state) return;
-        // Same FIFO bound as `creditCache`; this map has one entry per actor.
-        if (
-            this.creditAlertState.size >= MeteringService.CREDIT_CACHE_LIMIT &&
-            !this.creditAlertState.has(userUuid)
-        ) {
-            const oldest = this.creditAlertState.keys().next().value;
-            if (oldest !== undefined) this.creditAlertState.delete(oldest);
-        }
         this.creditAlertState.set(userUuid, state);
         if (state === 'ok') return;
 
@@ -2120,6 +2460,7 @@ export class MeteringService extends PuterService {
     private rememberHasCredits(
         userId: string,
         hasCredits: boolean,
+        hasStorageReserve: boolean,
         provisionalUntil: number | undefined,
     ): void {
         const expiresAt = Math.min(
@@ -2129,16 +2470,15 @@ export class MeteringService extends PuterService {
         const existing = this.creditCache.get(userId);
         if (existing) {
             existing.hasCredits = hasCredits;
+            existing.hasStorageReserve = hasStorageReserve;
             existing.expiresAt = expiresAt;
             return;
         }
-        // Map preserves insertion order; FIFO-evict so a flood of one-shot
-        // actors can't grow this without bound.
-        if (this.creditCache.size >= MeteringService.CREDIT_CACHE_LIMIT) {
-            const oldest = this.creditCache.keys().next().value;
-            if (oldest !== undefined) this.creditCache.delete(oldest);
-        }
-        this.creditCache.set(userId, { hasCredits, expiresAt });
+        this.creditCache.set(userId, {
+            hasCredits,
+            hasStorageReserve,
+            expiresAt,
+        });
     }
 
     /**
@@ -2170,11 +2510,6 @@ export class MeteringService extends PuterService {
 
     async getActorSubscription(actor: Actor): Promise<SubscriptionPolicy> {
         return (await this.#actorSubscriptionWithStatus(actor)).policy;
-    }
-
-    /** On a plan somebody subscribed them to, not one a resolver inferred. */
-    async actorHasPaidSubscription(actor: Actor): Promise<boolean> {
-        return (await this.getActorSubscriptionStatus(actor)).paid;
     }
 
     /** The plan, whether it is paid, and whether the answer is provisional. */
@@ -2247,15 +2582,6 @@ export class MeteringService extends PuterService {
             };
         }
 
-        // Map preserves insertion order; FIFO-evict so a flood of one-shot
-        // actors can't grow this without bound.
-        if (
-            this.subscriptionCache.size >=
-            MeteringService.SUBSCRIPTION_CACHE_LIMIT
-        ) {
-            const oldest = this.subscriptionCache.keys().next().value;
-            if (oldest !== undefined) this.subscriptionCache.delete(oldest);
-        }
         const expiresAt =
             now +
             (resolved.lookupFailed
@@ -2430,21 +2756,16 @@ export class MeteringService extends PuterService {
         const addons = await this.getActorAddons(actor, { consistentRead });
         if (!uuid) return addons;
         this.#spentAddons.delete(uuid);
-        const creditLeft =
-            (addons.purchasedCredits || 0) -
-            (addons.consumedPurchaseCredits || 0);
+        const { unspent, refund, paired } =
+            MeteringService.creditBalanceFrom(addons);
         // Right after a credits change the store can still return the record
         // from before it, so nothing is held until that window ends.
         if (
-            creditLeft > 0 ||
+            unspent + refund + paired > 0 ||
             drops !== this.#spentAddonsDrops ||
             this.#isForcingExactReads(uuid)
         )
             return addons;
-        if (this.#spentAddons.size >= MeteringService.CREDIT_CACHE_LIMIT) {
-            const oldest = this.#spentAddons.keys().next().value;
-            if (oldest !== undefined) this.#spentAddons.delete(oldest);
-        }
         this.#spentAddons.set(uuid, {
             addons,
             expiresAt: Date.now() + MeteringService.CREDIT_CACHE_MS,
@@ -2470,8 +2791,10 @@ export class MeteringService extends PuterService {
             consistentRead,
         });
         const addons = { ...((purchased ?? {}) as UsageAddons) };
-        // Consumption is only ever written against purchased credit.
-        if (!(addons.purchasedCredits > 0)) return addons;
+        // Consumption is only ever written against purchased credit, and
+        // cancels `overdrawn` below zero (see `creditBalanceFrom`).
+        if (!(addons.purchasedCredits > 0) && !((addons.overdrawn ?? 0) < 0))
+            return addons;
         const { res: consumed } = await this.stores.kv.get({
             key: addonsConsumedKey(actor.user.uuid),
             consistentRead,
@@ -2486,29 +2809,10 @@ export class MeteringService extends PuterService {
         return addons;
     }
 
-    async getActorAppUsage(actor: Actor, appId: string): Promise<UsageByType> {
-        if (!actor.user?.uuid)
-            throw new HttpError(403, 'Actor must be a user to get app usage', {
-                legacyCode: 'forbidden',
-            });
-        const actorAppId = actor.effectiveApp?.uid;
-        if (actorAppId && actorAppId !== appId) {
-            throw new HttpError(
-                403,
-                'Actor can only get usage for their own app',
-                { legacyCode: 'forbidden' },
-            );
-        }
-
-        const currentMonth = this.monthYearString();
-        return this.#readActorAppUsage(actor.user.uuid, appId, currentMonth);
-    }
-
     /**
      * An actor-app's month, resolved from the totals item plus its per-model
-     * shards — the shared read behind `getActorCurrentMonthAppUsageDetails` and
-     * `getActorAppUsage`, which differ only in how they resolve and gate
-     * `appId`.
+     * shards; the read behind `getActorCurrentMonthAppUsageDetails` and the app
+     * branch of `getActorCurrentMonthUsageDetails`.
      */
     async #readActorAppUsage(
         userId: string,
@@ -2530,20 +2834,151 @@ export class MeteringService extends PuterService {
         );
     }
 
-    /** Summed over every global shard for the month — each is `{ total }` only. */
-    async getGlobalUsage(): Promise<UsageByType> {
-        const currentMonth = this.monthYearString();
-        const keyPrefix = `${METRICS_V2_PREFIX}:puter:`;
-        const keys = Array.from(
-            { length: MeteringService.GLOBAL_SHARD_COUNT },
-            (_, shard) => `${keyPrefix}${shard}:${currentMonth}`,
-        );
+    /** The global total for `month` (default: this one). */
+    async getGlobalUsage(
+        month: string = this.monthYearString(),
+    ): Promise<UsageByType> {
+        const totals = await this.getGlobalUsageByMonth();
+        return { total: totals.get(month) ?? 0 } as UsageByType;
+    }
 
-        const { res } = await this.stores.kv.get({ key: keys });
-        const usages = (res ?? []) as (UsageByType | null)[];
-        let total = 0;
-        for (const entry of usages) total += entry?.total || 0;
-        return { total } as UsageByType;
+    /**
+     * The global total of every month on record, by `YYYY-MM`. Shards sort by
+     * number before month, so one listing covers them all; it is charged by
+     * bytes read, where getting each shard by key is charged per key.
+     *
+     * A month past `GLOBAL_MONTH_CLOSE_GRACE_MS` is summed once: the first read
+     * stores its total and later reads answer from that item.
+     */
+    async getGlobalUsageByMonth(): Promise<Map<string, number>> {
+        return (await this.#sweepGlobalUsage()).totals;
+    }
+
+    /**
+     * The daily job: a sweep, which stores the total of each month that closed
+     * since the last one, then the deletion of shards a stored total replaced.
+     * Deleting only here keeps it to the one process holding the job.
+     */
+    async closeGlobalMonths(signal?: AbortSignal): Promise<void> {
+        const { replaced } = await this.#sweepGlobalUsage();
+        if (MeteringService.DELETE_CLOSED_SHARDS)
+            await this.#deleteClosedShards(replaced, signal);
+    }
+
+    /** Every month's total, and the shard keys a stored total has replaced. */
+    async #sweepGlobalUsage(): Promise<{
+        totals: Map<string, number>;
+        replaced: string[];
+    }> {
+        const now = Date.now();
+        const totals = new Map<string, number>();
+        const stored = new Map<string, { total: number; closedAt: number }>();
+        const closedShardKeys = new Map<string, string[]>();
+        let cursor: string | undefined;
+        do {
+            const startedAt = Date.now();
+            const { res, usage } = await this.stores.kv.list({
+                as: 'entries',
+                keyPrefix: GLOBAL_USAGE_PREFIX,
+                limit: MeteringService.SHARD_SWEEP_PAGE_ITEMS,
+                cursor,
+            });
+            const page = res as {
+                items: { key: string; value: unknown }[];
+                cursor?: string;
+            };
+            for (const { key, value } of page.items) {
+                const suffix = key.slice(GLOBAL_USAGE_PREFIX.length);
+                const storedMonth = GLOBAL_MONTH_TOTAL_KEY_RE.exec(suffix)?.[1];
+                if (storedMonth) {
+                    const item = value as {
+                        total?: number;
+                        closedAt?: number;
+                    } | null;
+                    const total = Number(item?.total);
+                    if (Number.isFinite(total))
+                        stored.set(storedMonth, {
+                            total,
+                            closedAt: Number(item?.closedAt) || 0,
+                        });
+                    continue;
+                }
+                const month = GLOBAL_SHARD_KEY_RE.exec(suffix)?.[1];
+                if (!month) continue;
+                if (this.#globalMonthClosed(month, now)) {
+                    const keys = closedShardKeys.get(month);
+                    if (keys) keys.push(key);
+                    else closedShardKeys.set(month, [key]);
+                }
+                const total = Number((value as UsageByType | null)?.total);
+                if (Number.isFinite(total))
+                    totals.set(month, (totals.get(month) ?? 0) + total);
+            }
+            cursor = page.cursor;
+            const waitMs =
+                (usage.read / SHARD_SWEEP_READ_UNITS_PER_SECOND) * 1000 -
+                (Date.now() - startedAt);
+            if (cursor && waitMs > 0) await sleep(waitMs);
+        } while (cursor);
+
+        const replaced: string[] = [];
+        for (const [month, keys] of closedShardKeys) {
+            const total = stored.get(month);
+            if (!total) {
+                // Another deployment may be storing the same sum; first wins.
+                this.handleAuxPromise(
+                    `globalMonthTotal ${month}`,
+                    this.stores.kv.set({
+                        key: `${GLOBAL_USAGE_PREFIX}total:${month}`,
+                        value: { total: totals.get(month) ?? 0, closedAt: now },
+                        onlyIfAbsent: true,
+                    }),
+                );
+            } else if (
+                now - total.closedAt >=
+                MeteringService.CLOSED_SHARD_DELETE_DELAY_MS
+            ) {
+                for (const key of keys) replaced.push(key);
+            }
+        }
+
+        // A stored total is final: shards still listed beside it are leftovers.
+        for (const [month, { total }] of stored) totals.set(month, total);
+        return { totals, replaced };
+    }
+
+    /** Whether `month` (`YYYY-MM`) ended at least the close grace ago. */
+    #globalMonthClosed(month: string, now: number): boolean {
+        const [year, monthOfYear] = month.split('-').map(Number);
+        // `Date.UTC` takes a 0-indexed month, so this is the next month's start.
+        return (
+            now >=
+            Date.UTC(year!, monthOfYear!, 1) +
+                MeteringService.GLOBAL_MONTH_CLOSE_GRACE_MS
+        );
+    }
+
+    /** Deletes shards a stored month total replaced, paced by write units. */
+    async #deleteClosedShards(
+        keys: string[],
+        signal?: AbortSignal,
+    ): Promise<void> {
+        const pageItems = MeteringService.CLOSED_SHARD_DELETE_PAGE_ITEMS;
+        for (let i = 0; i < keys.length; i += pageItems) {
+            // The rest are listed again by the next run.
+            if (signal?.aborted) return;
+            const startedAt = Date.now();
+            const { usage } = await this.stores.kv.batchDel({
+                keys: keys.slice(i, i + pageItems),
+            });
+            const waitMs =
+                (usage.write /
+                    MeteringService.CLOSED_SHARD_DELETE_UNITS_PER_SECOND) *
+                    1000 -
+                (Date.now() - startedAt);
+            if (i + pageItems < keys.length && waitMs > 0)
+                await sleep(waitMs, undefined, { ref: false });
+        }
     }
 
     async updateAddonCredit(
@@ -2644,7 +3079,7 @@ export class MeteringService extends PuterService {
         const hash =
             murmurhash.v3(`${userId}:${appId}`) %
             MeteringService.GLOBAL_SHARD_COUNT;
-        return `${METRICS_V2_PREFIX}:puter:${hash}:${currentMonth}`;
+        return `${GLOBAL_USAGE_PREFIX}${hash}:${currentMonth}`;
     }
 
     private appUsageKey(
@@ -2687,7 +3122,8 @@ export class MeteringService extends PuterService {
         const approximate = usage.res as UsageByType;
         if (usage.exact || !(monthUsageAllowance > 0)) return approximate;
         if (
-            (approximate.total || 0) <
+            (approximate.total || 0) +
+                MeteringService.overdraftSettledFrom(approximate) <
             monthUsageAllowance * MeteringService.PRECISION_THRESHOLD
         )
             return approximate;
@@ -2818,11 +3254,6 @@ export class MeteringService extends PuterService {
      * attempt reads its own token back (per replica: two regions claiming in
      * the same second can both win). A failed write keeps its token for the
      * retry, so a write that landed anyway still counts.
-     *
-     * Through `V1_CLAIM_THROUGH_MONTH`, the claim is taken on the v1 key —
-     * every earlier September claim, from any node, landed there, and a fresh
-     * v2 claim would let every already-charged user's recurring charge fire
-     * again. Later months claim on the v2 key like everything else.
      */
     private async claimAndCharge(
         actor: Actor,
@@ -2830,10 +3261,7 @@ export class MeteringService extends PuterService {
         currentMonth: string,
     ): Promise<UsageByType | null> {
         const claimId = `${userId}:${currentMonth}`;
-        const claimKey =
-            currentMonth <= V1_CLAIM_THROUGH_MONTH
-                ? `${METRICS_PREFIX}:actor:${userId}:${currentMonth}`
-                : `${METRICS_V2_PREFIX}:actor:${userId}:${currentMonth}`;
+        const claimKey = `${METRICS_V2_PREFIX}:actor:${userId}:${currentMonth}`;
         // Above any count an older claim left behind.
         const token =
             this.pendingClaimTokens.get(claimId) ?? randomInt(2 ** 32, 2 ** 47);
@@ -2876,7 +3304,8 @@ export class MeteringService extends PuterService {
         const userActor: Actor = { user: actor.user, effectiveApp: null };
 
         const charges: UsageInput[] = [];
-        await this.clients.event.emitAndWait(
+        // Each listener only pushes its own entries, so they run together.
+        await this.clients.event.emitAndWaitConcurrently(
             'metering.monthly.charges',
             { actor: userActor, month: currentMonth, charges },
             {},
@@ -2892,12 +3321,9 @@ export class MeteringService extends PuterService {
         const charged = await this.batchIncrementUsages(userActor, valid);
 
         // The charge just wrote new detail — a breakdown cached from before
-        // it would now under-report. Always the v2 keys: `batchIncrementUsages`
-        // writes there regardless of what `claimKey` above was.
+        // it would now under-report.
         await Promise.all([
-            this.stores.meteringBuffer.forgetSummed(
-                `${METRICS_V2_PREFIX}:actor:${userId}:${currentMonth}`,
-            ),
+            this.stores.meteringBuffer.forgetSummed(claimKey),
             this.stores.meteringBuffer.forgetSummed(
                 `${METRICS_V2_PREFIX}:actor:${userId}:app:${GLOBAL_APP_KEY}:${currentMonth}`,
             ),
@@ -2927,14 +3353,6 @@ export class MeteringService extends PuterService {
     }
 
     #rememberClaimToken(claimId: string, token: number): void {
-        if (
-            this.pendingClaimTokens.size >=
-                MeteringService.MONTHLY_CHARGE_MEMO_LIMIT &&
-            !this.pendingClaimTokens.has(claimId)
-        ) {
-            const oldest = this.pendingClaimTokens.keys().next().value;
-            if (oldest !== undefined) this.pendingClaimTokens.delete(oldest);
-        }
         this.pendingClaimTokens.set(claimId, token);
     }
 
@@ -2953,24 +3371,57 @@ export class MeteringService extends PuterService {
      * one page load meters many responses at once — all see the field absent,
      * and without the claim each would add the baseline again.
      *
-     * Returns the month's allowance-charged spend as of after this settle —
-     * `usageRecord` itself predates the write, so callers deciding on the
-     * balance must use this rather than re-read the record they hold.
+     * Spend neither pool covers is owed while a hold taken on an overdraft is
+     * live, up to the overdraft. What is owed is paid before the increment, by
+     * purchased credit and then, once a month, the allowance. The rest draws on
+     * the storage reserve up to `storageReserveCost`, and past that is
+     * dropped.
+     *
+     * `allowanceUsed` is the month's allowance-charged spend as of after this
+     * settle — `usageRecord` itself predates the write, so callers deciding on
+     * the balance must use it rather than re-read the record they hold.
+     * `addons` is null when the balance could not be read: only the allowance
+     * is charged then.
      */
     private async settleIncrementCharges(
         userId: string,
         actorUsageKey: string,
         usageRecord: UsageByType,
         subscription: SubscriptionPolicy,
-        addons: UsageAddons,
+        addons: UsageAddons | null,
         incrementCost: number,
-    ): Promise<number> {
+        storageReserveCost = 0,
+    ): Promise<{
+        allowanceUsed: number;
+        storageReserveUsed: number;
+        overage: number;
+        /** What purchased credit paid of this spend, and of what was owed. */
+        drawn: number;
+        repaid: number;
+        /** What the allowance paid of what was owed. */
+        paidOff: number;
+        /** Written off consumption and `overdrawn`; see `creditBalanceFrom`. */
+        paired: number;
+        overdrawn: number;
+    }> {
         const { monthUsageAllowance } = subscription;
+        const overdrawnBefore = addons?.overdrawn || 0;
+        const reserveUsedBefore =
+            MeteringService.storageReserveUsedFrom(usageRecord);
         if (incrementCost <= 0) {
-            return MeteringService.allowanceUsedFrom(
-                usageRecord,
-                monthUsageAllowance,
-            );
+            return {
+                allowanceUsed: MeteringService.allowanceUsedFrom(
+                    usageRecord,
+                    monthUsageAllowance,
+                ),
+                storageReserveUsed: reserveUsedBefore,
+                overage: 0,
+                drawn: 0,
+                repaid: 0,
+                paidOff: 0,
+                paired: 0,
+                overdrawn: overdrawnBefore,
+            };
         }
 
         const usedBefore = MeteringService.allowanceUsedBefore(
@@ -2979,8 +3430,11 @@ export class MeteringService extends PuterService {
             incrementCost,
         );
 
+        // A payoff is not spend, and is recorded on its own.
+        const chargedBefore =
+            usedBefore - MeteringService.overdraftSettledFrom(usageRecord);
         let baseline = 0;
-        if (usageRecord.allowanceUsed === undefined && usedBefore > 0) {
+        if (usageRecord.allowanceUsed === undefined && chargedBefore > 0) {
             const { res } = await this.stores.meteringBuffer.incr({
                 key: actorUsageKey,
                 pathAndAmountMap: { allowanceUsedBaselined: 1 },
@@ -2988,13 +3442,56 @@ export class MeteringService extends PuterService {
             const claim = (res as unknown as UsageByType)
                 .allowanceUsedBaselined;
             if (claim === 1) {
-                baseline = usedBefore;
+                baseline = chargedBefore;
             }
         }
 
-        const headroom = Math.max(0, monthUsageAllowance - usedBefore);
+        // Purchased credit pays what is owed first, then the month's allowance.
+        const {
+            unspent,
+            refund,
+            owed: owedBefore,
+            paired,
+        } = MeteringService.creditBalanceFrom(addons);
+        const repaid = Math.min(owedBefore, unspent);
+        const owed = owedBefore - repaid;
+        let headroom = Math.max(0, monthUsageAllowance - usedBefore);
+        let paidOff = 0;
+        if (owed > 0 && headroom > 0 && !usageRecord.overdraftSettledClaim) {
+            const { res } = await this.stores.meteringBuffer.incr({
+                key: actorUsageKey,
+                pathAndAmountMap: { overdraftSettledClaim: 1 },
+            });
+            const claim = (res as unknown as UsageByType).overdraftSettledClaim;
+            if (claim === 1) paidOff = Math.min(owed, headroom);
+        }
+        headroom -= paidOff;
         const allowanceCharge = Math.min(incrementCost, headroom);
         const overage = incrementCost - allowanceCharge;
+
+        const drawn = Math.min(overage, unspent - repaid);
+        // A counter below zero is credit: a payoff that raced and ran twice.
+        const fromCredit = Math.min(overage - drawn, refund);
+        const unpaid = overage - drawn - fromCredit;
+        const overdraft =
+            addons && unpaid > 0 ? this.#liveOverdraft(userId) : 0;
+        const newlyOwed = Math.max(
+            0,
+            Math.min(unpaid, overdraft - (owed - paidOff)),
+        );
+        // Against an unread balance `unpaid` may be credit that wasn't read.
+        const reserveCharge =
+            addons && storageReserveCost > 0
+                ? Math.min(
+                      Math.max(0, unpaid - newlyOwed),
+                      storageReserveCost,
+                      Math.max(
+                          0,
+                          this.#storageReserveFor(subscription) -
+                              reserveUsedBefore,
+                      ),
+                  )
+                : 0;
 
         const writes: Promise<unknown>[] = [];
         // Recorded, so a later plan with an allowance doesn't count this spend.
@@ -3009,35 +3506,97 @@ export class MeteringService extends PuterService {
                 }),
             );
         }
-        if (baseline + allowanceCharge > 0) {
+        if (baseline + allowanceCharge > 0 || reserveCharge > 0) {
             writes.push(
                 this.stores.meteringBuffer.incr({
                     key: actorUsageKey,
                     pathAndAmountMap: {
-                        allowanceUsed: baseline + allowanceCharge,
+                        ...(baseline + allowanceCharge > 0
+                            ? { allowanceUsed: baseline + allowanceCharge }
+                            : {}),
+                        ...(reserveCharge > 0
+                            ? { storageReserveUsed: reserveCharge }
+                            : {}),
+                    },
+                }),
+            );
+        }
+        if (paidOff > 0) {
+            writes.push(
+                this.stores.meteringBuffer.incr({
+                    key: actorUsageKey,
+                    pathAndAmountMap: {
+                        overdraftSettled: paidOff,
+                        // So the record stops reading its total as allowance
+                        // spend when the payoff left the increment no room.
+                        ...(usageRecord.allowanceUsed === undefined
+                            ? { allowanceUsed: 0 }
+                            : {}),
                     },
                 }),
             );
         }
 
-        const remainingCredits =
-            (addons.purchasedCredits || 0) -
-            (addons.consumedPurchaseCredits || 0);
-        if (overage > 0 && remainingCredits > 0) {
+        // A paired amount is written off both counters, so spend owed from
+        // here on isn't cancelled by it.
+        const consumedChange = drawn + repaid - paired;
+        const consumedWrite =
+            consumedChange !== 0
+                ? this.stores.kv.incr({
+                      key: addonsConsumedKey(userId),
+                      pathAndAmountMap: {
+                          consumedPurchaseCredits: consumedChange,
+                      },
+                  })
+                : null;
+        if (consumedWrite) writes.push(consumedWrite);
+
+        const overdrawnChange =
+            newlyOwed + fromCredit + paired - paidOff - repaid;
+        if (overdrawnChange !== 0) {
             writes.push(
-                this.stores.kv.incr({
-                    key: addonsConsumedKey(userId),
-                    pathAndAmountMap: {
-                        consumedPurchaseCredits: Math.min(
-                            overage,
-                            remainingCredits,
-                        ),
-                    },
-                }),
+                (async () => {
+                    // A balance read takes `overdrawn` before consumption, so
+                    // the debt shrinks only once the credit that paid it shows.
+                    if (repaid > 0) await consumedWrite;
+                    await this.stores.kv.incr({
+                        key: addonsKey(userId),
+                        pathAndAmountMap: { overdrawn: overdrawnChange },
+                    });
+                })(),
             );
         }
         await Promise.all(writes);
-        return usedBefore + allowanceCharge;
+
+        const overdrawn = overdrawnBefore + overdrawnChange;
+        if (overdrawnChange !== 0) {
+            // Other nodes hold this record as one that never changes. Owing
+            // more adds nothing to spend, so it re-arms no alert.
+            this.invalidateActorCredits(userId, {
+                rearm: overdrawnChange < 0,
+            });
+        }
+        if (newlyOwed > 0) {
+            try {
+                this.clients.event.emit(
+                    'metering.overdrawn',
+                    { userUuid: userId, overdrawn },
+                    {},
+                );
+            } catch (e) {
+                console.warn('[metering] overdrawn emit failed:', e);
+            }
+        }
+        return {
+            allowanceUsed: usedBefore + allowanceCharge + paidOff,
+            storageReserveUsed: reserveUsedBefore + reserveCharge,
+            overage,
+            drawn,
+            repaid,
+            paidOff,
+            paired,
+            overdrawn,
+        };
     }
 
     /**
@@ -3071,7 +3630,8 @@ export class MeteringService extends PuterService {
         userId: string;
         actorUsages: UsageByType;
         actorSubscription: SubscriptionPolicy;
-        actorAddons: UsageAddons;
+        actorAddons?: UsageAddons;
+        settled: { overdrawn: number; repaid: number; paidOff: number };
         incrementCost: number;
         batchUsages: UsageInput[];
     }): void {
@@ -3081,6 +3641,7 @@ export class MeteringService extends PuterService {
             actorUsages,
             actorSubscription,
             actorAddons,
+            settled,
             incrementCost,
         } = ctx;
 
@@ -3088,33 +3649,28 @@ export class MeteringService extends PuterService {
         // No metered allowance to exceed (e.g. unlimited policies) — nothing to flag.
         if (!(allowance > 0)) return;
 
-        // Purchased credit extends the budget: the actor is only genuinely
-        // "over" once they've burned through the monthly allowance AND every
-        // purchased credit. Measure usage net of the purchased credit so the
-        // allowance multiples below are counted from the point that whole budget
-        // is exhausted rather than from zero — otherwise a user actively
-        // spending down a large credit balance trips the alarm on every
-        // allowance-sized expense the moment the credit runs dry. (Purchased
-        // credit is a lifetime balance, so in the month it finally runs out this
-        // also grants a small grace window before paging.)
-        const purchasedCredits = actorAddons.purchasedCredits || 0;
+        // Multiples count from where the allowance, purchased credit and owed
+        // overdraft (billed later) run out, not from zero.
+        const purchasedCredits = actorAddons?.purchasedCredits || 0;
         const consumedPurchaseCredits =
-            actorAddons.consumedPurchaseCredits || 0;
-        const netUsage = actorUsages.total - purchasedCredits;
-        const previousNetUsage = netUsage - incrementCost;
+            actorAddons?.consumedPurchaseCredits || 0;
+        // A payoff moves owed spend onto credit or the allowance without adding
+        // spend, so the state before this batch is taken after it.
+        const owedBefore =
+            Math.max(0, actorAddons?.overdrawn || 0) -
+            settled.repaid -
+            settled.paidOff;
+        const owed = Math.max(0, settled.overdrawn);
+        const netUsage = actorUsages.total - purchasedCredits - owed;
+        const previousNetUsage =
+            actorUsages.total - incrementCost - purchasedCredits - owedBefore;
 
         const currentMultiple = Math.floor(netUsage / allowance);
         const previousMultiple = Math.floor(previousNetUsage / allowance);
 
-        // Only alarm if the actor was ALREADY past their full budget (allowance
-        // + purchased credit) before this expense arrived. A single large
-        // request that jumps past the limit in one shot (net usage still under
-        // the allowance beforehand) is legitimate and shouldn't page.
+        // One request that jumps past the budget from under it is legitimate.
+        // Page only when already over and crossing a new multiple: 2x at the earliest.
         const wasAlreadyOverLimit = previousNetUsage >= allowance;
-        // And only when this expense crosses into a new whole multiple of the
-        // allowance beyond that budget. Being already over means the previous
-        // multiple was at least 1, so the first multiple that fires is 2x — i.e.
-        // usage has reached (purchased credit + 2 x the monthly allowance).
         const crossedMultiple = previousMultiple < currentMultiple;
 
         if (!(wasAlreadyOverLimit && crossedMultiple)) return;
@@ -3132,6 +3688,7 @@ export class MeteringService extends PuterService {
                 monthUsageAllowance: actorSubscription.monthUsageAllowance,
                 purchasedCredits,
                 consumedPurchaseCredits,
+                overdrawn: settled.overdrawn,
             },
             // Not an outage, but a chat-only record of it gets lost.
             'warning',

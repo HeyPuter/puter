@@ -43,6 +43,9 @@ const TOKEN_LINK_LIMIT = {
     key: 'ip' as const,
 };
 
+/** A sitemap holds at most 50,000 URLs; one goes to the docs. */
+const SITEMAP_MAX_APPS = 49_999;
+
 export class StaticPagesController extends PuterController {
     registerRoutes(router: PuterRouter) {
         const origin = this.config.origin ?? '';
@@ -109,6 +112,11 @@ export class StaticPagesController extends PuterController {
     font-size: 15px;
     line-height: 1.5;
     color: #555;
+  }
+  p a {
+    color: #111;
+    font-weight: 500;
+    text-underline-offset: 2px;
   }
   .links {
     position: fixed;
@@ -185,13 +193,13 @@ export class StaticPagesController extends PuterController {
             async (req, res) => {
                 const domain = this.config.domain ?? req.hostname;
                 const origin = `${req.protocol}://${domain}`;
-                const apps = (await this.clients.db.read(
-                    `SELECT \`name\` FROM \`apps\` WHERE \`approved_for_listing\` = ${this.clients.db.booleanLiteral(true)}`,
-                )) as Array<{ name: string }>;
+                const names = await this.stores.app.listApprovedNames({
+                    limit: SITEMAP_MAX_APPS,
+                });
                 const urls = [
                     `<url><loc>${req.protocol}://docs.${domain}/</loc></url>`,
-                    ...apps.map(
-                        (a) => `<url><loc>${origin}/app/${a.name}</loc></url>`,
+                    ...names.map(
+                        (name) => `<url><loc>${origin}/app/${name}</loc></url>`,
                     ),
                 ];
                 const body =
@@ -222,14 +230,19 @@ export class StaticPagesController extends PuterController {
                     res.send(err('User not found.'));
                     return;
                 }
+                const resubscribe = `You can turn them back on in your <a href="${origin}/dashboard#account">account settings</a>.`;
                 if (user.unsubscribed) {
-                    res.send(ok('You are already unsubscribed.'));
+                    res.send(
+                        ok(`You are already unsubscribed. ${resubscribe}`),
+                    );
                     return;
                 }
 
                 await this.stores.user.update(user.id, { unsubscribed: 1 });
                 res.send(
-                    ok('You have successfully unsubscribed from all emails.'),
+                    ok(
+                        `You have successfully unsubscribed from notification and marketing emails. ${resubscribe}`,
+                    ),
                 );
             },
         );

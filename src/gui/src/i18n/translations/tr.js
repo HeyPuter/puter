@@ -69,7 +69,6 @@ const tr = {
         delete_account: 'Hesabı Sil',
         delete_permanently: 'Kalıcı Olarak Sil',
         deleting_file: '%% Siliniyor',
-        deploy_as_app: 'Uygulama olarak dağıt',
         descending: 'Azalan',
         desktop: 'Masaüstü',
         developers: 'Geliştiriciler',

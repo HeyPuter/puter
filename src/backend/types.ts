@@ -90,29 +90,13 @@ export interface IKvCacheConfig {
 }
 
 /**
- * Alert severity. Ordered `info` < `warning` < `error` < `critical`; each alert
- * transport takes everything at or above its own `minSeverity`, so the severity
- * a call site picks is what decides where the alarm lands.
+ * Alert severity. Ordered `info` < `warning` < `error` < `critical`; Slack
+ * styles the post by it and drops anything below its `minSeverity`.
  */
 export type PagerSeverity = 'critical' | 'error' | 'warning' | 'info';
 
 /** A severity, or `mute` to drop the alarm before any transport sees it. */
 export type SeverityRule = PagerSeverity | 'mute';
-
-export interface IPagerDutyConfig {
-    enabled?: boolean;
-    routingKey?: string;
-    /**
-     * Lowest severity that reaches PagerDuty. Default `warning`, which keeps
-     * `info` alarms out of the paging system entirely.
-     */
-    minSeverity?: PagerSeverity;
-    /**
-     * REST API token (read-only is enough). Lets an alarm that calls link to
-     * the incident it opened.
-     */
-    apiToken?: string;
-}
 
 export interface ISlackAlertConfig {
     enabled?: boolean;
@@ -130,16 +114,15 @@ export interface ISlackAlertConfig {
     channel?: string;
     /** Alarm `channel` keys (e.g. `billing`) mapped to a channel name or ID. */
     channels?: Record<string, string>;
+    /**
+     * Severities mapped to a channel name or ID. A listed severity goes there
+     * whatever the alarm's `channel` key, so urgent alarms share one channel.
+     */
+    severityChannels?: Partial<Record<PagerSeverity, string>>;
     /** Display name on the post; a bot token needs `chat:write.customize`. */
     username?: string;
     /** Lowest severity posted to Slack. Default `info`. */
     minSeverity?: PagerSeverity;
-    /**
-     * Highest severity posted to Slack. Defaults to `info` when PagerDuty is
-     * configured — anything that pages belongs in the paging system, not in
-     * chat — and to `critical` (everything) when Slack is the only transport.
-     */
-    maxSeverity?: PagerSeverity;
     /**
      * Don't repost the same alarm id within this window. The first occurrence
      * always posts; repeats inside the window only bump the occurrence count
@@ -159,7 +142,6 @@ export interface IPagerConfig {
      * without a deploy.
      */
     severityOverrides?: Record<string, SeverityRule>;
-    pagerduty?: IPagerDutyConfig;
     slack?: ISlackAlertConfig;
     calls?: IAlarmCallConfig;
 }
@@ -182,16 +164,6 @@ export interface IAlarmCallConfig {
      * minutes, minimum 5.
      */
     ttlMs?: number;
-}
-
-export interface ICfFileCacheConfig {
-    /**
-     * POST endpoint that accepts batched `{ site, path }[]` invalidation
-     * payloads.
-     */
-    endpoint: string;
-    /** Flush cadence in ms. Default 500. */
-    throttle_ms?: number;
 }
 
 export interface IClickhouseConfig {
@@ -725,8 +697,6 @@ interface IConfigOptional {
 
     /** `dev` disables blocked-email checks, opens the browser, etc. */
     env: 'dev' | 'prod';
-    /** Config profile name (e.g. `oss-default`), surfaced in logs. */
-    config_name: string;
     /**
      * `json` emits one structured line per console call (`level`, `timestamp`,
      * `msg`, `traceId`); `text` (default) stays human-readable.
@@ -739,7 +709,7 @@ interface IConfigOptional {
     keep_alive_on_uncaught: boolean;
     /** Server version. Falls back to `npm_package_version`. */
     version: string;
-    /** Stable node identity. Enables pager alerts and graceful shutdown delay. */
+    /** Stable node identity, shown on alarms. Enables graceful shutdown delay. */
     serverId: string;
 
     // -- Networking / URLs -------------------------------------------
@@ -995,6 +965,8 @@ interface IConfigOptional {
          * extension reports card verification enabled. On a build with no card
          * gate behind it the fallback stays off, since taking the offer there
          * could only strand the user.
+         *
+         * An extension answering `puter.card-fallback.policy` wins over this.
          */
         enabled?: boolean;
         /**
@@ -1146,7 +1118,6 @@ interface IConfigOptional {
     prelude: IPreludeConfig;
     /** Optional — only set when a ClickHouse analytics client is wired in. */
     clickhouse?: IClickhouseConfig;
-    cf_file_cache: ICfFileCacheConfig;
 
     // -- Rate limiting -----------------------------------------------
 
@@ -1304,11 +1275,16 @@ interface IConfigOptional {
      *   it off opens those surfaces to every account without unpicking the
      *   declarations; `enabled: false` turns it off along with everything
      *   else.
+     * - `storageReserve` — share (0 to 1) of the free plan's monthly allowance
+     *   that KV calls and the file API (not WebDAV) may still spend each month
+     *   once allowance and purchased credit are gone. Defaults to 0.1; 0 turns
+     *   it off.
      */
     meteringEnforcement?: {
         enabled?: boolean;
         workers?: boolean;
         subscriptions?: boolean;
+        storageReserve?: number;
     };
 
     /**

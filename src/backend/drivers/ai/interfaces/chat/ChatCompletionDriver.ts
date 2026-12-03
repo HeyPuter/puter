@@ -24,7 +24,7 @@ import type { Actor } from '../../../../core/actor.js';
 import { Context } from '../../../../core/context.js';
 import { HttpError, isHttpError } from '../../../../core/http/HttpError.js';
 import {
-    creditsRefilled,
+    creditRelief,
     insufficientCreditsError,
 } from '../../../../services/metering/enforcement.js';
 import { isFreeSubscription } from '../../../../services/metering/consts.js';
@@ -35,10 +35,13 @@ import type { DriverStreamResult } from '../../../meta.js';
 import { PuterDriver } from '../../../types.js';
 import {
     type AiMeteringService,
+    type AiRequestLog,
     factoredTotal,
+    holdAiRequestLog,
     requestAiCosts,
     withAiCostFactor,
 } from '../../../../util/aiCostFactor.js';
+import { readProviderKey } from '../../../../util/aiProviderKey.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
 import {
     isCreditExhaustion as isUpstreamCreditExhaustion,
@@ -65,7 +68,7 @@ import { MoonshotProvider } from '../../providers/moonshot/chat/MoonshotProvider
 import { NeuralwattProvider } from '../../providers/neuralwatt/chat/NeuralwattProvider.js';
 import { OllamaChatProvider } from '../../providers/ollama/chat/OllamaProvider.js';
 import type { ChatProviderConfig } from '../../protocols/openaiCompatible/OpenAICompatProvider.js';
-import { processPuterPathUploads } from '../../providers/openai/chat/fileUpload.js';
+import { processPuterPathUploads } from './utils/puterPathUploads.js';
 import { OpenAiChatProvider } from '../../providers/openai/chat/OpenAiChatCompletionsProvider.js';
 import { OpenAiResponsesChatProvider } from '../../providers/openai/chat/OpenAiChatResponsesProvider.js';
 import { OpenRouterProvider } from '../../providers/openrouter/chat/OpenRouterProvider.js';
@@ -112,6 +115,7 @@ import {
     toolChoiceFromWire,
 } from '../../protocols/openaiCompatible/openaiParams.js';
 import { assertScalarOptions } from '../../shared/scalarOptions.js';
+import { loggedParameters } from '../../shared/mediaLog.js';
 import { catalogPrice } from '../../shared/catalogPrice.js';
 import {
     costKeys,
@@ -119,6 +123,7 @@ import {
     isFreeModel,
     listedCosts,
     longContextMultipliers,
+    scheduledChangeTimes,
     trackedOutputTokens,
     usageCost,
     usageDetailsFromUsage,
@@ -132,7 +137,7 @@ import {
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
 import { SDK_TIMEOUT_MS } from './utils/sdkClient.js';
 import { fromFinishReason } from './utils/stopReason.js';
-import { AIChatStream } from './utils/Streaming.js';
+import { AIChatStream, payloadChars } from './utils/Streaming.js';
 import {
     estimateOutputTokens,
     estimatePromptTokens,
@@ -204,6 +209,17 @@ const isModerationRefusal = (e: unknown): boolean =>
     isHttpError(e) &&
     (e.code === 'moderation_flagged' || e.code === 'moderation_unavailable');
 
+/** Times the credit gate sizes a request again after losing the headroom. */
+const CREDIT_GATE_ATTEMPTS = 3;
+
+/**
+ * Times the credit gate reads a balance that keeps changing under it, and the
+ * upper bound of the randomized wait before each new read, times the attempt.
+ * The same policy as a fixed-amount reservation's.
+ */
+const CREDIT_GATE_STALE_ATTEMPTS = 5;
+const CREDIT_GATE_STALE_BACKOFF_MS = 20;
+
 /**
  * The refusal for a request its funds can't cover. When what's missing is only
  * held by the account's own requests still in flight, waiting is the remedy,
@@ -217,6 +233,26 @@ const fundsRefusal = (heldByInFlight: boolean): HttpError =>
               { legacyCode: 'too_many_requests', code: 'credits_reserved' },
           )
         : insufficientCreditsError();
+
+/**
+ * A clear 400 for media parts the catalog says the model cannot read. Entries
+ * that declare no modalities (reseller catalogs) are not judged.
+ */
+const assertInputModalities = (
+    model: IChatModel,
+    messages: ICompleteArguments['messages'] | undefined,
+): void => {
+    if (!Array.isArray(model.modalities?.input)) return;
+    for (const modality of requiredInputModalities(messages)) {
+        if (!modelSupportsModality(model, modality)) {
+            throw new HttpError(
+                400,
+                `Model ${model.id} does not support ${modality} input`,
+                { legacyCode: 'bad_request' },
+            );
+        }
+    }
+};
 
 const positiveOrInfinity = (n: unknown): number =>
     typeof n === 'number' && Number.isFinite(n) && n > 0
@@ -444,16 +480,16 @@ const streamErrorStatus = (a: ProviderAttempt): number => {
  * - All rate-limited → 429 `upstream_rate_limited` (alerted, unless every attempt
  *   was on a free model — see `allModelsFree`)
  * - All auth failures, or any alongside 403 `model_not_found` → 500
- *   `upstream_auth_failed` (paged: our config)
+ *   `upstream_auth_failed` (alarmed: our config)
  * - All overloaded (529 / `overloaded_error`) → 400
- *   `upstream_provider_unavailable`, `upstreamStatus: 529` (no page)
+ *   `upstream_provider_unavailable`, `upstreamStatus: 529` (no alarm)
  * - All model-not-found (404, or 403 `model_not_found`) → 400
- *   `upstream_bad_request`, `upstreamStatus: 404` (no page)
+ *   `upstream_bad_request`, `upstreamStatus: 404` (no alarm)
  * - All upstream 5xx or dropped connections → 400 `upstream_provider_unavailable`
- *   (no page)
- * - All upstream 4xx (other) → 400 `upstream_bad_request` (no page)
- * - All timed out → 504 `upstream_timeout` (no page)
- * - Mixed → 400 `upstream_failed` (no page)
+ *   (no alarm)
+ * - All upstream 4xx (other) → 400 `upstream_bad_request` (no alarm)
+ * - All timed out → 504 `upstream_timeout` (no alarm)
+ * - Mixed → 400 `upstream_failed` (no alarm)
  */
 const classifyAttempts = (
     attempts: ProviderAttempt[],
@@ -591,6 +627,62 @@ const withClaudeThinkingTokens = (
     }
 };
 
+/** What the model routes serve, built when the model map is swapped. */
+interface ModelListing {
+    models: readonly IChatModel[];
+    /** Ids as `list()` reports them, sorted. */
+    names: readonly string[];
+    /** The listed rates hold from `validFrom` until `validUntil`. */
+    validFrom: number;
+    validUntil: number;
+}
+
+/** Never in force, so the first call builds the listing from the map. */
+const UNBUILT_LISTING: ModelListing = {
+    models: [],
+    names: [],
+    validFrom: Infinity,
+    validUntil: -Infinity,
+};
+
+/**
+ * One entry per model id, by provider then id, at the rates listed at `now`. A
+ * bucket is reachable from each of its names, so it is walked once.
+ */
+const buildModelListing = (
+    modelIdMap: Record<string, IChatModel[]>,
+    now = Date.now(),
+): ModelListing => {
+    const at = new Date(now);
+    const seen = new Set<string>();
+    const models: IChatModel[] = [];
+    let validFrom = -Infinity;
+    let validUntil = Infinity;
+    for (const bucket of new Set(Object.values(modelIdMap))) {
+        for (const model of bucket) {
+            if (seen.has(model.id)) continue;
+            seen.add(model.id);
+            for (const change of scheduledChangeTimes(model)) {
+                if (change <= now) validFrom = Math.max(validFrom, change);
+                else validUntil = Math.min(validUntil, change);
+            }
+            const costs = listedCosts(model, at);
+            models.push(costs === model.costs ? model : { ...model, costs });
+        }
+    }
+    models.sort((a, b) => {
+        if (a.provider === b.provider) return a.id.localeCompare(b.id);
+        return a.provider!.localeCompare(b.provider!);
+    });
+
+    return {
+        models: Object.freeze(models),
+        names: Object.freeze(models.map((m) => m.puterId || m.id).sort()),
+        validFrom,
+        validUntil,
+    };
+};
+
 /**
  * Driver implementing the `puter-chat-completion` interface.
  *
@@ -614,6 +706,8 @@ export class ChatCompletionDriver extends PuterDriver {
     #modelIdMap: Record<string, IChatModel[]> = Object.create(null);
     /** Each bucket entry's own catalog entry, which keeps the vendor's casing. */
     #catalogEntries = new WeakMap<IChatModel, IChatModel>();
+    /** What the model routes serve; replaced with the map it is built from. */
+    #listing = UNBUILT_LISTING;
     #modelMapRefresh: ReturnType<typeof setInterval> | undefined;
     /** The first model-map build, finished once every catalog is in. */
     #modelMapBuilt: Promise<void> = Promise.resolve();
@@ -631,10 +725,18 @@ export class ChatCompletionDriver extends PuterDriver {
         this.#registerProviders();
         // Not awaited: a gateway catalog can take its whole fetch timeout, and
         // the drivers started after this one shouldn't wait for it.
-        this.#modelMapBuilt = this.#buildModelMap({ publishEachCatalog: true });
+        // A failed build keeps the map it had; nothing awaits the refreshes, so
+        // a rejection left alone would be an unhandled one.
+        const keepMap = (error: unknown) =>
+            console.warn(
+                `[ai-chat] model map build failed: ${(error as Error)?.message ?? error}`,
+            );
+        this.#modelMapBuilt = this.#buildModelMap({
+            publishEachCatalog: true,
+        }).catch(keepMap);
         // Gateway catalogs change under us; rebuild once they've expired.
         this.#modelMapRefresh = setInterval(() => {
-            void this.#buildModelMap();
+            void this.#buildModelMap().catch(keepMap);
         }, CATALOG_TTL_MS);
         this.#modelMapRefresh.unref?.();
     }
@@ -645,28 +747,23 @@ export class ChatCompletionDriver extends PuterDriver {
 
     // -- Interface methods -------------------------------------------
 
-    async models() {
+    async models(): Promise<readonly IChatModel[]> {
         await this.#modelMapBuilt;
-        const seen = new Set<string>();
-        return Object.values(this.#modelIdMap)
-            .flat()
-            .filter((model) => {
-                if (seen.has(model.id)) return false;
-                seen.add(model.id);
-                return true;
-            })
-            .map((model) => {
-                const costs = listedCosts(model);
-                return costs === model.costs ? model : { ...model, costs };
-            })
-            .sort((a, b) => {
-                if (a.provider === b.provider) return a.id.localeCompare(b.id);
-                return a.provider!.localeCompare(b.provider!);
-            });
+        return this.#currentListing().models;
     }
 
-    async list() {
-        return (await this.models()).map((m) => m.puterId || m.id).sort();
+    async list(): Promise<readonly string[]> {
+        await this.#modelMapBuilt;
+        return this.#currentListing().names;
+    }
+
+    /** A scheduled price change relists without waiting for a map rebuild. */
+    #currentListing(): ModelListing {
+        const now = Date.now();
+        if (now < this.#listing.validFrom || now >= this.#listing.validUntil) {
+            this.#listing = buildModelListing(this.#modelIdMap, now);
+        }
+        return this.#listing;
     }
 
     override getReportedCosts(): Record<string, unknown>[] {
@@ -726,27 +823,9 @@ export class ChatCompletionDriver extends PuterDriver {
         // AI charges recorded in this request before the current attempt.
         let priorCharges = requestAiCosts().length;
 
-        let intendedProvider = args.provider || '';
-        if (!args.model && !intendedProvider) {
-            intendedProvider = 'azure-openai'; // default provider
-        }
-        if (
-            !args.model &&
-            intendedProvider &&
-            this.#providers[intendedProvider]
-        ) {
-            args.model = this.#providers[intendedProvider].getDefaultModel();
-        }
-
-        const initialModel = await this.#resolveLoadedModel(
-            args.model,
-            intendedProvider,
-        );
-        if (!initialModel) {
-            throw new HttpError(400, `Model not found: ${args.model}`, {
-                legacyCode: 'bad_request',
-            });
-        }
+        const requested = await this.#resolveRequestedModel(args);
+        let intendedProvider = requested.intendedProvider;
+        const initialModel = requested.model;
         let model: IChatModel = initialModel;
         // A pinned provider without a route for the model normally resolves
         // to another vendor; with `fallback: false` that is the one thing the
@@ -767,36 +846,10 @@ export class ChatCompletionDriver extends PuterDriver {
         const pinnedFallback = await this.#pinnedRefusalFallback(args, model);
         if (pinnedFallback) model = pinnedFallback;
 
-        args.messages = normalizeMediaParts(normalize_messages(args.messages));
-        if (args.tools) {
-            normalize_tools_object(args.tools);
-        } else {
-            // `tools: enabled && list` leaves `false` here; it means no tools.
-            delete args.tools;
-        }
-        // A raw `/drivers/call` caller still sends the OpenAI wire form
-        // ('auto'/'none'/'required', {type:'function', function:{name}}) —
-        // normalize it once here so a provider downstream never spreads a
-        // bare string or an unrecognized shape into its request.
-        if (args.tool_choice !== undefined && !isToolChoice(args.tool_choice)) {
-            args.tool_choice = toolChoiceFromWire(args.tool_choice, 'chat');
-        }
+        this.#normalizeRequest(args);
 
-        // A clear 400 for image/video parts the catalog says the model cannot
-        // read, before the credit hold and the round trip. Entries that declare
-        // no modalities (reseller catalogs) are not judged.
-        for (const modality of requiredInputModalities(args.messages)) {
-            if (
-                Array.isArray(model.modalities?.input) &&
-                !modelSupportsModality(model, modality)
-            ) {
-                throw new HttpError(
-                    400,
-                    `Model ${model.id} does not support ${modality} input`,
-                    { legacyCode: 'bad_request' },
-                );
-            }
-        }
+        // Before the credit hold and the round trip.
+        assertInputModalities(model, args.messages);
 
         // Both estimated once, before any attempt: providers rewrite
         // `args.messages` in place (tool_use blocks move out of `content`), so
@@ -820,11 +873,13 @@ export class ChatCompletionDriver extends PuterDriver {
 
         const validateEvent: EventMap['ai.prompt.validate'] = {
             username: actor.user?.username || '',
+            kind: 'chat',
             actor,
             completionId,
             allow: true,
             intended_service: intendedProvider,
             parameters: args,
+            deferLog: true,
         };
 
         await this.clients.event.emitAndWait(
@@ -832,6 +887,19 @@ export class ChatCompletionDriver extends PuterDriver {
             validateEvent,
             {},
         );
+
+        // A prompt that fails without costing anything is never logged. The
+        // request is summarized now: attempts rewrite it, inlining Puter files.
+        let requestLog: AiRequestLog | null = null;
+        if (validateEvent.allow && validateEvent.deferLog) {
+            const loggedEvent = {
+                ...validateEvent,
+                parameters: loggedParameters(validateEvent.parameters),
+            };
+            requestLog = holdAiRequestLog(() =>
+                this.clients.event.emit('ai.log.prompt', loggedEvent, {}),
+            );
+        }
 
         // Blocked prompts get rerouted to fake-chat. With `event.abuse` we
         // pick the `abuse` model, which embeds `event.custom` (phone-home
@@ -1027,6 +1095,7 @@ export class ChatCompletionDriver extends PuterDriver {
                         attemptProvider,
                         requestArgs,
                         actor,
+                        attemptModel,
                     );
                 }
                 abortSignal?.throwIfAborted();
@@ -1390,6 +1459,7 @@ export class ChatCompletionDriver extends PuterDriver {
                         enrichedUsage.cost = charged();
                     }
                 }
+                requestLog?.emit();
                 // A completion nobody received isn't announced, but it still
                 // gets its cost row.
                 if (!chatStream.detached) {
@@ -1541,9 +1611,9 @@ export class ChatCompletionDriver extends PuterDriver {
                     // there was never charged for.
                     try {
                         if (!blocked && !chatStream.reportedUsage) {
-                            this.#meterUnreportedStream({
+                            this.#meterUnreportedUsage({
                                 actor,
-                                chatStream,
+                                outputChars: chatStream.outputChars ?? 0,
                                 model,
                                 promptTokenEstimate: attemptPromptTokenEstimate,
                                 completionId,
@@ -1580,8 +1650,30 @@ export class ChatCompletionDriver extends PuterDriver {
             return streamResult as unknown as IChatCompleteResult;
         }
 
-        // The provider recorded this completion's usage before returning it,
-        // so the hold has served its purpose.
+        // Before any cost event, which updates the logged row.
+        requestLog?.emit();
+        const reportedUsage = 'usage' in res ? res.usage : undefined;
+        if (
+            'message' in res &&
+            !(
+                reportedUsage &&
+                Object.values(reportedUsage).some(Number.isFinite)
+            )
+        ) {
+            this.#meterUnreportedUsage({
+                actor,
+                outputChars: payloadChars(res.message),
+                model,
+                promptTokenEstimate: attemptPromptTokenEstimate,
+                completionId,
+                username,
+                intendedProvider,
+                pricingTime,
+            });
+        }
+
+        // The completion's usage is recorded, so the hold has served its
+        // purpose.
         await hold.release();
 
         // Declined attempts report beside the attempt that answered.
@@ -1724,35 +1816,8 @@ export class ChatCompletionDriver extends PuterDriver {
         args: ICompleteArguments,
     ): Promise<{ input_tokens: number }> {
         assertScalarOptions(args, SCALAR_OPTIONS);
-        let intendedProvider = args.provider || '';
-        if (!args.model && !intendedProvider) {
-            intendedProvider = 'azure-openai';
-        }
-        if (
-            !args.model &&
-            intendedProvider &&
-            this.#providers[intendedProvider]
-        ) {
-            args.model = this.#providers[intendedProvider].getDefaultModel();
-        }
-
-        const model = await this.#resolveLoadedModel(
-            args.model,
-            intendedProvider,
-        );
-        if (!model) {
-            throw new HttpError(400, `Model not found: ${args.model}`, {
-                legacyCode: 'bad_request',
-            });
-        }
-
-        args.messages = normalizeMediaParts(normalize_messages(args.messages));
-        if (args.tools) {
-            normalize_tools_object(args.tools);
-        } else {
-            // `tools: enabled && list` leaves `false` here; it means no tools.
-            delete args.tools;
-        }
+        const { model } = await this.#resolveRequestedModel(args);
+        this.#normalizeRequest(args);
 
         const provider = this.#providers[model.provider!];
         if (!provider) {
@@ -1777,6 +1842,55 @@ export class ChatCompletionDriver extends PuterDriver {
                 estimatePromptTokens(requestArgs.messages ?? []) +
                 estimateToolTokens(requestArgs.tools),
         };
+    }
+
+    /**
+     * The model a call names. With neither a model nor a provider named, the
+     * default provider's default model, which is written into `args.model`.
+     */
+    async #resolveRequestedModel(
+        args: ICompleteArguments,
+    ): Promise<{ model: IChatModel; intendedProvider: string }> {
+        let intendedProvider = args.provider || '';
+        if (!args.model && !intendedProvider) {
+            intendedProvider = 'azure-openai'; // default provider
+        }
+        if (
+            !args.model &&
+            intendedProvider &&
+            this.#providers[intendedProvider]
+        ) {
+            args.model = this.#providers[intendedProvider].getDefaultModel();
+        }
+
+        const model = await this.#resolveLoadedModel(
+            args.model,
+            intendedProvider,
+        );
+        if (!model) {
+            throw new HttpError(400, `Model not found: ${args.model}`, {
+                legacyCode: 'bad_request',
+            });
+        }
+        return { model, intendedProvider };
+    }
+
+    /** Normalizes messages, tools and `tool_choice` in place. */
+    #normalizeRequest(args: ICompleteArguments): void {
+        args.messages = normalizeMediaParts(normalize_messages(args.messages));
+        if (args.tools) {
+            normalize_tools_object(args.tools);
+        } else {
+            // `tools: enabled && list` leaves `false` here; it means no tools.
+            delete args.tools;
+        }
+        // A raw `/drivers/call` caller still sends the OpenAI wire form
+        // ('auto'/'none'/'required', {type:'function', function:{name}}) —
+        // normalize it once here so a provider downstream never spreads a
+        // bare string or an unrecognized shape into its request.
+        if (args.tool_choice !== undefined && !isToolChoice(args.tool_choice)) {
+            args.tool_choice = toolChoiceFromWire(args.tool_choice, 'chat');
+        }
     }
 
     /**
@@ -1817,6 +1931,8 @@ export class ChatCompletionDriver extends PuterDriver {
             /** The instant this attempt is priced at. */
             pricingTime: Date;
         },
+        attempt = 1,
+        staleAttempt = 1,
     ): Promise<{
         hold: CreditHold;
         fundsCap?: number;
@@ -1871,29 +1987,52 @@ export class ChatCompletionDriver extends PuterDriver {
             outputCeiling(model, promptTokenEstimate),
             positiveOrInfinity(pricing.maxTokens),
         );
+        // The least that runs at all: the prompt and one token of reply.
+        const runnable = Math.max(
+            needed,
+            approximateInputCost + extras + outputTokenCost,
+        );
         // The prompt plus output run to `limit`. A balance short of it would
         // cut the reply off, which the caller is told the same way as a refusal.
         const fullCost =
             outputTokenCost > 0 && Number.isFinite(limit)
                 ? Math.max(
-                      needed,
+                      runnable,
                       approximateInputCost + extras + limit * outputTokenCost,
                   )
-                : needed;
+                : runnable;
 
         // One read of the balance and its holds serves the whole gate: the
         // affordability check here and the output cap below, net of holds,
         // and the balance alone, which tells spent from committed to requests
         // that are still running.
-        let { balance, held } = await metering.getUsageHeadroom(actor);
+        let headroom = await metering.getUsageHeadroom(actor, {
+            versioned: true,
+        });
         // Short of funds rather than of what running requests hold: a top-up
-        // made at this moment is worth reading the balance once more.
-        if (
-            balance < fullCost &&
-            (await creditsRefilled(this.clients.event, actor))
-        ) {
-            ({ balance, held } = await metering.getUsageHeadroom(actor));
+        // made at this moment is worth reading the balance once more, and an
+        // overdraft widens what this request may spend. `held` tells the
+        // listener how much of an overdraft running requests already hold.
+        if (headroom.balance < fullCost) {
+            const { refilled, overdraft } = await creditRelief(
+                this.clients.event,
+                actor,
+                {
+                    balance: headroom.balance,
+                    held: headroom.held,
+                    required: runnable,
+                },
+            );
+            if (refilled) {
+                headroom = await metering.getUsageHeadroom(actor, {
+                    versioned: true,
+                });
+            } else if (overdraft > 0) {
+                headroom = { ...headroom, overdraft };
+            }
         }
+        const { held } = headroom;
+        const balance = headroom.balance + (headroom.overdraft ?? 0);
         const remainingCredits = Math.max(0, balance - held);
 
         if (remainingCredits < needed) {
@@ -1960,10 +2099,51 @@ export class ChatCompletionDriver extends PuterDriver {
             approximateInputCost +
             extras +
             (args.max_tokens ?? 0) * outputTokenCost;
+        // Held only if it still fits the headroom the cap was sized from.
+        // Requests this account started at the same moment read the same
+        // headroom; the ones that lose size themselves again from what is left.
         const hold = await this.#aiMetering.reserveCredits(
             actor,
             Math.max(worstCaseCost, minimumCredits),
+            { within: headroom },
         );
+        if (hold === 'stale') {
+            // The balance changed since it was read, which says nothing about
+            // what is held: counted apart from lost headroom, and read again
+            // after a short wait.
+            if (staleAttempt >= CREDIT_GATE_STALE_ATTEMPTS) {
+                throw new HttpError(
+                    429,
+                    'The account balance is changing too quickly to admit this request. Retry shortly.',
+                    { legacyCode: 'too_many_requests' },
+                );
+            }
+            await new Promise((resolve) =>
+                setTimeout(
+                    resolve,
+                    Math.random() * CREDIT_GATE_STALE_BACKOFF_MS * staleAttempt,
+                ),
+            );
+            return this.#applyCreditGate(
+                actor,
+                model,
+                args,
+                estimates,
+                attempt,
+                staleAttempt + 1,
+            );
+        }
+        if (!hold) {
+            if (attempt >= CREDIT_GATE_ATTEMPTS) throw fundsRefusal(true);
+            return this.#applyCreditGate(
+                actor,
+                model,
+                args,
+                estimates,
+                attempt + 1,
+                staleAttempt,
+            );
+        }
         return { hold, fundsCap, costFactor, promptTokenEstimate };
     }
 
@@ -1976,26 +2156,18 @@ export class ChatCompletionDriver extends PuterDriver {
     }
 
     /**
-     * Charge a stream that produced output but never reported usage.
+     * Charge a completion that produced output but never reported usage: a
+     * stream stopped short of its usage chunk, or a reply without a usage
+     * block. Priced off the model's cost table from the prompt estimate and the
+     * output's length, under `estimated_*` keys.
      *
-     * Providers meter from the usage they hand to `chatStream.end`, at the very
-     * end of the stream — so anything that stops the stream short of that point
-     * (an upstream error mid-response, a malformed tool-call payload, a
-     * provider that never sends a usage chunk) leaves a completion the upstream
-     * has already billed us for and the account has paid nothing for. This is
-     * the backstop: what the stream actually emitted, priced off the model's
-     * own cost table.
-     *
-     * Only when there was output. A stream that failed before producing
-     * anything cost the user nothing, and charging an estimated prompt to
-     * someone whose request we failed to serve is worse than the leak.
-     *
-     * Recorded under `estimated_*` usage keys so the numbers stay separable
-     * from provider-reported ones in the usage breakdown.
+     * Only when there was output. A request that failed before producing
+     * anything cost the user nothing.
      */
-    #meterUnreportedStream(params: {
+    #meterUnreportedUsage(params: {
         actor: Actor;
-        chatStream: AIChatStream;
+        /** Characters of model output the completion produced. */
+        outputChars: number;
         model: IChatModel;
         /** Estimated before any provider rewrote `args.messages` in place. */
         promptTokenEstimate: number;
@@ -2006,7 +2178,7 @@ export class ChatCompletionDriver extends PuterDriver {
     }): void {
         const {
             actor,
-            chatStream,
+            outputChars,
             model,
             promptTokenEstimate,
             completionId,
@@ -2015,7 +2187,7 @@ export class ChatCompletionDriver extends PuterDriver {
             pricingTime,
         } = params;
 
-        const outputTokens = estimateOutputTokens(chatStream.outputChars ?? 0);
+        const outputTokens = estimateOutputTokens(outputChars);
         if (outputTokens <= 0) return;
 
         const { inputKey, outputKey } = costKeys(model);
@@ -2042,7 +2214,7 @@ export class ChatCompletionDriver extends PuterDriver {
         );
 
         console.warn(
-            `[ai-chat] stream ended without usage; charged an estimate (${completionId}, ${model.provider}:${model.id}, ~${inputTokens} in / ~${outputTokens} out)`,
+            `[ai-chat] completion ended without usage; charged an estimate (${completionId}, ${model.provider}:${model.id}, ~${inputTokens} in / ~${outputTokens} out)`,
         );
 
         this.#emitCostCalculated({
@@ -2156,11 +2328,7 @@ export class ChatCompletionDriver extends PuterDriver {
         const providers = this.config.providers ?? {};
         const metering = this.#aiMetering;
 
-        const readKey = (cfg: Record<string, unknown> | undefined) =>
-            (cfg?.apiKey as string | undefined) ??
-            (cfg?.secret_key as string | undefined);
-
-        const claudeKey = readKey(providers['claude']);
+        const claudeKey = readProviderKey(providers['claude']);
         if (claudeKey) {
             this.#providers['claude'] = new ClaudeProvider(
                 metering,
@@ -2177,40 +2345,29 @@ export class ChatCompletionDriver extends PuterDriver {
         // and it is preferred for us; `PREFERRED_PROVIDERS` in modelRouting
         // puts it ahead of them in the per-model bucket.
         const azureOpenai = providers['azure-openai'];
-        const azureOpenaiKey = readKey(azureOpenai);
+        const azureOpenaiKey = readProviderKey(azureOpenai);
         const azureOpenaiURL = azureOpenai?.apiURL as string | undefined;
         let azureResponses: AzureResponsesProvider | undefined;
         if (azureOpenaiKey && azureOpenaiURL) {
-            const azureStores = {
-                fsEntry: this.stores.fsEntry,
-                s3Object: this.stores.s3Object,
-            };
             const azureConfig = {
                 apiKey: azureOpenaiKey,
                 apiURL: azureOpenaiURL,
             };
             const azureCompletions = new AzureChatProvider(
                 metering,
-                azureStores,
-                this.services.fs,
                 azureConfig,
             );
             // Codex / Responses-API-only models can't use Chat Completions, so
             // they route through a sibling Responses provider pointed at the
             // same Azure endpoint. web_search (also Responses-only) delegates
             // here too.
-            azureResponses = new AzureResponsesProvider(
-                metering,
-                azureStores,
-                this.services.fs,
-                azureConfig,
-            );
+            azureResponses = new AzureResponsesProvider(metering, azureConfig);
             azureCompletions.setResponsesProvider(azureResponses);
             this.#providers['azure-openai'] = azureCompletions;
             this.#providers['azure-openai-responses'] = azureResponses;
         }
 
-        const openaiKey = readKey(providers['openai-completion']);
+        const openaiKey = readProviderKey(providers['openai-completion']);
         if (openaiKey) {
             const openaiCompletions = new OpenAiChatProvider(
                 { apiKey: openaiKey },
@@ -2231,7 +2388,7 @@ export class ChatCompletionDriver extends PuterDriver {
 
         for (const { name, configKey = name, Class } of KEYED_PROVIDERS) {
             const config = providers[configKey];
-            const apiKey = readKey(config);
+            const apiKey = readProviderKey(config);
             if (!apiKey) continue;
             this.#providers[name] = new Class(
                 {
@@ -2281,11 +2438,22 @@ export class ChatCompletionDriver extends PuterDriver {
                     return;
                 }
                 if (publishEachCatalog) {
-                    this.#modelIdMap = this.#assembleModelMap(names, catalogs);
+                    this.#publish(this.#assembleModelMap(names, catalogs));
                 }
             }),
         );
-        this.#modelIdMap = this.#assembleModelMap(names, catalogs);
+        this.#publish(this.#assembleModelMap(names, catalogs));
+    }
+
+    /** The map and its listing change together, so they never disagree. */
+    #publish(modelIdMap: Record<string, IChatModel[]>) {
+        this.#modelIdMap = modelIdMap;
+        try {
+            this.#listing = buildModelListing(modelIdMap);
+        } catch {
+            // Routing keeps the new map; each listing call reports the error.
+            this.#listing = UNBUILT_LISTING;
+        }
     }
 
     /**
@@ -2312,6 +2480,15 @@ export class ChatCompletionDriver extends PuterDriver {
             if (!catalog) return;
 
             for (const entry of catalog) {
+                // A gateway's list can carry an entry with no usable id; one
+                // such entry must not cost every provider its place in the map.
+                if (
+                    typeof entry?.id !== 'string' ||
+                    (entry.puterId !== undefined &&
+                        typeof entry.puterId !== 'string')
+                ) {
+                    continue;
+                }
                 // Catalogs are module-level constants shared by every driver
                 // instance, so they are read and never written: normalizing
                 // the id or appending puterId in place would accumulate across
@@ -2339,7 +2516,11 @@ export class ChatCompletionDriver extends PuterDriver {
                 const aliases = puterId
                     ? [
                           ...new Set([
-                              ...(entry.aliases ?? []),
+                              ...(Array.isArray(entry.aliases)
+                                  ? entry.aliases.filter(
+                                        (alias) => typeof alias === 'string',
+                                    )
+                                  : []),
                               ...(entry.puterId ? [entry.puterId] : []),
                               puterId,
                           ]),
@@ -2478,6 +2659,7 @@ export class ChatCompletionDriver extends PuterDriver {
         provider: IChatProvider,
         args: ICompleteArguments,
         actor: Actor | undefined,
+        model: IChatModel,
     ): Promise<void> {
         if (provider.resolvesPuterPaths) return;
         if (!messagesHavePuterPaths(args.messages)) return;
@@ -2487,6 +2669,8 @@ export class ChatCompletionDriver extends PuterDriver {
             this.services.fs,
             actor,
         );
+        // What a Puter file holds is only known once it's read.
+        assertInputModalities(model, args.messages);
     }
 
     #findFallback(modelId: string, tried: Set<string>): IChatModel | null {

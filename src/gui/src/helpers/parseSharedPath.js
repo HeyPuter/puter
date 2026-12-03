@@ -19,7 +19,7 @@
 
 /** The query parameter a share link arrives on. */
 export const SHARED_PATH_PARAM = 'shared';
-/** The account a share email went to; see `shared_link_account_step`. */
+/** The account a share email went to; see `asks_for_share_recipient`. */
 export const SHARE_RECIPIENT_PARAM = 'user_uuid';
 
 // The uuid segment of a shared item's path; see the backend's `sharePathMask`.
@@ -80,32 +80,27 @@ export function shared_link_recipient_uuid (params) {
 }
 
 /**
- * What a share email's account hint calls for when the page opens: switch to
- * that account's saved session, ask whether to sign in to it, or nothing.
+ * Whether to ask about signing in to the account a share email went to. When
+ * that account is saved here, boot has already switched to it (see
+ * `linkedAccountToOpen`).
  *
  * Popups, embeds (`embedded`) and `action` flows act for whoever opened them,
- * so a link must not change their account. The desktop (`desktop`) doesn't
- * open share links, so it never acts on the hint. A temporary session is left
- * to the share link's own sign-in prompt.
+ * and the desktop (`desktop`) doesn't open share links, so none of them ask. A
+ * temporary session is left to the share link's own sign-in prompt.
  *
- * @returns {{ switch_to: object } | { ask: true } | null}
+ * @returns {boolean}
  */
-export function shared_link_account_step ({
+export function asks_for_share_recipient ({
     params,
     action,
     embedded,
     desktop,
     current_user,
-    logged_in_users,
 }) {
-    if ( action || embedded || desktop ) return null;
+    if ( action || embedded || desktop ) return false;
+    if ( ! current_user || current_user.is_temp ) return false;
     const uuid = shared_link_recipient_uuid(params);
-    if ( ! uuid || uuid === current_user?.uuid?.toLowerCase() ) return null;
-    const saved = (logged_in_users ?? []).find(user =>
-        user?.uuid?.toLowerCase() === uuid && Boolean(user.auth_token));
-    if ( saved ) return { switch_to: saved };
-    if ( ! current_user || current_user.is_temp ) return null;
-    return { ask: true };
+    return uuid !== null && uuid !== current_user.uuid?.toLowerCase();
 }
 
 /**

@@ -39,6 +39,7 @@ import { modelSupportsVision } from '../../interfaces/chat/utils/mediaParts.js';
 import {
     meterChatUsage,
     type MeterChatUsageOptions,
+    warnUnreadUsageFields,
 } from '../../interfaces/chat/utils/meterChatUsage.js';
 import { servedServiceSpeed } from '../../interfaces/chat/utils/serviceSpeed.js';
 import { costKeys } from '../../interfaces/chat/utils/pricing.js';
@@ -118,6 +119,12 @@ export interface OpenAICompatOptions {
     usageFromStreamChunk?: (chunk: never) => unknown;
     /** Retry a context-length rejection under the room the window leaves. */
     retryOnContextLength?: boolean;
+    /**
+     * The raw usage fields `meteredUsage` accounts for; any other count is
+     * warned about. `OPENAI_USAGE_FIELDS` when omitted, null to skip the
+     * check.
+     */
+    usageFields?: ReadonlySet<string> | null;
 }
 
 /**
@@ -269,10 +276,10 @@ export class OpenAICompatProvider implements IChatProvider {
                   }
                 : {}),
             usage_calculator: (source: UsageSource) => {
-                const { usage, meterOptions, usageDetails } = this.meteredUsage(
-                    source,
-                    model,
-                );
+                const toMeter = this.meteredUsage(source, model);
+                // Nothing reported to meter; the driver charges an estimate.
+                if (!toMeter) return undefined;
+                const { usage, meterOptions, usageDetails } = toMeter;
                 const serviceSpeed = servedServiceSpeed(source);
                 if (usageDetails)
                     source.setUsageDetails?.({
@@ -289,6 +296,16 @@ export class OpenAICompatProvider implements IChatProvider {
                     usage,
                     { ...meterOptions, pricingTime, serviceSpeed },
                 );
+                const usageFields =
+                    options.usageFields === undefined
+                        ? OpenAIUtil.OPENAI_USAGE_FIELDS
+                        : options.usageFields;
+                if (usageFields)
+                    warnUnreadUsageFields(
+                        this.meteringModelKey(model.id),
+                        source.usage,
+                        usageFields,
+                    );
                 if (args.serviceSpeed !== undefined && !usageDetails) {
                     const details = OpenAIUtil.usageDetailsFromTrackedUsage(
                         metered.usage,
@@ -370,16 +387,20 @@ export class OpenAICompatProvider implements IChatProvider {
 
     /**
      * The usage a completion meters as, and how it's billed. `usageDetails`
-     * replaces the breakdown otherwise derived from `usage`.
+     * replaces the breakdown otherwise derived from `usage`. Undefined when the
+     * response reported no usage, so the driver charges an estimate.
      */
     protected meteredUsage(
         source: UsageSource,
         _model: IChatModel,
-    ): {
-        usage: Record<string, number>;
-        meterOptions?: MeterChatUsageOptions;
-        usageDetails?: UsageDetails;
-    } {
+    ):
+        | {
+              usage: Record<string, number>;
+              meterOptions?: MeterChatUsageOptions;
+              usageDetails?: UsageDetails;
+          }
+        | undefined {
+        if (!source.usage) return undefined;
         return { usage: OpenAIUtil.splitCachedPrompt(source.usage) };
     }
 

@@ -43,6 +43,7 @@ import {
 } from './core/http/middleware/largeJsonBody';
 import { actorUid, type Actor } from './core/actor';
 import { isHttpError } from './core/http/HttpError';
+import { upstreamAlarmSummary } from './core/http/upstreamAlarmSummary';
 import {
     adminOnlyGate,
     allowedAppIdsGate,
@@ -73,6 +74,7 @@ import { createUserProtectedGate } from './core/http/middleware/userProtected';
 import { internalAuthGate } from './core/http/middleware/internalAuth';
 import { createNotFoundHandler } from './core/http/middleware/notFoundHandler';
 import { cardFallbackDepsFrom } from './util/cardFallback';
+import { normalizeHost } from './util/hosts';
 import { installProcessGuards } from './util/processGuards';
 import { activeSubdomain, subdomainOffsetForDomain } from './util/subdomains';
 import {
@@ -92,7 +94,10 @@ import {
     isMainPipelineClaim,
 } from './core/http/middleware/hostRedirects';
 import { createEgressMeteringMiddleware } from './core/http/middleware/egressMetering';
-import { createLocalWorkerProxyMiddleware } from './core/http/middleware/localWorkerProxy';
+import {
+    createLocalWorkerProxyMiddleware,
+    isLocalWorkerHost,
+} from './core/http/middleware/localWorkerProxy';
 import { createPuterSiteMiddleware } from './core/http/middleware/puterSite';
 import { PuterRouter } from './core/http/PuterRouter';
 import {
@@ -540,8 +545,21 @@ export class PuterServer {
         // proceed. Answering it here with a bare 200 tells the client this
         // isn't a WebDAV server at all, so let it fall through to the
         // controller, which builds the real response.
+        //
+        // A local worker is exempt too: it answers its own preflight, as it
+        // does on Cloudflare. The reply here lists only the API's headers, so
+        // the `puter-auth` header `puter.workers.exec()` sends would fail
+        // every call from a page.
+        const localWorkers = Boolean(this.#config.workers?.localServer);
         this.#app.options('/*splat', (req, res, next) => {
             if (activeSubdomain(req) === 'dav') {
+                next();
+                return;
+            }
+            if (
+                localWorkers &&
+                isLocalWorkerHost(normalizeHost(req.hostname) ?? '')
+            ) {
                 next();
                 return;
             }
@@ -897,12 +915,11 @@ export class PuterServer {
         this.#app.use(
             createErrorHandler({
                 onError: (err, req) => {
-                    // Page on 5xx only — skip 4xx HttpErrors, which are
+                    // Alarm on 5xx only — skip 4xx HttpErrors, which are
                     // expected client-caused failures. Non-HttpError values
-                    // are treated as unexpected 500s. De-dupe alarms by
-                    // route + error signature so a hot loop of the same
-                    // crash lands as a single alarm with N occurrences
-                    // instead of N pages.
+                    // are treated as unexpected 500s. The alarm id is route +
+                    // error signature, so a hot loop of the same crash lands
+                    // as a single alarm with N occurrences.
                     //
                     // FORCED_ALERT_CODES override the 5xx-only rule: a
                     // status < 500 still alarms if its legacyCode is in
@@ -910,7 +927,7 @@ export class PuterServer {
                     // even though we expose them as 4xx to users (e.g.
                     // sustained upstream provider rate limits). They are
                     // not our own crashes, so each maps to the severity and
-                    // chat channel it deserves rather than paging.
+                    // chat channel it deserves rather than `critical`.
                     //
                     // SKIP_ALERT_PREFIXES override the 5xx rule the other
                     // direction: an error tagged as caused by an upstream
@@ -973,6 +990,7 @@ export class PuterServer {
                     // tokens, and the actor carries the whole user row.
                     const urlPath = req.originalUrl.split('?')[0];
                     const body = req.body as unknown;
+                    const alarmActor = req.actor ?? req.alarmActor;
                     this.clients.alarm.create(
                         alarmId,
                         `HTTP ${status} on ${req.method} ${urlPath}: ${signature}`,
@@ -988,6 +1006,8 @@ export class PuterServer {
                             error: err instanceof Error ? err : undefined,
                             status,
                             method: req.method,
+                            // Hosted sites share paths; the host says which.
+                            host: req.hostname,
                             path: urlPath,
                             queryKeys: Object.keys(req.query ?? {}),
                             bodyKeys:
@@ -995,14 +1015,17 @@ export class PuterServer {
                                     ? Object.keys(body)
                                     : [],
                             route: routePath,
-                            actor: req.actor ? actorUid(req.actor) : undefined,
+                            actor: alarmActor
+                                ? actorUid(alarmActor)
+                                : undefined,
                         },
-                        // An unhandled server error is the one thing that
-                        // still pages on-call.
                         forcedSeverity ?? 'critical',
-                        // The id pins route + error signature, so repeats are
-                        // the same fault and belong on one incident.
-                        { dedup: true, ...(channel ? { channel } : {}) },
+                        {
+                            ...(channel ? { channel } : {}),
+                            ...(isHttp
+                                ? { summary: upstreamAlarmSummary(err) }
+                                : {}),
+                        },
                     );
                 },
             }),
@@ -1343,6 +1366,7 @@ export class PuterServer {
                 requireCreditsGate(
                     this.services.metering,
                     this.#config,
+                    opts.requireCredits,
                     this.clients.event,
                 ),
             );
@@ -1434,6 +1458,7 @@ export class PuterServer {
                         userStore: this.stores.user,
                         oidcService: this.services.oidc,
                         tokenService: this.services.token,
+                        eventClient: this.clients.event,
                     },
                     opts.userProtected === true ? {} : opts.userProtected,
                 ),
@@ -1473,8 +1498,7 @@ export class PuterServer {
                     : [opts.subdomain];
                 const original = handler;
                 handler = (req, res, next) => {
-                    const active =
-                        req.subdomains?.[req.subdomains.length - 1] ?? '';
+                    const active = activeSubdomain(req);
                     if (!allowList.includes(active)) return next();
                     return original(req, res, next);
                 };

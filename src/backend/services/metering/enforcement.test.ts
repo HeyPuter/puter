@@ -22,20 +22,29 @@ import { SYSTEM_ACTOR, type Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { IConfig } from '../../types';
 import {
+    DEFAULT_STORAGE_RESERVE_SHARE,
     FREE_SUBSCRIPTION_IDS,
     isFreeSubscription,
     subscriptionOverride,
 } from './consts.js';
 import {
+    actorCanUseStorage,
     actorHasSubscription,
     actorOnPaidPlan,
+    assertActorCanUseStorage,
     assertActorHasCredits,
     assertActorHasSubscription,
     creditEnforcementExempt,
+    creditRelief,
+    drawsOnStorageReserve,
     enforcementEnabled,
+    storageReserveShare,
     subscriptionEnforcementEnabled,
     subscriptionSatisfies,
+    USAGE_EXHAUSTED,
+    USAGE_HEADER,
     validateSubscriptionRequirement,
+    withStorageReserve,
 } from './enforcement.js';
 
 const userActor = (overrides: Partial<Actor> = {}): Actor =>
@@ -200,6 +209,339 @@ describe('assertActorHasCredits', () => {
             config(),
             events as never,
         );
+        expect(events.emitAndWait).not.toHaveBeenCalled();
+    });
+
+    it('rejects an account a listener only offered an overdraft', async () => {
+        // This gate reads no balance, so there is nothing to overdraw from.
+        const events = {
+            emitAndWait: vi.fn(
+                async (_key: string, refusal: { overdraft?: number }) => {
+                    refusal.overdraft = 1000;
+                },
+            ),
+        };
+        await expect402(
+            assertActorHasCredits(
+                brokeMetering,
+                userActor(),
+                config(),
+                events as never,
+            ),
+        );
+    });
+});
+
+describe('storageReserveShare', () => {
+    it('is the configured share in 0..1, and the default otherwise', () => {
+        const share = (storageReserve: unknown) =>
+            storageReserveShare(
+                config({
+                    meteringEnforcement: { storageReserve },
+                } as unknown as Partial<IConfig>),
+            );
+        expect(share(0.5)).toBe(0.5);
+        expect(share(0)).toBe(0);
+        expect(share(1)).toBe(1);
+        for (const invalid of [undefined, -0.1, 2, Number.NaN, '0.5']) {
+            expect(share(invalid)).toBe(DEFAULT_STORAGE_RESERVE_SHARE);
+        }
+    });
+});
+
+describe('actorCanUseStorage', () => {
+    const state = (hasCredits: boolean, hasStorageReserve: boolean) => ({
+        creditStateCached: vi
+            .fn()
+            .mockResolvedValue({ hasCredits, hasStorageReserve }),
+    });
+    const funded = () => state(true, false);
+    const onReserve = () => state(false, true);
+    const spent = () => state(false, false);
+
+    /** A request the gate can mark, with the response it stamps. */
+    const request = (headersSent = false) => {
+        const headers = new Map<string, string>();
+        return {
+            headers,
+            storageReserveUser: undefined as string | undefined,
+            res: {
+                headersSent,
+                setHeader: (name: string, value: string) => {
+                    headers.set(name, value);
+                },
+            },
+        };
+    };
+
+    const refilling = () => ({
+        emitAndWait: vi.fn(
+            async (_key: string, refusal: { refilled: boolean }) => {
+                refusal.refilled = true;
+            },
+        ),
+    });
+    const listenerRefusing = () => ({ emitAndWait: vi.fn(async () => {}) });
+
+    it('runs on credits, unmarked and unstamped, while the account has some', async () => {
+        const req = request();
+        await expect(
+            actorCanUseStorage(funded(), userActor(), config(), {
+                req: req as never,
+            }),
+        ).resolves.toBe(true);
+        expect(req.headers.size).toBe(0);
+        expect(req.storageReserveUser).toBeUndefined();
+    });
+
+    it('runs on the reserve once credits are gone, marks the request and stamps the response', async () => {
+        const req = request();
+        await expect(
+            actorCanUseStorage(onReserve(), userActor(), config(), {
+                req: req as never,
+            }),
+        ).resolves.toBe(true);
+        expect(req.storageReserveUser).toBe('user-uuid');
+        expect(req.headers.get(USAGE_HEADER)).toBe(USAGE_EXHAUSTED);
+        expect(req.headers.get('Access-Control-Expose-Headers')).toBe(
+            USAGE_HEADER,
+        );
+    });
+
+    it('marks a request whose headers are sent, and leaves its response alone', async () => {
+        const req = request(true);
+        await expect(
+            actorCanUseStorage(onReserve(), userActor(), config(), {
+                req: req as never,
+            }),
+        ).resolves.toBe(true);
+        expect(req.storageReserveUser).toBe('user-uuid');
+        expect(req.headers.size).toBe(0);
+    });
+
+    it('refuses on the reserve a call with no request to charge it to', async () => {
+        await expect(
+            actorCanUseStorage(onReserve(), userActor(), config()),
+        ).resolves.toBe(false);
+    });
+
+    it('refuses on the reserve an enforced worker, whose usage bills the normal way', async () => {
+        const req = request();
+        await expect(
+            actorCanUseStorage(
+                onReserve(),
+                workerActor(),
+                config({ meteringEnforcement: { workers: true } }),
+                { req: req as never },
+            ),
+        ).resolves.toBe(false);
+        expect(req.storageReserveUser).toBeUndefined();
+        expect(req.headers.size).toBe(0);
+    });
+
+    it('refuses on the reserve an app token an events handler minted', async () => {
+        const req = request();
+        await expect(
+            actorCanUseStorage(
+                onReserve(),
+                userActor({
+                    session: { uid: 'session-uid', kind: 'app' },
+                    handlerDepth: 1,
+                }),
+                config(),
+                { req: req as never },
+            ),
+        ).resolves.toBe(false);
+        expect(req.storageReserveUser).toBeUndefined();
+        expect(req.headers.size).toBe(0);
+    });
+
+    it('refuses once the reserve is gone too', async () => {
+        const req = request();
+        await expect(
+            actorCanUseStorage(spent(), userActor(), config(), {
+                req: req as never,
+            }),
+        ).resolves.toBe(false);
+        expect(req.storageReserveUser).toBeUndefined();
+    });
+
+    it('asks for relief before drawing on the reserve', async () => {
+        const events = refilling();
+        const req = request();
+        await expect(
+            actorCanUseStorage(onReserve(), userActor(), config(), {
+                events: events as never,
+                req: req as never,
+            }),
+        ).resolves.toBe(true);
+        expect(events.emitAndWait).toHaveBeenCalledTimes(1);
+        expect(req.headers.size).toBe(0);
+        expect(req.storageReserveUser).toBeUndefined();
+    });
+
+    it('falls back to the reserve when relief adds nothing', async () => {
+        const events = listenerRefusing();
+        const req = request();
+        await expect(
+            actorCanUseStorage(onReserve(), userActor(), config(), {
+                events: events as never,
+                req: req as never,
+            }),
+        ).resolves.toBe(true);
+        expect(events.emitAndWait).toHaveBeenCalledTimes(1);
+        expect(req.storageReserveUser).toBe('user-uuid');
+    });
+
+    it('admits without asking or marking when enforcement is off, there is no metering, or the caller is exempt', async () => {
+        const metering = spent();
+        const unmarked = async (
+            run: (req: ReturnType<typeof request>) => Promise<boolean>,
+        ) => {
+            const req = request();
+            await expect(run(req)).resolves.toBe(true);
+            expect(req.storageReserveUser).toBeUndefined();
+        };
+        await unmarked((req) =>
+            actorCanUseStorage(
+                metering,
+                userActor(),
+                config({ meteringEnforcement: { enabled: false } }),
+                { req: req as never },
+            ),
+        );
+        await unmarked((req) =>
+            actorCanUseStorage(undefined, userActor(), config(), {
+                req: req as never,
+            }),
+        );
+        await unmarked((req) =>
+            actorCanUseStorage(metering, workerActor(), config(), {
+                req: req as never,
+            }),
+        );
+        expect(metering.creditStateCached).not.toHaveBeenCalled();
+    });
+
+    it('is a 402 through assertActorCanUseStorage only when refused', async () => {
+        await expect(
+            assertActorCanUseStorage(onReserve(), userActor(), config(), {
+                req: request() as never,
+            }),
+        ).resolves.toBeUndefined();
+        await expect(
+            assertActorCanUseStorage(spent(), userActor(), config()),
+        ).rejects.toMatchObject({
+            statusCode: 402,
+            legacyCode: 'insufficient_funds',
+        });
+    });
+
+    it('never lets the plain credit check admit on the reserve', async () => {
+        // `hasAnyUsageCached` answers from the same state the storage gate
+        // reads, and an account living on the reserve has no credits in it.
+        const reserve = onReserve();
+        const metering = {
+            ...reserve,
+            hasAnyUsageCached: async (actor: Actor) =>
+                (await reserve.creditStateCached(actor)).hasCredits,
+        };
+        await expect(
+            actorCanUseStorage(metering, userActor(), config(), {
+                req: request() as never,
+            }),
+        ).resolves.toBe(true);
+        await expect(
+            assertActorHasCredits(metering, userActor(), config()),
+        ).rejects.toMatchObject({ statusCode: 402 });
+    });
+});
+
+describe('withStorageReserve', () => {
+    const user = (uuid: string) => ({ user: { uuid } }) as Actor;
+    const usages = [
+        { usageType: 'egress:bytes', usageAmount: 10, costOverride: 3 },
+        { usageType: 'storage:read:ops', usageAmount: 1, costOverride: 2 },
+    ];
+
+    it('tags the usage of the account the request was admitted for', () => {
+        const req = { storageReserveUser: 'u-1' };
+        expect(drawsOnStorageReserve(req, user('u-1'))).toBe(true);
+        expect(withStorageReserve(req, user('u-1'), usages)).toEqual([
+            { ...usages[0], storageReserveCost: 3 },
+            { ...usages[1], storageReserveCost: 2 },
+        ]);
+    });
+
+    it('leaves usage billed to anyone else, or for an unmarked request, untagged', () => {
+        // A hosted site bills its owner, who was never admitted.
+        const req = { storageReserveUser: 'u-1' };
+        expect(drawsOnStorageReserve(req, user('u-2'))).toBe(false);
+        expect(withStorageReserve(req, user('u-2'), usages)).toBe(usages);
+        expect(withStorageReserve({}, user('u-1'), usages)).toBe(usages);
+        expect(withStorageReserve(undefined, user('u-1'), usages)).toBe(usages);
+    });
+});
+
+describe('creditRelief', () => {
+    type Refusal = {
+        refilled: boolean;
+        overdraft?: unknown;
+        balance?: number;
+        required?: number;
+    };
+    const answering = (answer: (refusal: Refusal) => void) => ({
+        emitAndWait: vi.fn(async (_key: string, refusal: Refusal) => {
+            answer(refusal);
+        }),
+    });
+    const user = { user: { uuid: 'u-1' } } as Actor;
+
+    it('passes the shortfall on and reports the overdraft granted', async () => {
+        const events = answering((refusal) => {
+            refusal.overdraft = 1500;
+        });
+        await expect(
+            creditRelief(events as never, user, { balance: 700, required: 900 }),
+        ).resolves.toEqual({ refilled: false, overdraft: 1500 });
+        expect(events.emitAndWait).toHaveBeenCalledWith(
+            'metering.out-of-credits',
+            expect.objectContaining({ balance: 700, required: 900 }),
+            {},
+        );
+    });
+
+    it('reports no overdraft beside a refill', async () => {
+        const events = answering((refusal) => {
+            refusal.refilled = true;
+            refusal.overdraft = 1500;
+        });
+        await expect(creditRelief(events as never, user)).resolves.toEqual({
+            refilled: true,
+            overdraft: 0,
+        });
+    });
+
+    it.each([-5, 0, Number.NaN, Infinity, 'much'])(
+        'reads an overdraft of %s as none',
+        async (overdraft) => {
+            const events = answering((refusal) => {
+                refusal.overdraft = overdraft;
+            });
+            await expect(creditRelief(events as never, user)).resolves.toEqual({
+                refilled: false,
+                overdraft: 0,
+            });
+        },
+    );
+
+    it('asks nobody with no events client or no account', async () => {
+        const none = { refilled: false, overdraft: 0 };
+        await expect(creditRelief(undefined, user)).resolves.toEqual(none);
+        const events = answering(() => {});
+        await expect(
+            creditRelief(events as never, {} as Actor),
+        ).resolves.toEqual(none);
         expect(events.emitAndWait).not.toHaveBeenCalled();
     });
 });

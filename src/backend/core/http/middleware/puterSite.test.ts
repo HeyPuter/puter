@@ -53,7 +53,7 @@ interface CapturedRes {
 
 const makeRes = () => {
     const out: CapturedRes = { headers: {}, cookies: {} };
-    // The file-serving branch ends with `download.body.pipe(res)`, so
+    // The file-serving branch pipes the file into `res`, so
     // `res` has to satisfy the WritableStream contract Node's `pipe()`
     // expects — write/end/on/emit/etc. Use a real Writable so Node's
     // pipe internals don't trip on missing prototype methods. Bytes
@@ -139,9 +139,7 @@ const makeReq = (init: {
         headers: init.headers ?? {},
         cookies: init.cookies ?? {},
         query: init.query ?? {},
-        // The file-serve branch wires `req.on('close', ...)` to destroy
-        // the stream on client disconnect — a no-op event surface is
-        // enough for the offline tests.
+        // A no-op event surface is enough for the offline tests.
         on: () => undefined,
     }) as unknown as Request;
 
@@ -570,6 +568,44 @@ describe('createPuterSiteMiddleware — file serving', () => {
             id: owner.id,
             email: owner.email,
         });
+    });
+
+    it('reports a failed read against the owner without billing them for it', async () => {
+        const owner = await makeUserWithHome();
+        const homePath = `/${owner.username}`;
+        const homeEntry = await server.stores.fsEntry.getEntryByPath(homePath);
+        const sub = `fail-${Math.random().toString(36).slice(2, 8)}`;
+        await server.stores.subdomain.create({
+            userId: owner.id,
+            subdomain: sub,
+            rootDirId: homeEntry!.id,
+        });
+        await writeFile(owner.id, `${homePath}/index.html`, Buffer.from('hi'));
+
+        const failure = Object.assign(new Error('socket hang up'), {
+            code: 'ECONNRESET',
+        });
+        const read = vi
+            .spyOn(server.stores.s3Object, 'getObjectStream')
+            .mockRejectedValue(failure);
+        const logged = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => undefined);
+        try {
+            const req = makeReq({
+                hostname: `${sub}.site.puter.localhost`,
+                path: '/index.html',
+            });
+            const next = vi.fn();
+            await buildMiddleware()(req, makeRes().res, next);
+
+            expect(next).toHaveBeenCalledWith(failure);
+            expect(req.alarmActor?.user?.uuid).toBe(owner.uuid);
+            expect(req.egressActor).toBeUndefined();
+        } finally {
+            read.mockRestore();
+            logged.mockRestore();
+        }
     });
 
     it('emits site.htmlServed with the original URL target including query string', async () => {
@@ -1771,6 +1807,79 @@ describe('createPuterSiteMiddleware — __workers/ is never served', () => {
     });
 });
 
+describe("createPuterSiteMiddleware — another app's closed AppData", () => {
+    const setup = async (siteApp: 'publisher' | 'closed' | null) => {
+        const owner = await makeUserWithHome();
+        const homePath = `/${owner.username}`;
+        const [publisher, closed] = await Promise.all(
+            [{}, { share_app_data: false }].map(
+                async (metadata) =>
+                    (await server.stores.app.create(
+                        {
+                            name: `ps-app-${uuidv4()}`,
+                            title: 'App',
+                            index_url: `https://ps-${uuidv4()}.example.test/`,
+                            metadata: JSON.stringify(metadata),
+                        },
+                        { ownerUserId: owner.id },
+                    )) as { uid: string; id: number },
+            ),
+        );
+        const homeEntry = await server.stores.fsEntry.getEntryByPath(homePath);
+        const sub = `ad-${Math.random().toString(36).slice(2, 8)}`;
+        await server.stores.subdomain.create({
+            userId: owner.id,
+            subdomain: sub,
+            rootDirId: homeEntry!.id,
+            appOwner:
+                siteApp === null
+                    ? null
+                    : (siteApp === 'publisher' ? publisher : closed)!.id,
+        });
+        // Written after publishing, so no publish-time check saw it.
+        await server.services.fs.mkdir(owner.id, {
+            path: `${homePath}/AppData/${closed!.uid}`,
+            createMissingParents: true,
+        });
+        await writeFile(
+            owner.id,
+            `${homePath}/AppData/${closed!.uid}/token.txt`,
+            Buffer.from('closed-app-secret'),
+            'text/plain',
+        );
+        return { sub, closedUid: closed!.uid };
+    };
+
+    const request = async (sub: string, path: string) => {
+        const mw = buildMiddleware();
+        const { res, out } = makeRes();
+        await mw(
+            makeReq({ hostname: `${sub}.site.puter.localhost`, path }),
+            res,
+            vi.fn(),
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return out;
+    };
+
+    it('404s it on a site another app published', async () => {
+        const { sub, closedUid } = await setup('publisher');
+        const out = await request(sub, `/AppData/${closedUid}/token.txt`);
+        expect(out.statusCode).toBe(404);
+        expect(String(out.body)).not.toContain('closed-app-secret');
+    });
+
+    it.each(['closed', null] as const)(
+        'serves it on a site published by %s',
+        async (siteApp) => {
+            const { sub, closedUid } = await setup(siteApp);
+            const out = await request(sub, `/AppData/${closedUid}/token.txt`);
+            expect(out.statusCode).toBe(200);
+            expect(String(out.body)).toBe('closed-app-secret');
+        },
+    );
+});
+
 describe('createPuterSiteMiddleware — hosting CSP', () => {
     const POLICY = "script-src * 'unsafe-inline'; object-src 'none'";
 
@@ -2147,6 +2256,53 @@ describe('createPuterSiteMiddleware — private app sign-in token', () => {
             userUid: visitor.uuid,
             sessionUuid: expect.any(String),
         });
+    });
+
+    /** A same-origin fetch from the sign-in page, token in a header. */
+    const fetchWithHeaderToken = async (headerToken: string) => {
+        const mw = buildMiddleware();
+        const { res, out } = makeRes();
+        await mw(
+            makeReq({
+                hostname: host,
+                path: '/',
+                originalUrl: '/?puter.app_instance_id=i&a=1',
+                query: { 'puter.app_instance_id': 'i', a: '1' },
+                headers: {
+                    'sec-fetch-dest': 'empty',
+                    'x-puter-auth-token': headerToken,
+                },
+            }),
+            res,
+            vi.fn(),
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return out;
+    };
+
+    it('sets the cookie for a fetch that sends the app token in a header, without redirecting', async () => {
+        const appToken = await server.services.auth.getUserAppToken(
+            actorFor(visitor),
+            appUid,
+        );
+        const out = await fetchWithHeaderToken(appToken);
+        expect(out.redirected).toBeUndefined();
+        expect(out.statusCode).toBe(200);
+        expect(out.cookies[cookieName()]).toBeTruthy();
+    });
+
+    it('ignores a header token minted for another app', async () => {
+        const other = await server.stores.app.create(
+            { name: `${sub}-other`, title: 'other', index_url: 'http://other.test/' },
+            { ownerUserId: owner.id },
+        );
+        const wrongToken = await server.services.auth.getUserAppToken(
+            actorFor(visitor),
+            other.uid,
+        );
+        const out = await fetchWithHeaderToken(wrongToken);
+        expect(String(out.body)).toContain('Sign in required');
+        expect(out.cookies[cookieName()]).toBeUndefined();
     });
 
     it('serves without redirecting when the cookie could not be minted', async () => {

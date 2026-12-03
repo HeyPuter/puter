@@ -27,6 +27,7 @@ import {
 } from '../../../../util/aiCostFactor.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
 import { assertScalarOptions } from '../../shared/scalarOptions.js';
+import { withMediaLog } from '../../shared/mediaLog.js';
 import {
     resolveOutputPath,
     saveGeneratedMediaToFS,
@@ -209,7 +210,11 @@ export class VideoGenerationDriver extends PuterDriver {
 
         const configuredProviders = Object.keys(this.#providers);
         if (configuredProviders.length === 0) {
-            throw new Error('no video generation providers configured');
+            throw new HttpError(
+                500,
+                'No video generation provider configured',
+                { legacyCode: 'internal_error' },
+            );
         }
 
         // The generic `ai-video` driver name is not a provider, so requests
@@ -351,13 +356,28 @@ export class VideoGenerationDriver extends PuterDriver {
             }
         }
 
-        const result = await provider.generate({
-            ...(request.test_mode
-                ? request
-                : await this.#withPuterImagesInlined(actor, request)),
-            model: model.id,
-            provider: model.provider,
-        });
+        const result = await withMediaLog(
+            this.clients.event,
+            {
+                kind: 'video',
+                actor,
+                parameters: {
+                    ...request,
+                    model: model.id,
+                    provider: model.provider,
+                },
+                model: model.id,
+                provider: model.provider!,
+            },
+            async () =>
+                provider.generate({
+                    ...(request.test_mode
+                        ? request
+                        : await this.#withPuterImagesInlined(actor, request)),
+                    model: model.id,
+                    provider: model.provider,
+                }),
+        );
 
         if (resolvedOutputPath) {
             // False when write access was revoked while the job ran; the
@@ -452,11 +472,9 @@ export class VideoGenerationDriver extends PuterDriver {
         // pair its missing apiBaseUrl with the shared block's key (or vice
         // versa) and point a region-scoped key at the wrong endpoint.
         const byteplusVideoCfg = providers['byteplus-video-generation'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const byteplusSharedCfg = providers['byteplus'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const byteplusKey = readProviderKey(
             byteplusVideoCfg,
             byteplusSharedCfg,
@@ -468,8 +486,7 @@ export class VideoGenerationDriver extends PuterDriver {
                         apiKey: byteplusKey,
                         apiBaseUrl: (byteplusVideoCfg?.apiBaseUrl ??
                             byteplusSharedCfg?.apiBaseUrl) as
-                            | string
-                            | undefined,
+                            string | undefined,
                     },
                     m,
                 );
@@ -489,7 +506,6 @@ export class VideoGenerationDriver extends PuterDriver {
                 );
         }
 
-        // One `kling` key covers video, image and TTS.
         const klingCfg = (providers['kling-video-generation'] ??
             providers['kling']) as Record<string, unknown> | undefined;
         const klingKey = readProviderKey(klingCfg);
@@ -508,11 +524,9 @@ export class VideoGenerationDriver extends PuterDriver {
         // `apiBaseUrl` names the chat API under `/v1`; the provider keeps its
         // host, since the video API lives beside it.
         const minimaxVideoCfg = providers['minimax-video-generation'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const minimaxSharedCfg = providers['minimax'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const minimaxKey = readProviderKey(minimaxVideoCfg, minimaxSharedCfg);
         if (minimaxKey) {
             this.#providers['minimax-video-generation'] =

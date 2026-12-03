@@ -7,7 +7,7 @@ vi.mock('../modules/UsageLimitDialog.js', () => ({
 }));
 
 import { showUsageLimitDialog } from '../modules/UsageLimitDialog.js';
-import { classifyUpgradeRefusal, promptIfUpgradeRequired } from './upgradePrompt.js';
+import { classifyUpgradeRefusal, promptIfUpgradeRequired, promptUsageExhausted } from './upgradePrompt.js';
 
 describe('classifyUpgradeRefusal', () => {
     it.each([
@@ -320,5 +320,81 @@ describe('promptIfUpgradeRequired', () => {
         promptIfUpgradeRequired({ status: 402 }, { method: 'puter.ai.chat' }, local);
         expect(local.ui.requestUpgrade).toHaveBeenCalledTimes(1);
         expect(globalThis.puter.ui.requestUpgrade).not.toHaveBeenCalled();
+    });
+});
+
+describe('promptUsageExhausted', () => {
+    const message = 'Your account is out of usage. Your files and saved data keep working for a limited time.';
+
+    afterEach(() => {
+        delete globalThis.puter;
+        vi.clearAllMocks();
+    });
+
+    it('asks the desktop for the funding upgrade inside an app, without waiting for it', () => {
+        const requestUpgrade = vi.fn(() => new Promise(() => {}));
+        const puter = { env: 'app', ui: { requestUpgrade } };
+        expect(promptUsageExhausted(puter)).toBeUndefined();
+        expect(requestUpgrade).toHaveBeenCalledWith({ reason: 'funds', method: undefined, message });
+        expect(showUsageLimitDialog).not.toHaveBeenCalled();
+    });
+
+    it('swallows a desktop that refuses the prompt, whether it throws or rejects', async () => {
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        try {
+            promptUsageExhausted({ env: 'app', ui: { requestUpgrade: vi.fn(async () => {
+                throw new Error('no desktop');
+            }) } });
+            expect(() => promptUsageExhausted({ env: 'app', ui: { requestUpgrade: () => {
+                throw new Error('no desktop');
+            } } })).not.toThrow();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(unhandled).not.toHaveBeenCalled();
+        } finally {
+            process.off('unhandledRejection', unhandled);
+        }
+    });
+
+    it('shows the out-of-usage dialog on a website', () => {
+        promptUsageExhausted({ env: 'web' });
+        expect(showUsageLimitDialog).toHaveBeenCalledWith(message, { title: 'Out of Usage', reason: 'funds' });
+    });
+
+    it('shows the same dialog in the desktop, which opens the upgrade in a tab', () => {
+        const ui = { requestUpgrade: vi.fn(), canShowUpgradeFrame_: () => true, showTopUp_: vi.fn() };
+        promptUsageExhausted({ env: 'gui', ui, whoami: { subscribed: true } });
+        const [shown, options] = showUsageLimitDialog.mock.calls[0];
+        expect(shown).toBe(message);
+        expect(options).toMatchObject({ title: 'Out of Usage', reason: 'funds' });
+        expect(options).not.toHaveProperty('onUpgrade');
+        expect(options).not.toHaveProperty('onTopUp');
+        expect(ui.requestUpgrade).not.toHaveBeenCalled();
+    });
+
+    it('offers the top-up to a website account with a plan, and the framed upgrade where the page can show it', () => {
+        const ui = {
+            requestUpgrade: vi.fn(),
+            canShowUpgradeFrame_: () => true,
+            showTopUp_: vi.fn(async () => ({ toppedUp: false })),
+        };
+        promptUsageExhausted({ env: 'web', ui, whoami: { subscribed: true } });
+        const [, options] = showUsageLimitDialog.mock.calls[0];
+        options.onTopUp();
+        expect(ui.showTopUp_).toHaveBeenCalledTimes(1);
+        expect(options.onUpgrade()).toBe(true);
+        expect(ui.requestUpgrade).toHaveBeenCalledWith({ reason: 'funds', method: undefined, message });
+    });
+
+    it('shows nothing over an upgrade or top-up the page already shows', () => {
+        promptUsageExhausted({ env: 'web', ui: { upgradeFrameShowing_: () => true } });
+        promptUsageExhausted({ env: 'gui', ui: { topUpShowing_: () => true } });
+        expect(showUsageLimitDialog).not.toHaveBeenCalled();
+    });
+
+    it('uses the global instance when not handed one', () => {
+        globalThis.puter = { env: 'app', ui: { requestUpgrade: vi.fn() } };
+        promptUsageExhausted();
+        expect(globalThis.puter.ui.requestUpgrade).toHaveBeenCalledTimes(1);
     });
 });

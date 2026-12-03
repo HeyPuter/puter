@@ -18,7 +18,6 @@
  */
 
 import { assertImagePrompt } from './imageValidation.js';
-import crypto from 'node:crypto';
 import { Context } from '../../../../core/context.js';
 import { HttpError } from '../../../../core/http/HttpError.js';
 import type { Actor } from '../../../../core/actor.js';
@@ -33,13 +32,13 @@ import {
     saveGeneratedMediaToFS,
 } from '../../shared/generatedMedia.js';
 import { readPuterImageInputs } from '../../shared/mediaInput.js';
+import { withMediaLog } from '../../shared/mediaLog.js';
 import { ModelCatalog } from '../../shared/modelCatalog.js';
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
 import { BytePlusImageProvider } from '../../providers/byteplus/image/BytePlusImageProvider.js';
 import { CloudflareImageProvider } from '../../providers/cloudflare/image/CloudflareImageProvider.js';
 import { GeminiImageProvider } from '../../providers/gemini/image/GeminiImageProvider.js';
-import { KlingImageProvider } from '../../providers/kling/image/KlingImageProvider.js';
 import { OpenAiImageProvider } from '../../providers/openai/image/OpenAiImageProvider.js';
 import { ReplicateImageGenerationProvider } from '../../providers/replicate/image/ReplicateImageGenerationProvider.js';
 import { resolveImageSize } from './imageDimensions.js';
@@ -74,7 +73,6 @@ export class ImageGenerationDriver extends PuterDriver {
         'xai-image-generation',
         'replicate-image-generation',
         'byteplus-image-generation',
-        'kling-image-generation',
     ];
     readonly isDefault = true;
 
@@ -112,7 +110,12 @@ export class ImageGenerationDriver extends PuterDriver {
         await this.#refreshModelMap();
         // Remote price catalogs expire; rebuild so listings track billing.
         this.#modelMapRefresh = setInterval(() => {
-            void this.#refreshModelMap();
+            // Nothing awaits a refresh; a failed one keeps the map it had.
+            void this.#refreshModelMap().catch((error: unknown) =>
+                console.warn(
+                    `[ai-image] model map refresh failed: ${(error as Error)?.message ?? error}`,
+                ),
+            );
         }, CATALOG_TTL_MS);
         this.#modelMapRefresh.unref?.();
     }
@@ -322,29 +325,23 @@ export class ImageGenerationDriver extends PuterDriver {
         request.model = model.id;
         request.provider = model.provider;
 
-        // Audit log for abuse / billing. Fired before the upstream call
-        // so a failed generate still shows up in the log (prompt_block
-        // uses this to track user-by-user image prompts). Logs the
-        // normalized request so the row records the resolved model and size.
-        const completionId = crypto.randomUUID();
-        this.clients.event.emit(
-            'ai.log.image',
+        // The normalized request records the resolved model and size, and
+        // input image paths rather than their bytes.
+        const result = await withMediaLog(
+            this.clients.event,
             {
+                kind: 'image',
                 actor,
-                completionId,
                 parameters: request,
-                intended_service: model.id,
-                model_used: model.id,
-                service_used: model.provider!,
+                model: model.id,
+                provider: model.provider!,
             },
-            {},
-        );
-
-        // After the audit log, which records the paths rather than the bytes.
-        const result = await provider.generate(
-            request.test_mode
-                ? request
-                : await this.#withPuterImagesInlined(actor, request),
+            async () =>
+                provider.generate(
+                    request.test_mode
+                        ? request
+                        : await this.#withPuterImagesInlined(actor, request),
+                ),
         );
 
         if (resolvedOutputPath) {
@@ -426,8 +423,7 @@ export class ImageGenerationDriver extends PuterDriver {
         const cloudflare = (providers['cloudflare-image-generation'] ??
             providers['cloudflare-workers-ai-image'] ??
             providers['cloudflare-workers-ai']) as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const cfToken =
             (cloudflare?.apiToken as string | undefined) ??
             readProviderKey(cloudflare);
@@ -441,8 +437,7 @@ export class ImageGenerationDriver extends PuterDriver {
                         apiToken: cfToken,
                         accountId: cfAccount,
                         apiBaseUrl: cloudflare?.apiBaseUrl as
-                            | string
-                            | undefined,
+                            string | undefined,
                     },
                     m,
                 );
@@ -476,11 +471,9 @@ export class ImageGenerationDriver extends PuterDriver {
         // pair its missing apiBaseUrl with the shared block's key (or vice
         // versa) and point a region-scoped key at the wrong endpoint.
         const byteplusImageCfg = providers['byteplus-image-generation'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const byteplusSharedCfg = providers['byteplus'] as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
         const byteplusKey = readProviderKey(
             byteplusImageCfg,
             byteplusSharedCfg,
@@ -492,25 +485,10 @@ export class ImageGenerationDriver extends PuterDriver {
                         apiKey: byteplusKey,
                         apiBaseUrl: (byteplusImageCfg?.apiBaseUrl ??
                             byteplusSharedCfg?.apiBaseUrl) as
-                            | string
-                            | undefined,
+                            string | undefined,
                     },
                     m,
                 );
-        }
-
-        // One `kling` key covers video, image and TTS.
-        const klingCfg = (providers['kling-image-generation'] ??
-            providers['kling']) as Record<string, unknown> | undefined;
-        const klingKey = readProviderKey(klingCfg);
-        if (klingKey) {
-            this.#providers['kling-image-generation'] = new KlingImageProvider(
-                {
-                    apiKey: klingKey,
-                    apiBaseUrl: klingCfg?.apiBaseUrl as string | undefined,
-                },
-                m,
-            );
         }
     }
 

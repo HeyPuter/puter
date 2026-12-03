@@ -202,7 +202,6 @@ describe('TTSDriver provider registration', () => {
             'aws-polly',
             'elevenlabs',
             'gemini',
-            'kling',
             'openai',
             'speechify',
             'xai',
@@ -236,6 +235,16 @@ describe('TTSDriver.synthesize authentication', () => {
 // ── Provider routing ────────────────────────────────────────────────
 
 describe('TTSDriver.synthesize provider routing', () => {
+    it.each(['kling', 'kling-tts', 'kling-ai'])(
+        'rejects the removed Kling provider alias %s',
+        async (provider) => {
+            await expect(
+                withActor(() => driver.synthesize({ text: 'hi', provider })),
+            ).rejects.toMatchObject({ statusCode: 400 });
+            expect(fetchSpy).not.toHaveBeenCalled();
+        },
+    );
+
     it('routes via explicit args.provider (openai)', async () => {
         openaiSpeechCreateMock.mockResolvedValueOnce(openaiAudioResponse());
 
@@ -345,42 +354,6 @@ describe('TTSDriver.synthesize provider routing', () => {
             expect(openaiSpeechCreateMock).not.toHaveBeenCalled();
         },
     );
-
-    it.each(['kling', 'kling-tts', 'kling-ai'])(
-        'resolves the %s alias to the kling provider',
-        async (provider) => {
-            fetchSpy
-                .mockResolvedValueOnce(
-                    Response.json({
-                        code: 0,
-                        data: {
-                            task_status: 'succeed',
-                            task_result: {
-                                audios: [
-                                    { url: 'https://cdn.kling.example/a.mp3' },
-                                ],
-                            },
-                        },
-                    }),
-                )
-                .mockResolvedValueOnce(new Response('audio'));
-
-            await withActor(() => driver.synthesize({ text: 'hi', provider }));
-
-            expect(String(fetchSpy.mock.calls[0]![0])).toBe(
-                'https://api-singapore.klingai.com/v1/audio/tts',
-            );
-            expect(openaiSpeechCreateMock).not.toHaveBeenCalled();
-        },
-    );
-
-    it('routes via legacy driverAlias (kling-tts → kling)', async () => {
-        const voices = await withDriverName('kling-tts', () =>
-            driver.list_voices(),
-        );
-        expect(voices.length).toBeGreaterThan(0);
-        expect(voices.every((v) => v.provider === 'kling')).toBe(true);
-    });
 
     it('resolves provider aliases', async () => {
         fetchSpy.mockResolvedValueOnce(
@@ -637,7 +610,6 @@ describe('TTSDriver list_voices / list_engines', () => {
                 'gemini-3.8-flash-tts', // gemini
                 'xai-tts',
                 'simba-3.2', // speechify
-                'kling-tts',
                 'standard', // aws-polly
             ]),
         );
@@ -668,7 +640,6 @@ describe('TTSDriver.getReportedCosts', () => {
                 'driver:aiTts/gemini',
                 'driver:aiTts/xai',
                 'driver:aiTts/speechify',
-                'driver:aiTts/kling',
             ]),
         );
     });
@@ -742,5 +713,83 @@ describe('TTSDriver cost factor', () => {
         expect(factored).toBe(Math.round(base! * 2));
         const held = admitSpy.mock.calls.map(([, amount]) => amount);
         expect(held).toEqual([base, Math.round(base! * 2)]);
+    });
+});
+
+describe('TTSDriver.synthesize request log', () => {
+    it('logs the text, model, and provider before synthesizing', async () => {
+        openaiSpeechCreateMock.mockResolvedValueOnce(openaiAudioResponse());
+        const emit = vi.spyOn(server.clients.event, 'emit');
+
+        await withActor(() =>
+            driver.synthesize({
+                text: 'hi',
+                provider: 'openai',
+                model: 'tts-1',
+            }),
+        );
+
+        expect(emit).toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.objectContaining({
+                kind: 'tts',
+                actor: SYSTEM_ACTOR,
+                model_used: 'tts-1',
+                service_used: 'openai',
+                parameters: expect.objectContaining({ text: 'hi' }),
+            }),
+            {},
+        );
+    });
+
+    it('logs a Polly engine as the model', async () => {
+        pollyDispatch();
+        const emit = vi.spyOn(server.clients.event, 'emit');
+
+        await withActor(() =>
+            driver.synthesize({ text: 'hi', engine: 'neural' }),
+        );
+
+        expect(emit).toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.objectContaining({
+                model_used: 'neural',
+                service_used: 'aws-polly',
+            }),
+            {},
+        );
+    });
+});
+
+describe('TTSDriver.synthesize request cost', () => {
+    it('reports the charge, once the audio starts, under the logged request', async () => {
+        openaiSpeechCreateMock.mockResolvedValueOnce(openaiAudioResponse());
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        const events = (key: string) =>
+            emit.mock.calls
+                .filter(([k]) => k === key)
+                .map(([, event]) => event as Record<string, unknown>);
+
+        // The response is streamed while the request is still being served.
+        await withActor(async () => {
+            const result = await driver.synthesize({
+                text: 'hello there',
+                provider: 'openai',
+                model: 'tts-1',
+            });
+            expect(events('ai.log.media.cost')).toEqual([]);
+            await readStreamResult(result);
+        });
+
+        const [logged] = events('ai.log.media');
+        await vi.waitFor(() =>
+            expect(events('ai.log.media.cost')).toEqual([
+                {
+                    completionId: logged!.completionId,
+                    ucents: expect.any(Number),
+                },
+            ]),
+        );
+        expect(events('ai.log.media.cost')[0]!.ucents).toBeGreaterThan(0);
     });
 });

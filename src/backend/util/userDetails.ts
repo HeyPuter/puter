@@ -29,6 +29,7 @@ import {
     type CardFallbackClients,
 } from './cardFallback.js';
 import { phoneLastDigits } from './phone.js';
+import { resolveRevalidateUrl } from './revalidateUrl.js';
 import { isEmailGateLast, isPhoneOnFileStep } from './verificationOrder.js';
 
 export interface UserDetailsDeps {
@@ -142,6 +143,22 @@ export const passwordTag = (user: { password?: unknown }): string | null =>
         ? createHash('sha256').update(user.password).digest('hex').slice(0, 16)
         : null;
 
+/**
+ * A temp account has neither a password nor an email. Reads `hasPassword` (an
+ * actor's copy, where `password` is stripped) before `password`. With
+ * `blankIsMissing`, an empty string counts as missing too.
+ */
+export const isTemporaryAccount = (
+    user: { password?: unknown; hasPassword?: boolean; email?: unknown },
+    { blankIsMissing = false }: { blankIsMissing?: boolean } = {},
+): boolean => {
+    const missing = (value: unknown) =>
+        blankIsMissing ? !value : value == null;
+    return (
+        !(user.hasPassword ?? !missing(user.password)) && missing(user.email)
+    );
+};
+
 // SQL datetimes go out as unix seconds; unparseable values are dropped.
 export const toUnixSeconds = (value: unknown): number | undefined => {
     if (!value) return undefined;
@@ -160,8 +177,8 @@ export async function buildUserDetails(
     deps: UserDetailsDeps,
     opts: {
         isUser: boolean;
-        /** The account's team seat when the caller already read it. */
-        orgSeat?: OrgSeatRow | null;
+        /** The account's team seat when the caller already started the lookup. */
+        orgSeat?: OrgSeatRow | null | Promise<OrgSeatRow | null | undefined>;
     },
 ): Promise<Record<string, unknown>> {
     const { config, clients, stores, services } = deps;
@@ -224,26 +241,26 @@ export async function buildUserDetails(
         referral_code: user.referral_code,
         oidc_only: oidcOnly,
         otp: !!user.otp_enabled,
+        email_notifications: isUser ? !user.unsubscribed : undefined,
         feature_flags,
         created_ts: toUnixSeconds(user.timestamp),
         metadata,
         hasDevAccountAccess: !!user.metadata?.hasDevAccountAccess,
     };
 
-    const linkedProvider = async () => {
-        if (!oidcOnly) return null;
-        try {
-            return await services.oidc.getLinkedProviderForUser(user.id);
-        } catch {
-            // OIDC not configured
-            return null;
-        }
-    };
+    const revalidateUrl = async () =>
+        oidcOnly
+            ? resolveRevalidateUrl(user, {
+                  config,
+                  event: clients.event,
+                  oidc: services.oidc,
+              })
+            : null;
     // The team that pays for the account; every seat restriction keys on it.
     const orgSeat = async () => {
         if (!isUser || config.teams_enabled !== true) return null;
-        if (opts.orgSeat !== undefined) return { seat: opts.orgSeat };
         try {
+            if (opts.orgSeat !== undefined) return { seat: await opts.orgSeat };
             return { seat: await stores.team?.getOrgSeat(user.id) };
         } catch (error) {
             return { error };
@@ -251,11 +268,13 @@ export async function buildUserDetails(
     };
     // Independent and each best-effort, so read together; the results land
     // below in the order the payload has always listed them.
-    const [provider, team] = await Promise.all([linkedProvider(), orgSeat()]);
+    const [oidcRevalidateUrl, team] = await Promise.all([
+        revalidateUrl(),
+        orgSeat(),
+    ]);
 
-    if (provider) {
-        const origin = (config.origin ?? '').replace(/\/$/, '');
-        details.oidc_revalidate_url = `${origin}/auth/oidc/${provider}/start?flow=revalidate&user_uuid=${encodeURIComponent(user.uuid)}`;
+    if (oidcRevalidateUrl) {
+        details.oidc_revalidate_url = oidcRevalidateUrl;
     }
 
     if (isUser) {

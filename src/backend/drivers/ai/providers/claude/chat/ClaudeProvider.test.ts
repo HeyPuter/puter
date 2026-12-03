@@ -54,13 +54,14 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { generateDefaultFsentries } from '../../../../../util/userProvisioning.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
+import { usageReadRecorder } from '../../../interfaces/chat/utils/usageReadsTestUtil.js';
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { estimatePromptTokens } from '../../../interfaces/chat/utils/usageEstimate.js';
 import { FILES_API_BETA } from './fileUpload.js';
 import { CLAUDE_MODELS } from './models.js';
-import { ClaudeProvider } from './ClaudeProvider.js';
+import { ANTHROPIC_USAGE_FIELDS, ClaudeProvider } from './ClaudeProvider.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
 
 // ── Anthropic SDK mock ──────────────────────────────────────────────
@@ -2527,6 +2528,44 @@ describe('ClaudeProvider metering', () => {
         expect(overrides.web_search_requests).toBe(2 * 1_000_000);
     });
 
+    // Warnings dedupe per process, so this pair is used by this test alone.
+    it('warns once that web_fetch_requests has no rate and bills it at the input rate', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { provider } = makeProvider();
+        const response = {
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        };
+        messagesCreateMock
+            .mockResolvedValueOnce(response)
+            .mockResolvedValueOnce(response);
+
+        for (let i = 0; i < 2; i++) {
+            await withTestActor(() =>
+                provider.complete({
+                    model: 'claude-opus-4-6',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            );
+        }
+
+        expect(
+            warn.mock.calls.flat().filter((line) =>
+                String(line).includes(
+                    'no rate for usage key web_fetch_requests on claude:claude-opus-4-6;',
+                ),
+            ),
+        ).toEqual([
+            "[ai-chat] no rate for usage key web_fetch_requests on claude:claude-opus-4-6; billed at the model's input rate",
+        ]);
+        const [, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(overrides.web_fetch_requests).toBe(500);
+    });
+
     it('records advisor iterations separately, under the advisor model\'s own rates', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({
@@ -3631,5 +3670,212 @@ describe('ClaudeProvider refusals', () => {
                 'claude-opus-5-5',
             );
         });
+    });
+});
+
+// Warnings dedupe per process, so each test uses a model, usage field or
+// usage key no other test in this file reports.
+describe('ClaudeProvider usage warnings', () => {
+    const warningsMatching = (text: string) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        return () =>
+            warn.mock.calls
+                .flat()
+                .map(String)
+                .filter((line) => line.includes(text));
+    };
+    const completeHaiku = (provider: ClaudeProvider) =>
+        withTestActor(() =>
+            provider.complete({
+                model: 'claude-haiku-4-5-20251001',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+    it('warns once per usage field Anthropic reports beyond what it meters, and bills it the same', async () => {
+        const unread = warningsMatching('is not read by metering');
+        const { provider } = makeProvider();
+        const reply = (usage: Record<string, unknown>) => ({
+            content: [{ type: 'text', text: 'hi' }],
+            usage,
+        });
+        const known = {
+            input_tokens: 10,
+            output_tokens: 5,
+            server_tool_use: { web_search_requests: 0 },
+        };
+        const withNewFields = {
+            ...known,
+            audio_input_tokens: 50_000,
+            server_tool_use: {
+                web_search_requests: 0,
+                code_execution_requests: 7,
+            },
+        };
+        messagesCreateMock
+            .mockResolvedValueOnce(reply(known))
+            .mockResolvedValueOnce(reply(withNewFields))
+            .mockResolvedValueOnce(reply(withNewFields));
+
+        for (let i = 0; i < 3; i++) await completeHaiku(provider);
+
+        expect(unread()).toEqual([
+            '[ai-chat] usage field server_tool_use.code_execution_requests on claude:claude-haiku-4-5-20251001 is not read by metering',
+            '[ai-chat] usage field audio_input_tokens on claude:claude-haiku-4-5-20251001 is not read by metering',
+        ]);
+        const [plain, ...withNew] = recordSpy.mock.calls.map(
+            ([usage, , key, costs]) => [usage, key, costs],
+        );
+        expect(withNew).toEqual([plain, plain]);
+    });
+
+    it('records the charge for a usage payload nested far past the walk depth, and warns after recording', async () => {
+        const unread = warningsMatching('is not read by metering');
+        const order: string[] = [];
+        recordSpy.mockImplementation(() => {
+            order.push('record');
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {
+            order.push('warn');
+        });
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: JSON.parse(
+                `{"input_tokens":1000,"output_tokens":500,"deep_marker_tokens":4,"x":${'{"d":'.repeat(5_000)}1${'}'.repeat(5_000)}}`,
+            ),
+        });
+
+        await completeHaiku(provider);
+
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['record', 'warn']);
+        expect(unread()).toEqual([
+            '[ai-chat] usage field deep_marker_tokens on claude:claude-haiku-4-5-20251001 is not read by metering',
+        ]);
+    });
+
+    it('reads exactly the usage fields ANTHROPIC_USAGE_FIELDS lists', async () => {
+        const { provider } = makeProvider();
+        const recorder = usageReadRecorder();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: recorder.serve({
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_creation_input_tokens: 3,
+                cache_creation: {
+                    ephemeral_5m_input_tokens: 2,
+                    ephemeral_1h_input_tokens: 1,
+                },
+                cache_read_input_tokens: 4,
+                // Null so the top-level spelling is read too.
+                output_tokens_details: { thinking_tokens: null },
+                thinking_tokens: 2,
+                server_tool_use: {
+                    web_search_requests: 1,
+                    web_fetch_requests: 1,
+                },
+                iterations: [],
+                speed: 'standard',
+                service_tier: 'standard',
+                inference_geo: 'us',
+            }),
+        });
+
+        await completeHaiku(provider);
+
+        expect(recorder.reads()).toEqual([...ANTHROPIC_USAGE_FIELDS].sort());
+    });
+
+    it('warns about an unpriced key after the charge is recorded, and a failing warning leaves the completion alone', async () => {
+        const isUnpriced = (line: unknown) =>
+            String(line).includes(' on claude:claude-opus-4-7;');
+        const warn = vi.spyOn(console, 'warn').mockImplementation((line) => {
+            if (isUnpriced(line)) throw new Error('log sink closed');
+        });
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-4-7',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        const warned = warn.mock.calls.findIndex(([line]) => isUnpriced(line));
+        expect(warned).toBeGreaterThanOrEqual(0);
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        expect(recordSpy.mock.invocationCallOrder[0]).toBeLessThan(
+            warn.mock.invocationCallOrder[warned],
+        );
+    });
+
+    it('stays quiet about unpriced keys in fast mode, where every fast_* key has a fast rate', async () => {
+        const unpriced = warningsMatching(' on claude:claude-opus-5;');
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                speed: 'fast',
+                cache_creation: {
+                    ephemeral_5m_input_tokens: 7,
+                    ephemeral_1h_input_tokens: 3,
+                },
+                cache_read_input_tokens: 20,
+            },
+        });
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-opus-5',
+                messages: [{ role: 'user', content: 'hi' }],
+                speed: 'fast',
+            } as never),
+        );
+        const [usage] = recordSpy.mock.calls[0]!;
+        expect(usage.fast_input_tokens).toBe(10);
+        expect(unpriced()).toEqual([]);
+    });
+
+    it('stays quiet about unpriced keys for a refusal recorded at no cost', async () => {
+        const unpriced = warningsMatching(
+            'no rate for usage key web_fetch_requests on claude:claude-sonnet-5;',
+        );
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            type: 'message',
+            model: 'claude-sonnet-5',
+            content: [],
+            stop_reason: 'refusal',
+            stop_details: {
+                type: 'refusal',
+                category: 'cyber',
+                explanation: 'declined',
+            },
+            usage: {
+                input_tokens: 900,
+                output_tokens: 0,
+                server_tool_use: { web_fetch_requests: 1 },
+            },
+        });
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-sonnet-5',
+                messages: [{ role: 'user', content: 'hi' }],
+            } as never),
+        );
+        const [, , , costs] = recordSpy.mock.calls[0]!;
+        expect(costs.web_fetch_requests).toBe(0);
+        expect(unpriced()).toEqual([]);
     });
 });

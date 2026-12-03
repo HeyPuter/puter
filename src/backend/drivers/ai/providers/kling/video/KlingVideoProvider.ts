@@ -21,6 +21,7 @@ import type { Actor } from '../../../../../core/actor.js';
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
 import { isHttpUrl } from '../../../shared/imageInput.js';
 import { klingImageInput, klingRequest } from '../kling.js';
 import {
@@ -28,6 +29,7 @@ import {
     signedPuterVideoUrl,
 } from '../../../shared/mediaInput.js';
 import { capSecondsToRemainingCredits } from '../../../interfaces/video/creditCap.js';
+import { snapAspectRatio } from '../../../interfaces/video/videoParams.js';
 import type {
     IGenerateVideoParams,
     IVideoModel,
@@ -46,7 +48,7 @@ import {
 } from './models.js';
 
 const DEFAULT_TEST_VIDEO_URL = 'https://assets.puter.site/txt2vid.mp4';
-const DEFAULT_MODEL = 'kling-3.0-turbo';
+const DEFAULT_MODEL = 'kling-4.0';
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 /** A Puter file Kling fetches itself as the source video. */
 export const KLING_MAX_VIDEO_BYTES = 200 * 1024 * 1024;
@@ -67,6 +69,17 @@ interface KlingTask {
     outputs?: Array<{ type?: string; url?: string; duration?: string }>;
 }
 
+/** The finished clip among a task's outputs, if it has one with a URL. */
+const videoOutput = (task: KlingTask | undefined) =>
+    Array.isArray(task?.outputs)
+        ? task.outputs.find(
+              (output) =>
+                  output?.type === 'video' &&
+                  typeof output.url === 'string' &&
+                  output.url,
+          )
+        : undefined;
+
 const badRequest = (message: string) =>
     new HttpError(400, message, { legacyCode: 'bad_request' });
 
@@ -86,16 +99,7 @@ const sourceUnreadableError = () =>
         },
     );
 
-/**
- * Kling AI video generation (Kling 3.0, 3.0 Omni, O1, 2.6, 2.5 Turbo).
- *
- * Each model has its own create path; a task id comes back and is polled on
- * `/tasks` until it leaves submitted/processing. Billing is per second of
- * output at a rate set by resolution, native audio and whether a source video
- * is edited. An edit renders as long as its source, so it is held at the
- * longest source Kling accepts and billed for the clip it returns.
- * https://kling.ai/document-api/api/video/3-0-omni/text-to-video
- */
+/** Kling 4 video generation, billed per second at the output resolution's rate. */
 export class KlingVideoProvider extends VideoProvider {
     #apiKey: string;
     #baseUrl: string | undefined;
@@ -254,7 +258,7 @@ export class KlingVideoProvider extends VideoProvider {
                 resolutionKey,
                 audio,
                 seconds: cappedSeconds,
-                aspectRatio: this.#aspectRatio(width, height),
+                aspectRatio: snapAspectRatio(width, height, ASPECT_RATIOS),
                 firstFrame,
                 endFrame,
                 references,
@@ -275,9 +279,7 @@ export class KlingVideoProvider extends VideoProvider {
                 settled: boolean,
             ) => {
                 if (settled && task?.status !== 'succeeded') return;
-                const video = task?.outputs?.find(
-                    (output) => output.type === 'video' && output.url,
-                );
+                const video = videoOutput(task);
                 const outputSeconds = Number.parseFloat(video?.duration ?? '');
                 const billedSeconds =
                     hasVideo &&
@@ -300,7 +302,8 @@ export class KlingVideoProvider extends VideoProvider {
             if (
                 task.status !== 'succeeded' &&
                 sourceVideo &&
-                SOURCE_DECODE_FAILURE_PATTERN.test(task.message ?? '')
+                typeof task.message === 'string' &&
+                SOURCE_DECODE_FAILURE_PATTERN.test(task.message)
             ) {
                 throw sourceUnreadableError();
             }
@@ -311,13 +314,9 @@ export class KlingVideoProvider extends VideoProvider {
                 );
             }
 
-            const video = task.outputs?.find(
-                (output) => output.type === 'video' && output.url,
-            );
-            if (!video?.url) {
-                throw new Error('Kling response did not include a video URL');
-            }
-            return video.url;
+            const video = videoOutput(task);
+            if (!video) throw malformedUpstreamResponse('kling', 'Kling');
+            return video.url!;
         } finally {
             await jobHold.release();
         }
@@ -575,27 +574,5 @@ export class KlingVideoProvider extends VideoProvider {
             numeric > 0
             ? Math.round(numeric)
             : undefined;
-    }
-
-    /** Snap width/height to one of Kling's aspect ratios. */
-    #aspectRatio(width?: number, height?: number): string | undefined {
-        if (
-            typeof width !== 'number' ||
-            typeof height !== 'number' ||
-            !Number.isFinite(width) ||
-            !Number.isFinite(height) ||
-            width <= 0 ||
-            height <= 0
-        ) {
-            return undefined;
-        }
-        const gcd = (a: number, b: number): number =>
-            b === 0 ? a : gcd(b, a % b);
-        const w = Math.round(width);
-        const h = Math.round(height);
-        const d = gcd(w, h) || 1;
-        const candidate = `${w / d}:${h / d}`;
-        // Other ratios are left to Kling's 16:9 default.
-        return ASPECT_RATIOS.includes(candidate) ? candidate : undefined;
     }
 }

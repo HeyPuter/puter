@@ -120,6 +120,28 @@ export const listedCosts = (model: IChatModel, now = new Date()): ModelCost => {
         : model.costs;
 };
 
+/** The instants at which `listedCosts` starts listing other rates for a model. */
+export const scheduledChangeTimes = (model: IChatModel): number[] =>
+    (model.pricingOverrides ?? [])
+        .filter(isScheduledOnly)
+        .map((override) => Date.parse(override.startsAt!))
+        .filter(Number.isFinite);
+
+/**
+ * The standard names for a model's input and output tokens. The base rate is
+ * the right price for them whatever key the model lists its rates under.
+ */
+const OUTPUT_TOKEN_NAMES = new Set([
+    'output_tokens',
+    'completion_tokens',
+    'thinking_tokens',
+]);
+const BASE_TOKEN_NAMES = new Set([
+    'input_tokens',
+    'prompt_tokens',
+    ...OUTPUT_TOKEN_NAMES,
+]);
+
 /**
  * Whether a usage key is priced at the output rate when the model has no rate
  * of its own for it.
@@ -131,9 +153,7 @@ export const listedCosts = (model: IChatModel, now = new Date()): ModelCost => {
  */
 export const isOutputCostKey = (key: string, outputKey: string): boolean =>
     key === outputKey ||
-    key === 'output_tokens' ||
-    key === 'completion_tokens' ||
-    key === 'thinking_tokens' ||
+    OUTPUT_TOKEN_NAMES.has(key) ||
     key.endsWith('_output_tokens');
 
 export const isPerCallCostKey = (key: string): boolean =>
@@ -266,16 +286,23 @@ export const usageDetailsFromUsage = (
 const isBillable = (key: string, amount: unknown): amount is number =>
     !NOT_USAGE.has(key) && isRate(amount);
 
+/** A usage key billed at a base rate because it has no rate of its own. */
+export interface UnpricedUsageKey {
+    key: string;
+    fallsBackTo: 'input' | 'output';
+}
+
 /**
  * The µ¢ each usage key costs at the model's rates. A key the model doesn't
  * price falls back to the output rate when it is output-denominated and the
- * input rate otherwise; a key neither covers is left out.
+ * input rate otherwise; a key neither covers is left out. `unpriced` lists the
+ * non-zero keys that took the fallback, other than the standard token names.
  */
 const priceUsage = (
     trackedUsage: Record<string, unknown>,
     model: IChatModel,
     now?: Date,
-): Record<string, number> => {
+): { priced: Record<string, number>; unpriced: UnpricedUsageKey[] } => {
     const { inputKey, outputKey } = costKeys(model);
 
     const costs = costsForRequest(
@@ -292,17 +319,17 @@ const priceUsage = (
     );
 
     const priced: Record<string, number> = {};
+    const unpriced: UnpricedUsageKey[] = [];
     for (const [key, amount] of Object.entries(trackedUsage)) {
         if (!isBillable(key, amount)) continue;
 
         if (key === 'request' && !isRate(costs.request)) continue;
         const isOutput = isOutputCostKey(key, outputKey);
-        const rate = isRate(costs[key])
-            ? costs[key]
-            : isOutput
-              ? outputRate
-              : inputRate;
+        const ownRate = isRate(costs[key]) ? costs[key] : undefined;
+        const rate = ownRate ?? (isOutput ? outputRate : inputRate);
         if (rate === undefined) continue;
+        if (ownRate === undefined && amount !== 0 && !BASE_TOKEN_NAMES.has(key))
+            unpriced.push({ key, fallsBackTo: isOutput ? 'output' : 'input' });
 
         const multiplier = isPerCallCostKey(key)
             ? 1
@@ -311,11 +338,12 @@ const priceUsage = (
               : multipliers.input;
         priced[key] = amount * rate * multiplier;
     }
-    return priced;
+    return { priced, unpriced };
 };
 
 /**
- * Prices a tracked-usage object against a model's cost table.
+ * Prices a tracked-usage object against a model's cost table. `unpriced` lists
+ * the keys billed at a base rate: usage the catalog has no rate for yet.
  *
  * A usage key the model doesn't price falls back to the model's output rate
  * when it is output-denominated and its input rate otherwise — never to zero.
@@ -325,12 +353,12 @@ const priceUsage = (
  * resolution behind the reported `usd_cents`, so the ledger and the figure
  * quoted to the caller agree.
  */
-export const buildCostsOverride = (
+export const priceTrackedUsage = (
     trackedUsage: Record<string, number>,
     model: IChatModel,
     now?: Date,
-): Record<string, number> => {
-    const priced = priceUsage(trackedUsage, model, now);
+): { costs: Record<string, number>; unpriced: UnpricedUsageKey[] } => {
+    const { priced, unpriced } = priceUsage(trackedUsage, model, now);
     const overrides: Record<string, number> = {};
     for (const key of Object.keys(trackedUsage)) {
         // `tokens` is a scale descriptor ("costs expressed per N tokens"),
@@ -339,8 +367,15 @@ export const buildCostsOverride = (
         if (priced[key] !== undefined) overrides[key] = priced[key];
         else if (trackedUsage[key] === 0) overrides[key] = 0;
     }
-    return overrides;
+    return { costs: overrides, unpriced };
 };
+
+/** The µ¢ each usage key costs: `priceTrackedUsage` without the unpriced keys. */
+export const buildCostsOverride = (
+    trackedUsage: Record<string, number>,
+    model: IChatModel,
+    now?: Date,
+): Record<string, number> => priceTrackedUsage(trackedUsage, model, now).costs;
 
 /**
  * What a usage object costs in µ¢, split into its input and output sides.
@@ -356,7 +391,7 @@ export const usageCost = (
     now?: Date,
 ): { inputMicroCents: number; outputMicroCents: number } | null => {
     const { outputKey } = costKeys(model);
-    const priced = priceUsage(usage, model, now);
+    const { priced } = priceUsage(usage, model, now);
     let input = 0;
     let output = 0;
     let sawAnyCost = false;

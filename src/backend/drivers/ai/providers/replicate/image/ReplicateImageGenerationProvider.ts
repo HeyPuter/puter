@@ -31,6 +31,7 @@ import sharp from 'sharp';
 import type { Actor } from '../../../../../core/actor.js';
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
+import { convertsToText } from '../../../shared/scalarOptions.js';
 import { insufficientCreditsError } from '../../../../../services/metering/enforcement.js';
 import {
     type CreditHold,
@@ -59,6 +60,7 @@ import {
     isUpstreamTimeoutError,
     sanitizeUpstreamMessage,
 } from '../../../../util/upstreamErrors.js';
+import { SAMPLE_IMAGE_URL } from '../../../shared/testMode.js';
 
 const DEFAULT_MODEL = 'black-forest-labs/flux-schnell';
 const DEFAULT_RATIO = { w: 1024, h: 1024 };
@@ -203,7 +205,7 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
         const ratio = this.#normalizeRatio(params.ratio);
 
         if (test_mode) {
-            return 'https://puter-sample-data.puter.site/image_example.png';
+            return SAMPLE_IMAGE_URL;
         }
 
         assertImagePrompt(prompt);
@@ -462,7 +464,7 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
                         ) {
                             if (signal?.aborted) throw aborted();
                             throw new Error(
-                                `Prediction failed: ${prediction.error || prediction.status}`,
+                                `Prediction failed: ${typeof prediction.error === 'string' && prediction.error ? prediction.error : prediction.status}`,
                             );
                         }
                         output = prediction.output;
@@ -493,7 +495,11 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
             }
 
             if (catalogInput) {
-                const seconds = predictionSeconds ?? 0;
+                // A prediction can't have run longer than it was given.
+                const seconds = Math.min(
+                    predictionSeconds ?? 0,
+                    (PREDICTION_WINDOW_MS + CLEANUP_WINDOW_MS) / 1000,
+                );
                 if (
                     selectedModel.costs.second !== undefined &&
                     (!Number.isFinite(predictionSeconds) || seconds < 0)
@@ -944,7 +950,8 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
                 const url = this.#extractUrl(object[key]);
                 if (url) return url;
             }
-            const value = String(output);
+            // A file output prints as its URL.
+            const value = convertsToText(output) ? String(output) : '';
             if (/^https?:\/\//.test(value)) return value;
         }
         return undefined;

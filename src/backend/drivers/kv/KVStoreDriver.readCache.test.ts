@@ -11,7 +11,7 @@ import { Actor, makeActor } from '../../core/actor.ts';
 import { runWithContext } from '../../core/context.ts';
 import { PuterServer } from '../../server.ts';
 import { setupTestServer } from '../../testUtil.ts';
-import { KV_CACHED_READ_RATE_SHARE, KV_COSTS } from './costs.ts';
+import { KV_COSTS } from './costs.ts';
 import type { KVStoreDriver } from './KVStoreDriver.ts';
 
 describe('KVStoreDriver read-cache metering', () => {
@@ -50,14 +50,21 @@ describe('KVStoreDriver read-cache metering', () => {
 
     it('prices a cached read at a tenth of the rate an uncached one pays', () => {
         expect(KV_COSTS['kv:read:cached']).toBeCloseTo(
-            KV_COSTS['kv:read'] * KV_CACHED_READ_RATE_SHARE,
+            KV_COSTS['kv:read'] * 0.1,
             10,
         );
     });
 
     it('charges the cached rate for the read the cache answered', async () => {
         const actor = actorFor();
-        const increment = vi.spyOn(server.services.metering, 'incrementUsage');
+        const increment = vi.spyOn(
+            server.services.metering,
+            'batchIncrementUsages',
+        );
+        const reads = () =>
+            increment.mock.calls
+                .flatMap(([, usages]) => usages)
+                .filter((usage) => usage.usageType === 'kv:read');
         const buffer = vi.spyOn(
             server.services.metering,
             'bufferIncrementUsages',
@@ -66,22 +73,18 @@ describe('KVStoreDriver read-cache metering', () => {
         // A key that was never written: the absence is what gets cached, so no
         // write is involved and the second read is free to be served from it.
         await runWithContext({ actor }, () => target.get({ key: 'absent' }));
-        const uncached = increment.mock.calls.find(
-            (call) => call[1] === 'kv:read',
-        );
+        const [uncached] = reads();
         expect(uncached).toBeDefined();
-        const units = uncached![2];
+        const units = uncached!.usageAmount;
         expect(units).toBeGreaterThan(0);
-        expect(uncached![3]).toBe(KV_COSTS['kv:read'] * units);
+        expect(uncached!.costOverride).toBe(KV_COSTS['kv:read'] * units);
 
         await settle();
         increment.mockClear();
         await runWithContext({ actor }, () => target.get({ key: 'absent' }));
 
         // Nothing consumed capacity, so nothing is charged at the read rate.
-        expect(
-            increment.mock.calls.filter((call) => call[1] === 'kv:read'),
-        ).toHaveLength(0);
+        expect(reads()).toHaveLength(0);
         expect(buffer).toHaveBeenCalledWith(actor, [
             {
                 usageType: 'kv:read:cached',

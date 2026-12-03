@@ -274,6 +274,123 @@ describe('ChatCompletionDriver model map', () => {
         d.onServerShutdown();
     });
 
+    const entry = (id: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        costs_currency: 'usd-cents',
+        costs: { tokens: 1_000_000, input_tokens: 1, output_tokens: 2 },
+        max_tokens: 8192,
+        ...extra,
+    });
+
+    /** Two providers, with a shared id, aliases and a price change. */
+    const listingDriver = async (
+        pricingOverrides: unknown[] = [
+            { startsAt: '2020-01-01T00:00:00Z', costs: { output_tokens: 9 } },
+        ],
+    ) => {
+        vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValue([
+            entry('zeta', { aliases: ['zed', 'z'] }),
+            entry('shared'),
+            entry('alpha', { pricingOverrides }),
+        ] as never);
+        vi.spyOn(OllamaChatProvider.prototype, 'models').mockResolvedValue([
+            entry('shared'),
+            entry('beta'),
+        ] as never);
+        const d = newDriver({ ollama: {} });
+        await d.onServerStart();
+        return d;
+    };
+
+    it('lists each model once, by provider then id, at the rates in force', async () => {
+        const d = await listingDriver();
+        try {
+            expect(
+                (await d.models()).map((m) => [
+                    m.provider,
+                    m.id,
+                    m.costs.output_tokens,
+                ]),
+            ).toEqual([
+                ['fake-chat', 'alpha', 9],
+                ['fake-chat', 'zeta', 2],
+                ['ollama', 'beta', 2],
+                // Registered first, so its entry is the one kept for the id.
+                ['ollama', 'shared', 2],
+            ]);
+            expect(await d.list()).toEqual([
+                'alpha',
+                'ollama:ollama/beta',
+                'ollama:ollama/shared',
+                'zeta',
+            ]);
+        } finally {
+            d.onServerShutdown();
+        }
+    });
+
+    it('serves one prebuilt listing to every caller', async () => {
+        const d = await listingDriver();
+        try {
+            const models = await d.models();
+            const names = await d.list();
+            expect(await d.models()).toBe(models);
+            expect(await d.list()).toBe(names);
+            expect(Object.isFrozen(models)).toBe(true);
+            expect(Object.isFrozen(names)).toBe(true);
+        } finally {
+            d.onServerShutdown();
+        }
+    });
+
+    it('relists each scheduled price change at its instant, in either direction', async () => {
+        const at = (iso: string) => vi.setSystemTime(new Date(iso));
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-01') });
+        try {
+            const d = await listingDriver([
+                { startsAt: '2026-01-01T00:00:00Z', costs: { output_tokens: 3 } },
+                { startsAt: '2026-12-01T00:00:00Z', costs: { output_tokens: 9 } },
+                { startsAt: '2027-12-01T00:00:00Z', costs: { output_tokens: 27 } },
+            ]);
+            const rate = async () =>
+                (await d.models()).find((m) => m.id === 'alpha')!.costs
+                    .output_tokens;
+            const first = await d.models();
+            expect(await rate()).toBe(3);
+
+            // The same listing for as long as its rates hold.
+            at('2026-11-30T23:59:59Z');
+            expect(await d.models()).toBe(first);
+
+            at('2026-12-01T00:00:00Z');
+            expect(await rate()).toBe(9);
+            const second = await d.models();
+            expect(second).not.toBe(first);
+            at('2027-11-30T23:59:59Z');
+            expect(await d.models()).toBe(second);
+
+            at('2027-12-01T00:00:00Z');
+            expect(await rate()).toBe(27);
+            at('2026-06-01T00:00:00Z');
+            expect(await rate()).toBe(3);
+            at('2025-06-01T00:00:00Z');
+            expect(await rate()).toBe(2);
+            d.onServerShutdown();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('reports a catalog it cannot list on each listing call', async () => {
+        const d = await listingDriver([null]);
+        try {
+            await expect(d.models()).rejects.toThrow(TypeError);
+            await expect(d.list()).rejects.toThrow(TypeError);
+        } finally {
+            d.onServerShutdown();
+        }
+    });
+
     it('rebuilds on a timer, picking up catalog changes', async () => {
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
         try {
@@ -281,7 +398,12 @@ describe('ChatCompletionDriver model map', () => {
             const models = vi.spyOn(FakeChatProvider.prototype, 'models');
             const d = newDriver({ ollama: { enabled: false } });
             await d.onServerStart();
+            const before = await d.models();
             expect(await d.list()).not.toContain('added-later');
+
+            // An unchanged catalog relists the same models.
+            await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+            expect(await d.models()).toEqual(before);
 
             models.mockImplementation(async function (this: FakeChatProvider) {
                 const catalog = await real.call(this);
@@ -869,6 +991,165 @@ describe('ChatCompletionDriver.complete validation event routing', () => {
     });
 });
 
+// -- Request log --
+
+describe('ChatCompletionDriver.complete request log', () => {
+    /** Every emitted event key, in order, with its payload. */
+    const recordEmits = () => {
+        const calls: Array<[string, unknown]> = [];
+        vi.spyOn(server.clients.event, 'emit').mockImplementation(
+            (key, data) => {
+                calls.push([String(key), data]);
+            },
+        );
+        return calls;
+    };
+    const keysOf = (calls: Array<[string, unknown]>) =>
+        calls.map(([key]) => key);
+    const ask = (model = 'fake', stream = false) =>
+        withTestActor(() =>
+            driver.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+                ...(stream ? { stream } : {}),
+            }),
+        );
+
+    it('reports an answered prompt on ai.log.prompt with its validate decision, before ai.prompt.complete', async () => {
+        let validated: Record<string, unknown> | undefined;
+        vi.spyOn(server.clients.event, 'emitAndWait').mockImplementation(
+            async (key, data) => {
+                if (key === 'ai.prompt.validate')
+                    validated = data as Record<string, unknown>;
+            },
+        );
+        const calls = recordEmits();
+
+        await ask();
+
+        const keys = keysOf(calls);
+        expect(keys.filter((key) => key === 'ai.log.prompt')).toHaveLength(1);
+        expect(keys.indexOf('ai.log.prompt')).toBeLessThan(
+            keys.indexOf('ai.prompt.complete'),
+        );
+        const [, logged] = calls.find(([key]) => key === 'ai.log.prompt')!;
+        expect(logged).toMatchObject({
+            completionId: validated!.completionId,
+            actor: validated!.actor,
+            allow: true,
+            deferLog: true,
+            parameters: {
+                messages: [{ content: [{ type: 'text', text: 'hi' }] }],
+            },
+        });
+    });
+
+    it('logs the request as validated, not as an attempt rewrote it', async () => {
+        const complete = FakeChatProvider.prototype.complete;
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockImplementation(
+            function (this: FakeChatProvider, args) {
+                // As inlining a Puter file into the message would.
+                const [message] = args.messages as Array<{
+                    content: Array<{ text?: string }>;
+                }>;
+                message!.content[0]!.text = 'data:image/png;base64,AAAA';
+                return complete.call(this, args);
+            },
+        );
+        const calls = recordEmits();
+
+        await ask();
+
+        const [, logged] = calls.find(([key]) => key === 'ai.log.prompt')!;
+        expect(JSON.stringify(logged)).not.toContain('base64');
+        expect(logged).toMatchObject({
+            parameters: {
+                messages: [{ content: [{ type: 'text', text: 'hi' }] }],
+            },
+        });
+    });
+
+    it('reports a reply that came without usage before its estimated cost', async () => {
+        const complete = FakeChatProvider.prototype.complete;
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockImplementation(
+            async function (this: FakeChatProvider, args) {
+                const { usage: _usage, ...reply } = (await complete.call(
+                    this,
+                    args,
+                )) as Record<string, unknown>;
+                return reply as never;
+            },
+        );
+        const calls = recordEmits();
+
+        await ask();
+
+        const keys = keysOf(calls);
+        expect(keys).toContain('ai.prompt.cost-calculated');
+        expect(keys.indexOf('ai.log.prompt')).toBeLessThan(
+            keys.indexOf('ai.prompt.cost-calculated'),
+        );
+    });
+
+    it('reports a streamed prompt once the stream ends', async () => {
+        const calls = recordEmits();
+
+        const result = (await ask('costly', true)) as unknown as {
+            stream: Readable;
+        };
+        expect(keysOf(calls)).not.toContain('ai.log.prompt');
+        await collectStream(result.stream);
+
+        expect(
+            keysOf(calls).filter((key) => key === 'ai.log.prompt'),
+        ).toHaveLength(1);
+    }, 10_000);
+
+    it('logs nothing for a prompt every route fails before any charge', async () => {
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockRejectedValue(
+            new Error('upstream down'),
+        );
+        const calls = recordEmits();
+
+        await expect(ask()).rejects.toThrow();
+
+        expect(keysOf(calls)).not.toContain('ai.log.prompt');
+    });
+
+    it('logs nothing for a prompt the credit gate refuses', async () => {
+        vi.spyOn(
+            server.services.metering,
+            'getUsageHeadroom',
+        ).mockResolvedValue({ balance: 0, held: 0 });
+        const calls = recordEmits();
+
+        await expect(ask('costly')).rejects.toMatchObject({ statusCode: 402 });
+
+        expect(keysOf(calls)).not.toContain('ai.log.prompt');
+    });
+
+    it.each([
+        ['logged', { deferLog: false }],
+        ['refused', { allow: false }],
+    ])(
+        'leaves a prompt a listener %s to that listener',
+        async (_case, decision) => {
+            vi.spyOn(server.clients.event, 'emitAndWait').mockImplementation(
+                async (key, data) => {
+                    if (key === 'ai.prompt.validate')
+                        Object.assign(data as object, decision);
+                },
+            );
+            const calls = recordEmits();
+
+            await ask();
+
+            expect(keysOf(calls)).toContain('ai.prompt.complete');
+            expect(keysOf(calls)).not.toContain('ai.log.prompt');
+        },
+    );
+});
+
 // ── Credit gate + max_tokens cap ────────────────────────────────────
 
 describe('ChatCompletionDriver.complete credit gate and max_tokens cap', () => {
@@ -1014,6 +1295,143 @@ describe('ChatCompletionDriver.complete credit gate and max_tokens cap', () => {
             } finally {
                 server.clients.event.off('metering.out-of-credits', refill);
             }
+        });
+
+        it('buys a top-up for a request another one holds the overdraft against', async () => {
+            const d = await capme();
+            const OVERDRAFT = 5_000_000;
+            // The first request runs on the overdraft and holds all of it.
+            const held = 100_000 + OVERDRAFT;
+            const headroom = vi
+                .spyOn(server.services.metering, 'getUsageHeadroom')
+                .mockResolvedValueOnce({ balance: 100_000, held })
+                .mockResolvedValue({ balance: 100_000_000, held });
+            // Grants an overdraft only when what is not held covers the request.
+            const relief = vi.fn(
+                (
+                    _key: string,
+                    refusal: {
+                        balance: number;
+                        held?: number;
+                        required: number;
+                        refilled: boolean;
+                        overdraft?: number;
+                    },
+                ) => {
+                    if (
+                        refusal.balance - (refusal.held ?? 0) + OVERDRAFT >=
+                        refusal.required
+                    ) {
+                        refusal.overdraft = OVERDRAFT;
+                    } else {
+                        refusal.refilled = true;
+                    }
+                },
+            );
+            server.clients.event.on('metering.out-of-credits', relief as never);
+            try {
+                expect(await completeCapme(d)).toBe(8192);
+                expect(relief.mock.calls[0]![1]).toMatchObject({
+                    balance: 100_000,
+                    held,
+                    refilled: true,
+                });
+                expect(headroom).toHaveBeenCalledTimes(2);
+            } finally {
+                server.clients.event.off(
+                    'metering.out-of-credits',
+                    relief as never,
+                );
+            }
+        });
+
+        describe('on an overdraft a listener grants', () => {
+            const OVERDRAFT = 5_000_000;
+            const grant = vi.fn(
+                (_key: string, refusal: { overdraft?: number }) => {
+                    refusal.overdraft = OVERDRAFT;
+                },
+            );
+            beforeEach(() => {
+                grant.mockClear();
+                server.clients.event.on(
+                    'metering.out-of-credits',
+                    grant as never,
+                );
+            });
+            afterEach(() => {
+                server.clients.event.off(
+                    'metering.out-of-credits',
+                    grant as never,
+                );
+            });
+
+            it('gives the reply its full output limit when the two cover it', async () => {
+                const d = await capme();
+                const headroom = vi
+                    .spyOn(server.services.metering, 'getUsageHeadroom')
+                    .mockResolvedValue({ balance: 15_000_000, held: 0 });
+                const reserve = vi.spyOn(
+                    server.services.metering,
+                    'reserveCredits',
+                );
+
+                expect(await completeCapme(d)).toBe(8192);
+                expect(grant).toHaveBeenCalledTimes(1);
+                const refusal = grant.mock.calls[0]![1] as {
+                    balance: number;
+                    required: number;
+                };
+                expect(refusal.balance).toBe(15_000_000);
+                // The prompt and one token of reply, not the full reply.
+                expect(refusal.required).toBeGreaterThanOrEqual(2000);
+                expect(refusal.required).toBeLessThan(1_000_000);
+                // The balance is as it was, so it isn't read again.
+                expect(headroom).toHaveBeenCalledTimes(1);
+                expect(reserve.mock.calls[0]![2]).toMatchObject({
+                    within: { balance: 15_000_000, overdraft: OVERDRAFT },
+                });
+            });
+
+            it('tells the listener what running requests hold', async () => {
+                const d = await capme();
+                vi.spyOn(
+                    server.services.metering,
+                    'getUsageHeadroom',
+                ).mockResolvedValue({ balance: 15_000_000, held: 12_000_000 });
+
+                await completeCapme(d);
+                expect(grant.mock.calls[0]![1]).toMatchObject({
+                    balance: 15_000_000,
+                    held: 12_000_000,
+                });
+            });
+
+            it('caps the reply at the balance plus the overdraft', async () => {
+                const d = await capme();
+                vi.spyOn(
+                    server.services.metering,
+                    'getUsageHeadroom',
+                ).mockResolvedValue({ balance: 100_000, held: 0 });
+
+                const maxTokens = await completeCapme(d);
+                // 100_000 µ¢ alone buys 50 tokens; with the overdraft, 2550.
+                expect(maxTokens).toBeGreaterThan(2000);
+                expect(maxTokens).toBeLessThanOrEqual(2550);
+            });
+
+            it('refuses a prompt the two together cannot pay for', async () => {
+                const d = await capme();
+                vi.spyOn(
+                    server.services.metering,
+                    'getUsageHeadroom',
+                ).mockResolvedValue({ balance: -OVERDRAFT, held: 0 });
+
+                await expect(completeCapme(d)).rejects.toMatchObject({
+                    statusCode: 402,
+                    legacyCode: 'insufficient_funds',
+                });
+            });
         });
     });
 

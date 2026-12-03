@@ -36,6 +36,8 @@ import {
     unsupportedMediaTextPart,
 } from '../../../interfaces/chat/utils/mediaParts.js';
 import * as OpenAIUtil from '../../../protocols/openaiCompatible/OpenAIUtil.js';
+import { toolsToWire } from '../../../protocols/openaiCompatible/openaiParams.js';
+import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
 import { isMistralInputError } from '../inputError.js';
 import { MISTRAL_MODELS } from './models.js';
 import { shouldPresentAsOpenAI } from '../../../interfaces/chat/utils/normalizeToOpenAI.js';
@@ -102,8 +104,7 @@ const MISTRAL_FINISH_REASON_MAP: Record<string, string> = {
 // totals include cache hits, which must be removed before billing input.
 const coerceMistralUsage = (usage: UsageInfo) => {
     const details = usage.additionalProperties?.prompt_tokens_details as
-        | { cached_tokens?: number }
-        | undefined;
+        { cached_tokens?: number } | undefined;
     const cachedTokens = details?.cached_tokens ?? 0;
     return {
         prompt_tokens: (usage.promptTokens ?? 0) - cachedTokens,
@@ -118,8 +119,11 @@ export class MistralAIProvider implements IChatProvider {
 
     #meteringService: MeteringService;
 
-    constructor(config: { apiKey: string }, meteringService: MeteringService) {
-        const httpClient = new HTTPClient();
+    constructor(
+        config: { apiKey: string; apiBaseUrl?: string },
+        meteringService: MeteringService,
+    ) {
+        const httpClient = new HTTPClient({ fetcher: jsonCheckedFetch });
         // The SDK strips service_tier during body serialization.
         httpClient.addHook('beforeRequest', async (request) => {
             const tier = request.headers.get('x-puter-service-tier');
@@ -138,6 +142,7 @@ export class MistralAIProvider implements IChatProvider {
         this.#client = new Mistral({
             httpClient,
             apiKey: config.apiKey,
+            ...(config.apiBaseUrl ? { serverURL: config.apiBaseUrl } : {}),
         });
         this.#meteringService = meteringService;
     }
@@ -251,6 +256,7 @@ export class MistralAIProvider implements IChatProvider {
                     (m) => m.id === this.getDefaultModel(),
                 )!);
         const actor = Context.get('actor');
+        const wireTools = tools ? toolsToWire(tools, 'chat') : undefined;
         let completion: Awaited<
             ReturnType<Mistral['chat']['complete' | 'stream']>
         >;
@@ -260,7 +266,7 @@ export class MistralAIProvider implements IChatProvider {
             ](
                 {
                     model: selectedModel.id,
-                    ...(tools ? { tools: tools as any[] } : {}),
+                    ...(wireTools?.length ? { tools: wireTools as any[] } : {}),
                     ...(customParams.prompt_mode !== undefined
                         ? { promptMode: customParams.prompt_mode }
                         : {}),

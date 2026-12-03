@@ -17,10 +17,89 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { IChatModel } from '../../../interfaces/chat/types.js';
+import type {
+    IChatModel,
+    ModelPricingOverride,
+} from '../../../interfaces/chat/types.js';
+
+/**
+ * The rates (usd-cents per million tokens) for a whole request whose prompt is
+ * longer than `minPromptTokens`. Alibaba's price list counts K as 1,000. Tiers:
+ * https://www.alibabacloud.com/help/en/model-studio/model-pricing
+ */
+const longPromptRates = (
+    minPromptTokens: number,
+    promptTokens: number,
+    completionTokens: number,
+    cachedTokens?: number,
+): ModelPricingOverride => ({
+    minPromptTokens,
+    costs: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        ...(cachedTokens !== undefined ? { cached_tokens: cachedTokens } : {}),
+    },
+});
 
 // Hardcoded from https://models.dev/api.json
 export const ALIBABA_MODELS: IChatModel[] = [
+    {
+        puterId: 'alibaba:mindlab/macaron-v1.1-venti-pro',
+        id: 'mindlab/macaron-v1.1-venti-pro',
+        name: 'Macaron V1.1 Venti Pro',
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        open_weights: false,
+        tool_call: true,
+        context: 1_048_576,
+        max_tokens: 131_072,
+        costs_currency: 'usd-cents',
+        input_cost_key: 'prompt_tokens',
+        output_cost_key: 'completion_tokens',
+        costs: {
+            tokens: 1_000_000,
+            prompt_tokens: 200,
+            completion_tokens: 1000,
+            cached_tokens: 10,
+        },
+    },
+    {
+        puterId: 'alibaba:moonshotai/kimi-k3.1-pro',
+        id: 'kimi-k3.1-pro',
+        name: 'Kimi K3.1 Pro',
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        open_weights: true,
+        tool_call: true,
+        context: 1_048_576,
+        max_tokens: 1048576,
+        costs_currency: 'usd-cents',
+        input_cost_key: 'prompt_tokens',
+        output_cost_key: 'completion_tokens',
+        costs: {
+            tokens: 1_000_000,
+            prompt_tokens: 200,
+            completion_tokens: 1000,
+            cached_tokens: 20,
+        },
+    },
+    {
+        puterId: 'alibaba:zhipu/glm-5.3',
+        id: 'ZHIPU/GLM-5.3',
+        name: 'GLM-5.3',
+        modalities: { input: ['text'], output: ['text'] },
+        open_weights: true,
+        tool_call: true,
+        context: 1_048_576,
+        max_tokens: 131072,
+        costs_currency: 'usd-cents',
+        input_cost_key: 'prompt_tokens',
+        output_cost_key: 'completion_tokens',
+        costs: {
+            tokens: 1_000_000,
+            prompt_tokens: 140,
+            completion_tokens: 440,
+            cached_tokens: 26,
+        },
+    },
     // -- Commercial flagship ----------------------------------------
     {
         puterId: 'alibaba:qwen/qwen-max',
@@ -91,6 +170,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 120,
         },
+        pricingOverrides: [longPromptRates(256_000, 120, 360)],
     },
     {
         puterId: 'alibaba:qwen/qwen3.5-plus',
@@ -113,6 +193,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 240,
         },
+        pricingOverrides: [longPromptRates(256_000, 50, 300)],
     },
     {
         puterId: 'alibaba:qwen/qwen3.6-plus',
@@ -136,6 +217,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             completion_tokens: 300,
             cached_tokens: 5,
         },
+        pricingOverrides: [longPromptRates(256_000, 200, 600, 20)],
     },
 
     {
@@ -154,9 +236,10 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.6-flash-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 19,
-            completion_tokens: 113,
+            prompt_tokens: 25,
+            completion_tokens: 150,
         },
+        pricingOverrides: [longPromptRates(256_000, 100, 400)],
         max_tokens: 65_536,
     },
     {
@@ -175,10 +258,11 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.7-plus-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 50,
-            completion_tokens: 300,
-            cached_tokens: 5,
+            prompt_tokens: 40,
+            completion_tokens: 160,
+            cached_tokens: 8,
         },
+        pricingOverrides: [longPromptRates(256_000, 120, 480, 24)],
         max_tokens: 65_536,
     },
     {
@@ -273,6 +357,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 5,
             completion_tokens: 40,
         },
+        pricingOverrides: [longPromptRates(256_000, 25, 200)],
     },
 
     // -- Coding models ----------------------------------------------
@@ -297,6 +382,11 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 30,
             completion_tokens: 150,
         },
+        pricingOverrides: [
+            longPromptRates(32_000, 50, 250),
+            longPromptRates(128_000, 80, 400),
+            longPromptRates(256_000, 160, 960),
+        ],
     },
 
     // -- Open-weight Qwen3.5 ----------------------------------------
@@ -418,8 +508,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         serviceSpeedVariants: { fast: 'qwen3.6-35b-a3b-prime' },
         costs: {
             tokens: 1_000_000,
-            prompt_tokens: 24.8,
-            completion_tokens: 148.5,
+            prompt_tokens: 37.5,
+            completion_tokens: 225,
         },
     },
     {
@@ -469,8 +559,13 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 20,
             completion_tokens: 160,
         },
+        pricingOverrides: [
+            longPromptRates(32_000, 30, 240),
+            longPromptRates(128_000, 60, 480),
+        ],
     },
-    // -- Omni models (text interface, audio costs excluded) ---------
+    // -- Omni models ------------------------------------------------
+    // Rates per input modality: https://www.alibabacloud.com/help/en/model-studio/model-pricing
     {
         puterId: 'alibaba:qwen/qwen3-omni-flash',
         id: 'qwen3-omni-flash',
@@ -493,7 +588,12 @@ export const ALIBABA_MODELS: IChatModel[] = [
         costs: {
             tokens: 1_000_000,
             prompt_tokens: 43,
+            audio_tokens: 381,
+            image_tokens: 78,
+            video_tokens: 78,
             completion_tokens: 166,
+            // The output rate when the prompt carries image, audio or video.
+            multimodal_output_tokens: 306,
         },
     },
     // -- Translation models -----------------------------------------
@@ -520,7 +620,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
         },
     },
 
-    // -- Qwen Plus snapshots (all priced identically to qwen-plus) ---
+    // -- Qwen Plus snapshots ----------------------------------------
+    // Only the newest snapshot has qwen-plus's long-prompt tier.
     {
         puterId: 'alibaba:qwen/qwen-plus-2025-01-25',
         id: 'qwen-plus-2025-01-25',
@@ -606,6 +707,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 120,
         },
+        pricingOverrides: [longPromptRates(256_000, 120, 360)],
     },
     // -- Qwen3.7 Max snapshots and preview ------------------------
     {
@@ -715,6 +817,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 240,
         },
+        pricingOverrides: [longPromptRates(256_000, 50, 300)],
     },
     {
         puterId: 'alibaba:qwen/qwen3.5-plus-2026-04-20',
@@ -737,6 +840,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
             prompt_tokens: 40,
             completion_tokens: 240,
         },
+        pricingOverrides: [longPromptRates(256_000, 50, 300)],
     },
     // -- Qwen3.5 / Qwen3.7 / Qwen3.8 Flash -----------------------
     {
@@ -762,7 +866,6 @@ export const ALIBABA_MODELS: IChatModel[] = [
             cached_tokens: 1,
         },
     },
-    // Tiered by input length; base tier (<=32K input) encoded here.
     {
         puterId: 'alibaba:qwen/qwen3.7-flash',
         id: 'qwen3.7-flash',
@@ -782,8 +885,12 @@ export const ALIBABA_MODELS: IChatModel[] = [
             tokens: 1_000_000,
             prompt_tokens: 3,
             completion_tokens: 13,
-            cached_tokens: 0.3,
+            cached_tokens: 0.6,
         },
+        pricingOverrides: [
+            longPromptRates(32_000, 10, 40, 2),
+            longPromptRates(256_000, 20, 80, 4),
+        ],
     },
     // No vendor-documented release date; omitted rather than guessed.
     {
@@ -850,7 +957,8 @@ export const ALIBABA_MODELS: IChatModel[] = [
             completion_tokens: 600,
         },
     },
-    // -- Omni additions (text interface, audio costs excluded) ----
+    // -- Omni additions ---------------------------------------------
+    // Rates per input modality: https://www.alibabacloud.com/help/en/model-studio/model-pricing
     {
         puterId: 'alibaba:qwen/qwen3.5-omni-flash',
         id: 'qwen3.5-omni-flash',
@@ -872,6 +980,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
         costs: {
             tokens: 1_000_000,
             prompt_tokens: 40,
+            audio_tokens: 300,
             completion_tokens: 220,
         },
     },
@@ -896,6 +1005,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
         costs: {
             tokens: 1_000_000,
             prompt_tokens: 140,
+            audio_tokens: 1100,
             completion_tokens: 830,
         },
     },
@@ -917,6 +1027,7 @@ export const ALIBABA_MODELS: IChatModel[] = [
         input_cost_key: 'prompt_tokens',
         output_cost_key: 'completion_tokens',
         serviceSpeedVariants: { fast: 'qwen3.8-omni-flash-prime' },
+        // One input rate for every modality, audio included.
         costs: {
             tokens: 1_000_000,
             prompt_tokens: 15,

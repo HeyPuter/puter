@@ -23,12 +23,18 @@ import { posix as pathPosix } from 'node:path';
 import type { puterClients } from '../../../clients';
 import type { puterServices } from '../../../services';
 import { HOSTED_ASSET_COOKIES } from '../../../services/auth/AuthService';
+import {
+    appDataOwnerOf,
+    appDataSharingAllowed,
+} from '../../../services/permission/appDataScopes';
 import { MANAGE_PERM_PREFIX } from '../../../services/permission/consts';
 import type { puterStores } from '../../../stores';
 import type { IConfig, LayerInstances } from '../../../types';
 import { awaitLater } from '../../../util/concurrency';
 import { isTrashedPath } from '../../../util/hostedAppBacking';
-import { makeActor } from '../../actor';
+import { normalizeHost } from '../../../util/hosts.js';
+import { makeActor, type Actor } from '../../actor';
+import { pipeToResponse } from '../pipeToResponse';
 import {
     buildAppCenterFallback,
     buildHostingConfig,
@@ -145,6 +151,7 @@ interface SubdomainRow {
     user_id: number | null;
     root_dir_id: number | null;
     associated_app_id: number | null;
+    app_owner?: number | null;
     domain?: string | null;
     protected?: number | null;
 }
@@ -155,6 +162,7 @@ interface AppRow {
     name?: string;
     is_private?: number | null;
     owner_user_id?: number;
+    metadata?: unknown;
 }
 
 interface UserRow {
@@ -169,13 +177,6 @@ interface Layers {
     clients: LayerInstances<typeof puterClients>;
     stores: LayerInstances<typeof puterStores>;
     services: LayerInstances<typeof puterServices>;
-}
-
-function normalizeHost(value: string | undefined | null): string | null {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim().toLowerCase().replace(/^\./, '');
-    if (!trimmed) return null;
-    return trimmed.split(':')[0] || null;
 }
 
 export const createPuterSiteMiddleware = (
@@ -297,6 +298,18 @@ export const createPuterSiteMiddleware = (
             res.status(404).type('text/plain').send('Subdomain not found');
             return;
         }
+        const ownerActor: Actor = {
+            user: {
+                uuid: owner.uuid,
+                id: owner.id,
+                username: owner.username,
+                email: owner.email ?? null,
+                suspended: !!owner.suspended,
+            },
+        };
+        // Most visitors are anonymous, so a failure past this point is
+        // reported against the site's owner.
+        req.alarmActor = ownerActor;
 
         // The hosted app and the site root depend only on the site row, so
         // both lookups run together. Each is awaited where it is read, so an
@@ -718,6 +731,27 @@ export const createPuterSiteMiddleware = (
             return;
         }
 
+        // A site an app published serves no other app's closed AppData, even
+        // AppData written after publishing. Only a path inside an app's AppData
+        // folder costs a lookup, and that one is answered from the app cache.
+        const appDataUid =
+            site.app_owner == null ? null : appDataOwnerOf(entry.path);
+        if (appDataUid) {
+            const dataApp = (await layers.stores.app.getByUid(
+                appDataUid,
+            )) as AppRow | null;
+            if (
+                dataApp &&
+                dataApp.id !== site.app_owner &&
+                !appDataSharingAllowed(dataApp)
+            ) {
+                res.status(404)
+                    .type('text/html; charset=UTF-8')
+                    .send('<h1>404</h1><p>Not Found</p>');
+                return;
+            }
+        }
+
         // A listener owning the site may withhold this entry (a system site
         // that publishes per-user files conditionally). Denied looks exactly
         // like missing, and a listener failure denies rather than serves.
@@ -842,18 +876,8 @@ export const createPuterSiteMiddleware = (
                 // Unknown requesters are billed to the site owner.
             }
         }
-        req.egressActor = visitorActor ?? {
-            user: {
-                uuid: owner.uuid,
-                id: owner.id,
-                username: owner.username,
-                email: owner.email ?? null,
-                suspended: !!owner.suspended,
-            },
-        };
+        req.egressActor = visitorActor ?? ownerActor;
 
-        req.on('close', () => download.body.destroy());
-        download.body.on('error', (err) => res.destroy(err));
-        download.body.pipe(res);
+        void pipeToResponse(download.body, res);
     };
 };

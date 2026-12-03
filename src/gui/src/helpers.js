@@ -34,6 +34,7 @@ import { notifyItemWatchers } from './helpers/watchItems.js';
 import { select_uploaded_items } from './helpers/uploadSelection.js';
 import { templateMenuItem } from './helpers/templateMenuItem.js';
 import { isTokenForAnotherUser } from './helpers/tokenUser.js';
+import { frameSessionIsBorrowed, storeBorrowedAccount } from './helpers/borrowedFrameSession.js';
 import { uuidv4 } from './helpers/uuidv4.js';
 import mime from './lib/mime.js';
 import path from './lib/path.js';
@@ -78,6 +79,12 @@ window.is_auth = () => {
  */
 window._reauthInProgress = false;
 window.handleReauthRequired = async (signal = {}) => {
+    // The stored token is the active account's, and signing in here can't
+    // restore the saved account this frame runs as.
+    if ( frameSessionIsBorrowed() ) {
+        window.close();
+        return;
+    }
     if ( window._reauthInProgress ) return;
     window._reauthInProgress = true;
     try {
@@ -179,6 +186,11 @@ window.local_sign_out_was_recent = () => {
  * holds, so a token the server stopped accepting costs nothing but a reload.
  */
 window.sign_out_locally = () => {
+    // The stored session is the active account's, not this frame's.
+    if ( frameSessionIsBorrowed() ) {
+        window.close();
+        return;
+    }
     try { sessionStorage.setItem(LOCAL_SIGN_OUT_AT_KEY, String(Date.now())); } catch ( e ) { /* ignore */ }
     try { puter._cache.flushall(); } catch ( e ) { /* ignore */ }
     try {
@@ -350,29 +362,30 @@ window.scrollParentToChild = (parent, child) => {
  * 6. Name cannot exceed the maximum allowed length (as defined in window.max_item_name_length).
  */
 window.validate_fsentry_name = function (name) {
+    // The messages go to UIAlert, which encodes them itself.
     if ( ! name )
     {
-        throw { message: i18n('name_cannot_be_empty') };
+        throw { message: i18n('name_cannot_be_empty', [], false) };
     }
     else if ( ! window.isString(name) )
     {
-        throw { message: i18n('name_must_be_string') };
+        throw { message: i18n('name_must_be_string', [], false) };
     }
     else if ( name.includes('/') )
     {
-        throw { message: i18n('name_cannot_contain_slash') };
+        throw { message: i18n('name_cannot_contain_slash', [], false) };
     }
     else if ( name === '.' )
     {
-        throw { message: i18n('name_cannot_contain_period') };
+        throw { message: i18n('name_cannot_contain_period', [], false) };
     }
     else if ( name === '..' )
     {
-        throw { message: i18n('name_cannot_contain_double_period') };
+        throw { message: i18n('name_cannot_contain_double_period', [], false) };
     }
     else if ( name.length > window.max_item_name_length )
     {
-        throw { message: i18n('name_too_long', window.max_item_name_length) };
+        throw { message: i18n('name_too_long', [window.max_item_name_length], false) };
     }
     else
     {
@@ -628,13 +641,16 @@ window.refresh_user_data = async (auth_token) => {
 
 window.update_auth_data = async (auth_token, user) => {
     window.auth_token = auth_token;
+    // A frame running as a saved account keeps the active account's cookie
+    // and stored session, and updates only its own saved copy.
+    const storesActiveSession = !frameSessionIsBorrowed();
 
     // Set http-only session cookie when user is changing.
     // This ensures user-protected endpoints, which only refer to the http-only cookie,
     // act on the intended user.
     // Only the server can set this cookie, so we call the `/session/sync-cookie` endpoint.
     const userChanging = !window.user || window.user.uuid !== user.uuid;
-    if ( userChanging && auth_token && (window.gui_origin || window.location?.origin) ) {
+    if ( storesActiveSession && userChanging && auth_token && (window.gui_origin || window.location?.origin) ) {
         try {
             const origin = window.gui_origin || window.location.origin;
             await fetch(`${origin}/session/sync-cookie`, {
@@ -657,8 +673,10 @@ window.update_auth_data = async (auth_token, user) => {
     // another account's token, and its boot signs in from the cookie.
     // A token adopted from a peer tab during the sync must not outlive it.
     window.auth_token = auth_token;
-    localStorage.setItem(window.AUTH_TOKEN_KEY_V2, auth_token);
-    localStorage.removeItem(window.AUTH_TOKEN_KEY_RETIRED);
+    if ( storesActiveSession ) {
+        localStorage.setItem(window.AUTH_TOKEN_KEY_V2, auth_token);
+        localStorage.removeItem(window.AUTH_TOKEN_KEY_RETIRED);
+    }
 
     // Has username changed?
     if ( window.user?.username !== user.username )
@@ -683,13 +701,17 @@ window.update_auth_data = async (auth_token, user) => {
         return storable_user;
     };
     const store_users = () => {
+        if ( ! storesActiveSession ) {
+            storeBorrowedAccount(to_storable_user(window.user));
+            return;
+        }
         localStorage.setItem('user', JSON.stringify(to_storable_user(window.user)));
         localStorage.setItem('logged_in_users', JSON.stringify(window.logged_in_users.map(to_storable_user)));
     };
 
     // update this session's user data
     window.user = user;
-    localStorage.setItem('user', JSON.stringify(to_storable_user(user)));
+    if ( storesActiveSession ) localStorage.setItem('user', JSON.stringify(to_storable_user(user)));
 
     // puter.js doesn't read the user again for the token it already holds, so
     // its copy takes what changed here (a saved account's new username).
@@ -798,17 +820,15 @@ window.load_user_preferences = async function () {
         show_hidden_files: window.user_preferences.show_hidden_files,
         language: window.user_preferences.language,
     };
-    try {
-        user_preferences.show_hidden_files = JSON.parse(await puter.kv.get('user_preferences.show_hidden_files'));
-    } catch (e) {
-        console.error('Error loading show_hidden_files', e);
-    }
-    try {
-        user_preferences.language = await puter.kv.get('user_preferences.language');
-    } catch (e) {
-        console.error('Error loading language', e);
-    }
-    const entries = await puter.kv.list('user_preferences.default_apps.*', true).catch(() => []);
+    const [entries] = await Promise.all([
+        puter.kv.list('user_preferences.default_apps.*', true).catch(() => []),
+        (async () => {
+            user_preferences.show_hidden_files = JSON.parse(await puter.kv.get('user_preferences.show_hidden_files'));
+        })().catch(e => console.error('Error loading show_hidden_files', e)),
+        (async () => {
+            user_preferences.language = await puter.kv.get('user_preferences.language');
+        })().catch(e => console.error('Error loading language', e)),
+    ]);
     for ( const entry of entries ) {
         user_preferences[entry.key.substring(17)] = entry.value;
     }
@@ -828,6 +848,10 @@ window.sendWindowWillCloseMsg = function (iframe_element) {
 };
 
 window.logout = () => {
+    if ( frameSessionIsBorrowed() ) {
+        window.close();
+        return;
+    }
     // clear cache
     puter._cache.flushall();
     // Clear both old and new token keys. Cookie clear is handled by
@@ -864,6 +888,8 @@ if ( typeof $ !== 'undefined' && $.fn ) {
 if ( typeof window !== 'undefined' && window.addEventListener ) {
     window.addEventListener('storage', (event) => {
         if ( event.key !== window.AUTH_TOKEN_KEY_V2 ) return;
+        // The active account's session, which this frame doesn't run as.
+        if ( frameSessionIsBorrowed() ) return;
         if ( event.newValue ) {
             // A peer tab changed accounts. Reload as that account instead of
             // sending its token from a desktop still showing this one.
@@ -2390,7 +2416,15 @@ window.init_upload_using_dialog = function (el_target_container, target_path = n
     el_input.click();
 };
 
-window.upload_items = async function (items, dest_path) {
+/**
+ * Uploads items into a folder, with a progress window.
+ *
+ * @param {FileList|File[]|DataTransferItemList} items
+ * @param {string} dest_path
+ * @param {{ onUploaded?: (paths: string[]) => void }} [options] - `onUploaded`
+ *   gets the uploaded items' paths once the upload succeeds
+ */
+window.upload_items = async function (items, dest_path, { onUploaded } = {}) {
     let upload_progress_window;
     let opid;
 
@@ -2465,6 +2499,7 @@ window.upload_items = async function (items, dest_path) {
 
                 // highlight the uploaded items in the destination
                 select_uploaded_items(dest_path, files);
+                onUploaded?.(files);
 
                 // close progress window after a bit of delay for a better UX
                 setTimeout(() => {
@@ -2491,7 +2526,8 @@ window.upload_items = async function (items, dest_path) {
     );
 };
 
-window.empty_trash = async function () {
+/** The desktop's confirmation for emptying the Trash. */
+const confirm_empty_trash = async () => {
     const alert_resp = await UIAlert({
         message: i18n('empty_trash_confirmation'),
         buttons: [
@@ -2506,10 +2542,18 @@ window.empty_trash = async function () {
             },
         ],
     });
-    if ( alert_resp === 'no' )
-    {
-        return;
-    }
+    return alert_resp !== 'no';
+};
+
+/**
+ * Empties the Trash once the user confirms.
+ *
+ * @param {{ confirm?: () => Promise<boolean> }} [options] - asks the user;
+ *   resolves true to go ahead. Defaults to the desktop's UIAlert.
+ * @returns {Promise<void>}
+ */
+window.empty_trash = async function ({ confirm = confirm_empty_trash } = {}) {
+    if ( ! await confirm() ) return;
 
     // only show progress window if it takes longer than 500ms to create folder
     let init_ts = Date.now();
@@ -3348,8 +3392,15 @@ window.rename_file = async (options, new_name, old_name, old_path, el_item, el_i
             onDone?.(null);
 
             // A network failure rejects with no message, and the name going
-            // back on its own would look like the rename was ignored.
-            UIAlert(err?.message || i18n('error_unknown_cause', [], false));
+            // back on its own would look like the rename was ignored. A file
+            // picker sits above its app's window, so its alert is its child,
+            // and its listing takes the keyboard back when the alert closes.
+            const $picker = $(el_item).closest('.window-filedialog');
+            UIAlert({
+                message: err?.message || i18n('error_unknown_cause', [], false),
+                parent_uuid: $picker.attr('data-element_uuid'),
+                window_options: { on_close: () => $picker.find('.files').trigger('focus') },
+            });
         },
     }).catch(() => {
         // Handled by the error callback above.

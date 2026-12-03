@@ -27,7 +27,7 @@ import {
     EVENTS_SOCKET_LEASE_MS,
     EVENTS_WORKER_INVOCATION_LIMIT,
     deliveryBackoffMs,
-} from '../../controllers/events/limits.js';
+} from './limits.js';
 import type { Actor } from '../../core/actor.js';
 import { EventSubscriptionStore } from '../../stores/events/EventSubscriptionStore.js';
 import { PendingDeliveryStore } from '../../stores/events/PendingDeliveryStore.js';
@@ -1060,7 +1060,7 @@ describe('when a delivery cannot be held', () => {
             expect.stringMatching(noInfraWording()),
             expect.objectContaining({ subId: expect.any(String) }),
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
     });
 
@@ -1075,7 +1075,7 @@ describe('when a delivery cannot be held', () => {
             expect.stringMatching(noInfraWording()),
             expect.objectContaining({ subId: row.subId }),
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
         // What it shed, it was told about: the marker took the delivery's place.
         expect(sent).toHaveLength(1);

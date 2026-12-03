@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { EventClient } from '../clients/event/EventClient.js';
 import type { Actor } from '../core/actor';
 import { Context } from '../core/context.js';
@@ -26,11 +27,12 @@ import {
     type CreditHold,
     NO_CREDIT_HOLD,
     type UsageByType,
+    type UsageHeadroom,
     type UsageInput,
 } from '../services/metering/types.js';
 
 /** Anything past this is read as a mistake and the cost is left as-is. */
-export const MAX_AI_COST_FACTOR = 10;
+const MAX_AI_COST_FACTOR = 10;
 
 /**
  * The `<provider>:<model>` head of a usage type — usage types are written
@@ -110,18 +112,108 @@ const scaleCost = (cost: number, factor: number): number =>
 /** Context key for the pre-factor µ¢ of each AI charge the request recorded. */
 const REQUEST_COSTS_KEY = 'aiRecordedCosts';
 
-/** Notes what each usage will cost before the factor, as the ledger counts it. */
-const noteRequestCosts = (usages: UsageInput[]): void => {
-    if (!Context.current()) return;
-    let costs = Context.get(REQUEST_COSTS_KEY) as number[] | undefined;
-    if (!costs) {
-        costs = [];
-        Context.set(REQUEST_COSTS_KEY, costs);
+/** An AI request's log entry, held until the request is answered or charged. */
+export interface AiRequestLog {
+    /** Emits the entry. Only the first call does anything. */
+    emit(): void;
+    /** A media request's completion id, which its charges are reported under. */
+    readonly mediaCompletionId?: string;
+}
+
+/**
+ * The held log entry of the AI call being served. Its own scope rather than a
+ * `Context` key, so AI calls that overlap in one request each keep theirs.
+ */
+const requestLogs = new AsyncLocalStorage<AiRequestLog>();
+
+const newRequestLog = (
+    emitEntry: () => void,
+    mediaCompletionId?: string,
+): AiRequestLog => {
+    let pending: (() => void) | null = emitEntry;
+    return {
+        emit: () => {
+            const run = pending;
+            pending = null;
+            run?.();
+        },
+        mediaCompletionId,
+    };
+};
+
+/**
+ * Holds an AI call's log entry until `emit` is called on the result or the call
+ * records a charge, so a call that fails without costing anything is never
+ * logged. Covers the rest of the calling async function and the work it starts;
+ * call it after an await, or the entry reaches the caller too.
+ */
+export const holdAiRequestLog = (emitEntry: () => void): AiRequestLog => {
+    const log = newRequestLog(emitEntry);
+    requestLogs.enterWith(log);
+    return log;
+};
+
+/**
+ * Runs `run` with its log entry held as `holdAiRequestLog` does, and emits the
+ * entry once `run` resolves. Charges are reported on `ai.log.media.cost` under
+ * `mediaCompletionId`.
+ */
+export const withHeldMediaLog = <T>(
+    emitEntry: () => void,
+    mediaCompletionId: string,
+    run: () => Promise<T>,
+): Promise<T> => {
+    const log = newRequestLog(emitEntry, mediaCompletionId);
+    return requestLogs.run(log, async () => {
+        const result = await run();
+        log.emit();
+        return result;
+    });
+};
+
+/**
+ * `fn`, bound to the held log of the AI call it's created in: a charge it
+ * records after the call returns, such as when a streamed reply is read, still
+ * reaches that call's log.
+ */
+export const bindToAiRequestLog = <A extends unknown[], R>(
+    fn: (...args: A) => R,
+): ((...args: A) => R) => {
+    const log = requestLogs.getStore();
+    if (!log) return fn;
+    return (...args) => requestLogs.run(log, () => fn(...args));
+};
+
+/**
+ * Notes what each usage will cost before the factor, as the ledger counts it. A
+ * charge releases the held log entry of the AI call making it and, for a media
+ * call, is reported under it.
+ */
+const noteRequestCosts = (events: EventClient, usages: UsageInput[]): void => {
+    let costs: number[] | undefined;
+    if (Context.current()) {
+        costs = Context.get(REQUEST_COSTS_KEY) as number[] | undefined;
+        if (!costs) {
+            costs = [];
+            Context.set(REQUEST_COSTS_KEY, costs);
+        }
     }
+    let charged = 0;
     for (const { usageAmount, costOverride } of usages) {
         // The ledger skips a zero amount and charges nothing for no price.
         if (usageAmount === 0 || !Number.isFinite(costOverride)) continue;
-        costs.push(costOverride as number);
+        costs?.push(costOverride as number);
+        charged += costOverride as number;
+    }
+    const log = requestLogs.getStore();
+    if (!log || !(charged > 0)) return;
+    log.emit();
+    if (log.mediaCompletionId) {
+        events.emit(
+            'ai.log.media.cost',
+            { completionId: log.mediaCompletionId, ucents: charged },
+            {},
+        );
     }
 };
 
@@ -154,8 +246,7 @@ const PENDING_WRITES_KEY = 'aiPendingUsageWrites';
 const trackWrite = (write: Promise<UsageByType>): Promise<UsageByType> => {
     if (!Context.current()) return write;
     let pending = Context.get(PENDING_WRITES_KEY) as
-        | Set<Promise<void>>
-        | undefined;
+        Set<Promise<void>> | undefined;
     if (!pending) {
         pending = new Set();
         Context.set(PENDING_WRITES_KEY, pending);
@@ -180,8 +271,7 @@ const outlastingWrites = (hold: CreditHold): CreditHold => {
         ...hold,
         release: async () => {
             const pending = Context.get(PENDING_WRITES_KEY) as
-                | Set<Promise<void>>
-                | undefined;
+                Set<Promise<void>> | undefined;
             if (!pending?.size) return hold.release();
             void Promise.all([...pending])
                 .then(() => hold.release())
@@ -265,7 +355,7 @@ export function withAiCostFactor(
         costOverride?: number,
     ): Promise<UsageByType> => {
         const usage = { usageType, usageAmount, costOverride };
-        noteRequestCosts([usage]);
+        noteRequestCosts(events, [usage]);
         if (!hooked(usage))
             return metering.incrementUsage(
                 actor,
@@ -287,7 +377,7 @@ export function withAiCostFactor(
         actor: Actor,
         usages: UsageInput[],
     ): Promise<UsageByType> => {
-        noteRequestCosts(usages ?? []);
+        noteRequestCosts(events, usages ?? []);
         if (!usages?.some(hooked))
             return metering.batchIncrementUsages(actor, usages);
         return scaleUsages(actor, usages).then((scaled) =>
@@ -296,12 +386,25 @@ export function withAiCostFactor(
     };
 
     const utilRecordUsageObject = <T extends Record<string, number>>(
-        trackedUsageObject: T,
+        reportedUsageObject: T,
         actor: Actor,
         modelPrefix: string,
         costsOverrides?: Partial<Record<keyof T, number>>,
     ): Promise<UsageByType> => {
+        // Counts come from the provider's answer. One that isn't a positive
+        // number records nothing, instead of the ledger's one-unit fallback.
+        const trackedUsageObject = Object.fromEntries(
+            Object.entries(reportedUsageObject).map(([key, amount]) => [
+                key,
+                typeof amount === 'number' &&
+                amount > 0 &&
+                amount <= Number.MAX_SAFE_INTEGER
+                    ? amount
+                    : 0,
+            ]),
+        ) as T;
         noteRequestCosts(
+            events,
             Object.entries(trackedUsageObject).map(([key, usageAmount]) => ({
                 usageType: key,
                 usageAmount,
@@ -316,8 +419,7 @@ export function withAiCostFactor(
                 modelPrefix,
                 costsOverrides,
             );
-        // Recorded after the lookup; callers may add keys to theirs meanwhile.
-        const usageObject = { ...trackedUsageObject };
+        const usageObject = trackedUsageObject;
         const scaleOverrides = (factor: number) =>
             factor === 1
                 ? costsOverrides
@@ -365,9 +467,29 @@ export function withAiCostFactor(
     const reserveCredits = async (
         actor: Actor,
         amount: number,
+        opts?: { ttlMs?: number; within?: UsageHeadroom },
+    ): Promise<CreditHold | 'stale' | null> => {
+        const hold = await metering.reserveCredits(
+            actor,
+            amount,
+            opts as { within: UsageHeadroom },
+        );
+        return hold && hold !== 'stale' ? outlastingWrites(hold) : hold;
+    };
+
+    // For a cost the caller has already factored.
+    const reserveCreditsIfAffordable = async (
+        actor: Actor,
+        amount: number,
         opts?: { ttlMs?: number },
-    ): Promise<CreditHold> =>
-        outlastingWrites(await metering.reserveCredits(actor, amount, opts));
+    ): Promise<CreditHold | null> => {
+        const hold = await metering.reserveCreditsIfAffordable(
+            actor,
+            amount,
+            opts,
+        );
+        return hold && outlastingWrites(hold);
+    };
 
     const overrides: Record<string, unknown> = {
         incrementUsage: (...args: Parameters<typeof incrementUsage>) =>
@@ -381,6 +503,7 @@ export function withAiCostFactor(
         costFactor,
         reserveAiCredits,
         reserveCredits,
+        reserveCreditsIfAffordable,
     };
 
     // A proxy, not a wrapper: providers use far more of the service than the
@@ -408,8 +531,14 @@ export async function withAiCreditHold<T>(
     usageType: string,
     amount: number,
     run: () => Promise<T>,
+    opts?: { ttlMs?: number },
 ): Promise<T> {
-    const hold = await metering.reserveAiCredits(actor, usageType, amount);
+    const hold = await metering.reserveAiCredits(
+        actor,
+        usageType,
+        amount,
+        opts,
+    );
     if (!hold) throw insufficientCreditsError();
     try {
         return await run();

@@ -483,7 +483,9 @@ You can find the implementation in our [prompt caching example](/playground/ai-c
 
 ### Gemini models
 
-Gemini models use regular token prices, including during provider launch promotions.
+Gemini models use regular token prices, including during provider launch promotions. Thinking tokens are charged at the output token rate. Gemini 2.5 Flash-Lite audio input is charged at the audio token rate. Gemini 2.5 Flash uses a separate audio input rate through November 30, 2026. From December 1, 2026, Google serves Gemini 2.5 Flash requests with Gemini 3.5 Flash-Lite at its rates, with one input rate across modalities. Google serves Gemini 2.5 Pro requests with Gemini 3.8 Flash at its rates from the same date. These replacement rates also apply when Gemini 2.5 Flash is selected by default. Where audio input has its own rate, the audio track of a video is charged at that rate too.
+
+A video given as a URL is downloaded and sent to Gemini with the request. A request can include up to 4 video URLs of up to 20 MB each.
 
 Fast service uses Priority inference on supported text and image requests. Other media use standard service to preserve input handling.
 
@@ -623,6 +625,8 @@ Passing `service_tier: "auto"` selects fast service, with the same prices as `se
 ### Alibaba Cloud models
 
 Models with an equivalent Prime or Fast variant select that variant for fast service. Other models use standard service.
+
+Qwen3-Omni Flash, Qwen3.5-Omni Flash, and Qwen3.5-Omni Plus charge audio input at the audio token rate, including the audio track of a video.
 
 ### OpenRouter models
 

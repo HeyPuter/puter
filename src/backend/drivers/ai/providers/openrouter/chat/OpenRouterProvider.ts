@@ -30,7 +30,10 @@ import type {
 import { BoundedTtlMap } from '../../../../../util/boundedTtlMap.js';
 import { cachedRemoteCatalog } from '../../../shared/cachedRemoteCatalog.js';
 import { servedServiceSpeed } from '../../../interfaces/chat/utils/serviceSpeed.js';
-import { catalogPrice } from '../../../shared/catalogPrice.js';
+import {
+    catalogPrice,
+    catalogTokenLimit,
+} from '../../../shared/catalogPrice.js';
 import { mapOpenRouterPricing } from './pricing.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import {
@@ -43,6 +46,9 @@ import { OPEN_ROUTER_MODEL_OVERRIDES } from './modelOverrides.js';
 type OpenrouterUsage = OpenAI.Completions.CompletionUsage & {
     cost?: number;
 };
+
+// Still listed in OpenRouter's catalog, but with no endpoint left to serve them.
+const UNROUTABLE_MODELS = new Set(['openai/gpt-5.2-chat']);
 
 const POLICY_BLOCK_MESSAGE =
     'Policy Violation: this user has been blocked for a previous policy violation.';
@@ -158,6 +164,9 @@ export class OpenRouterProvider extends OpenAICompatProvider {
             // OpenRouter rejects an overlarge max_tokens rather than
             // truncating.
             retryOnContextLength: true,
+            // Billed at the gateway's reported cost, which covers usage
+            // fields the catalog prices don't.
+            usageFields: null,
         });
         this.#apiBaseUrl = apiBaseUrl;
     }
@@ -217,9 +226,10 @@ export class OpenRouterProvider extends OpenAICompatProvider {
         const coerced_models: IChatModel[] = [];
         for (const model of models) {
             if (
-                typeof model.id !== 'string' ||
+                typeof model?.id !== 'string' ||
                 model.id.includes('openrouter/auto') ||
-                model.id.endsWith(':batch')
+                model.id.endsWith(':batch') ||
+                UNROUTABLE_MODELS.has(model.id)
             ) {
                 continue;
             }
@@ -233,19 +243,21 @@ export class OpenRouterProvider extends OpenAICompatProvider {
             const pricing = mapOpenRouterPricing(model.pricing ?? {});
             coerced_models.push({
                 id: `openrouter:${model.id}`,
-                name: `${model.name ?? model.id} (OpenRouter)`,
+                name: `${typeof model.name === 'string' && model.name ? model.name : model.id} (OpenRouter)`,
                 aliases: [
                     model.id,
                     ...(typeof model.name === 'string' ? [model.name] : []),
                     `openrouter/${model.id}`,
                     model.id.split('/').slice(1).join('/'),
                 ],
-                context: model.context_length,
+                context: catalogTokenLimit(model.context_length),
                 // OpenRouter leaves max_completion_tokens null when a model
                 // declares no output cap separate from its context window.
                 max_tokens:
-                    model.top_provider?.max_completion_tokens ??
-                    model.context_length ??
+                    catalogTokenLimit(
+                        model.top_provider?.max_completion_tokens,
+                    ) ??
+                    catalogTokenLimit(model.context_length) ??
                     0,
                 costs_currency: 'usd-cents',
                 input_cost_key: 'prompt',
@@ -278,7 +290,8 @@ export class OpenRouterProvider extends OpenAICompatProvider {
     }
 
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
-        const usage = source.usage as OpenrouterUsage;
+        const usage = source.usage as OpenrouterUsage | undefined;
+        if (!usage) return undefined;
         if (
             model.serviceSpeedPricing &&
             servedServiceSpeed(source) !== 'standard' &&

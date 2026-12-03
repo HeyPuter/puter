@@ -17,15 +17,14 @@ import stat from './stat.js';
  */
 
 /**
- * Builds the link that opens a file in an app on Puter:
+ * Builds the link that shows a file on Puter, selected in Files:
  * `<origin>/app/<appName>?file=<uid>`. `item` is a path (relative paths
  * resolve against the app's root directory) or a uid; `appName` defaults to
  * the calling app.
  *
  * The link grants nothing by itself. Whoever follows it must already be able
- * to reach the file — as its owner, as someone it was shared with, or as
- * anyone once the file is open to anyone with the link — and is asked before
- * the app is handed the file.
+ * to reach the file: as its owner, as someone it was shared with, or as
+ * anyone once the file is open to anyone with the link.
  *
  * @this {import('../index.js').PuterJSFileSystemModule}
  * @param {...unknown} args

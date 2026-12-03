@@ -24,18 +24,6 @@ import { finished, Readable, Transform } from 'node:stream';
 import { v4 as uuidv4 } from 'uuid';
 import type { EventKey, EventMap } from '../../clients/event/types.js';
 import {
-    BinaryPayload,
-    CompleteWriteRequest,
-    CompleteWriteResponse,
-    SignedWriteRequest,
-    SignedWriteResponse,
-    SignMultipartPartsRequest,
-    SignMultipartPartsResponse,
-    UploadMode,
-    WriteRequest,
-    WriteResponse,
-} from '../../controllers/fs/requestTypes.js';
-import {
     Actor,
     handlerDepthOf,
     isAccountContext,
@@ -80,11 +68,16 @@ import {
     APP_DATA_FS_MODE_CLASSES,
     appDataOwnerOf,
     appDataPermission,
+    appDataRootPath,
     appDataSharingAllowed,
     carriesClosedAppData,
     closedAppDataOwners,
 } from '../permission/appDataScopes.js';
 import { MANAGE_PERM_PREFIX } from '../permission/consts.js';
+import {
+    fsEntryPermission,
+    parseFsPathPermission,
+} from '../permission/fsPathPermission.js';
 import { PermissionUtil } from '../permission/permissionUtil.js';
 import { PuterService } from '../types.js';
 import {
@@ -94,13 +87,23 @@ import {
 } from './resolveNode.js';
 import type {
     BatchWritePrepareRequest,
+    BinaryPayload,
+    CompleteWriteRequest,
+    CompleteWriteResponse,
     NormalizedWriteInput,
     PreparedBatchWrite,
+    SignedWriteRequest,
+    SignedWriteResponse,
+    SignMultipartPartsRequest,
+    SignMultipartPartsResponse,
     UploadByteBudget,
     UploadedBatchWriteItem,
+    UploadMode,
     UploadPayload,
     UploadPreparedBatchItemInput,
     UploadProgressTrackerLike,
+    WriteRequest,
+    WriteResponse,
 } from './types.js';
 
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
@@ -240,12 +243,6 @@ const isAppDataRootPath = (path: string): boolean => {
 /** Ends a subtree removal whose `proceed` check said to stop. */
 class RemovalStopped extends Error {}
 
-const isNoSuchKeyError = (err: unknown): boolean => {
-    if (!err || typeof err !== 'object') return false;
-    const e = err as { name?: unknown; Code?: unknown };
-    return e.name === 'NoSuchKey' || e.Code === 'NoSuchKey';
-};
-
 const isInvalidRangeError = (err: unknown): boolean => {
     if (!err || typeof err !== 'object') return false;
     const e = err as { name?: unknown; Code?: unknown };
@@ -256,6 +253,20 @@ const isInvalidRangeError = (err: unknown): boolean => {
 const UPLOAD_NOT_RECEIVED = 'Upload content was not received';
 const uploadNotReceivedError = (): HttpError =>
     new HttpError(400, UPLOAD_NOT_RECEIVED, { legacyCode: 'bad_request' });
+
+const moveIntoItselfError = (): HttpError =>
+    new HttpError(400, 'Cannot move a directory into itself', {
+        legacyCode: 'cannot_move_directory_into_itself',
+    });
+
+const unreachableDestinationError = (): HttpError =>
+    new HttpError(
+        409,
+        'Destination folder is not reachable from its home folder',
+        {
+            legacyCode: 'conflict',
+        },
+    );
 
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
@@ -407,25 +418,12 @@ export class FSService extends PuterService {
         // front.
         permissions.registerRewriter({
             id: 'fs-path-to-uid',
-            matches: (permission: string) => {
-                if (
-                    !permission.startsWith('fs:') &&
-                    !permission.startsWith(`${MANAGE_PERM_PREFIX}:fs:`)
-                )
-                    return false;
-                // Parse on component boundaries: a path can contain `fs:` (e.g. a home dir named `…fs`), which a raw split mistakes for the mode delimiter.
-                const parts = PermissionUtil.split(permission);
-                const fsIndex = parts[0] === MANAGE_PERM_PREFIX ? 1 : 0;
-                const specifier = parts[fsIndex + 1];
-                return Boolean(specifier && specifier.startsWith('/'));
-            },
+            matches: (permission: string) =>
+                parseFsPathPermission(permission) !== null,
             rewrite: async (permission: string): Promise<string> => {
-                const parts = PermissionUtil.split(permission);
-                const hasManage = parts[0] === MANAGE_PERM_PREFIX;
-                const fsIndex = hasManage ? 1 : 0;
-                const path = parts[fsIndex + 1];
-                const rest = parts.slice(fsIndex + 2);
-                if (!path) return permission;
+                const parsed = parseFsPathPermission(permission);
+                if (!parsed) return permission;
+                const { hasManage, path, rest } = parsed;
                 const entry = await fsEntryStore.getEntryByPath(path);
                 if (!entry) {
                     throw new HttpError(404, `Entry not found: path=${path}`, {
@@ -436,6 +434,20 @@ export class FSService extends PuterService {
                 return hasManage ? `${MANAGE_PERM_PREFIX}:${joined}` : joined;
             },
         });
+
+        // The rules below see the same uid once per scan option; the scan's
+        // memo keeps that to one entry lookup per scan.
+        const entryFor = (
+            uid: string,
+            memo: Map<string, unknown> | undefined,
+        ): Promise<FSEntry | null> => {
+            const key = `fs-entry:${uid}`;
+            const known = memo?.get(key) as Promise<FSEntry | null> | undefined;
+            if (known) return known;
+            const lookup = fsEntryStore.getEntryByUuid(uid);
+            memo?.set(key, lookup);
+            return lookup;
+        };
 
         // -- is-owner --------------------------------------------------
         // For user actors, `fs:<uuid>:*` resolves iff the actor owns the
@@ -455,7 +467,7 @@ export class FSService extends PuterService {
                     )
                 );
             },
-            check: async ({ actor, permission }): Promise<unknown> => {
+            check: async ({ actor, permission, memo }): Promise<unknown> => {
                 if (!isPlainUserActor(actor)) return undefined;
                 if (!actor.user?.id) return undefined;
 
@@ -464,7 +476,7 @@ export class FSService extends PuterService {
                 const uid = parts[1];
                 if (!uid) return undefined;
 
-                const entry = await fsEntryStore.getEntryByUuid(uid);
+                const entry = await entryFor(uid, memo);
                 if (!entry) return undefined;
                 if (entry.userId === actor.user.id) return {};
                 return undefined;
@@ -487,7 +499,7 @@ export class FSService extends PuterService {
             shortcut: true,
             matches: (permission: string): boolean =>
                 permission.startsWith(`${MANAGE_PERM_PREFIX}:fs:`),
-            check: async ({ actor, permission }): Promise<unknown> => {
+            check: async ({ actor, permission, memo }): Promise<unknown> => {
                 // Apps are bounded by their user through a separate path;
                 // widening them here would let one outrun that bound.
                 if (!isPlainUserActor(actor)) return undefined;
@@ -497,7 +509,7 @@ export class FSService extends PuterService {
                 const uid = PermissionUtil.split(stripped)[1];
                 if (!uid) return undefined;
 
-                const entry = await fsEntryStore.getEntryByUuid(uid);
+                const entry = await entryFor(uid, memo);
                 // Owning the entry is `is-owner`'s answer to give, and it runs
                 // first — there is nothing to inherit on your own tree.
                 if (!entry || entry.userId === actor.user.id) return undefined;
@@ -507,7 +519,7 @@ export class FSService extends PuterService {
                 ).slice(1);
                 if (ancestors.length === 0) return undefined;
                 const wanted = ancestors.map((ancestor) =>
-                    PermissionUtil.join(MANAGE_PERM_PREFIX, 'fs', ancestor.uid),
+                    fsEntryPermission(ancestor.uid, MANAGE_PERM_PREFIX),
                 );
 
                 // Read the stores rather than re-entering `scan`, which would
@@ -557,23 +569,20 @@ export class FSService extends PuterService {
                     )
                 );
             },
-            check: async ({ actor, permission }): Promise<unknown> => {
+            check: async ({ actor, permission, memo }): Promise<unknown> => {
                 if (!isAppActor(actor)) return undefined;
                 const username = actor.user?.username;
                 const appUid = actor.effectiveApp!.uid;
                 if (!username || !appUid) return undefined;
 
-                const stripped = permission.replaceAll(
-                    `${MANAGE_PERM_PREFIX}:`,
-                    '',
-                );
+                const stripped = PermissionUtil.stripManageArms(permission);
                 const uid = PermissionUtil.split(stripped)[1];
                 if (!uid) return undefined;
 
-                const entry = await fsEntryStore.getEntryByUuid(uid);
+                const entry = await entryFor(uid, memo);
                 if (!entry) return undefined;
 
-                const root = `/${username}/AppData/${appUid}`;
+                const root = appDataRootPath(username, appUid);
                 if (entry.path === root || entry.path.startsWith(`${root}/`)) {
                     return {};
                 }
@@ -909,6 +918,7 @@ export class FSService extends PuterService {
         };
 
         const results: WriteTargetResolutionResult[] = [];
+        const overwrittenUids = new Set<string>();
         for (const input of inputs) {
             let normalizedInput = input.normalizedInput;
             let existingEntry = await loadExistingEntry(normalizedInput.path);
@@ -986,6 +996,19 @@ export class FSService extends PuterService {
                         },
                     },
                 );
+            }
+
+            // Two spellings of one folder reach the same file; refused before
+            // either upload lands on its object.
+            if (existingEntry) {
+                if (overwrittenUids.has(existingEntry.uuid)) {
+                    throw new HttpError(
+                        409,
+                        `Batch contains duplicate target path: ${existingEntry.name}`,
+                        { legacyCode: 'conflict' },
+                    );
+                }
+                overwrittenUids.add(existingEntry.uuid);
             }
 
             // An overwrite reuses the entry's uuid as the object key, so the
@@ -2315,13 +2338,12 @@ export class FSService extends PuterService {
                     'Failed to resolve directory entry after start write',
                 );
             }
-            const createdDirectoryPathSet = new Set(
-                createdDirectoryEntries.map((entry) => entry.path),
-            );
             return {
                 response: this.#toDirectorySignedWriteResponse(
                     directoryEntry,
-                    createdDirectoryPathSet.has(normalizedInput.path),
+                    createdDirectoryEntries.some(
+                        (entry) => entry.uuid === directoryEntry.uuid,
+                    ),
                 ),
                 createdDirectoryEntries,
             };
@@ -2622,9 +2644,9 @@ export class FSService extends PuterService {
                         item.index,
                         this.#toDirectorySignedWriteResponse(
                             directoryEntry,
-                            createdDirectoryEntriesByPath.has(
-                                item.normalizedInput.path,
-                            ),
+                            createdDirectoryEntriesByPath.get(
+                                directoryEntry.path,
+                            )?.uuid === directoryEntry.uuid,
                         ),
                     );
                 }
@@ -3744,11 +3766,15 @@ export class FSService extends PuterService {
             writeRequest.fileMetadata,
             homeRegion,
         );
-        const [resolvedTarget] = await this.#resolveWriteTargets(userId, [
-            {
-                index: 0,
-                normalizedInput,
-            },
+        // The owner is read off the home segment, which deduping never changes.
+        const [[resolvedTarget], storageOwner] = await Promise.all([
+            this.#resolveWriteTargets(userId, [
+                {
+                    index: 0,
+                    normalizedInput,
+                },
+            ]),
+            this.#storageOwnerOf(normalizedInput.path, userId),
         ]);
         if (!resolvedTarget) {
             throw new Error('Failed to resolve write target');
@@ -3760,10 +3786,6 @@ export class FSService extends PuterService {
         normalizedInput.thumbnail = null;
 
         const existingSize = existingEntry?.size ?? 0;
-        const storageOwner = await this.#storageOwnerOf(
-            normalizedInput.path,
-            userId,
-        );
         const ownerAllowanceMax = this.#allowanceOverrideFor(
             storageOwner,
             userId,
@@ -3941,18 +3963,17 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map(
-            (update): PromiseSettledResult<FSEntry> =>
-                isValid(update)
-                    ? stored[next++]
-                    : {
-                          status: 'rejected',
-                          reason: new HttpError(
-                              400,
-                              'Invalid file entry identifier for thumbnail update',
-                              { legacyCode: 'bad_request' },
-                          ),
-                      },
+        return updates.map((update): PromiseSettledResult<FSEntry> =>
+            isValid(update)
+                ? stored[next++]
+                : {
+                      status: 'rejected',
+                      reason: new HttpError(
+                          400,
+                          'Invalid file entry identifier for thumbnail update',
+                          { legacyCode: 'bad_request' },
+                      ),
+                  },
         );
     }
 
@@ -4165,7 +4186,7 @@ export class FSService extends PuterService {
                 this.stores.s3Object.resolveRegion(entry.bucketRegion),
             );
         } catch (err) {
-            if (isNoSuchKeyError(err)) {
+            if (isMissingObjectError(err)) {
                 await this.#handleGhostFile(entry, objectKey);
                 throw new HttpError(404, 'File contents are missing', {
                     legacyCode: 'subject_does_not_exist',
@@ -4244,7 +4265,7 @@ export class FSService extends PuterService {
      * `#findDedupedPath` but operates on the parent+name shape.
      */
     async #findDedupedName(
-        parentEntry: FSEntry,
+        parentEntry: Pick<FSEntry, 'path'>,
         name: string,
     ): Promise<string> {
         const repo = this.stores.fsEntry;
@@ -4915,7 +4936,7 @@ export class FSService extends PuterService {
         try {
             const username = (await this.stores.user.getById(userId))?.username;
             if (!username) return;
-            const path = `/${username}/AppData/${appUid}`;
+            const path = appDataRootPath(username, appUid);
             const root = await this.stores.fsEntry.getEntryByPath(path, {
                 lineage: false,
                 skipCache: true,
@@ -4995,21 +5016,24 @@ export class FSService extends PuterService {
             after?: FSEntry;
             done: boolean;
         }> = [{ dirs: [root], done: false }];
+        const openDirs = new Set([root.uuid]);
         while (stack.length > 0) {
             const frame = stack[stack.length - 1]!;
             if (frame.done) {
                 stack.pop();
+                for (const dir of frame.dirs) openDirs.delete(dir.uuid);
                 // The root itself is the caller's.
                 if (stack.length > 0) await leave(frame.dirs);
                 continue;
             }
-            const page = await this.stores.fsEntry.listChildrenOfParents(
+            const listed = await this.stores.fsEntry.listChildrenOfParents(
                 frame.dirs,
                 { limit, after: frame.after },
             );
-            frame.done = page.length < limit;
+            frame.done = listed.length < limit;
+            frame.after = listed[listed.length - 1];
+            const page = listed.filter((entry) => !openDirs.has(entry.uuid));
             if (page.length === 0) continue;
-            frame.after = page[page.length - 1];
             const dirs = await visit(page);
             let batches: FSEntry[][] = [];
             for (let i = 0; i < dirs.length; i += batchSize) {
@@ -5029,8 +5053,10 @@ export class FSService extends PuterService {
                 if (empty.length > 0) await leave(empty.flat());
                 batches = batches.filter((_, i) => probes[i]?.length);
             }
-            for (const batch of batches)
+            for (const batch of batches) {
+                for (const dir of batch) openDirs.add(dir.uuid);
                 stack.push({ dirs: batch, done: false });
+            }
         }
     }
 
@@ -5307,6 +5333,56 @@ export class FSService extends PuterService {
         this.#dispatchEvents(name, entry, { movedFrom });
     }
 
+    async #undoMoveThatBreaksTree(
+        source: FSEntry,
+        destinationParent: FSEntry,
+        metadataPatched: boolean,
+    ): Promise<void> {
+        // A home folder never moves, so its chain is just itself.
+        if (
+            destinationParent.parentUid === null &&
+            destinationParent.parentId === null
+        ) {
+            return;
+        }
+        const chain = await this.stores.fsEntry.getAncestorUuidsFromPrimary(
+            destinationParent.uuid,
+        );
+        const loops = chain.uuids.includes(source.uuid);
+        if (chain.complete && !loops) return;
+        const restore = (name: string, path: string) =>
+            this.stores.fsEntry.updateEntry(source.uuid, {
+                name,
+                path,
+                userId: source.userId,
+                parentId: source.parentId,
+                parentUid: source.parentUid,
+                modified: source.modified,
+                ...(metadataPatched ? { metadata: source.metadata } : {}),
+            });
+        try {
+            await restore(source.name, source.path);
+        } catch (err) {
+            if (!isUniqueViolation(err)) throw err;
+            // Its old name was taken meanwhile; the subtree follows the new one.
+            const parentPath = pathPosix.dirname(source.path);
+            const name = await this.#findDedupedName(
+                { path: parentPath },
+                source.name,
+            );
+            const path = pathPosix.join(parentPath, name);
+            await restore(name, path);
+            await this.stores.fsEntry.updatePathPrefixForUser(
+                source.userId,
+                source.path,
+                path,
+                undefined,
+                source.uuid,
+            );
+        }
+        throw loops ? moveIntoItselfError() : unreachableDestinationError();
+    }
+
     /**
      * Move an entry to a new parent (and optionally rename in the same op).
      * Works for files and directories. Updates descendant paths when moving a
@@ -5357,9 +5433,7 @@ export class FSService extends PuterService {
             (destinationParent.uuid === source.uuid ||
                 destinationParent.path.startsWith(`${source.path}/`))
         ) {
-            throw new HttpError(400, 'Cannot move a directory into itself', {
-                legacyCode: 'cannot_move_directory_into_itself',
-            });
+            throw moveIntoItselfError();
         }
 
         // Authorized without write there, so a collision must not answer.
@@ -5462,6 +5536,13 @@ export class FSService extends PuterService {
                 );
             }
             updated = await applyMove(name);
+        }
+        if (source.isDir) {
+            await this.#undoMoveThatBreaksTree(
+                source,
+                destinationParent,
+                metadataPatch !== undefined,
+            );
         }
         const finalPath = pathIn(name);
 
@@ -5891,7 +5972,7 @@ export class FSService extends PuterService {
         // A ghost file — DB row present with a non-null bucket but its backing
         // S3 object gone. Mirror `readContent`: clean up the orphan and surface
         // a 404 instead of the copy's NoSuchKey.
-        if (isNoSuchKeyError(reason)) {
+        if (isMissingObjectError(reason)) {
             await this.#handleGhostFile(
                 failed.item.source,
                 failed.item.source.uuid,

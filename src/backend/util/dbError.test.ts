@@ -18,7 +18,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { isMissingParentViolation, isUniqueViolation } from './dbError.js';
+import {
+    isCharsetMismatch,
+    isMissingParentViolation,
+    isMissingTable,
+    isUniqueViolation,
+} from './dbError.js';
 
 describe('isUniqueViolation', () => {
     it('matches UNIQUE / PRIMARY KEY violations across the supported drivers', () => {
@@ -89,5 +94,82 @@ describe('isMissingParentViolation', () => {
         expect(isMissingParentViolation(undefined)).toBe(false);
         expect(isMissingParentViolation('boom')).toBe(false);
         expect(isMissingParentViolation({})).toBe(false);
+    });
+});
+
+describe('isMissingTable', () => {
+    it('matches a missing table across the supported drivers', () => {
+        expect(isMissingTable({ code: 'ER_NO_SUCH_TABLE' })).toBe(true);
+        expect(isMissingTable({ errno: 1146 })).toBe(true);
+        expect(isMissingTable({ code: '42P01' })).toBe(true);
+        expect(
+            isMissingTable(new Error('SQLITE_ERROR: no such table: feedback')),
+        ).toBe(true);
+        expect(
+            isMissingTable(new Error("Table 'puter.feedback' doesn't exist")),
+        ).toBe(true);
+        expect(
+            isMissingTable(new Error('relation "feedback" does not exist')),
+        ).toBe(true);
+    });
+
+    it('ignores other missing things and other errors', () => {
+        expect(
+            isMissingTable(new Error('column "foo" does not exist')),
+        ).toBe(false);
+        expect(isMissingTable({ code: 'ER_DUP_ENTRY', errno: 1062 })).toBe(
+            false,
+        );
+        expect(isMissingTable(null)).toBe(false);
+        expect(isMissingTable(undefined)).toBe(false);
+    });
+});
+
+describe('isCharsetMismatch', () => {
+    const mix = (code: string, sqlMessage: string) => ({ code, sqlMessage });
+
+    it('matches a literal MySQL could not convert to the column charset', () => {
+        expect(
+            isCharsetMismatch(
+                mix(
+                    'ER_CANT_AGGREGATE_2COLLATIONS',
+                    "Illegal mix of collations (ascii_general_ci,IMPLICIT) and (utf8mb4_unicode_ci,COERCIBLE) for operation '='",
+                ),
+            ),
+        ).toBe(true);
+        // `IN` with two values.
+        expect(
+            isCharsetMismatch(
+                mix(
+                    'ER_CANT_AGGREGATE_3COLLATIONS',
+                    "Illegal mix of collations (latin1_swedish_ci,IMPLICIT), (utf8mb4_unicode_ci,COERCIBLE), (utf8mb4_unicode_ci,COERCIBLE) for operation ' IN '",
+                ),
+            ),
+        ).toBe(true);
+    });
+
+    it('leaves the n-operand form alone, which names no operands', () => {
+        expect(
+            isCharsetMismatch(
+                mix(
+                    'ER_CANT_AGGREGATE_NCOLLATIONS',
+                    "Illegal mix of collations for operation ' IN '",
+                ),
+            ),
+        ).toBe(false);
+    });
+
+    it('leaves a mismatch between two columns, and other errors, alone', () => {
+        expect(
+            isCharsetMismatch(
+                mix(
+                    'ER_CANT_AGGREGATE_2COLLATIONS',
+                    "Illegal mix of collations (latin1_swedish_ci,IMPLICIT) and (utf8mb4_unicode_ci,IMPLICIT) for operation '='",
+                ),
+            ),
+        ).toBe(false);
+        expect(isCharsetMismatch({ code: 'ER_DUP_ENTRY' })).toBe(false);
+        expect(isCharsetMismatch(new Error('COERCIBLE'))).toBe(false);
+        expect(isCharsetMismatch(null)).toBe(false);
     });
 });

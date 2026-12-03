@@ -24,6 +24,7 @@ import type { DriverStreamResult } from '../../../../meta.js';
 import {
     upstreamBodyStream,
     upstreamFetch,
+    upstreamJson,
 } from '../../../../util/upstreamErrors.js';
 import { SAMPLE_AUDIO_URL } from '../../../shared/testMode.js';
 import type {
@@ -46,6 +47,8 @@ const VOICES_TTL_MS = 10 * 60 * 1000;
 // ElevenLabs voice IDs are 20 alphanumeric characters.
 const VOICE_ID_PATTERN = /^[A-Za-z0-9]{20}$/;
 const VOICE_SEARCH_MAX_PAGES = 5;
+/** Largest voice-listing reply read; an account's library runs to megabytes. */
+const MAX_VOICES_REPLY_BYTES = 32 * 1024 * 1024;
 // OpenAI-style `response_format` names. ElevenLabs ignored the body field
 // these used to travel in, so callers passing them always got MP3; map them to
 // the closest native format instead of letting the vendor reject them.
@@ -144,12 +147,19 @@ export class ElevenLabsTTSProvider implements ITTSProvider {
     private async fetchVoices(): Promise<ITTSVoice[]> {
         const res = await this.request('/v1/voices');
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const data: any = await res.json();
-        const voices = Array.isArray(data?.voices)
-            ? data.voices
-            : Array.isArray(data)
-              ? data
-              : [];
+        const data: any = await upstreamJson(
+            'elevenlabs',
+            'ElevenLabs',
+            res,
+            MAX_VOICES_REPLY_BYTES,
+        );
+        const voices = (
+            Array.isArray(data?.voices)
+                ? data.voices
+                : Array.isArray(data)
+                  ? data
+                  : []
+        ).filter((voice: unknown) => voice && typeof voice === 'object');
 
         return (
             voices
@@ -216,7 +226,12 @@ export class ElevenLabsTTSProvider implements ITTSProvider {
             if (pageToken) params.set('next_page_token', pageToken);
             const res = await this.request(`/v2/voices?${params}`);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const data: any = await res.json();
+            const data: any = await upstreamJson(
+                'elevenlabs',
+                'ElevenLabs',
+                res,
+                MAX_VOICES_REPLY_BYTES,
+            );
             for (const entry of Array.isArray(data?.voices)
                 ? data.voices
                 : []) {

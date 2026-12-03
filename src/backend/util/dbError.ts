@@ -61,3 +61,48 @@ export function isMissingParentViolation(err: unknown): boolean {
     }
     return errno === 1216 || errno === 1452; // mysql; 1452 is the InnoDB form
 }
+
+/**
+ * True when a query failed because its table doesn't exist: MySQL
+ * `ER_NO_SUCH_TABLE` (1146), Postgres `42P01`, or SQLite's `no such table`.
+ * Other "does not exist" errors (a missing column, say) don't count.
+ */
+export function isMissingTable(err: unknown): boolean {
+    const { code, errno, message } = (err ?? {}) as {
+        code?: unknown;
+        errno?: unknown;
+        message?: unknown;
+    };
+    if (code === 'ER_NO_SUCH_TABLE' || errno === 1146 || code === '42P01') {
+        return true;
+    }
+    return /no such table|Table '[^']+' doesn't exist|relation "[^"]+" does not exist/i.test(
+        String(message ?? err),
+    );
+}
+
+// The n-operand form (`IN` with three or more values) names no operands, so it
+// can't be told from two columns that disagree. A lookup that builds such a
+// list checks its values with `fitsCharset` first.
+const COLLATION_MIX_CODES = new Set([
+    'ER_CANT_AGGREGATE_2COLLATIONS',
+    'ER_CANT_AGGREGATE_3COLLATIONS',
+]);
+
+/**
+ * True when MySQL refused a comparison because a value in the statement does
+ * not convert to the column's charset (see `narrowCharset.ts`). `COERCIBLE`
+ * marks a literal operand, which tells this apart from two columns that
+ * genuinely disagree.
+ */
+export function isCharsetMismatch(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const { code, message, sqlMessage } = err as {
+        code?: unknown;
+        message?: unknown;
+        sqlMessage?: unknown;
+    };
+    if (typeof code !== 'string' || !COLLATION_MIX_CODES.has(code))
+        return false;
+    return String(sqlMessage ?? message ?? '').includes('COERCIBLE');
+}

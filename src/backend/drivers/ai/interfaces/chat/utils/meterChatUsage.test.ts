@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../../../../../core/actor.js';
 import { ALIBABA_MODELS } from '../../../providers/alibaba/chat/models.js';
 import { BYTEPLUS_MODELS } from '../../../providers/byteplus/chat/models.js';
@@ -29,9 +29,9 @@ import { MISTRAL_MODELS } from '../../../providers/mistral/chat/models.js';
 import { MOONSHOT_MODELS } from '../../../providers/moonshot/chat/models.js';
 import { ZAI_MODELS } from '../../../providers/zai/chat/models.js';
 import type { IChatModel } from '../types.js';
-import { meterChatUsage } from './meterChatUsage.js';
+import { meterChatUsage, warnUnreadUsageFields } from './meterChatUsage.js';
 import { splitCachedPrompt } from '../../../protocols/openaiCompatible/OpenAIUtil.js';
-import { usageCost } from './pricing.js';
+import { costsForRequest, usageCost } from './pricing.js';
 
 type Recorded = [Record<string, number>, string, Record<string, number>];
 
@@ -209,6 +209,234 @@ describe('meterChatUsage', () => {
     });
 });
 
+// Warnings dedupe per process by provider and field, so each test uses
+// providers of its own.
+describe('unread usage fields', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const warnings = () =>
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = new Set([
+        'prompt_tokens',
+        'completion_tokens',
+        'prompt_tokens_details.cached_tokens',
+        'iterations',
+    ]);
+
+    it('warns once per provider and field path, whatever the model', () => {
+        const warn = warnings();
+        const usage = {
+            prompt_tokens: 10,
+            web_search_requests: 3,
+            prompt_tokens_details: { cached_tokens: 2, audio_tokens: 40 },
+        };
+
+        warnUnreadUsageFields('once:model-a', usage, read);
+        warnUnreadUsageFields('once:model-b', usage, read);
+
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field web_search_requests on once:model-a is not read by metering',
+            '[ai-chat] usage field prompt_tokens_details.audio_tokens on once:model-a is not read by metering',
+        ]);
+    });
+
+    it('warns again for another provider', () => {
+        const warn = warnings();
+        warnUnreadUsageFields('first:m', { image_tokens: 1 }, read);
+        warnUnreadUsageFields('second:m', { image_tokens: 1 }, read);
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field image_tokens on first:m is not read by metering',
+            '[ai-chat] usage field image_tokens on second:m is not read by metering',
+        ]);
+    });
+
+    it('stays quiet for zero, missing and non-count values', () => {
+        const warn = warnings();
+        warnUnreadUsageFields(
+            'quiet:m',
+            {
+                zero: 0,
+                nothing: null,
+                tier: 'priority',
+                flag: true,
+                notANumber: Number.NaN,
+                infinite: Number.POSITIVE_INFINITY,
+                list: [1, 2],
+                nested: { zero: 0, label: 'x' },
+            },
+            read,
+        );
+        warnUnreadUsageFields('quiet:m', undefined, read);
+        warnUnreadUsageFields('quiet:m', 'usage', read);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('stays quiet for read fields and everything under a read path', () => {
+        const warn = warnings();
+        warnUnreadUsageFields(
+            'known:m',
+            {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                prompt_tokens_details: { cached_tokens: 4 },
+                iterations: { input_tokens: 7 },
+            },
+            read,
+        );
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('survives a cyclic usage object, following it only to the depth limit', () => {
+        const warn = warnings();
+        const cyclic: Record<string, unknown> = { cycle_tokens: 3 };
+        cyclic.self = cyclic;
+        expect(() => warnUnreadUsageFields('cyclic:m', cyclic, read)).not.toThrow();
+        const lines = warn.mock.calls.flat();
+        expect(lines[0]).toBe(
+            '[ai-chat] usage field cycle_tokens on cyclic:m is not read by metering',
+        );
+        expect(lines).toHaveLength(6);
+    });
+
+    it('ignores a usage object whose field throws when read', () => {
+        const warn = warnings();
+        const usage = Object.defineProperty({ prompt_tokens: 10 }, 'broken', {
+            enumerable: true,
+            get: () => {
+                throw new Error('unreadable');
+            },
+        });
+        expect(() =>
+            warnUnreadUsageFields('throwing:m', usage, read),
+        ).not.toThrow();
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('stops descending past a fixed depth, however deep the payload nests', () => {
+        const warn = warnings();
+        const usage = {
+            shallow_tokens: 2,
+            nested: JSON.parse(
+                `${'{"d":'.repeat(5_000)}{"buried_tokens":1}${'}'.repeat(5_000)}`,
+            ),
+        };
+        expect(() => warnUnreadUsageFields('deep:m', usage, read)).not.toThrow();
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field shallow_tokens on deep:m is not read by metering',
+        ]);
+    });
+
+    it('caps the warnings and the work one payload can cause', () => {
+        const warn = warnings();
+        const wide = Object.fromEntries(
+            Array.from({ length: 100_000 }, (_, i) => [`k${i}`, 1]),
+        );
+        warnUnreadUsageFields('wide:m', wide, read);
+        expect(warn).toHaveBeenCalledTimes(20);
+    });
+
+    it('bounds a cycle that branches at every level', () => {
+        const warn = warnings();
+        const hub: Record<string, unknown> = {};
+        for (let i = 0; i < 50; i++) hub[`h${i}`] = hub;
+        const started = Date.now();
+        warnUnreadUsageFields('hub:m', hub, read);
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(warn).not.toHaveBeenCalled();
+    });
+});
+
+// Warnings dedupe per process, so each test uses metering keys of its own.
+describe('unpriced usage keys', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const warnings = () =>
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    it('warns once per metering key and usage key billed at a base rate', () => {
+        const warn = warnings();
+        const { calls, metering } = recordingMetering();
+        const usage = { prompt_tokens: 10, completion_tokens: 2, cached_tokens: 4 };
+
+        meterChatUsage(metering, actor, 'p:once', model, usage);
+        meterChatUsage(metering, actor, 'p:once', model, usage);
+
+        expect(warn.mock.calls).toEqual([
+            [
+                "[ai-chat] no rate for usage key cached_tokens on p:once; billed at the model's input rate",
+            ],
+        ]);
+        expect(calls.map(([, , costs]) => costs)).toEqual([
+            { prompt_tokens: 30, completion_tokens: 30, cached_tokens: 12 },
+            { prompt_tokens: 30, completion_tokens: 30, cached_tokens: 12 },
+        ]);
+    });
+
+    it('warns again for a new usage key or another metering key', () => {
+        const warn = warnings();
+        const { metering } = recordingMetering();
+
+        meterChatUsage(metering, actor, 'p:again', model, { cached_tokens: 4 });
+        meterChatUsage(metering, actor, 'p:again', model, {
+            cached_tokens: 4,
+            audio_output_tokens: 1,
+        });
+        meterChatUsage(metering, actor, 'q:again', model, { cached_tokens: 4 });
+
+        expect(warn.mock.calls.flat()).toEqual([
+            "[ai-chat] no rate for usage key cached_tokens on p:again; billed at the model's input rate",
+            "[ai-chat] no rate for usage key audio_output_tokens on p:again; billed at the model's output rate",
+            "[ai-chat] no rate for usage key cached_tokens on q:again; billed at the model's input rate",
+        ]);
+    });
+
+    it('stays quiet for keys a cost override prices', () => {
+        const warn = warnings();
+        const { metering } = recordingMetering();
+        meterChatUsage(
+            metering,
+            actor,
+            'p:override',
+            model,
+            { prompt_tokens: 10, web_search_calls: 2 },
+            { costOverrides: { web_search_calls: 1000 } },
+        );
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('records and returns the charge when the warning itself throws', () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {
+            throw new Error('log sink closed');
+        });
+        const { calls, metering } = recordingMetering();
+        const usage = { prompt_tokens: 10, cached_tokens: 4 };
+
+        const metered = meterChatUsage(metering, actor, 'p:throws', model, usage);
+
+        const costs = { prompt_tokens: 30, cached_tokens: 12 };
+        expect(metered).toEqual({ usage, costs });
+        expect(calls).toEqual([[usage, 'p:throws', costs]]);
+    });
+
+    it('stays quiet when the upstream bill is authoritative', () => {
+        const warn = warnings();
+        const { metering } = recordingMetering();
+        meterChatUsage(
+            metering,
+            actor,
+            'gw:authoritative',
+            gatewayModel,
+            { prompt: 10, completion: 2, cache_write_tokens: 5 },
+            { authoritativeUsd: 0.25 },
+        );
+        expect(warn).not.toHaveBeenCalled();
+    });
+});
+
 // Every catalog the hand-rolled `amount * costs[key]` pricing used to bill.
 // A cached read is priced once, at the model's cache rate, or at its input
 // rate when it publishes none; it is never free on a paid model.
@@ -236,18 +464,19 @@ describe('cached reads on OpenAI-compatible catalogs', () => {
             'k',
             m,
             splitCachedPrompt({
-                prompt_tokens: 1_000_000,
-                completion_tokens: 100_000,
-                prompt_tokens_details: { cached_tokens: 200_000 },
-                total_tokens: 1_100_000,
+                prompt_tokens: 100_000,
+                completion_tokens: 10_000,
+                prompt_tokens_details: { cached_tokens: 20_000 },
+                total_tokens: 110_000,
             }),
         );
-        const costs = m.costs as Record<string, number>;
+        // The rates of a 100,000-token prompt, for a model priced by length.
+        const costs = costsForRequest(m, 100_000) as Record<string, number>;
         const cachedRate = costs.cached_tokens ?? costs.prompt_tokens;
         expect(calls[0]![2]).toEqual({
-            prompt_tokens: 800_000 * costs.prompt_tokens,
-            completion_tokens: 100_000 * costs.completion_tokens,
-            cached_tokens: 200_000 * cachedRate,
+            prompt_tokens: 80_000 * costs.prompt_tokens,
+            completion_tokens: 10_000 * costs.completion_tokens,
+            cached_tokens: 20_000 * cachedRate,
         });
         if (costs.prompt_tokens > 0) expect(cachedRate).toBeGreaterThan(0);
     });

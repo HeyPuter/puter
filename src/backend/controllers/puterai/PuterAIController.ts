@@ -19,14 +19,13 @@
 
 import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
-import { Readable } from 'node:stream';
 import { Context } from '../../core/context.js';
 import { abortOnDisconnect } from '../../core/http/abortOnDisconnect.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import { RouteOptions } from '../../core/http/index.js';
-import { pipeToResponse } from '../../core/http/pipeToResponse.js';
 import { computeNetworkFingerprint } from '../../core/http/middleware/rateLimit.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
+import { asRecord } from '../../core/http/requestBody.js';
 import {
     COUNT_TOKENS,
     type ChatCompletionDriver,
@@ -62,9 +61,6 @@ import {
     renderOpenAIError,
 } from './wireErrors.js';
 
-const GEMINI_DOWNLOAD_BASE =
-    'https://generativelanguage.googleapis.com/download/v1beta/files';
-
 /**
  * OpenAI-/Anthropic-compatible HTTP surface on top of the
  * `puter-chat-completion` driver.
@@ -80,9 +76,7 @@ const GEMINI_DOWNLOAD_BASE =
  * never treated as root tokens). Apps, scoped tokens, and account session
  * ("root") tokens are rejected. The vendor-compatible routes additionally
  * require the account to be on a paid plan. The model listings stay open —
- * clients fetch the catalogue before they have any reason to authenticate — and
- * so does the video proxy, whose signed URLs are handed out by a generation the
- * account already paid for.
+ * clients fetch the catalogue before they have any reason to authenticate.
  */
 export class PuterAIController extends PuterController {
     registerRoutes(router: PuterRouter): void {
@@ -255,115 +249,7 @@ export class PuterAIController extends PuterController {
             publicOpts,
             this.#modelDetails('aiVideo'),
         );
-
-        // -- Video URL proxy -----------------------------------------
-        // Reverse-proxies AI-generated video URLs that can't be given
-        // directly to the client (auth-gated provider downloads). The
-        // URL itself is HMAC-signed, so no additional auth gate — and no
-        // plan gate either: it delivers a video the account already paid to
-        // generate, to whoever holds the link.
-        router.get(
-            '/puterai/video/proxy',
-            {
-                subdomain: 'api',
-                // HMAC-signed but unauthenticated, and it streams provider
-                // bandwidth through us — so the in-flight cap matters as
-                // much as the window.
-                rateLimit: {
-                    scope: 'puterai-video-proxy',
-                    limit: 60,
-                    window: 60_000,
-                    key: 'ip',
-                },
-                concurrent: {
-                    scope: 'puterai-video-proxy',
-                    limit: 5,
-                    key: 'ip',
-                },
-            },
-            this.#videoProxy,
-        );
     }
-
-    #videoProxy = async (req: Request, res: Response): Promise<void> => {
-        const fileId =
-            typeof req.query.fileId === 'string' ? req.query.fileId : '';
-        const provider =
-            typeof req.query.provider === 'string' ? req.query.provider : '';
-        const expires =
-            typeof req.query.expires === 'string' ? req.query.expires : '';
-        const signature =
-            typeof req.query.signature === 'string' ? req.query.signature : '';
-
-        if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
-            res.status(400).send('Invalid or missing fileId parameter');
-            return;
-        }
-        if (!expires || !signature) {
-            res.status(403).send('Missing signature');
-            return;
-        }
-        if (Number(expires) < Date.now() / 1000) {
-            res.status(403).send('Signature expired');
-            return;
-        }
-
-        const secret = this.config.url_signature_secret;
-        if (!secret) {
-            res.status(500).send('URL signature secret not configured');
-            return;
-        }
-        const expected = crypto
-            .createHash('sha256')
-            .update(`${fileId}/video-proxy/${secret}/${expires}`)
-            .digest('hex');
-        // Constant-time compare so signature probing can't time-leak.
-        const sigBuf = Buffer.from(signature, 'hex');
-        const expBuf = Buffer.from(expected, 'hex');
-        if (
-            sigBuf.length !== expBuf.length ||
-            !crypto.timingSafeEqual(sigBuf, expBuf)
-        ) {
-            res.status(403).send('Invalid signature');
-            return;
-        }
-
-        if (provider !== 'gemini') {
-            res.status(400).send('Unsupported provider');
-            return;
-        }
-
-        // Same key used by `gemini-video-generation` driver to mint the asset.
-        const apiKey =
-            this.config.providers?.['gemini-video-generation']?.apiKey;
-        if (!apiKey) {
-            res.status(500).send('Gemini API key not configured');
-            return;
-        }
-
-        // A visitor who leaves stops the download, not just the reply.
-        const upstream = await fetch(
-            `${GEMINI_DOWNLOAD_BASE}/${fileId}:download?alt=media&key=${apiKey}`,
-            { signal: abortOnDisconnect(res) },
-        );
-        if (!upstream.ok) {
-            res.status(upstream.status).send('Failed to fetch video');
-            return;
-        }
-        const contentType = upstream.headers.get('content-type');
-        if (contentType) res.setHeader('Content-Type', contentType);
-
-        if (!upstream.body) {
-            res.status(500).send('Empty response body');
-            return;
-        }
-        void pipeToResponse(
-            Readable.fromWeb(
-                upstream.body as unknown as import('node:stream/web').ReadableStream,
-            ),
-            res,
-        );
-    };
 
     #listModels(driverKey: 'aiChat' | 'aiImage' | 'aiVideo') {
         return async (_req: Request, res: Response): Promise<void> => {
@@ -492,6 +378,8 @@ export class PuterAIController extends PuterController {
                 );
             };
 
+            sendChunk({ role: 'assistant', content: '' });
+
             pipeNdjsonStream(
                 streamResult.stream,
                 (ev) => {
@@ -550,8 +438,7 @@ export class PuterAIController extends PuterController {
                         }
                     } else if (ev.type === 'usage') {
                         usageDetails = ev.usageDetails as
-                            | UsageDetails
-                            | undefined;
+                            UsageDetails | undefined;
                         finishReason = ev.finish_reason as string | undefined;
                     } else if (ev.type === 'error') {
                         res.write(
@@ -700,8 +587,7 @@ export class PuterAIController extends PuterController {
                         sendChunk(ev.text);
                     } else if (ev.type === 'usage') {
                         usageDetails = ev.usageDetails as
-                            | UsageDetails
-                            | undefined;
+                            UsageDetails | undefined;
                         finishReason = ev.finish_reason as string | undefined;
                     } else if (ev.type === 'error') {
                         res.write(
@@ -755,8 +641,7 @@ export class PuterAIController extends PuterController {
                     text: extractTextContent(
                         (
                             messageResult.message as
-                                | Record<string, unknown>
-                                | undefined
+                                Record<string, unknown> | undefined
                         )?.content,
                     ),
                     index: 0,
@@ -881,6 +766,7 @@ export class PuterAIController extends PuterController {
 
             let sequenceNumber = 0;
             let usage: Record<string, unknown> | null = null;
+            let finishReason: string | undefined;
             let messageItem: {
                 id: string;
                 type: string;
@@ -1011,6 +897,7 @@ export class PuterAIController extends PuterController {
                                 unknown
                             >;
                             item.status = 'completed';
+                            item.arguments = started.arguments;
                             sendEvent({
                                 type: 'response.function_call_arguments.done',
                                 output_index: started.outputIndex,
@@ -1068,6 +955,22 @@ export class PuterAIController extends PuterController {
                                 item,
                             });
                         }
+                    } else if (
+                        ev.type === 'reasoning_detail' &&
+                        isReplayableReasoningItem(ev.detail)
+                    ) {
+                        const outputIndex = output.length;
+                        output.push(ev.detail);
+                        sendEvent({
+                            type: 'response.output_item.added',
+                            output_index: outputIndex,
+                            item: ev.detail,
+                        });
+                        sendEvent({
+                            type: 'response.output_item.done',
+                            output_index: outputIndex,
+                            item: ev.detail,
+                        });
                     } else if (ev.type === 'compaction') {
                         // Native shape in the final `output[]`, plus the
                         // canonical SSE event shared with the Anthropic surface.
@@ -1096,6 +999,7 @@ export class PuterAIController extends PuterController {
                         usage = responsesUsage(
                             ev.usageDetails as UsageDetails | undefined,
                         );
+                        finishReason = ev.finish_reason as string | undefined;
                     } else if (ev.type === 'error') {
                         sendEvent({
                             type: 'error',
@@ -1111,8 +1015,9 @@ export class PuterAIController extends PuterController {
                 },
                 {
                     onEnd: () => {
+                        const ending = responseEnding(finishReason);
                         if (messageItem) {
-                            messageItem.status = 'completed';
+                            messageItem.status = ending.status;
                             sendEvent({
                                 type: 'response.output_text.done',
                                 output_index: messageOutputIndex,
@@ -1135,7 +1040,7 @@ export class PuterAIController extends PuterController {
                             });
                         }
                         sendEvent({
-                            type: 'response.completed',
+                            type: `response.${ending.status}`,
                             response: createResponseShell({
                                 responseId,
                                 createdAt,
@@ -1143,7 +1048,7 @@ export class PuterAIController extends PuterController {
                                 body,
                                 output,
                                 usage,
-                                status: 'completed',
+                                ...ending,
                             }),
                         });
                         res.write('data: [DONE]\n\n');
@@ -1173,7 +1078,11 @@ export class PuterAIController extends PuterController {
             (messageResult as unknown as { usageDetails?: UsageDetails })
                 .usageDetails,
         );
-        const outputItems = responseOutputFromResult(messageResult);
+        const ending = responseEnding(wireFinishReason(messageResult));
+        const outputItems = responseOutputFromResult(
+            messageResult,
+            ending.status,
+        );
 
         res.json(
             createResponseShell({
@@ -1183,7 +1092,7 @@ export class PuterAIController extends PuterController {
                 body,
                 output: outputItems,
                 usage,
-                status: 'completed',
+                ...ending,
             }),
         );
     };
@@ -1376,12 +1285,6 @@ const promptCacheArgsFromBody = (
 
 const randomId = (): string => crypto.randomUUID().replace(/-/g, '');
 const generateId = (prefix: string): string => `${prefix}_${randomId()}`;
-
-const asRecord = (value: unknown): Record<string, unknown> => {
-    return value && typeof value === 'object' && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : {};
-};
 
 const toStringOrEmpty = (v: unknown): string =>
     typeof v === 'string' ? v : '';
@@ -1671,6 +1574,16 @@ const normalizeMessageContent = (content: unknown): unknown => {
     return [normalizeContentPart(content)];
 };
 
+const isReasoningItem = (item: unknown): item is Record<string, unknown> =>
+    !!item &&
+    typeof item === 'object' &&
+    (item as Record<string, unknown>).type === 'reasoning';
+
+const isReplayableReasoningItem = (
+    item: unknown,
+): item is Record<string, unknown> =>
+    isReasoningItem(item) && typeof item.encrypted_content === 'string';
+
 const responseInputToMessages = (input: unknown): unknown[] => {
     if (input === undefined || input === null) return [];
     if (typeof input === 'string') return [{ role: 'user', content: input }];
@@ -1681,9 +1594,22 @@ const responseInputToMessages = (input: unknown): unknown[] => {
     }
 
     const messages: unknown[] = [];
+    let reasoningDetails: Record<string, unknown>[] = [];
+    const push = (message: Record<string, unknown>): void => {
+        messages.push(
+            reasoningDetails.length
+                ? { ...message, reasoning_details: reasoningDetails }
+                : message,
+        );
+        reasoningDetails = [];
+    };
     for (const item of input) {
+        if (isReasoningItem(item)) {
+            reasoningDetails.push(item);
+            continue;
+        }
         if (typeof item === 'string') {
-            messages.push({ role: 'user', content: item });
+            push({ role: 'user', content: item });
             continue;
         }
         if (!item || typeof item !== 'object') continue;
@@ -1693,7 +1619,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             // Round-tripped compaction artifact: preserve it as a bare item so
             // `normalize_single_message` wraps it into an internal compaction
             // content block (providers map it back to their native input shape).
-            messages.push({
+            push({
                 type: 'compaction',
                 ...(it.id !== undefined ? { id: it.id } : {}),
                 encrypted_content: it.encrypted_content,
@@ -1701,7 +1627,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             continue;
         }
         if (it.type === 'function_call_output') {
-            messages.push({
+            push({
                 role: 'tool',
                 tool_call_id: it.call_id,
                 content:
@@ -1712,7 +1638,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             continue;
         }
         if (it.type === 'function_call') {
-            messages.push({
+            push({
                 role: 'assistant',
                 content: [
                     {
@@ -1730,7 +1656,7 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             continue;
         }
         if (it.type === 'message' || it.role) {
-            messages.push({
+            push({
                 role:
                     it.role === 'developer'
                         ? 'system'
@@ -1739,7 +1665,14 @@ const responseInputToMessages = (input: unknown): unknown[] => {
             });
             continue;
         }
-        messages.push({ role: 'user', content: normalizeMessageContent(it) });
+        push({ role: 'user', content: normalizeMessageContent(it) });
+    }
+    if (reasoningDetails.length) {
+        throw new HttpError(
+            400,
+            'a `reasoning` item in `input` must be followed by another item',
+            { legacyCode: 'bad_request' },
+        );
     }
     return messages;
 };
@@ -1748,9 +1681,12 @@ const responseInputToMessages = (input: unknown): unknown[] => {
 
 const responseOutputFromResult = (
     result: Extract<IChatCompleteResult, { message?: unknown }>,
+    messageStatus: ResponseEnding['status'],
 ): unknown[] => {
-    const output: unknown[] = [];
     const message = (result.message ?? {}) as Record<string, unknown>;
+    const output: unknown[] = (
+        (message.reasoning_details as unknown[] | undefined) ?? []
+    ).filter(isReplayableReasoningItem);
     const content =
         typeof message.content === 'string'
             ? message.content
@@ -1771,7 +1707,7 @@ const responseOutputFromResult = (
             id: generateId('msg'),
             type: 'message',
             role: 'assistant',
-            status: 'completed',
+            status: messageStatus,
             content: [{ type: 'output_text', text: content, annotations: [] }],
         });
     }
@@ -1804,6 +1740,15 @@ const responseOutputFromResult = (
     return output;
 };
 
+type ResponseEnding =
+    | { status: 'completed'; incompleteReason: null }
+    | { status: 'incomplete'; incompleteReason: 'max_output_tokens' };
+
+const responseEnding = (finishReason: string | undefined): ResponseEnding =>
+    finishReason === 'length'
+        ? { status: 'incomplete', incompleteReason: 'max_output_tokens' }
+        : { status: 'completed', incompleteReason: null };
+
 interface ResponseShellParams {
     responseId: string;
     createdAt: number;
@@ -1811,7 +1756,8 @@ interface ResponseShellParams {
     body: Record<string, unknown>;
     output: unknown[];
     usage?: Record<string, unknown> | null;
-    status: string;
+    status: 'in_progress' | ResponseEnding['status'];
+    incompleteReason?: ResponseEnding['incompleteReason'];
 }
 
 const createResponseShell = ({
@@ -1822,13 +1768,14 @@ const createResponseShell = ({
     output,
     usage,
     status,
+    incompleteReason,
 }: ResponseShellParams): Record<string, unknown> => ({
     id: responseId,
     object: 'response',
     created_at: createdAt,
     status,
     error: null,
-    incomplete_details: null,
+    incomplete_details: incompleteReason ? { reason: incompleteReason } : null,
     instructions: body.instructions ?? null,
     metadata: body.metadata ?? null,
     model,

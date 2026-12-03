@@ -867,6 +867,85 @@ describe('WorkerDriver.create with a configured deploy backend', () => {
         expect(result.errors[0]).toContain('SyntaxError: bad');
     });
 
+    it.each([
+        [10021, 'Uncaught ReferenceError: require is not defined', true],
+        [10021, 'Script startup exceeded CPU time limit.', true],
+        [10006, 'Could not parse your Worker', true],
+        [10027, 'The uploaded Worker exceeded the size limit', true],
+        [10068, 'No event handlers were registered', true],
+        [10021, 'could not read content for part metadata', false],
+        [10021, 'Uncaught Error: internal error; reference = abc123', false],
+        [10021, 'Uncaught Error: internal error in config', true],
+        [10000, 'Internal error', false],
+        [undefined, 'Rate limited', false],
+        [10021, 'Uncaught ReferenceError: require is not defined', false, 429],
+        [10021, 'Uncaught ReferenceError: require is not defined', false, 503],
+    ])(
+        'marks edge error %s "%s" as script-rejected: %s (HTTP %s)',
+        async (code, message, rejected, status = 400) => {
+            const { DEPLOY_SCRIPT_REJECTED } =
+                await import('./WorkerDriver.js');
+            const { user, actor } = await makeUser();
+            const path = `/${user.username}/worker.js`;
+            await writeSource(actor, user.id, path, 'boom');
+            fetchSpy.mockResolvedValueOnce(
+                edgeResponse(
+                    { success: false, errors: [{ code, message }] },
+                    status,
+                ),
+            );
+
+            const result = (await inCtx(actor, () =>
+                target.create({
+                    appId: '',
+                    workerName: `rej-${user.username}`,
+                    filePath: path,
+                }),
+            )) as Record<string | symbol, unknown>;
+
+            expect(result.success).toBe(false);
+            expect(result[DEPLOY_SCRIPT_REJECTED] === true).toBe(rejected);
+            // The flag is for in-process callers, never the API response.
+            expect(JSON.parse(JSON.stringify(result))).toEqual({
+                success: false,
+                errors: [expect.stringContaining(message)],
+                url: null,
+                app_uid: null,
+                app_name: null,
+            });
+        },
+    );
+
+    it('leaves a refusal unmarked when one of its errors is not the script', async () => {
+        const { DEPLOY_SCRIPT_REJECTED } = await import('./WorkerDriver.js');
+        const { user, actor } = await makeUser();
+        const path = `/${user.username}/worker.js`;
+        await writeSource(actor, user.id, path, 'boom');
+        fetchSpy.mockResolvedValueOnce(
+            edgeResponse(
+                {
+                    success: false,
+                    errors: [
+                        { code: 10068, message: 'No event handlers' },
+                        { code: 10000, message: 'Internal error' },
+                    ],
+                },
+                400,
+            ),
+        );
+
+        const result = (await inCtx(actor, () =>
+            target.create({
+                appId: '',
+                workerName: `mix-${user.username}`,
+                filePath: path,
+            }),
+        )) as Record<string | symbol, unknown>;
+
+        expect(result.success).toBe(false);
+        expect(result[DEPLOY_SCRIPT_REJECTED]).toBeUndefined();
+    });
+
     it('returns 500 when the acting user row no longer exists', async () => {
         const ghost: Actor = {
             user: {
@@ -1648,6 +1727,24 @@ describe('WorkerDriver hot reload', () => {
         expect(code.endsWith('v2-updated-body')).toBe(true);
     });
 
+    it('reads a source shared by two workers once per redeploy', async () => {
+        const { user, actor, path, name } = await deployWorker();
+        const second = `${name}-2`;
+        await inCtx(actor, () =>
+            target.create({ appId: '', workerName: second, filePath: path }),
+        );
+        fetchSpy.mockClear();
+        const reads = vi.spyOn(server.stores.s3Object, 'getObjectStream');
+
+        await writeSource(actor, user.id, path, 'v2-shared');
+
+        await waitFor(() => putCalls().length >= 2, 'both hot-reload deploys');
+        expect(putCalls().map(([url]) => url).sort()).toEqual(
+            [`${SCRIPTS_BASE}/${name}/`, `${SCRIPTS_BASE}/${second}/`].sort(),
+        );
+        expect(reads).toHaveBeenCalledTimes(1);
+    });
+
     it('notifies the owner after a successful hot-reload deploy', async () => {
         const { user, actor, path, name } = await deployWorker();
         const notifySpy = vi.spyOn(server.services.notification, 'notify');
@@ -2072,6 +2169,33 @@ describe('WorkerDriver teardown of a worker’s sandbox app', () => {
         });
         await inCtx(actor, () => target.destroy({ workerName: name }));
         expect(await server.stores.app.getByUid(app.uid)).toBeTruthy();
+    });
+
+    it('deletes the sandbox app and announces the delete when the source file is removed', async () => {
+        const { user, actor, app, name, path } = await deploySandboxed();
+        const seen: Array<{ subdomain?: string }> = [];
+        const handler = (_key: string, data: { subdomain?: string }) => {
+            seen.push(data);
+        };
+        server.clients.event.on('subdomain.delete', handler as never);
+        try {
+            const entry = await server.stores.fsEntry.getEntryByPath(path);
+            await inCtx(actor, () =>
+                server.services.fs.remove(user.id, { entry: entry! }),
+            );
+            await waitFor(
+                async () => !(await server.stores.app.getByUid(app.uid)),
+                'sandbox app removal after source delete',
+            );
+        } finally {
+            server.clients.event.off('subdomain.delete', handler as never);
+        }
+        expect(seen.map((data) => data.subdomain)).toContain(
+            `workers.puter.${name}`,
+        );
+        expect(
+            await server.stores.subdomain.getBySubdomain(`workers.puter.${name}`),
+        ).toBeFalsy();
     });
 });
 

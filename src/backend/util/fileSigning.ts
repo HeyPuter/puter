@@ -132,15 +132,18 @@ export const NON_OWNER_SIGNATURE_TTL_SECONDS = 60 * 60;
  * Produce a signed-URL object. The default `expires` timestamp uses a
  * ~317k-year TTL (effectively permanent) — existing clients depend on that
  * default; callers that want shorter-lived signatures can pass their own
- * `ttlSeconds`.
+ * `ttlSeconds`, and `notAfter` caps the expiry at an absolute time.
  */
 export function signFile(
     entry: FSEntry,
     config: SigningConfig,
-    options: { ttlSeconds?: number } = {},
+    options: { ttlSeconds?: number; notAfter?: number } = {},
 ): SignedFile {
     const ttl = options.ttlSeconds ?? 9_999_999_999_999;
-    const expires = Math.ceil(Date.now() / 1000) + ttl;
+    const expires = Math.min(
+        Math.ceil(Date.now() / 1000) + ttl,
+        options.notAfter ?? Number.POSITIVE_INFINITY,
+    );
     const signature = computeOwnerBoundSignature(
         entry.uuid,
         'read',
@@ -290,25 +293,6 @@ export function verifySignature(
     throw new HttpError(403, 'Authentication failed', {
         legacyCode: 'forbidden',
     });
-}
-
-/**
- * Non-throwing variant that returns whether the signature is valid for the
- * given action. Useful when callers want to attempt `write` auth and fall back
- * to `read` without triggering error propagation.
- */
-export function isSignatureValid(
-    query: SignedQuery,
-    action: SignAction,
-    config: SigningConfig,
-    ownerUserId: number | null,
-): boolean {
-    try {
-        verifySignature(query, action, config, ownerUserId);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 // Where mime-types' preferred type differs from what this has always reported.

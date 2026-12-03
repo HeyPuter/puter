@@ -21,6 +21,8 @@ puter.hosting.create(options)
 
 A string containing the name of the subdomain you want to create.
 
+Both forms also accept the site's full host, such as `example.puter.site` or `example.puter.com`, and use only the subdomain part.
+
 #### `dirPath` (String) (required)
 
 A string containing the path to the directory you want to serve.
@@ -42,7 +44,7 @@ A `Promise` that will resolve to a [`Subdomain`](/Objects/subdomain/) object whe
 
 ## Errors
 
-If a subdomain with the given name already exists, the promise will be rejected with an error. If the path does not exist, the promise will be rejected with an error.
+If a subdomain with the given name already exists, the promise will be rejected with an error. If the path does not exist, the promise will be rejected with an error. If your app publishes a folder that holds the AppData of another app that sets [`share_app_data`](/Perms/appData/#keeping-your-own-data-private) to `false`, the promise is rejected with a `forbidden` error.
 
 ## Cached and uncached URLs
 

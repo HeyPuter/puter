@@ -6,39 +6,40 @@ import {
     describe,
     expect,
     it,
+    onTestFinished,
     vi,
 } from 'vitest';
 import murmurhash from 'murmurhash';
 import type { Actor } from '../../core/actor.ts';
 import { SYSTEM_ACTOR, makeActor as resolveActor } from '../../core/actor.ts';
 import { PuterServer } from '../../server.ts';
+import { testJobContext } from '../jobs/jobsTestUtil.ts';
 import { bucketTag } from '../../stores/metering/MeteringBufferStore.ts';
-import { setupTestServer } from '../../testUtil.ts';
+import { actorMonthRecord, setupTestServer } from '../../testUtil.ts';
+import type { IConfig } from '../../types.ts';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
+    DEFAULT_STORAGE_RESERVE_SHARE,
     ORG_SEAT_FREE_SUBSCRIPTION,
     UNLIMITED_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
     GLOBAL_APP_KEY,
-    METRICS_PREFIX,
     METRICS_V2_PREFIX,
     OTHER_USAGE_TYPE,
     PERIOD_ESCAPE,
     POLICY_PREFIX,
     USAGE_DETAIL_SHARD_COUNT,
-    V1_CLAIM_THROUGH_MONTH,
     isFreeSubscription,
     subscriptionOverride,
 } from './consts.ts';
 import { subscriptionSatisfies } from './enforcement.ts';
 import type { MeteringService } from './MeteringService.ts';
-import type { UsageInput } from './types.ts';
+import type { CreditHold, UsageInput } from './types.ts';
 import { detailShardOf } from './usageDetail.ts';
 import { toMicroCents } from './utils.ts';
 
-/** A month whose recurring-charge claim still uses the v1 key. */
+/** A month before `OCTOBER_MONTH_ISO`. */
 const SEPTEMBER_MONTH_ISO = '2026-09-25T12:00:00Z';
-/** A month whose claim uses the v2 key like everything else. */
 const OCTOBER_MONTH_ISO = '2026-10-15T12:00:00Z';
 
 const escape = (usageType: string) => usageType.replace(/\./g, PERIOD_ESCAPE);
@@ -228,9 +229,9 @@ describe('MeteringService', () => {
             expect(await target.getActorSubscription(defaulted)).toMatchObject({
                 id: 'generous-default',
             });
-            expect(await target.actorHasPaidSubscription(defaulted)).toBe(
-                false,
-            );
+            expect(
+                (await target.getActorSubscriptionStatus(defaulted)).paid,
+            ).toBe(false);
         });
 
         it('calls the same plan paid once something subscribed the actor to it', async () => {
@@ -248,9 +249,9 @@ describe('MeteringService', () => {
                     id: 'bought-plan',
                 },
             );
-            expect(await target.actorHasPaidSubscription(subscribed)).toBe(
-                true,
-            );
+            expect(
+                (await target.getActorSubscriptionStatus(subscribed)).paid,
+            ).toBe(true);
         });
 
         it('counts unlimited as paid, so a deployment that turned it on keeps its caps', async () => {
@@ -264,9 +265,9 @@ describe('MeteringService', () => {
                 expect((await target.getActorSubscription(anyone)).id).toBe(
                     UNLIMITED_SUBSCRIPTION,
                 );
-                expect(await target.actorHasPaidSubscription(anyone)).toBe(
-                    true,
-                );
+                expect(
+                    (await target.getActorSubscriptionStatus(anyone)).paid,
+                ).toBe(true);
             } finally {
                 cfg.unlimitedMetering = saved;
             }
@@ -289,9 +290,9 @@ describe('MeteringService', () => {
             expect((await target.getActorSubscription(actorOnGhost)).id).toBe(
                 'registered-default',
             );
-            expect(await target.actorHasPaidSubscription(actorOnGhost)).toBe(
-                false,
-            );
+            expect(
+                (await target.getActorSubscriptionStatus(actorOnGhost)).paid,
+            ).toBe(false);
         });
 
         it('calls a free plan unpaid even when it was subscribed to', async () => {
@@ -299,7 +300,9 @@ describe('MeteringService', () => {
                 async () => ORG_SEAT_FREE_SUBSCRIPTION,
             );
             const seat = makeActor();
-            expect(await target.actorHasPaidSubscription(seat)).toBe(false);
+            expect(
+                (await target.getActorSubscriptionStatus(seat)).paid,
+            ).toBe(false);
         });
 
         it('counts a plan registered as free as free wherever free-ness is asked', async () => {
@@ -315,7 +318,9 @@ describe('MeteringService', () => {
             expect((await target.getActorSubscription(holder)).id).toBe(
                 'registered-free',
             );
-            expect(await target.actorHasPaidSubscription(holder)).toBe(false);
+            expect(
+                (await target.getActorSubscriptionStatus(holder)).paid,
+            ).toBe(false);
             expect(isFreeSubscription('registered-free')).toBe(true);
             expect(subscriptionSatisfies('registered-free', true)).toBe(false);
             expect(
@@ -1009,6 +1014,39 @@ describe('MeteringService', () => {
             expect(record).toMatchObject({ cost: 100, units: 2, count: 1 });
         });
 
+        it('settles the allowance without waiting for the detail write', async () => {
+            const totalsKey = `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${currentMonthString()}`;
+            let releaseDetail!: () => void;
+            const detailGate = new Promise<void>((resolve) => {
+                releaseDetail = resolve;
+            });
+            const buffer = server.stores.meteringBuffer;
+            const original = buffer.incr.bind(buffer);
+            let settled = false;
+            const spy = vi
+                .spyOn(buffer, 'incr')
+                .mockImplementation(async (input) => {
+                    if (input.key.includes(':detail:')) await detailGate;
+                    if (
+                        input.key === totalsKey &&
+                        'allowanceUsed' in input.pathAndAmountMap
+                    ) {
+                        settled = true;
+                    }
+                    return original(input);
+                });
+            try {
+                const pending = target.incrementUsage(actor, 'kv:read', 2, 50);
+                await waitFor(() => expect(settled).toBe(true));
+                releaseDetail();
+                const result = await pending;
+                expect(result['kv:read']).toMatchObject({ cost: 50, units: 2 });
+            } finally {
+                releaseDetail();
+                spy.mockRestore();
+            }
+        });
+
         it('accumulates across calls', async () => {
             await target.incrementUsage(actor, 'kv:read', 1, 10);
             const second = await target.incrementUsage(actor, 'kv:read', 3, 20);
@@ -1101,7 +1139,10 @@ describe('MeteringService', () => {
             });
             await target.incrementUsage(appActor, 'kv:read', 1, 100);
             await waitFor(async () => {
-                const u = await target.getActorAppUsage(appActor, 'my-app');
+                const u = await target.getActorCurrentMonthAppUsageDetails(
+                    appActor,
+                    'my-app',
+                );
                 expect(u.total).toBe(100);
             });
         });
@@ -1462,6 +1503,118 @@ describe('MeteringService', () => {
             );
             alarmSpy.mockRestore();
         });
+
+        it('counts owed overdraft as budget, but not spend past it', async () => {
+            const owingActor: Actor = { user: makeUser() };
+            const allowance = (await target.getActorSubscription(owingActor))
+                .monthUsageAllowance;
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+
+            const headroom = await target.getUsageHeadroom(owingActor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(owingActor, allowance * 3, {
+                within: { ...headroom, overdraft: allowance * 3 },
+            });
+            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
+            for (let i = 0; i < 3; i++) {
+                await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            }
+            await (hold as CreditHold).release();
+            expect(
+                (
+                    await target.getActorAddons(owingActor, {
+                        consistentRead: true,
+                    })
+                ).overdrawn,
+            ).toBe(allowance * 3);
+            expect(wasOveruseAlarmed(alarmSpy)).toBe(false);
+
+            // Nothing backs this one, so it is dropped rather than owed.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            expect(alarmSpy).toHaveBeenCalledWith(
+                expect.stringContaining('usage exceeded'),
+                expect.stringContaining('(2x their monthly credits)'),
+                expect.objectContaining({ overdrawn: allowance * 3 }),
+                'warning',
+            );
+            alarmSpy.mockRestore();
+        });
+
+        it('does not count credit that repays owed spend twice', async () => {
+            const owingActor: Actor = { user: makeUser() };
+            const allowance = (await target.getActorSubscription(owingActor))
+                .monthUsageAllowance;
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            const headroom = await target.getUsageHeadroom(owingActor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(owingActor, allowance * 2, {
+                within: { ...headroom, overdraft: allowance * 2 },
+            });
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            await (hold as CreditHold).release();
+            // Dropped, which takes net usage to 2x.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+
+            await target.updateAddonCredit(owingActor.user.uuid!, allowance);
+            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
+            // Repays `allowance` of the debt; net usage stays at 2x.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, 1_000);
+
+            expect(
+                (
+                    await target.getActorAddons(owingActor, {
+                        consistentRead: true,
+                    })
+                ).overdrawn,
+            ).toBe(allowance);
+            expect(wasOveruseAlarmed(alarmSpy)).toBe(false);
+            alarmSpy.mockRestore();
+        });
+
+        it('does not count owed spend the allowance pays off as new usage', async () => {
+            const policy = {
+                id: 'overuse-allowance-raise',
+                monthUsageAllowance: 50_000_000,
+                monthlyStorageAllowance: 1024 * 1024 * 1024,
+            };
+            target.registerPolicy(policy);
+            target.registerSubscriptionResolver(async () => policy.id);
+            const owingActor: Actor = { user: makeUser() };
+            const allowance = policy.monthUsageAllowance;
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+            const headroom = await target.getUsageHeadroom(owingActor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(owingActor, allowance * 2, {
+                within: { ...headroom, overdraft: allowance * 2 },
+            });
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            await (hold as CreditHold).release();
+            // Dropped, which takes net usage to 3x.
+            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+
+            // A plan change doubles the allowance, and its headroom pays off
+            // half the debt. Net usage stays at 2x the new allowance.
+            await target.setMonthAllowance(
+                owingActor.user.uuid!,
+                policy.id,
+                allowance * 2,
+            );
+            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
+            await target.incrementUsage(owingActor, 'ai:chat', 1, 1_000);
+
+            expect(
+                (
+                    await target.getActorAddons(owingActor, {
+                        consistentRead: true,
+                    })
+                ).overdrawn,
+            ).toBe(allowance);
+            expect(wasOveruseAlarmed(alarmSpy)).toBe(false);
+            alarmSpy.mockRestore();
+        });
     });
 
     // ── batchIncrementUsages ─────────────────────────────────────────
@@ -1524,11 +1677,35 @@ describe('MeteringService', () => {
             auxSpy.mockRestore();
         });
 
+        /** Turns the per-app aggregate on for the running test. */
+        const trackAppAggregate = () => {
+            const ctor = target.constructor as typeof MeteringService;
+            ctor.TRACK_APP_AGGREGATE = true;
+            onTestFinished(() => {
+                ctor.TRACK_APP_AGGREGATE = false;
+            });
+        };
+
+        it('writes no per-app aggregate while tracking it is off', async () => {
+            const appActor: Actor = resolveActor({
+                ...actor,
+                app: { uid: 'untracked-app' },
+            });
+            const auxSpy = vi.spyOn(server.stores.meteringBuffer, 'incrAux');
+            await target.incrementUsage(appActor, 'kv:read', 1, 10);
+            const keys = auxSpy.mock.calls.map(([input]) => input.key);
+            expect(
+                keys.some((key) => key.startsWith(`${METRICS_V2_PREFIX}:app:`)),
+            ).toBe(false);
+            auxSpy.mockRestore();
+        });
+
         // The per-app aggregate is what an app's developer reads. Usage with no
         // app behind it belongs to nobody there, and writing it anyway costs a
         // record per shard on every increment — which, now that ordinary
         // traffic is metered, is most of them.
         it('writes no per-app aggregate for an actor with no app', async () => {
+            trackAppAggregate();
             const auxSpy = vi.spyOn(server.stores.meteringBuffer, 'incrAux');
             await target.batchIncrementUsages(actor, [
                 { usageType: 'egress:bytes', usageAmount: 10, costOverride: 1 },
@@ -1541,6 +1718,7 @@ describe('MeteringService', () => {
         });
 
         it('still writes the per-app aggregate for an app actor', async () => {
+            trackAppAggregate();
             const appActor: Actor = resolveActor({
                 ...actor,
                 app: { uid: 'batch-app' },
@@ -1562,6 +1740,7 @@ describe('MeteringService', () => {
         });
 
         it('writes the global and per-app aggregates as {total} only, once per call', async () => {
+            trackAppAggregate();
             const appActor: Actor = resolveActor({
                 ...actor,
                 app: { uid: 'agg-app' },
@@ -1708,7 +1887,7 @@ describe('MeteringService', () => {
             expect(mine.usage.total).toBe(3);
             expect(theirs.usage.total).toBe(4);
             await waitFor(async () => {
-                const appUsage = await target.getActorAppUsage(
+                const appUsage = await target.getActorCurrentMonthAppUsageDetails(
                     appActor,
                     'app-1',
                 );
@@ -1764,7 +1943,8 @@ describe('MeteringService', () => {
                 expect(spy).toHaveBeenCalledTimes(
                     concurrency * 3 * (usageWriteCalls(['egress:bytes']) + 1),
                 );
-                expect(peak).toBeLessThanOrEqual(concurrency);
+                // A bucket's detail write overlaps its allowance settle.
+                expect(peak).toBeLessThanOrEqual(concurrency * 2);
             } finally {
                 spy.mockRestore();
             }
@@ -2183,11 +2363,12 @@ describe('MeteringService', () => {
         });
     });
 
-    // ── getActorAppUsage ─────────────────────────────────────────────
-
-    describe('getActorAppUsage', () => {
+    describe('getActorCurrentMonthAppUsageDetails with an explicit app', () => {
         it('returns zero for an app the user has no usage in', async () => {
-            const result = await target.getActorAppUsage(actor, 'untouched');
+            const result = await target.getActorCurrentMonthAppUsageDetails(
+                actor,
+                'untouched',
+            );
             expect(result.total).toBe(0);
         });
 
@@ -2197,13 +2378,19 @@ describe('MeteringService', () => {
                 app: { uid: 'mine', id: 1 },
             });
             await expect(
-                target.getActorAppUsage(appActor, 'theirs'),
+                target.getActorCurrentMonthAppUsageDetails(
+                    appActor,
+                    'theirs',
+                ),
             ).rejects.toMatchObject({ statusCode: 403 });
         });
 
         it('rejects an actor with no user uuid', async () => {
             await expect(
-                target.getActorAppUsage({ user: { uuid: '' } }, 'app'),
+                target.getActorCurrentMonthAppUsageDetails(
+                    { user: { uuid: '' } },
+                    'app',
+                ),
             ).rejects.toMatchObject({ statusCode: 403 });
         });
 
@@ -2219,7 +2406,7 @@ describe('MeteringService', () => {
             await target.incrementUsage(appActor, 'kv:write', 1, 3);
             await server.stores.meteringBuffer.flushCycle();
 
-            const appUsage = await target.getActorAppUsage(
+            const appUsage = await target.getActorCurrentMonthAppUsageDetails(
                 appActor,
                 'count-app',
             );
@@ -2246,7 +2433,7 @@ describe('MeteringService', () => {
 
     // ── allowance / credits ──────────────────────────────────────────
 
-    describe('getRemainingUsage / getAllowedUsage / hasAnyUsage / hasEnoughCredits', () => {
+    describe('getRemainingUsage / getAllowedUsage / hasEnoughCredits', () => {
         it('a fresh user has the full subscription allowance remaining', async () => {
             const allowed = await target.getAllowedUsage(actor);
             expect(allowed.remaining).toBe(allowed.monthUsageAllowance);
@@ -2298,18 +2485,6 @@ describe('MeteringService', () => {
             );
             const remaining = await target.getRemainingUsage(actor);
             expect(remaining).toBe(0);
-        });
-
-        it('hasAnyUsage tracks remaining', async () => {
-            const sub = await target.getActorSubscription(actor);
-            expect(await target.hasAnyUsage(actor)).toBe(true);
-            await target.incrementUsage(
-                actor,
-                'kv:read',
-                1,
-                sub.monthUsageAllowance,
-            );
-            expect(await target.hasAnyUsage(actor)).toBe(false);
         });
 
         it('does not double-charge same-month overage against remaining (usage total + consumed credits)', async () => {
@@ -2767,7 +2942,7 @@ describe('MeteringService', () => {
                 }
             ).creditRefreshes;
 
-        it('answers the same as hasAnyUsage', async () => {
+        it('turns false once the allowance is spent', async () => {
             const sub = await target.getActorSubscription(actor);
             expect(await target.hasAnyUsageCached(actor)).toBe(true);
 
@@ -3428,6 +3603,195 @@ describe('MeteringService', () => {
             expect(now.total - before.total).toBe(300);
         });
 
+        it('reads another month when given one', async () => {
+            const month = '1999-01';
+            const shards = (target.constructor as typeof MeteringService)
+                .GLOBAL_SHARD_COUNT;
+            for (let shard = 0; shard < shards; shard++) {
+                await server.stores.kv.set({
+                    key: `${METRICS_V2_PREFIX}:puter:${shard}:${month}`,
+                    value: { total: shard + 1 },
+                });
+            }
+            expect((await target.getGlobalUsage(month)).total).toBe(
+                (shards * (shards + 1)) / 2,
+            );
+            expect((await target.getGlobalUsage('1999-02')).total).toBe(0);
+        });
+
+        it('sums every month in one listing, across pages', async () => {
+            const ctor = target.constructor as typeof MeteringService;
+            const pageItems = ctor.SHARD_SWEEP_PAGE_ITEMS;
+            ctor.SHARD_SWEEP_PAGE_ITEMS = 3;
+            onTestFinished(() => {
+                ctor.SHARD_SWEEP_PAGE_ITEMS = pageItems;
+            });
+            const months = ['1998-01', '1998-02', '1998-03'];
+            for (const [i, month] of months.entries()) {
+                for (let shard = 0; shard < ctor.GLOBAL_SHARD_COUNT; shard++) {
+                    await server.stores.kv.set({
+                        key: `${METRICS_V2_PREFIX}:puter:${shard}:${month}`,
+                        value: { total: 10 ** i },
+                    });
+                }
+            }
+            // Under the prefix, but not a shard.
+            await server.stores.kv.set({
+                key: `${METRICS_V2_PREFIX}:puter:notes:1998-01`,
+                value: { total: 5000 },
+            });
+            const list = vi.spyOn(server.stores.kv, 'list');
+
+            const totals = await target.getGlobalUsageByMonth();
+
+            expect(months.map((month) => totals.get(month))).toEqual(
+                [1, 10, 100].map((each) => each * ctor.GLOBAL_SHARD_COUNT),
+            );
+            expect(list.mock.calls.length).toBeGreaterThan(1);
+            list.mockRestore();
+        });
+
+        describe('a closed month', () => {
+            const ctor = () => target.constructor as typeof MeteringService;
+            const shardKey = (shard: number, month: string) =>
+                `${METRICS_V2_PREFIX}:puter:${shard}:${month}`;
+            const totalKey = (month: string) =>
+                `${METRICS_V2_PREFIX}:puter:total:${month}`;
+            const seedShards = async (month: string, each: number) => {
+                for (let shard = 0; shard < ctor().GLOBAL_SHARD_COUNT; shard++) {
+                    await server.stores.kv.set({
+                        key: shardKey(shard, month),
+                        value: { total: each },
+                    });
+                }
+            };
+            const drainAux = () =>
+                Promise.allSettled([...internals.pendingAuxPromises]);
+            const liveShards = async (month: string) => {
+                const { res } = await server.stores.kv.get({
+                    key: Array.from(
+                        { length: ctor().GLOBAL_SHARD_COUNT },
+                        (_, shard) => shardKey(shard, month),
+                    ),
+                });
+                return (res as unknown[]).filter((value) => value !== null)
+                    .length;
+            };
+
+            it('stores the total on the first read and answers from it after', async () => {
+                const month = '1997-01';
+                await seedShards(month, 25);
+                const sum = 25 * ctor().GLOBAL_SHARD_COUNT;
+
+                expect((await target.getGlobalUsage(month)).total).toBe(sum);
+                await drainAux();
+                const { res } = await server.stores.kv.get({
+                    key: totalKey(month),
+                });
+                expect(res).toMatchObject({ total: sum });
+
+                // The stored total stands whatever the shards say afterwards,
+                // and a read deletes none of them.
+                await server.stores.kv.set({
+                    key: shardKey(0, month),
+                    value: { total: 9999 },
+                });
+                expect((await target.getGlobalUsage(month)).total).toBe(sum);
+                await drainAux();
+                expect(await liveShards(month)).toBe(ctor().GLOBAL_SHARD_COUNT);
+            });
+
+            it('the job stores a total nothing has read', async () => {
+                const month = '1997-03';
+                await seedShards(month, 4);
+
+                await target.closeGlobalMonths();
+                await drainAux();
+
+                const { res } = await server.stores.kv.get({
+                    key: totalKey(month),
+                });
+                expect(res).toMatchObject({
+                    total: 4 * ctor().GLOBAL_SHARD_COUNT,
+                });
+            });
+
+            it('only the job deletes the shards, once the stored total is old enough', async () => {
+                const month = '1997-02';
+                const pageItems = ctor().CLOSED_SHARD_DELETE_PAGE_ITEMS;
+                const unitsPerSecond =
+                    ctor().CLOSED_SHARD_DELETE_UNITS_PER_SECOND;
+                ctor().CLOSED_SHARD_DELETE_PAGE_ITEMS = 3;
+                ctor().CLOSED_SHARD_DELETE_UNITS_PER_SECOND = 1e6;
+                onTestFinished(() => {
+                    ctor().CLOSED_SHARD_DELETE_PAGE_ITEMS = pageItems;
+                    ctor().CLOSED_SHARD_DELETE_UNITS_PER_SECOND =
+                        unitsPerSecond;
+                    ctor().DELETE_CLOSED_SHARDS = false;
+                });
+                const count = ctor().GLOBAL_SHARD_COUNT;
+                await seedShards(month, 7);
+                await server.stores.kv.set({
+                    key: totalKey(month),
+                    value: {
+                        total: 1234,
+                        closedAt:
+                            Date.now() - ctor().CLOSED_SHARD_DELETE_DELAY_MS,
+                    },
+                });
+
+                // Off by default: neither a read nor the job deletes.
+                await target.closeGlobalMonths();
+                expect(await liveShards(month)).toBe(count);
+
+                ctor().DELETE_CLOSED_SHARDS = true;
+                expect((await target.getGlobalUsage(month)).total).toBe(1234);
+                await drainAux();
+                expect(await liveShards(month)).toBe(count);
+
+                // A run that lost the job stops before its next batch.
+                const lost = testJobContext();
+                lost.abort();
+                await target.closeGlobalMonths(lost.signal);
+                expect(await liveShards(month)).toBe(count);
+
+                await target.closeGlobalMonths(testJobContext().signal);
+                expect(await liveShards(month)).toBe(0);
+                expect((await target.getGlobalUsage(month)).total).toBe(1234);
+            });
+
+            it('keeps summing a month still inside the close grace', async () => {
+                const now = new Date();
+                const lastMonth = new Date(
+                    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1),
+                );
+                const month = `${lastMonth.getUTCFullYear()}-${String(
+                    lastMonth.getUTCMonth() + 1,
+                ).padStart(2, '0')}`;
+                const grace = ctor().GLOBAL_MONTH_CLOSE_GRACE_MS;
+                // Long enough that last month is still open today.
+                ctor().GLOBAL_MONTH_CLOSE_GRACE_MS = 40 * 24 * 60 * 60 * 1000;
+                onTestFinished(async () => {
+                    ctor().GLOBAL_MONTH_CLOSE_GRACE_MS = grace;
+                    await server.stores.kv.batchDel({
+                        keys: Array.from(
+                            { length: ctor().GLOBAL_SHARD_COUNT },
+                            (_, shard) => shardKey(shard, month),
+                        ),
+                    });
+                });
+                await seedShards(month, 5);
+
+                await target.getGlobalUsage(month);
+                await drainAux();
+
+                const { res } = await server.stores.kv.get({
+                    key: totalKey(month),
+                });
+                expect(res).toBeNull();
+            });
+        });
+
         it('returns total only, with no per-model breakdown', async () => {
             const user1: Actor = { user: makeUser() };
             await target.incrementUsage(user1, 'kv:read', 1, 100);
@@ -3732,13 +4096,7 @@ describe('MeteringService', () => {
             const month = `${now.getUTCFullYear()}-${String(
                 now.getUTCMonth() + 1,
             ).padStart(2, '0')}`;
-            // The claim shim: September (and earlier) still claims on the v1
-            // key; later months claim on v2 like everything else.
-            const prefix =
-                month <= V1_CLAIM_THROUGH_MONTH
-                    ? METRICS_PREFIX
-                    : METRICS_V2_PREFIX;
-            return `${prefix}:actor:${chargeActor.user!.uuid}:${month}`;
+            return `${METRICS_V2_PREFIX}:actor:${chargeActor.user!.uuid}:${month}`;
         };
 
         // A claim taken by this code holds a random token at least this big.
@@ -3802,6 +4160,33 @@ describe('MeteringService', () => {
                 units: 1,
                 count: 1,
             });
+        });
+
+        it('asks the charge listeners together and applies every share', async () => {
+            let secondStarted = false;
+            let firstSawSecond = false;
+            listen(async (_key, data) => {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                firstSawSecond = secondStarted;
+                data.charges.push({
+                    usageType: 'workers:monthly',
+                    usageAmount: 1,
+                    costOverride: 300,
+                });
+            });
+            listen(async (_key, data) => {
+                secondStarted = true;
+                data.charges.push({
+                    usageType: 'domains:monthly',
+                    usageAmount: 1,
+                    costOverride: 200,
+                });
+            });
+
+            const usage = await target.incrementUsage(actor, 'kv:read', 1, 100);
+
+            expect(firstSawSecond).toBe(true);
+            expect(usage.total).toBe(600);
         });
 
         it('applies the charge on a read when the read comes first', async () => {
@@ -4160,144 +4545,39 @@ describe('MeteringService', () => {
             );
         });
 
-        // The v1 → v2 claim shim: September's claim stays on the v1 key so a
-        // user already charged before the switch is never charged twice, and
-        // every month after reads the claim off the v2 totals record like
-        // everything else.
-        describe('v1 → v2 claim shim', () => {
-            beforeEach(() => {
-                vi.useFakeTimers({ toFake: ['Date'] });
-            });
-            afterEach(() => {
-                vi.useRealTimers();
-            });
+        it('two concurrent claims settle exactly one charge (two-node race)', async () => {
+            const raceActor = makeActor();
+            const listener = chargeOnce(450);
+            const month = currentMonthString();
 
-            it('does not charge again a user whose v1 September key already claimed', async () => {
-                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
-                const septActor = makeActor();
-                await server.stores.kv.incr({
-                    key: monthKey(septActor),
-                    pathAndAmountMap: { monthlyChargesApplied: 1 },
-                });
+            // Bypasses the in-process `claimsInFlight` guard on purpose —
+            // that guard only protects one node against itself; this
+            // exercises the KV-level race two separate nodes would hit.
+            const privateTarget = target as unknown as {
+                claimAndCharge: (
+                    a: Actor,
+                    userId: string,
+                    month: string,
+                ) => Promise<unknown>;
+            };
+            const [first, second] = await Promise.all([
+                privateTarget.claimAndCharge(
+                    raceActor,
+                    raceActor.user!.uuid!,
+                    month,
+                ),
+                privateTarget.claimAndCharge(
+                    raceActor,
+                    raceActor.user!.uuid!,
+                    month,
+                ),
+            ]);
 
-                const listener = chargeOnce(999);
-                const usage = await target.incrementUsage(
-                    septActor,
-                    'kv:read',
-                    1,
-                    10,
-                );
-
-                expect(listener).not.toHaveBeenCalled();
-                expect(usage.total).toBe(10);
-                expect(await claimOf(septActor)).toBe(1);
-            });
-
-            it('charges a user with no v1 September claim exactly once', async () => {
-                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
-                const septActor = makeActor();
-                const listener = chargeOnce(500);
-
-                const first = await target.incrementUsage(
-                    septActor,
-                    'kv:read',
-                    1,
-                    10,
-                );
-                expect(listener).toHaveBeenCalledTimes(1);
-                expect(first.total).toBe(510);
-
-                // Simulates another node (or this one restarted): no memory
-                // of the claim, so it has to ask the v1 key again — and must
-                // still see it as already settled rather than charge again.
-                forgetSettled();
-                const second = await target.incrementUsage(
-                    septActor,
-                    'kv:read',
-                    1,
-                    10,
-                );
-                expect(listener).toHaveBeenCalledTimes(1);
-                expect(second.total).toBe(520);
-                expect(await claimOf(septActor)).toBeGreaterThanOrEqual(
-                    CLAIM_TOKEN_MIN,
-                );
-            });
-
-            it('claims on the v2 key in October and charges exactly once', async () => {
-                vi.setSystemTime(OCTOBER_MONTH_ISO);
-                const octActor = makeActor();
-                const listener = chargeOnce(500);
-
-                const first = await target.incrementUsage(
-                    octActor,
-                    'kv:read',
-                    1,
-                    10,
-                );
-                expect(listener).toHaveBeenCalledTimes(1);
-                expect(first.total).toBe(510);
-
-                const second = await target.incrementUsage(
-                    octActor,
-                    'kv:read',
-                    1,
-                    10,
-                );
-                expect(listener).toHaveBeenCalledTimes(1);
-                expect(second.total).toBe(520);
-
-                const v2Key = `${METRICS_V2_PREFIX}:actor:${octActor.user!.uuid}:2026-10`;
-                const { res: v2Record } = await server.stores.kv.get({
-                    key: v2Key,
-                });
-                expect(
-                    (v2Record as { monthlyChargesApplied?: number } | null)
-                        ?.monthlyChargesApplied,
-                ).toBeGreaterThanOrEqual(CLAIM_TOKEN_MIN);
-
-                // Nothing this month ever touches the v1 key.
-                const v1Key = `${METRICS_PREFIX}:actor:${octActor.user!.uuid}:2026-10`;
-                const { res: v1Record } = await server.stores.kv.get({
-                    key: v1Key,
-                });
-                expect(v1Record).toBeNull();
-            });
-
-            it('two concurrent claims on the v1 key settle exactly one charge (old-node/new-node race)', async () => {
-                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
-                const raceActor = makeActor();
-                const listener = chargeOnce(450);
-
-                // Bypasses the in-process `claimsInFlight` guard on purpose —
-                // that guard only protects one node against itself; this
-                // exercises the KV-level race two separate nodes would hit.
-                const privateTarget = target as unknown as {
-                    claimAndCharge: (
-                        a: Actor,
-                        userId: string,
-                        month: string,
-                    ) => Promise<unknown>;
-                };
-                const [first, second] = await Promise.all([
-                    privateTarget.claimAndCharge(
-                        raceActor,
-                        raceActor.user!.uuid!,
-                        '2026-09',
-                    ),
-                    privateTarget.claimAndCharge(
-                        raceActor,
-                        raceActor.user!.uuid!,
-                        '2026-09',
-                    ),
-                ]);
-
-                expect([first, second].filter(Boolean)).toHaveLength(1);
-                expect(listener).toHaveBeenCalledTimes(1);
-                expect(await claimOf(raceActor)).toBeGreaterThanOrEqual(
-                    CLAIM_TOKEN_MIN,
-                );
-            });
+            expect([first, second].filter(Boolean)).toHaveLength(1);
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(await claimOf(raceActor)).toBeGreaterThanOrEqual(
+                CLAIM_TOKEN_MIN,
+            );
         });
     });
 
@@ -4389,6 +4669,64 @@ describe('MeteringService', () => {
         });
     });
 
+    describe('reserveCredits within a headroom', () => {
+        it('admits one of two holds sized from the same read of the headroom', async () => {
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            const amount = headroom.balance - headroom.held;
+
+            const holds = await Promise.all([
+                target.reserveCredits(actor, amount, { within: headroom }),
+                target.reserveCredits(actor, amount, { within: headroom }),
+            ]);
+
+            expect(holds.filter((hold) => hold !== null)).toHaveLength(1);
+            expect(await target.getOutstandingHolds(actor)).toBe(amount);
+            await Promise.all(holds.map((hold) => hold?.release()));
+        });
+
+        it('refuses a hold sized from a balance that has been spent since', async () => {
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            await target.incrementUsage(actor, 'kv:read', 1, 1000);
+
+            expect(
+                await target.reserveCredits(actor, 1000, { within: headroom }),
+            ).toBe('stale');
+            expect(await target.getOutstandingHolds(actor)).toBe(0);
+        });
+
+        it('takes a hold that fits', async () => {
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(actor, 1000, {
+                within: headroom,
+            });
+
+            expect(await target.getOutstandingHolds(actor)).toBe(1000);
+            await hold!.release();
+        });
+    });
+
+    /** Spends the fresh actor's allowance down to exactly `balance`. */
+    const withBalance = async (balance: number) => {
+        const { remaining } = await target.getAllowedUsage(actor);
+        if (remaining > balance) {
+            await target.incrementUsage(
+                actor,
+                'kv:read',
+                1,
+                remaining - balance,
+            );
+        }
+        expect((await target.getAllowedUsage(actor)).remaining).toBe(
+            balance,
+        );
+    };
+
     describe('reserveCreditsIfAffordable', () => {
         const BUDGET = 20_000_000;
         const HOLD = 16_200_000;
@@ -4396,22 +4734,6 @@ describe('MeteringService', () => {
         afterEach(() => {
             vi.restoreAllMocks();
         });
-
-        /** Spends the fresh actor's allowance down to exactly `balance`. */
-        const withBalance = async (balance: number) => {
-            const { remaining } = await target.getAllowedUsage(actor);
-            if (remaining > balance) {
-                await target.incrementUsage(
-                    actor,
-                    'kv:read',
-                    1,
-                    remaining - balance,
-                );
-            }
-            expect((await target.getAllowedUsage(actor)).remaining).toBe(
-                balance,
-            );
-        };
 
         it('admits exactly one of two concurrent holds that only fit alone', async () => {
             await withBalance(BUDGET);
@@ -4680,6 +5002,478 @@ describe('MeteringService', () => {
             expect(await target.getOutstandingHolds(actor)).toBe(750);
             await hold?.release();
             expect(await target.getOutstandingHolds(actor)).toBe(0);
+        });
+    });
+
+    describe('overdraft', () => {
+        const OVERDRAFT = 5000;
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        const exactAddons = () =>
+            target.getActorAddons(actor, { consistentRead: true });
+        const exactBalance = async () =>
+            (await target.getAllowedUsage(actor, { exact: true })).remaining;
+
+        /** A hold of `amount` admitted on `OVERDRAFT`, from a fresh read. */
+        const backedHold = async (amount: number) => {
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            return target.reserveCredits(actor, amount, {
+                within: { ...headroom, overdraft: OVERDRAFT },
+            });
+        };
+
+        /** Leaves the actor owing `owed`, with nothing else to spend. */
+        const owing = async (owed: number) => {
+            await withBalance(0);
+            const hold = await backedHold(owed);
+            await target.incrementUsage(actor, 'kv:read', 1, owed);
+            await (hold as CreditHold).release();
+            expect((await exactAddons()).overdrawn).toBe(owed);
+        };
+
+        it('drops spend past the balance that nothing backs', async () => {
+            await withBalance(1000);
+            await target.incrementUsage(actor, 'kv:read', 1, 3000);
+
+            expect(await exactBalance()).toBe(0);
+            expect((await exactAddons()).overdrawn).toBeUndefined();
+        });
+
+        it('records spend past the balance as owed while a backed hold runs', async () => {
+            await withBalance(1000);
+            const overdrawn = vi.fn();
+            server.clients.event.on('metering.overdrawn', overdrawn);
+            try {
+                const hold = await backedHold(3000);
+                expect(await target.getOutstandingHolds(actor)).toBe(3000);
+                await target.incrementUsage(actor, 'kv:read', 1, 3000);
+                await (hold as CreditHold).release();
+
+                expect(await exactBalance()).toBe(-2000);
+                expect((await exactAddons()).overdrawn).toBe(2000);
+                expect(overdrawn).toHaveBeenCalledTimes(1);
+                expect(overdrawn.mock.calls[0]![1]).toEqual({
+                    userUuid: actor.user.uuid,
+                    overdrawn: 2000,
+                });
+                expect(await target.hasAnyUsageCached(actor)).toBe(false);
+
+                // The hold is gone, so nothing more is owed.
+                await target.incrementUsage(actor, 'kv:read', 1, 700);
+                expect(await exactBalance()).toBe(-2000);
+                expect(overdrawn).toHaveBeenCalledTimes(1);
+            } finally {
+                server.clients.event.off('metering.overdrawn', overdrawn);
+            }
+        });
+
+        it('never owes more than the overdraft', async () => {
+            await withBalance(0);
+            const hold = await backedHold(OVERDRAFT);
+            await target.incrementUsage(actor, 'kv:read', 1, OVERDRAFT + 4000);
+            await target.incrementUsage(actor, 'kv:read', 1, 1000);
+            await (hold as CreditHold).release();
+
+            expect((await exactAddons()).overdrawn).toBe(OVERDRAFT);
+        });
+
+        it('draws purchased credit before anything is owed', async () => {
+            await withBalance(0);
+            await target.updateAddonCredit(actor.user.uuid!, 1000);
+            const hold = await backedHold(2500);
+            await target.incrementUsage(actor, 'kv:read', 1, 2500);
+            await (hold as CreditHold).release();
+
+            const addons = await exactAddons();
+            expect(addons.consumedPurchaseCredits).toBe(1000);
+            expect(addons.overdrawn).toBe(1500);
+        });
+
+        it('refuses a backed hold that reaches past the overdraft', async () => {
+            await withBalance(1000);
+
+            expect(await backedHold(1000 + OVERDRAFT + 1)).toBeNull();
+            const fits = await backedHold(1000 + OVERDRAFT);
+            expect(fits).not.toBeNull();
+            // Concurrent requests share the one overdraft.
+            expect(await backedHold(1)).toBeNull();
+            await (fits as CreditHold).release();
+        });
+
+        it('nets a top-up against what is owed', async () => {
+            await owing(2000);
+            await target.updateAddonCredit(actor.user.uuid!, 10_000);
+
+            expect(await exactBalance()).toBe(8000);
+        });
+
+        it('pays what is owed out of a top-up before spending it, and announces going below zero again', async () => {
+            await owing(2000);
+            await target.updateAddonCredit(actor.user.uuid!, 10_000);
+            const overdrawn = vi.fn();
+            server.clients.event.on('metering.overdrawn', overdrawn);
+            try {
+                const hold = await backedHold(9000);
+                expect(hold).not.toBeNull();
+                await target.incrementUsage(actor, 'kv:read', 1, 9000);
+                await (hold as CreditHold).release();
+
+                const addons = await exactAddons();
+                expect(addons.consumedPurchaseCredits).toBe(10_000);
+                expect(addons.overdrawn).toBe(1000);
+                expect(await exactBalance()).toBe(-1000);
+                expect(overdrawn).toHaveBeenCalledTimes(1);
+                expect(overdrawn.mock.calls[0]![1]).toEqual({
+                    userUuid: actor.user.uuid,
+                    overdrawn: 1000,
+                });
+            } finally {
+                server.clients.event.off('metering.overdrawn', overdrawn);
+            }
+        });
+
+        it('spends a counter that a repeated payoff left below zero', async () => {
+            await withBalance(0);
+            await server.stores.kv.incr({
+                key: `${POLICY_PREFIX}:actor:${actor.user.uuid}:addons`,
+                pathAndAmountMap: { overdrawn: -500 },
+            });
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await exactBalance()).toBe(500);
+
+            await target.incrementUsage(actor, 'kv:read', 1, 300);
+            expect(await exactBalance()).toBe(200);
+            await target.incrementUsage(actor, 'kv:read', 1, 700);
+            expect(await exactBalance()).toBe(0);
+            expect((await exactAddons()).overdrawn).toBe(0);
+        });
+
+        /** A payoff that ran twice: consumption past purchased credit, `overdrawn` below zero by as much. */
+        const withDoublePayoff = async () => {
+            await withBalance(0);
+            await target.updateAddonCredit(actor.user.uuid!, 1000);
+            await Promise.all([
+                server.stores.kv.incr({
+                    key: `${POLICY_PREFIX}:actor:${actor.user.uuid}:addonsConsumed`,
+                    pathAndAmountMap: { consumedPurchaseCredits: 2000 },
+                }),
+                server.stores.kv.incr({
+                    key: `${POLICY_PREFIX}:actor:${actor.user.uuid}:addons`,
+                    pathAndAmountMap: { overdrawn: -1000 },
+                }),
+            ]);
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await exactBalance()).toBe(0);
+        };
+
+        it('grants nothing when concurrent settles each pay off the same debt', async () => {
+            await owing(1500);
+            await target.updateAddonCredit(actor.user.uuid!, 1500);
+            expect(await exactBalance()).toBe(0);
+
+            await Promise.all(
+                Array.from({ length: 10 }, () =>
+                    target.incrementUsage(actor, 'kv:read', 1, 10),
+                ),
+            );
+            expect((await exactAddons()).overdrawn).toBeLessThan(0);
+            expect(await exactBalance()).toBe(0);
+
+            // The next settle writes the double payoff off both counters.
+            await target.incrementUsage(actor, 'kv:read', 1, 10);
+            const addons = await exactAddons();
+            expect(addons.overdrawn).toBe(0);
+            expect(addons.consumedPurchaseCredits).toBe(1500);
+            expect(await exactBalance()).toBe(0);
+        });
+
+        it('owes new spend in full after a double payoff', async () => {
+            await withDoublePayoff();
+            const hold = await backedHold(250);
+            await target.incrementUsage(actor, 'kv:read', 1, 250);
+            await (hold as CreditHold).release();
+
+            expect((await exactAddons()).overdrawn).toBe(250);
+            expect(await exactBalance()).toBe(-250);
+            expect(await backedHold(OVERDRAFT - 250 + 1)).toBeNull();
+        });
+
+        it('counts a double payoff against consumption once purchased credit is taken back', async () => {
+            await withDoublePayoff();
+            await target.updateAddonCredit(actor.user.uuid!, -1000);
+
+            expect(await exactBalance()).toBe(0);
+        });
+
+        it("keeps a hold's backing when an earlier hold is released after it lapsed", async () => {
+            await withBalance(0);
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            const lapsed = await target.reserveCredits(actor, 1000, {
+                within: { ...headroom, overdraft: OVERDRAFT },
+                ttlMs: 200,
+            });
+            await new Promise((r) => setTimeout(r, 260));
+            const hold = await backedHold(1000);
+            await (lapsed as CreditHold).release();
+
+            await target.incrementUsage(actor, 'kv:read', 1, 800);
+            await (hold as CreditHold).release();
+            expect((await exactAddons()).overdrawn).toBe(800);
+        });
+
+        it('holds a fixed price on an overdraft a listener grants', async () => {
+            await withBalance(1000);
+            const grant = vi.fn(
+                (
+                    _key: string,
+                    refusal: { balance?: number; overdraft?: number },
+                ) => {
+                    refusal.overdraft = OVERDRAFT;
+                },
+            );
+            server.clients.event.on('metering.out-of-credits', grant as never);
+            try {
+                const hold = await target.reserveCreditsIfAffordable(
+                    actor,
+                    4000,
+                );
+                expect(hold).not.toBeNull();
+                expect(grant).toHaveBeenCalledTimes(1);
+                expect(grant.mock.calls[0]![1]).toMatchObject({
+                    balance: 1000,
+                    required: 4000,
+                });
+                await target.incrementUsage(actor, 'kv:read', 1, 4000);
+                await hold?.release();
+                expect((await exactAddons()).overdrawn).toBe(3000);
+
+                // Past the overdraft, even when one is granted.
+                expect(
+                    await target.reserveCreditsIfAffordable(actor, 3000),
+                ).toBeNull();
+            } finally {
+                server.clients.event.off(
+                    'metering.out-of-credits',
+                    grant as never,
+                );
+            }
+        });
+
+        it('tells the listener what running requests hold', async () => {
+            await withBalance(5000);
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            const running = await target.reserveCredits(actor, 4000, {
+                within: headroom,
+            });
+            const grant = vi.fn(
+                (
+                    _key: string,
+                    refusal: { balance?: number; overdraft?: number },
+                ) => {
+                    refusal.overdraft = OVERDRAFT;
+                },
+            );
+            server.clients.event.on('metering.out-of-credits', grant as never);
+            try {
+                const hold = await target.reserveCreditsIfAffordable(
+                    actor,
+                    3000,
+                );
+                expect(hold).not.toBeNull();
+                expect(grant.mock.calls[0]![1]).toMatchObject({
+                    balance: 5000,
+                    held: 4000,
+                    required: 3000,
+                });
+                await hold?.release();
+            } finally {
+                server.clients.event.off(
+                    'metering.out-of-credits',
+                    grant as never,
+                );
+                await (running as CreditHold).release();
+            }
+        });
+
+        it('asks again when another request took the overdraft first', async () => {
+            await withBalance(1000);
+            let granted = 0;
+            let bothGranted!: () => void;
+            const answered = new Promise<void>((r) => (bothGranted = r));
+            const relief = vi.fn(
+                async (
+                    _key: string,
+                    refusal: {
+                        balance: number;
+                        held?: number;
+                        required: number;
+                        refilled: boolean;
+                        overdraft?: number;
+                    },
+                ) => {
+                    if (
+                        refusal.balance - (refusal.held ?? 0) + OVERDRAFT >=
+                        refusal.required
+                    ) {
+                        // Both first refusals are answered before either retries.
+                        if (++granted === 2) bothGranted();
+                        await answered;
+                        refusal.overdraft = OVERDRAFT;
+                    } else {
+                        await target.updateAddonCredit(
+                            actor.user.uuid!,
+                            10_000,
+                        );
+                        refusal.refilled = true;
+                    }
+                },
+            );
+            server.clients.event.on('metering.out-of-credits', relief as never);
+            try {
+                const holds = await Promise.all([
+                    target.reserveCreditsIfAffordable(actor, 4000),
+                    target.reserveCreditsIfAffordable(actor, 4000),
+                ]);
+                expect(holds.every((h) => h !== null)).toBe(true);
+                expect(relief).toHaveBeenCalledTimes(3);
+                expect(relief.mock.calls[2]![1]).toMatchObject({
+                    held: 4000,
+                    refilled: true,
+                });
+                expect(await target.getOutstandingHolds(actor)).toBe(8000);
+                await Promise.all(holds.map((h) => h?.release()));
+            } finally {
+                server.clients.event.off(
+                    'metering.out-of-credits',
+                    relief as never,
+                );
+            }
+        });
+
+        it('keeps backing a hold that is renewed after it lapsed', async () => {
+            await withBalance(0);
+            const headroom = await target.getUsageHeadroom(actor, {
+                versioned: true,
+            });
+            const hold = await target.reserveCredits(actor, 1000, {
+                within: { ...headroom, overdraft: OVERDRAFT },
+                ttlMs: 200,
+            });
+            await new Promise((r) => setTimeout(r, 260));
+            // Nothing backs this one, and it clears the lapsed entry.
+            await target.incrementUsage(actor, 'kv:read', 1, 100);
+            expect((await exactAddons()).overdrawn).toBeUndefined();
+
+            await (hold as CreditHold).extend?.();
+            expect(await target.getOutstandingHolds(actor)).toBe(1000);
+            await target.incrementUsage(actor, 'kv:read', 1, 300);
+            await (hold as CreditHold).release();
+            expect((await exactAddons()).overdrawn).toBe(300);
+        });
+
+        it('announces running out once, however far below zero it goes', async () => {
+            const seen = vi.fn();
+            server.clients.event.on('metering.credit-state', seen);
+            try {
+                await withBalance(0);
+                const hold = await backedHold(OVERDRAFT);
+                await target.incrementUsage(actor, 'kv:read', 1, 1000);
+                await target.incrementUsage(actor, 'kv:read', 1, 1000);
+                await (hold as CreditHold).release();
+
+                expect((await exactAddons()).overdrawn).toBe(2000);
+                expect(
+                    seen.mock.calls.filter(
+                        ([, event]) => event.state === 'exhausted',
+                    ),
+                ).toHaveLength(1);
+            } finally {
+                server.clients.event.off('metering.credit-state', seen);
+            }
+        });
+
+        it('caches the balance a payoff left, right after a credits change', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
+                const { monthUsageAllowance: allowance } =
+                    await target.getActorSubscription(actor);
+                await owing(3000);
+
+                vi.setSystemTime(OCTOBER_MONTH_ISO);
+                target.invalidateActorCredits(actor.user.uuid!);
+                await target.incrementUsage(
+                    actor,
+                    'kv:read',
+                    1,
+                    allowance - 3500,
+                );
+                expect(await target.hasAnyUsageCached(actor)).toBe(true);
+                expect(await exactBalance()).toBe(500);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('pays what is owed from purchased credit first and the allowance after, in one settle', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
+                const { monthUsageAllowance: allowance } =
+                    await target.getActorSubscription(actor);
+                await owing(3000);
+
+                vi.setSystemTime(OCTOBER_MONTH_ISO);
+                await target.updateAddonCredit(actor.user.uuid!, 1000);
+                expect(await exactBalance()).toBe(allowance - 2000);
+                await target.incrementUsage(actor, 'kv:read', 1, 100);
+
+                const addons = await exactAddons();
+                expect(addons.consumedPurchaseCredits).toBe(1000);
+                expect(addons.overdrawn).toBe(0);
+                expect(await exactBalance()).toBe(allowance - 2100);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it("pays what is owed out of the next month's allowance, once", async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
+                const { monthUsageAllowance: allowance } =
+                    await target.getActorSubscription(actor);
+                await owing(2000);
+
+                vi.setSystemTime(OCTOBER_MONTH_ISO);
+                expect(await exactBalance()).toBe(allowance - 2000);
+                await Promise.all([
+                    target.incrementUsage(actor, 'kv:read', 1, 100),
+                    target.incrementUsage(actor, 'kv:read', 1, 100),
+                ]);
+                expect((await exactAddons()).overdrawn).toBe(0);
+                expect(await exactBalance()).toBe(allowance - 2200);
+
+                // Setting the month's total leaves the payoff charged.
+                await target.setActorCurrentMonthUsageTotal(actor, 200);
+                expect(await exactBalance()).toBe(allowance - 2200);
+                await target.setActorCurrentMonthUsageTotal(actor, 500);
+                expect(await exactBalance()).toBe(allowance - 2500);
+
+                vi.setSystemTime('2026-11-15T12:00:00Z');
+                expect(await exactBalance()).toBe(allowance);
+            } finally {
+                vi.useRealTimers();
+            }
         });
     });
 
@@ -5593,5 +6387,322 @@ describe('MeteringService', () => {
             });
             expect(res).toBeNull();
         });
+    });
+
+    // -- Storage reserve ------------------------------------------------
+
+    describe('storage reserve', () => {
+        const reserveSize = () =>
+            Math.floor(
+                target.getRegisteredPolicy(DEFAULT_FREE_SUBSCRIPTION)!
+                    .monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
+            );
+        const reserveUsed = async (a: Actor) =>
+            (await actorMonthRecord(server, a))?.storageReserveUsed;
+        const allowanceOf = async (a: Actor) =>
+            (await target.getActorSubscription(a)).monthUsageAllowance;
+        /** Spend as a request admitted on the reserve would. */
+        const spend = (a: Actor, cost: number) =>
+            target.batchIncrementUsages(a, [
+                {
+                    usageType: 'kv:write',
+                    usageAmount: 1,
+                    costOverride: cost,
+                    storageReserveCost: cost,
+                },
+            ]);
+
+        it('is drawn only once the allowance and purchased credit are spent', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.updateAddonCredit(actor.user.uuid!, 1000);
+            await spend(actor, allowance + 600);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect((await target.creditStateCached(actor)).hasCredits).toBe(
+                true,
+            );
+
+            await spend(actor, 500);
+            // 400 of credit was left, so the reserve covers the other 100.
+            expect(await reserveUsed(actor)).toBe(100);
+            // Right after a purchase the increment's own answer leaves the
+            // draw out, so read the balance back.
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                hasStorageReserve: true,
+            });
+            // Nothing but the storage gates reads the reserve.
+            expect(await target.hasAnyUsageCached(actor)).toBe(false);
+            expect(await target.hasEnoughCredits(actor, 1)).toBe(false);
+        });
+
+        it('stops at its size', async () => {
+            const allowance = await allowanceOf(actor);
+            await spend(actor, allowance + reserveSize() - 1);
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                hasStorageReserve: true,
+            });
+
+            await spend(actor, 1000);
+            expect(await reserveUsed(actor)).toBe(reserveSize());
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                hasStorageReserve: false,
+            });
+        });
+
+        it('is the same size on a plan with a larger allowance', async () => {
+            target.registerPolicy({
+                id: 'reserve-paid',
+                monthUsageAllowance: toMicroCents(10),
+                monthlyStorageAllowance: 0,
+            });
+            target.registerSubscriptionResolver(() => 'reserve-paid');
+            await spend(actor, toMicroCents(10) + reserveSize() * 3);
+            expect(await reserveUsed(actor)).toBe(reserveSize());
+        });
+
+        it('is not drawn by usage no request admitted on it ran up', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'ai:chat', 1, allowance + 500);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                hasStorageReserve: true,
+            });
+        });
+
+        it('draws only the part of a batch admitted requests ran up', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'ai:chat', 1, allowance);
+            await target.batchIncrementUsages(actor, [
+                { usageType: 'ai:chat', usageAmount: 1, costOverride: 300 },
+                {
+                    usageType: 'kv:write',
+                    usageAmount: 1,
+                    costOverride: 200,
+                    storageReserveCost: 200,
+                },
+            ]);
+            expect(await reserveUsed(actor)).toBe(200);
+        });
+
+        it('draws only the admitted part of a flush that mixes requests', async () => {
+            const allowance = await allowanceOf(actor);
+            await target.incrementUsage(actor, 'ai:chat', 1, allowance);
+            target.bufferIncrementUsages(actor, [
+                {
+                    usageType: 'egress:bytes',
+                    usageAmount: 10,
+                    costOverride: 300,
+                },
+            ]);
+            target.bufferIncrementUsages(actor, [
+                {
+                    usageType: 'egress:bytes',
+                    usageAmount: 10,
+                    costOverride: 200,
+                    storageReserveCost: 200,
+                },
+            ]);
+            await target.flushBufferedUsages();
+            expect(await reserveUsed(actor)).toBe(200);
+
+            // Still one usage type, written once for the flush.
+            await server.stores.meteringBuffer.flushCycle();
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage['egress:bytes']).toEqual({
+                units: 20,
+                cost: 500,
+                count: 1,
+            });
+        });
+
+        it('draws nothing against a balance it could not read', async () => {
+            const allowance = await allowanceOf(actor);
+            const kv = server.stores.kv;
+            const realGet = kv.get.bind(kv);
+            const get = vi
+                .spyOn(kv, 'get')
+                .mockImplementation(
+                    async (...args: Parameters<typeof realGet>) => {
+                        const { key } = args[0] as { key: unknown };
+                        if (typeof key === 'string' && key.endsWith(':addons'))
+                            throw new Error('read failed');
+                        return realGet(...args);
+                    },
+                );
+            try {
+                await spend(actor, allowance + 500);
+            } finally {
+                get.mockRestore();
+            }
+            expect(await reserveUsed(actor)).toBeUndefined();
+        });
+
+        it('does not exist on an unmetered plan', async () => {
+            target.registerPolicy({
+                id: 'reserve-unmetered',
+                monthUsageAllowance: 0,
+                monthlyStorageAllowance: 0,
+            });
+            target.registerSubscriptionResolver(() => 'reserve-unmetered');
+            await spend(actor, 5000);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: true,
+                hasStorageReserve: false,
+            });
+        });
+
+        it('does not exist on a plan that grants no allowance', async () => {
+            target.registerPolicy({
+                id: 'reserve-none',
+                monthUsageAllowance: toMicroCents(1),
+                monthlyStorageAllowance: 0,
+                noAllowance: true,
+            });
+            target.registerSubscriptionResolver(() => 'reserve-none');
+            await spend(actor, 100);
+            expect(await reserveUsed(actor)).toBeUndefined();
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                hasStorageReserve: false,
+            });
+        });
+
+        it('starts over in a new month', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(SEPTEMBER_MONTH_ISO);
+                const allowance = await allowanceOf(actor);
+                await spend(actor, allowance + reserveSize());
+                expect(await target.creditStateCached(actor)).toEqual({
+                    hasCredits: false,
+                    hasStorageReserve: false,
+                });
+
+                vi.setSystemTime(OCTOBER_MONTH_ISO);
+                target.invalidateActorCredits(actor.user.uuid!);
+                await spend(actor, allowance + 1);
+                expect(await target.creditStateCached(actor)).toEqual({
+                    hasCredits: false,
+                    hasStorageReserve: true,
+                });
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('is read back on a refresh with nothing cached', async () => {
+            const allowance = await allowanceOf(actor);
+            await spend(actor, allowance + reserveSize());
+            target.invalidateActorCredits(actor.user.uuid!);
+            expect(await target.creditStateCached(actor)).toEqual({
+                hasCredits: false,
+                hasStorageReserve: false,
+            });
+        });
+
+        it('is assumed absent for a refresh that fails, which admits on credits', async () => {
+            const allowance = await allowanceOf(actor);
+            await spend(actor, allowance + 1);
+            target.invalidateActorCredits(actor.user.uuid!);
+            const read = vi
+                .spyOn(server.stores.meteringBuffer, 'get')
+                .mockRejectedValue(new Error('read failed'));
+            try {
+                expect(await target.creditStateCached(actor)).toEqual({
+                    hasCredits: true,
+                    hasStorageReserve: false,
+                });
+            } finally {
+                read.mockRestore();
+            }
+        });
+
+        it('stays out of every balance and usage a caller reads', async () => {
+            const allowance = await allowanceOf(actor);
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            let charged: Awaited<ReturnType<typeof target.incrementUsage>>;
+            try {
+                charged = await spend(actor, allowance + 100);
+                expect(emit).toHaveBeenCalledWith(
+                    'metering.balance',
+                    expect.objectContaining({
+                        userUuid: actor.user.uuid,
+                        remaining: 0,
+                    }),
+                    {},
+                );
+                expect(emit).toHaveBeenCalledWith(
+                    'metering.credit-state',
+                    expect.objectContaining({
+                        user_uuid: actor.user.uuid,
+                        state: 'exhausted',
+                    }),
+                    {},
+                );
+            } finally {
+                emit.mockRestore();
+            }
+            expect(charged).not.toHaveProperty('storageReserveUsed');
+            expect(await reserveUsed(actor)).toBe(100);
+
+            expect((await target.getAllowedUsage(actor)).remaining).toBe(0);
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage.total).toBe(allowance + 100);
+            expect(usage).not.toHaveProperty('storageReserveUsed');
+
+            // An admin correction sets the total and leaves the reserve alone.
+            const adjusted = await target.setActorCurrentMonthUsageTotal(
+                actor,
+                allowance,
+            );
+            expect(adjusted).not.toHaveProperty('storageReserveUsed');
+            expect(await reserveUsed(actor)).toBe(100);
+        });
+    });
+});
+
+describe('MeteringService storage reserve size', () => {
+    it('is the configured share of a registered free plan', async () => {
+        const server = await setupTestServer({
+            meteringEnforcement: { storageReserve: 0.5 },
+        } as IConfig);
+        try {
+            await server.stores.meteringBuffer.onServerShutdown();
+            const metering = server.services.metering;
+            metering.registerPolicy({
+                id: DEFAULT_FREE_SUBSCRIPTION,
+                monthUsageAllowance: toMicroCents(2),
+                monthlyStorageAllowance: 0,
+            });
+            const actor = {
+                user: {
+                    id: 1,
+                    uuid: `reserve-size-${Math.random().toString(36).slice(2)}`,
+                    username: 'reserve-size',
+                    email: 'reserve@test.com',
+                },
+            } as Actor;
+            const cost = toMicroCents(6);
+            await metering.batchIncrementUsages(actor, [
+                {
+                    usageType: 'kv:read',
+                    usageAmount: 1,
+                    costOverride: cost,
+                    storageReserveCost: cost,
+                },
+            ]);
+            expect(
+                (await actorMonthRecord(server, actor))?.storageReserveUsed,
+            ).toBe(toMicroCents(1));
+        } finally {
+            await server.shutdown();
+        }
     });
 });

@@ -40,6 +40,7 @@ import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import type { AppView } from '../../util/appView.js';
 import { MANAGE_PERM_PREFIX } from '../../services/permission/consts.js';
+import { carriesClosedAppData } from '../../services/permission/appDataScopes.js';
 import {
     APP_ICONS_SUBDOMAIN,
     PROFILES_SUBDOMAIN,
@@ -150,6 +151,19 @@ export class SubdomainDriver extends PuterDriver {
         assertActorEmailVerified(actor, this.config);
 
         const subdomain = this.#validateSubdomain(object.subdomain);
+        const rootDirPath = expandTildePath(
+            String(object.root_dir ?? ''),
+            actor.user.username,
+        );
+
+        // Independent reads, started together and checked in order so the
+        // errors keep their precedence.
+        const pendingCount = awaitLater(
+            this.stores.subdomain.count({ userId: actor.user.id }),
+        );
+        const pendingEntry = awaitLater(
+            this.stores.fsEntry.getEntryByPath(rootDirPath),
+        );
 
         // Uniqueness
         if (await this.stores.subdomain.existsBySubdomain(subdomain)) {
@@ -165,20 +179,14 @@ export class SubdomainDriver extends PuterDriver {
             ((actor.user as unknown as Record<string, unknown>)
                 .max_subdomains as number | undefined) ??
             this.#configMaxSubdomains();
-        const currentCount = (await this.stores.subdomain.countByUserId(
-            actor.user.id,
-        )) as number;
+        const currentCount = (await pendingCount) as number;
         if (currentCount >= maxSubdomains) {
             throw new HttpError(403, 'Subdomain limit reached', {
                 legacyCode: 'subdomain_limit_reached',
             });
         }
 
-        const rootDirPath = expandTildePath(
-            String(object.root_dir ?? ''),
-            actor.user.username,
-        );
-        const entry = await this.stores.fsEntry.getEntryByPath(rootDirPath);
+        const entry = await pendingEntry;
         const rootDirId = entry?.id;
         if (!rootDirId) {
             throw new HttpError(400, 'root_dir_id does not exist', {
@@ -610,20 +618,31 @@ export class SubdomainDriver extends PuterDriver {
         // First, because this is the check that masks a directory the caller
         // cannot see at all as a 404.
         await this.services.fs.checkFSAccess(entry, actor);
-        if (entry.userId === actor.user?.id) return;
-        try {
-            await this.services.fs.checkFSAccess(
-                entry,
-                actor,
-                MANAGE_PERM_PREFIX,
-            );
-        } catch {
-            // Reached only with access to the directory, so its existence is
-            // not news and there is nothing to mask.
+        if (entry.userId !== actor.user?.id) {
+            try {
+                await this.services.fs.checkFSAccess(
+                    entry,
+                    actor,
+                    MANAGE_PERM_PREFIX,
+                );
+            } catch {
+                // Reached only with access to the directory, so its existence
+                // is not news and there is nothing to mask.
+                throw new HttpError(
+                    403,
+                    'Publishing this directory is up to whoever owns it',
+                    { legacyCode: 'access_denied' },
+                );
+            }
+        }
+        // Same rule as copy, move and share: an app may not hand on another
+        // app's closed AppData.
+        const app = actor.effectiveApp;
+        if (app && (await carriesClosedAppData(this.stores, entry, app.uid))) {
             throw new HttpError(
                 403,
-                'Publishing this directory is up to whoever owns it',
-                { legacyCode: 'access_denied' },
+                "Cannot publish a folder holding another app's private data",
+                { legacyCode: 'forbidden' },
             );
         }
     }

@@ -20,6 +20,12 @@
 export interface UsageAddons {
     purchasedCredits: number;
     consumedPurchaseCredits: number;
+    /**
+     * Spend neither pool covered, run up by requests a backer let go below zero
+     * (see `UsageHeadroom.overdraft`). Owed: it comes off the balance, and
+     * later credit pays it first. Below zero when a payoff ran twice.
+     */
+    overdrawn?: number;
     purchasedStorage: number;
     rateDiscounts: {
         [usageType: string]: number | string;
@@ -37,6 +43,11 @@ export interface UsageInput {
     usageType: string;
     usageAmount: number;
     costOverride?: number;
+    /**
+     * The part of `costOverride` run up by requests admitted on the storage
+     * reserve; nothing else may draw on it. Never recorded.
+     */
+    storageReserveCost?: number;
 }
 
 export type UsageByType = {
@@ -52,6 +63,18 @@ export type UsageByType = {
      * for the winner, higher for racers.
      */
     allowanceUsedBaselined?: number;
+    /**
+     * Overdrawn spend this month's allowance paid off. Counts against the
+     * allowance beside `allowanceUsed`.
+     */
+    overdraftSettled?: number;
+    /** Claim counter for that payoff; 1 for the winner, higher for racers. */
+    overdraftSettledClaim?: number;
+    /**
+     * Spend past allowance and credit that the storage reserve covered this
+     * month. Never returned to a caller.
+     */
+    storageReserveUsed?: number;
     /**
      * Claim for the month's recurring charges (`MONTHLY_CHARGE_CLAIM`): the
      * token of the attempt that took it, or a claim count on older records.
@@ -81,6 +104,23 @@ export interface CreditHold {
      * hold.
      */
     extend?(): Promise<void>;
+}
+
+/**
+ * What an actor has to spend and how much of it running operations hold.
+ * `version` marks the balance as read, so a conditional hold can tell that it
+ * changed since; null when the cache couldn't answer.
+ */
+export interface UsageHeadroom {
+    /** Negative for an actor that owes overdrawn spend. */
+    balance: number;
+    held: number;
+    version?: string | null;
+    /**
+     * How far below zero a backer lets the actor run. A hold taken within this
+     * headroom may use it, and the spend past the balance is recorded as owed.
+     */
+    overdraft?: number;
 }
 
 /** For paths that take no hold but still release one. */

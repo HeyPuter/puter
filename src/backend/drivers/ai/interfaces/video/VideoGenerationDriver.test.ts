@@ -49,7 +49,7 @@ import type { MeteringService } from '../../../../services/metering/MeteringServ
 import { setupTestServer, withAiCostFactorHook } from '../../../../testUtil.js';
 import { generateDefaultFsentries } from '../../../../util/userProvisioning.js';
 import { TOGETHER_VIDEO_GENERATION_MODELS } from '../../providers/together/video/models.js';
-import type { VideoGenerationDriver } from './VideoGenerationDriver.js';
+import { VideoGenerationDriver } from './VideoGenerationDriver.js';
 
 const DEFAULT_MODEL = 'togetherai:wan-ai/wan2.7-t2v';
 const DEFAULT_WIRE_MODEL = 'Wan-AI/wan2.7-t2v';
@@ -166,6 +166,22 @@ describe('VideoGenerationDriver.generate authentication', () => {
 // ── Argument validation ─────────────────────────────────────────────
 
 describe('VideoGenerationDriver.generate argument validation', () => {
+    it('answers with an HttpError when no provider is configured', async () => {
+        const unconfigured = new VideoGenerationDriver(
+            { providers: {} } as never,
+            server.clients as never,
+            server.stores as never,
+            server.services as never,
+        );
+        await unconfigured.onServerStart();
+        await expect(
+            withActor(() => unconfigured.generate({ prompt: 'hi' } as never)),
+        ).rejects.toMatchObject({
+            statusCode: 500,
+            legacyCode: 'internal_error',
+        });
+    });
+
     it('throws 400 when no provider knows the requested model', async () => {
         await expect(
             withActor(() =>
@@ -497,7 +513,7 @@ describe('VideoGenerationDriver.generate provider routing', () => {
         expect(togetherVideosCreateMock).not.toHaveBeenCalled();
     });
 
-    it.each(['kling-3.0', 'kling-v3', 'kling:kling/kling-3.0'])(
+    it.each(['kling-4.0', 'kling/kling-4.0', 'kling:kling/kling-4.0'])(
         'routes %s to the Kling provider from the shared kling key',
         async (model) => {
             const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -536,25 +552,35 @@ describe('VideoGenerationDriver.generate provider routing', () => {
 
             expect(result).toBe('https://kling/out.mp4');
             expect(String(fetchSpy.mock.calls[0]![0])).toBe(
-                'https://api-singapore.klingai.com/text-to-video/kling-3.0',
+                'https://api-singapore.klingai.com/text-to-video/kling-4.0',
             );
             expect(togetherVideosCreateMock).not.toHaveBeenCalled();
         },
     );
+
+    it.each([
+        'kling-3.0-turbo',
+        'kling-3.0',
+        'kling-3.0-omni',
+        'kling-o1',
+        'kling-2.6',
+        'kling-2.5-turbo',
+        'kling-v3',
+        'kling:kling/kling-3.0',
+    ])('rejects the removed Kling model %s', async (model) => {
+        await expect(
+            withActor(() => driver.generate({ prompt: 'hi', model } as never)),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+        expect(togetherVideosCreateMock).not.toHaveBeenCalled();
+    });
 
     it('lists the Kling models under the kling-video-generation provider', async () => {
         const kling = (await driver.models()).filter(
             (m) => m.provider === 'kling-video-generation',
         );
         expect(kling.map((m) => m.id).sort()).toEqual([
-            'kling-2.5-turbo',
-            'kling-2.6',
-            'kling-3.0',
-            'kling-3.0-omni',
-            'kling-3.0-turbo',
             'kling-4.0',
             'kling-4.0-flash',
-            'kling-o1',
         ]);
     });
 
@@ -921,7 +947,7 @@ describe('VideoGenerationDriver.generate puter_output_path', () => {
 
         expect(secureFetchMock).toHaveBeenCalledWith(
             'https://together/out.mp4',
-            { skipProxy: true },
+            { skipProxy: true, signal: expect.any(AbortSignal) },
         );
         expect(fsWriteSpy).toHaveBeenCalledTimes(1);
         const [, writeArg] = fsWriteSpy.mock.calls[0]!;
@@ -1179,7 +1205,7 @@ describe('VideoGenerationDriver.generate size unification', () => {
         await withActor(() =>
             driver.generate({
                 prompt: 'hi',
-                model: 'kling-3.0',
+                model: 'kling-4.0',
                 size: '1080x1920',
             } as never),
         );
@@ -1288,5 +1314,35 @@ describe('VideoGenerationDriver cost factor', () => {
         const held = reserveSpy.mock.calls.map(([, amount]) => amount);
         expect(held[0]).toBeGreaterThan(0);
         expect(held).toEqual([held[0], Math.round(held[0]! * 2)]);
+    });
+});
+
+describe('VideoGenerationDriver.generate request log', () => {
+    it('logs the normalized request with its resolved model and provider', async () => {
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        const image = `data:image/png;base64,${Buffer.from('png').toString('base64')}`;
+
+        await withActor(() =>
+            driver.generate({
+                prompt: 'a cat',
+                input_reference: image,
+                test_mode: true,
+            } as never),
+        );
+
+        expect(emit).toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.objectContaining({
+                kind: 'video',
+                actor: SYSTEM_ACTOR,
+                model_used: expect.any(String),
+                service_used: 'together-video-generation',
+                parameters: expect.objectContaining({
+                    prompt: 'a cat',
+                    input_reference: `[data URI image/png, ${image.length} chars]`,
+                }),
+            }),
+            {},
+        );
     });
 });

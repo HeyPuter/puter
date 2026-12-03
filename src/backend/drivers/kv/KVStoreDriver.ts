@@ -43,8 +43,9 @@ import {
 } from '../../stores/systemKv/SystemKVStore.js';
 import { KV_SHARE_HANDLE_WIDTHS } from '../../stores/events/columnWidths.js';
 import {
-    actorHasCredits,
-    assertActorHasCredits,
+    actorCanUseStorage,
+    assertActorCanUseStorage,
+    withStorageReserve,
 } from '../../services/metering/enforcement.js';
 import { isKvHandleId } from '../../services/events/subjects.js';
 import {
@@ -62,6 +63,7 @@ import {
 } from '../../util/pagination.js';
 import { predatesApp } from '../../util/appGeneration.js';
 import { KV_COSTS } from './costs.js';
+import type { UsageInput } from '../../services/metering/types.js';
 import {
     KV_HANDLE_NAMESPACE_BUDGET,
     KV_HANDLE_WRITE_UNIT_WEIGHT,
@@ -117,7 +119,8 @@ interface HandleBudget {
 }
 
 type KvListResult =
-    unknown[] | { items: unknown[]; cursor?: string; total?: number };
+    | unknown[]
+    | { items: unknown[]; cursor?: string; total?: number };
 
 /**
  * A listing of another namespace, cross-app or through a handle: what its
@@ -231,6 +234,15 @@ const outsideRegion = (): HttpError =>
 
 const viaHandle = (args?: KvCallArgs): boolean =>
     args?.optConfig?.handle !== undefined && args.optConfig.handle !== null;
+
+/** `pathAndAmountMap` and `pathAndValueMap` must be objects. */
+const assertObjectArg = (name: string, value: unknown): void => {
+    if (!value || typeof value !== 'object') {
+        throw new HttpError(400, `Missing or invalid \`${name}\``, {
+            legacyCode: 'bad_request',
+        });
+    }
+};
 
 /** `onlyIfAbsent` as a boolean, refusing anything else a raw body sends. */
 const parseOnlyIfAbsent = (value: unknown): boolean => {
@@ -414,10 +426,11 @@ export class KVStoreDriver extends PuterDriver {
         // stays reachable after it: an account that has run out still has to be
         // able to get its data out of the way of the next thing it stores.
         if (!CREDIT_UNGATED_KV_METHODS.has(method)) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 actor,
                 this.config,
+                { req: Context.get('req') },
             );
         }
 
@@ -646,7 +659,8 @@ export class KVStoreDriver extends PuterDriver {
         const decoded = decodeCursor(cursor);
         const reverse = decoded?.reverse === true;
         const position = (reverse ? decoded?.key : decoded) as
-            { namespace?: unknown; key?: unknown } | undefined;
+            | { namespace?: unknown; key?: unknown }
+            | undefined;
         if (position?.namespace !== listing.namespace) throw outsideRegion();
         const key = this.#relativeKey(position.key, listing.prefix);
         return sealCursor(
@@ -783,14 +797,21 @@ export class KVStoreDriver extends PuterDriver {
         const actor = opts.actor;
         if (!actor) return;
         const metering = this.services.metering;
+        const req = Context.get('req');
+        const usageOf = (
+            usageType: keyof typeof KV_COSTS,
+            amount: number,
+        ): UsageInput[] =>
+            withStorageReserve(req, actor, [
+                {
+                    usageType,
+                    usageAmount: amount,
+                    costOverride: KV_COSTS[usageType] * amount,
+                },
+            ]);
         if (usage.read > 0) {
             void metering
-                .incrementUsage(
-                    actor,
-                    'kv:read',
-                    usage.read,
-                    KV_COSTS['kv:read'] * usage.read,
-                )
+                .batchIncrementUsages(actor, usageOf('kv:read', usage.read))
                 .catch((e) =>
                     console.warn(
                         '[kv] metering kv:read failed:',
@@ -803,22 +824,14 @@ export class KVStoreDriver extends PuterDriver {
             // call would cost more than the call records, which would undo the
             // saving the cache exists for. Buffered in with the actor's other
             // sub-microcent usage and written once for all of it.
-            metering.bufferIncrementUsages(actor, [
-                {
-                    usageType: 'kv:read:cached',
-                    usageAmount: usage.cachedRead,
-                    costOverride: KV_COSTS['kv:read:cached'] * usage.cachedRead,
-                },
-            ]);
+            metering.bufferIncrementUsages(
+                actor,
+                usageOf('kv:read:cached', usage.cachedRead),
+            );
         }
         if (usage.write > 0) {
             void metering
-                .incrementUsage(
-                    actor,
-                    'kv:write',
-                    usage.write,
-                    KV_COSTS['kv:write'] * usage.write,
-                )
+                .batchIncrementUsages(actor, usageOf('kv:write', usage.write))
                 .catch((e) =>
                     console.warn(
                         '[kv] metering kv:write failed:',
@@ -826,6 +839,29 @@ export class KVStoreDriver extends PuterDriver {
                     ),
                 );
         }
+    }
+
+    /**
+     * A call on one key: the key checked, then `validate`, then the options and
+     * gates, then `call` with the key as stored. Its usage is metered.
+     */
+    async #singleKey<T>(
+        method: string,
+        args: KvCallArgs & { key: unknown },
+        call: (
+            storeKey: string,
+            opts: DriverKvOpts,
+        ) => Promise<{ res: T; usage: KVUsage }>,
+        validate?: () => void,
+    ): Promise<{ res: T; opts: DriverKvOpts }> {
+        const key = this.#coerceKey(args.key, args);
+        validate?.();
+        const opts = await this.#opts(method, args);
+        const { res, usage } = await this.#inRegion(opts, [key], () =>
+            call(this.#storeKey(key, opts), opts),
+        );
+        this.#meter(opts, usage);
+        return { res, opts };
     }
 
     async get(args: {
@@ -975,12 +1011,9 @@ export class KVStoreDriver extends PuterDriver {
         key: unknown;
         optConfig?: KvOptConfig;
     }): Promise<boolean> {
-        const coerced = this.#coerceKey(args.key, args);
-        const opts = await this.#opts('del', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.del({ key: this.#storeKey(coerced, opts) }, opts),
+        const { res } = await this.#singleKey('del', args, (key, opts) =>
+            this.stores.kv.del({ key }, opts),
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1001,10 +1034,11 @@ export class KVStoreDriver extends PuterDriver {
         // the same egress every other read is turned away for, and a total is
         // a count over the whole namespace that naming keys doesn't need.
         if (args.as !== 'keys' || args.includeTotal) {
-            await assertActorHasCredits(
+            await assertActorCanUseStorage(
                 this.services.metering,
                 opts.actor,
                 this.config,
+                { req: Context.get('req') },
             );
         }
         const handlePrefix = opts.handlePrefix;
@@ -1053,26 +1087,16 @@ export class KVStoreDriver extends PuterDriver {
         pathAndAmountMap: Record<string, number>;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (
-            !args.pathAndAmountMap ||
-            typeof args.pathAndAmountMap !== 'object'
-        ) {
-            throw new HttpError(400, 'Missing or invalid `pathAndAmountMap`', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('incr', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.incr(
-                {
-                    key: this.#storeKey(coerced, opts),
-                    pathAndAmountMap: args.pathAndAmountMap,
-                },
-                opts,
-            ),
+        const { res } = await this.#singleKey(
+            'incr',
+            args,
+            (key, opts) =>
+                this.stores.kv.incr(
+                    { key, pathAndAmountMap: args.pathAndAmountMap },
+                    opts,
+                ),
+            () => assertObjectArg('pathAndAmountMap', args.pathAndAmountMap),
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1081,26 +1105,16 @@ export class KVStoreDriver extends PuterDriver {
         pathAndAmountMap: Record<string, number>;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (
-            !args.pathAndAmountMap ||
-            typeof args.pathAndAmountMap !== 'object'
-        ) {
-            throw new HttpError(400, 'Missing or invalid `pathAndAmountMap`', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('decr', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.decr(
-                {
-                    key: this.#storeKey(coerced, opts),
-                    pathAndAmountMap: args.pathAndAmountMap,
-                },
-                opts,
-            ),
+        const { res } = await this.#singleKey(
+            'decr',
+            args,
+            (key, opts) =>
+                this.stores.kv.decr(
+                    { key, pathAndAmountMap: args.pathAndAmountMap },
+                    opts,
+                ),
+            () => assertObjectArg('pathAndAmountMap', args.pathAndAmountMap),
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1109,23 +1123,22 @@ export class KVStoreDriver extends PuterDriver {
         timestamp: number;
         optConfig?: KvOptConfig;
     }): Promise<boolean> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (typeof args.timestamp !== 'number') {
-            throw new HttpError(400, '`timestamp` must be a number', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('expireAt', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.expireAt(
-                {
-                    key: this.#storeKey(coerced, opts),
-                    timestamp: args.timestamp,
-                },
-                opts,
-            ),
+        const { res } = await this.#singleKey(
+            'expireAt',
+            args,
+            (key, opts) =>
+                this.stores.kv.expireAt(
+                    { key, timestamp: args.timestamp },
+                    opts,
+                ),
+            () => {
+                if (typeof args.timestamp !== 'number') {
+                    throw new HttpError(400, '`timestamp` must be a number', {
+                        legacyCode: 'bad_request',
+                    });
+                }
+            },
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1134,20 +1147,20 @@ export class KVStoreDriver extends PuterDriver {
         ttl: number;
         optConfig?: KvOptConfig;
     }): Promise<boolean> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (typeof args.ttl !== 'number') {
-            throw new HttpError(400, '`ttl` must be a number (seconds)', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('expire', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.expire(
-                { key: this.#storeKey(coerced, opts), ttl: args.ttl },
-                opts,
-            ),
+        const { res } = await this.#singleKey(
+            'expire',
+            args,
+            (key, opts) => this.stores.kv.expire({ key, ttl: args.ttl }, opts),
+            () => {
+                if (typeof args.ttl !== 'number') {
+                    throw new HttpError(
+                        400,
+                        '`ttl` must be a number (seconds)',
+                        { legacyCode: 'bad_request' },
+                    );
+                }
+            },
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1157,24 +1170,20 @@ export class KVStoreDriver extends PuterDriver {
         ttl?: number | null;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (!args.pathAndValueMap || typeof args.pathAndValueMap !== 'object') {
-            throw new HttpError(400, 'Missing or invalid `pathAndValueMap`', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('update', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.update(
-                {
-                    key: this.#storeKey(coerced, opts),
-                    pathAndValueMap: args.pathAndValueMap,
-                    ttl: args.ttl,
-                },
-                opts,
-            ),
+        const { res } = await this.#singleKey(
+            'update',
+            args,
+            (key, opts) =>
+                this.stores.kv.update(
+                    {
+                        key,
+                        pathAndValueMap: args.pathAndValueMap,
+                        ttl: args.ttl,
+                    },
+                    opts,
+                ),
+            () => assertObjectArg('pathAndValueMap', args.pathAndValueMap),
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1183,23 +1192,16 @@ export class KVStoreDriver extends PuterDriver {
         pathAndValueMap: Record<string, unknown>;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (!args.pathAndValueMap || typeof args.pathAndValueMap !== 'object') {
-            throw new HttpError(400, 'Missing or invalid `pathAndValueMap`', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('add', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.add(
-                {
-                    key: this.#storeKey(coerced, opts),
-                    pathAndValueMap: args.pathAndValueMap,
-                },
-                opts,
-            ),
+        const { res } = await this.#singleKey(
+            'add',
+            args,
+            (key, opts) =>
+                this.stores.kv.add(
+                    { key, pathAndValueMap: args.pathAndValueMap },
+                    opts,
+                ),
+            () => assertObjectArg('pathAndValueMap', args.pathAndValueMap),
         );
-        this.#meter(opts, usage);
         return res;
     }
 
@@ -1208,20 +1210,19 @@ export class KVStoreDriver extends PuterDriver {
         paths: string[];
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
-        const coerced = this.#coerceKey(args.key, args);
-        if (!Array.isArray(args.paths) || args.paths.length === 0) {
-            throw new HttpError(400, 'Missing or invalid `paths`', {
-                legacyCode: 'bad_request',
-            });
-        }
-        const opts = await this.#opts('remove', args);
-        const { res, usage } = await this.#inRegion(opts, [coerced], () =>
-            this.stores.kv.remove(
-                { key: this.#storeKey(coerced, opts), paths: args.paths },
-                opts,
-            ),
+        const { res, opts } = await this.#singleKey(
+            'remove',
+            args,
+            (key, opts) =>
+                this.stores.kv.remove({ key, paths: args.paths }, opts),
+            () => {
+                if (!Array.isArray(args.paths) || args.paths.length === 0) {
+                    throw new HttpError(400, 'Missing or invalid `paths`', {
+                        legacyCode: 'bad_request',
+                    });
+                }
+            },
         );
-        this.#meter(opts, usage);
         // The result is the entry's value, so a delete-only grant gets none. A
         // handle's `write` level reads too.
         if (
@@ -1234,12 +1235,14 @@ export class KVStoreDriver extends PuterDriver {
         ) {
             return null;
         }
-        // Nor does an account out of credits, whose other reads are refused.
+        // Nor does an account whose other reads are refused for budget. The
+        // write, metered before this check, bills normally; the egress is tagged.
         if (
-            !(await actorHasCredits(
+            !(await actorCanUseStorage(
                 this.services.metering,
                 opts.actor,
                 this.config,
+                { req: Context.get('req') },
             ))
         ) {
             return null;

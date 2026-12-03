@@ -37,6 +37,15 @@ Usage is charged against the account's monthly allowance at real cost.
 - Every account gets a free monthly allowance ([shown in the dashboard](https://puter.com/dashboard#usage)). Paid plans get more; see the [plans page](https://puter.com/dashboard#billing).
 - The allowance resets monthly and doesn't roll over. Purchased credits never expire and are spent after the allowance runs out.
 
+When the allowance and purchased credits are both spent, calls that cost credit fail with `402 insufficient_funds`. Key-value and filesystem calls keep working on a reserve of one tenth of the free plan's monthly allowance, so an app can still load and save the user's data. The reserve resets with the allowance, and it isn't shown in the dashboard or in [`puter.auth.getMonthlyUsage()`](/Auth/getMonthlyUsage/). Once the reserve is spent too, these calls fail with `402 insufficient_funds` as well.
+
+The reserve covers these calls:
+
+- The key-value methods [`get()`](/KV/get/), [`set()`](/KV/set/), [`update()`](/KV/update/), [`add()`](/KV/add/), [`incr()`](/KV/incr/), [`decr()`](/KV/decr/), [`expire()`](/KV/expire/) and [`expireAt()`](/KV/expireAt/), and [`list()`](/KV/list/) when it returns values or a total. While the reserve lasts, [`remove()`](/KV/remove/) resolves to the updated value. The methods [`del()`](/KV/del/), [`remove()`](/KV/remove/), [`flush()`](/KV/flush/) and a keys-only [`list()`](/KV/list/) need no credit at all.
+- Reading, writing and copying files with [`puter.fs.read()`](/FS/read/), [`puter.fs.write()`](/FS/write/), [`puter.fs.upload()`](/FS/upload/) and [`puter.fs.copy()`](/FS/copy/), signing file URLs, and reading a file through a URL from [`puter.fs.getReadURL()`](/FS/getReadURL/).
+
+Only these calls spend the reserve. Other usage, such as a hosted site's traffic or AI calls, never draws on it.
+
 The main costs:
 
 - **Egress**: every byte sent to a client, on all responses, not just file downloads. This is the one developers underestimate.
@@ -68,15 +77,21 @@ A chat completion counts as a concurrent request until the model finishes it, ev
 | Input                                          | Limit            |
 | ---------------------------------------------- | ---------------- |
 | Text for `txt2speech()`                        | 3,000 characters |
-| Text for `txt2speech()`, Kling                 | 1,000 characters |
 | Gemini `instructions` for `txt2speech()`       | 3,000 characters |
 | Audio for `speech2speech()`                    | 25 MiB           |
 | Audio for `speech2txt()`, Gemini               | 10 MiB           |
 | Image inlined in a chat message                | 5 MB             |
+| Video URL in a chat message, Gemini models     | 20 MB            |
 | File attached to a chat message, Claude models | 30 MB            |
 | File attached to a chat message, OpenAI models | 5 MB             |
+| Puter files per chat request                   | 1,500            |
+| Puter files per chat request, combined size    | 128 MiB          |
 
-An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. OCR input limits are under [OCR](#ocr).
+An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request with more Puter files than the limit fails with `400 bad_request`, and one whose Puter files are larger than the limit combined fails with `413 input_too_large`. In both cases no file is read and the model isn't called. Each attachment counts, even when several name the same file. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
+
+A URL given as the audio for [`speech2txt()`](/AI/speech2txt/) or [`speech2speech()`](/AI/speech2speech/), or as the input for [`img2txt()`](/AI/img2txt/), has 60 seconds to finish downloading. A slower one fails with `400 bad_request`.
+
+With `puter_output_path` set on [`txt2img()`](/AI/txt2img/) or [`txt2vid()`](/AI/txt2vid/), a result the model returns as a URL is downloaded into the file within 5 minutes and up to 256 MiB. A slower download fails with `504 upstream_timeout` and a larger one with `502 internal_error`. The generation is still charged.
 
 The standard chat timeout is 10 minutes for a response to start, or to finish if it isn't streamed. Stream durations depend on the provider. Native Gemini applies the 10-minute timeout to the whole response, including streaming. Groq uses 60 seconds to start a response. Mistral streams have no timeout of their own. If the caller disconnects, a stream that's still running gets 10 more minutes to finish, and is then stopped. See the [AI model directory](https://developer.puter.com/ai/models/) for model specifications.
 
@@ -86,7 +101,9 @@ Gemini 4 Carbon, Gemini 4 Hydrogen and Gemini 4 Neon accept text and images with
 
 A `gemini-4-argon` or `gemini-4-carbon` response that isn't streamed is capped at 32,768 output tokens, and a larger `max_tokens` is lowered to that cap. Streaming uses the model-directory limit.
 
-Text-to-speech calls to ElevenLabs, xAI, Speechify, Kling and Gemini time out after 2 minutes; xAI speech-to-text and voice-changer calls after 10 minutes, upload included. A call that times out before any audio or transcript comes back fails with `504 upstream_timeout`. For Gemini, the 2 minutes cover the whole reply, audio included.
+Text-to-speech calls to AWS Polly, OpenAI, ElevenLabs, xAI, Speechify and Gemini time out after 2 minutes. xAI speech-to-text and voice-changer calls time out after 10 minutes, upload included. A call that times out before any audio or transcript comes back fails with `504 upstream_timeout`. A text-to-speech call to AWS Polly, OpenAI, ElevenLabs, xAI or Speechify that times out isn't charged. For Gemini, the 2 minutes cover the whole reply, audio included. For AWS Polly, the 2 minutes end when the response starts, and audio that stops arriving after that has no timeout. When no `voice` is given, AWS Polly looks one up first, and that lookup has its own 2-minute timeout.
+
+A Speechify text-to-speech reply is capped at 64 MiB, an xAI speech-to-text reply at 32 MiB, and an ElevenLabs voice listing at 32 MiB. A larger reply fails with `502 upstream_failed` and isn't charged.
 
 A Gemini text-to-speech reply is capped at 64 MiB, enough for the full audio budget. A readable Gemini text-to-speech reply is charged for the token usage it reports, even when it fails or returns no audio. A reply that times out or exceeds the cap reports no usage, so it is charged the full reservation and fails with `504 upstream_timeout` or `400 input_too_large`; split long text into shorter requests. Requests with an unreadable reply are not charged.
 
@@ -185,17 +202,17 @@ A web search is metered at a flat per-request rate in addition to the tokens it 
 | All | Up to 16 reference images; more fails with `bad_request`. A reference given as a URL is fetched with a 30-second timeout and capped at 30 MB. |
 | xAI | Up to 5 reference images; more fails with `bad_request`. |
 | Together | Image routes are excluded because they require third-party data sharing; generation fails before any upstream call. |
-| Cloudflare | Output dimensions are clamped per side: FLUX.2 256–1920; Lucid Origin 64–2500; Phoenix 64–2048; SDXL and Inpainting 256–2048. Schnell is fixed at 1024×1024. One reference image on FLUX.2 and Inpainting models. Steps: Schnell 1–8; Lucid Origin 1–40; Phoenix and FLUX.2 Dev 1–50; Klein exactly 4; SDXL and Inpainting 1–20. |
+| Cloudflare | Output dimensions are clamped per side: FLUX.2 256–1920; Lucid Origin 64–2500; Phoenix 64–2048; SDXL and Inpainting 256–2048. Schnell is fixed at 1024×1024. One reference image on FLUX.2 and Inpainting models. Steps: Schnell 1–8; Lucid Origin 1–40; Phoenix and FLUX.2 Dev 1–50; Klein exactly 4; SDXL and Inpainting 1–20. A call times out after 5 minutes and fails with `504 upstream_timeout`. A reply over 64 MiB fails with `502 upstream_failed`. Neither is charged. |
 | Replicate | At most 10 references, or the model's lower limit; FLUX 1.1 Pro accepts one. Each fetched reference is capped at 30 MB. Riverflow accepts at most two fonts. Native options follow each model's schema. For other models with width/height controls, dimensions round to multiples of 8 and clamp to the schema bounds (64–4096 per side if none are given). A call has 10 minutes for its predictions, which are polled every 2 seconds. A prediction that a model's safety checker rejects is run again up to two more times when no `seed` is set. Cancellation cleanup polls for up to 30 seconds, plus an in-flight request. Network timeouts: 90 seconds for creation, 30 seconds for other requests. |
 | BytePlus | Pro: 10 references; other Seedream models: 14. |
-| Kling | `kling-v3-omni` and `kling-image-o1`: 10 references; `kling-v3` and `kling-v2-1`: one. Prompt up to 2,500 characters. Each reference is a JPEG or PNG up to 10 MB. Jobs are polled every 2 seconds for up to 5 minutes, then fail with `504 upstream_timeout` and aren't charged. Each call to Kling times out after 60 seconds. |
+| Gemini | A call times out after 5 minutes and fails with `504 upstream_timeout`. It isn't charged. |
 | BytePlus explicit output size | Pro: 921,600–4,624,220 total pixels. Lite and 4.5: 3,686,400–16,777,216. 4.0: 921,600–16,777,216. All require integer dimensions and an aspect ratio between 1:16 and 16:1. Sizes under 921,600 total pixels are treated as aspect-ratio hints, not exact sizes. |
 
 See [`txt2img()`](/AI/txt2img) for provider-specific options and supported models.
 
 ### Video generation
 
-[`puter.ai.txt2vid()`](/AI/txt2vid) waits up to 14 minutes for a clip. These limits apply to Gemini Omni (`gemini-omni-1.1-flash`) on top of the AI limits above:
+[`puter.ai.txt2vid()`](/AI/txt2vid) waits up to 14 minutes for a clip. These limits apply to Gemini Omni (`gemini-omni-1.1-flash` and `gemini-omni-1.2-flash`) on top of the AI limits above:
 
 | Limit | Value |
 |-------|-------|
@@ -212,7 +229,7 @@ A longer prompt, a larger image or video, or input over the token limit fails wi
 
 The reservation is a conservative estimate based on verified generation usage, not a maximum charge. Google can return more output than the requested 65,536 tokens, and the charge is for the input, video, output and thinking tokens Google reports, even when that's more than the reservation. A reply that reports token usage is charged for it even when the reply failed or has no usable clip.
 
-Kling 4.0 and 4.0 Flash accept a prompt of up to 26,000 characters in English or 11,000 in other languages, and generate 3 to 30 seconds or 3 to 20 seconds respectively. A prompt that mixes English with another language is within the limit when its English characters divided by 26,000 plus its other characters divided by 11,000 come to 1 or less. A prompt over 26,000 characters fails with `bad_request`, and Kling rejects a shorter prompt that is over the limit for its language with `upstream_bad_request`. Neither is charged. Kling 4.0 supports 720p and 1080p, and Flash supports 720p. Other Kling video models take a prompt of up to 3,072 characters (Kling 3.0 models) or 2,500 (the others, and Kling 3.0 Turbo with `input_reference`). Kling 3.0 Omni and Kling O1 take a source video (`inputVideo`) as a URL or as a Puter file of up to 200 MiB, which fails with `413 input_too_large` above that. Kling fetches either one itself. A Puter file is passed as a link that works for 19 minutes. The source must be an MP4 or QuickTime video of 3 to 15.5 seconds (10 on Kling O1). Kling rejects a source outside its limits, or one it can't decode, with `upstream_bad_request`, and the request isn't charged. An edit holds the price of a 16-second clip (10 on Kling O1). Each call to Kling times out after 60 seconds, and a job is polled every 5 seconds.
+Kling 4.0 and 4.0 Flash accept a prompt of up to 26,000 characters in English or 11,000 in other languages, and generate 3 to 30 seconds or 3 to 20 seconds respectively. A prompt that mixes English with another language is within the limit when its English characters divided by 26,000 plus its other characters divided by 11,000 come to 1 or less. A prompt over 26,000 characters fails with `bad_request`, and Kling rejects a shorter prompt that is over the limit for its language with `upstream_bad_request`. Neither is charged. Kling 4.0 supports 720p and 1080p, and Flash supports 720p. Each call to Kling times out after 60 seconds, and a job is polled every 5 seconds.
 
 MiniMax video models take a prompt of up to 7,000 characters (H3 models) or 2,000 (Hailuo models), and up to 5 images as frames and references together (2 on H3 Max and Hailuo 02, 1 on Hailuo 2.3 and 2.3 Fast). Hailuo 2.3 Fast requires a first-frame image. Hailuo 02 supports first and last frames together at `768p` or `1080p`, and a first frame alone at `512p`. MiniMax fetches an image URL itself, and a Puter file is sent inline. Each call to MiniMax times out after 60 seconds, and a job is polled every 5 seconds.
 
@@ -231,6 +248,10 @@ Image and video inputs to [`txt2img()`](/AI/txt2img/) and [`txt2vid()`](/AI/txt2
 
 puter.js uploads a `Blob`, a `File` or a `data:` URI over 1 MiB to a temporary Puter file for the call. It counts against the user's storage until puter.js deletes it after the call.
 
+
+### Provider model monitoring
+
+The provider model monitor checks catalogs every 30 minutes. Each scan reads at most 1,000 pages and 20,000 distinct model IDs per configured catalog. Each page request times out after 15 seconds and accepts at most 8 MiB. A complete snapshot is limited to 350 KiB. A failed or incomplete scan preserves the previous snapshot.
 
 ### Chat service speed catalogs
 
@@ -261,6 +282,8 @@ as soon as the byte cap is exceeded. Oversized AI file inputs return
 | Mistral | 50 MB per input. PDFs up to 1,000 pages. |
 
 `File`, `Blob` and data URI inputs are checked by the SDK before upload: 10 MB for Textract, and 36 MB when a Mistral model or provider is named, since the base64 upload must fit the 50 MB request body. URLs and Puter paths are read up to the provider's limit and rejected with `413 input_too_large` beyond it. See [`img2txt()`](/AI/img2txt) for models and options.
+
+A request to AWS Textract times out after 2 minutes, upload and reply included. A call that times out fails with `504 upstream_timeout` and isn't charged. A Puter file that Textract can't read from storage is sent again as an upload, which has its own 2 minutes.
 
 Before the provider runs, the balance must cover every page the call can be billed for, or it fails with `402 insufficient_funds`. A PDF counts its own pages, or only the `pages` selected when that is fewer. A document whose pages can't be counted, such as a DOCX or an encrypted PDF, counts 1,000 pages, or only the `pages` selected. When the balance can't cover that, only as many of its first pages as the balance covers are read, and only those count. An image, and any Textract input, counts as one page. That amount is reserved while the call runs; the charge is for the pages actually processed.
 
@@ -489,6 +512,10 @@ The last two apply to an `fs:` permission request for a path that doesn't exist 
 
 Successful sign-ins don't count. Over either sign-in limit, `dav` answers `429` until the window passes, even for the right password, so a client retrying a stale password keeps itself locked out: fix the password, then wait. This only affects `dav`; the desktop, the API and `puter.auth` keep working.
 
+A wrong password on `dav` also counts toward the account's [wrong-password limit](#sign-in) for signing in to Puter. While that limit is spent, a password sign-in on `dav` answers `429` too, unless the same IP address signed in to the account on `dav` in the last day.
+
+A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
+
 A `LOCK` gets the `Timeout` the client asks for, up to 1 hour, and the response states the timeout granted. Refresh the lock before it runs out to keep it.
 
 For long-lived mounts, sign in with a `-token` username and an API token as the password. That skips the per-account sign-in limit, and the token can be revoked from the dashboard without changing the account password.
@@ -505,6 +532,7 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 | Wrong two-factor or recovery codes | 10 per 30 min | Per account being signed into |
 | Wrong email confirmation codes | 10/hour, 20/day | Per account |
 | Email confirmation code lifetime | 1 hour from when it was sent | Per code |
+| Response time of a sign-in provider (Google, Apple, Microsoft) | 10 s, then that sign-in fails | Per call to the provider |
 
 Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing.
 
@@ -540,6 +568,7 @@ A worker's name may be up to 50 characters. A [`puter.workers.create()`](/Worker
 | App icon                                                           | 12,000/min                      | Per network |
 | App landing page (`/app/<name>`)                                   | 600/min                         | Per network |
 | Names per batch app lookup (`GET /apps/:names`, `POST /query/app`) | 200, up to 200 characters each  |             |
+| Buckets in one `puter.apps.get()` stats answer (`stats_grouping`)  | 10,000                          |             |
 | `metadata`                                                         | 16 KiB, measured as JSON        |             |
 | `filetypeAssociations`                                             | 200 entries, 60 characters each |             |
 
@@ -940,6 +969,8 @@ The relay checks each token against Puter, at most **300 checks/min** per relay 
 
 Relay traffic a guest sends is billed to the account that issued the grant. Issue a grant for the session you mean to host and let it expire rather than reusing it.
 
+A request for relay credentials, from a host or a guest, fails with `504 upstream_timeout` if the relay provider doesn't answer within 10 seconds.
+
 ### Live connections
 
 | Limit                                  | Paid | Free | Anonymous |
@@ -951,6 +982,9 @@ An account can also hold at most **150** open connections from one origin, so a 
 ### All driver calls
 
 Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping.
+
+JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
+
 
 ## Storage quota
 
@@ -976,18 +1010,22 @@ A read that times out is retried once. A write or AI call that times out is neve
 | Status | `code`                  | Meaning                               | What to do |
 | ------ | ----------------------- | ------------------------------------- | ---------- |
 | `429`  | `too_many_requests`     | Rate or concurrency limit             | Back off and retry. Windows are at most 60 s, or 1 h for sustained filesystem mutations; [sign-in](#sign-in) limits run up to a day. The uploads-in-progress limit clears only when uploads finish, are cancelled, or expire. |
-| `402`  | `insufficient_funds`    | Monthly credit spent                  | The user buys credit or upgrades; the allowance resets next month. |
+| `402`  | `insufficient_funds`    | Monthly credit spent, and for key-value and filesystem calls the [reserve](#usage-credit) too | The user buys credit or upgrades; the allowance resets next month. |
 | `402`  | `subscription_required` | The endpoint requires a paid plan     | The user upgrades. Retrying or waiting doesn't help. |
 | `413`  | `storage_limit_reached` | Storage quota reached                 | The user deletes files or upgrades. |
 | none   | `request_timeout`       | No progress within the [request timeout](#request-timeouts) | Retry if the call is safe to repeat. A write or AI call may already have run. |
 
 Errors are JSON: `{ "error": …, "message": …, "code": … }`.
 
+A key-value or filesystem call that runs on the [reserve](#usage-credit) succeeds, and its response has the header `X-Puter-Usage: exhausted`.
+
 ### What Puter.js already does for you
 
 For `insufficient_funds`, `subscription_required` and `storage_limit_reached`, the SDK shows the user an upgrade dialog automatically: through `puter.ui.requestUpgrade()` in an app, or a dialog the SDK renders on the web. The dialog names the refused call and, for a plan gate, what needs the plan (the SDK's own wording where it has one, otherwise the server's `message`).
 
 The promise still rejects with the error above. An app that writes files should handle `storage_limit_reached` so a save doesn't fail silently, and anything running in a loop should back off on `429`.
+
+When a key-value or filesystem call runs on the [reserve](#usage-credit), the SDK tells the user their account is out of usage the same way, at most once every 5 minutes in each browser tab. The call still resolves with its normal result. In Node.js and workers the SDK shows nothing.
 
 ## Checking usage from your app
 

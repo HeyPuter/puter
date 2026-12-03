@@ -38,10 +38,8 @@ import { isAppActor, isPlainUserActor, makeActor } from '../../core/actor.js';
 import {
     checkRateLimit,
     consumeRouteRateLimit,
-    listConfiguredRateLimitBackends,
     peekRateLimit,
     peekRouteRateLimit,
-    reserveRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
 import {
     signStepUpToken,
@@ -57,13 +55,17 @@ import {
 } from '../../services/auth/OTPUtil.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
-import type { CardFallbackDeps } from '../../util/cardFallback.js';
+import type {
+    CardFallbackDeps,
+    PhoneGatedUser,
+} from '../../util/cardFallback.js';
 import {
     CARD_FALLBACK_OPEN_TTL_SECONDS,
     PHONE_ON_FILE_SEND_WINDOW_MS,
     PHONE_ON_FILE_SENDS_PER_DAY,
     SEND_PHONE_RATE_LIMIT,
     SEND_PHONE_RATE_WINDOW_MS,
+    canCardReplacePhone,
     cardFallbackAfterAttempts,
     cardFallbackDepsFrom,
     cardFallbackFlagKey,
@@ -81,20 +83,26 @@ import {
     phoneOnFileProvenKey,
 } from '../../util/verificationOrder.js';
 import { sessionCookieFlags } from '../../util/cookieFlags.js';
+import {
+    generateEmailConfirmCode,
+    hashPassword,
+} from '../../util/credentials.js';
 import { cleanEmail, isStorableEmail } from '../../util/email.js';
 import { isGodmodeApp } from '../../util/godmodeApps.js';
 import { parsePhone, phoneLastDigits } from '../../util/phone.js';
 import { deleteIfEqual } from '../../util/redisLock.js';
+import { requestIp } from '../../util/requestIp.js';
 import {
     bonusCodeInvalidError,
     checkSignupBonus,
     isAbsentBonusCode,
     normalizeBonusCode,
 } from '../../util/signupBonus.js';
+import { activeSubdomain } from '../../util/subdomains.js';
 import { isTemporaryPasswordExpired } from '../../util/temporaryPassword.js';
 import {
     buildUserDetails,
-    passwordTag,
+    isTemporaryAccount,
     scrubSensitive,
 } from '../../util/userDetails.js';
 import {
@@ -113,27 +121,37 @@ import {
 } from '../../services/kvShare/kvShares.js';
 import {
     APP_DATA_PERMISSION_PREFIX,
+    appDataRootPath,
     appDataSharingAllowed,
     parseAppDataPermission,
 } from '../../services/permission/appDataScopes.js';
 import { parseAppGrantablePermission } from '../../services/permission/appGrantable.js';
 import {
+    aclAnswerableFsPermission,
     assertCreatablePath,
     isOwnHomePath,
     fsCreateKindFor,
     MAX_CREATED_ENTRIES_PER_GRANT,
     parseCreateFlag,
     parseFsPathPermission,
-    parseFsUidPermission,
     type FsCreateKind,
 } from '../../services/permission/fsPathPermission.js';
-import type { AclMode } from '../../services/acl/ACLService';
 import type { ReauthReason } from '../../services/auth/AuthService';
 import { normalizeAbsolutePath } from '../../services/fs/resolveNode.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
+import {
+    PreludeRequestError,
+    type PreludeRefusal,
+} from '../../clients/prelude/PreludeClient.js';
 import { PuterController } from '../types.js';
 import type { SignInInput } from '../../services/auth/SignInService.js';
 import { claimOnce } from '../../util/kvClaim.js';
+import {
+    chargeFailure,
+    failureBudgetOpen,
+    type FailureLimit,
+} from '../../util/failureBudget.js';
+import { secretsEqual } from '../../util/secureCompare.js';
 import { knownDeviceStatus } from './knownDevice.js';
 import {
     rememberProvenDevice,
@@ -141,28 +159,16 @@ import {
     signInOf,
     startWebSession,
 } from './webSession.js';
-import { completeOidcLoginReturn } from './oidcLoginReturn.js';
+import {
+    completeOidcLoginReturn,
+    OIDC_POPUP_RETURN_COOKIE_NAME,
+    verifyOidcPopupReturn,
+} from './oidcLoginReturn.js';
 
 const FINGERPRINT_MAX_LENGTH = 128;
 // One consent prompt covers a handful of scopes at most. The cap keeps a
 // crafted request from turning a single grant call into a bulk write.
 const MAX_PERMISSIONS_PER_REQUEST = 16;
-/** The `fs:` scopes ACL answers; anything else keeps the scan. */
-const ACL_ANSWERABLE_MODES = new Set(['see', 'list', 'read', 'write']);
-/** Both spellings, so the same file cannot answer two ways. */
-const aclAnswerableFsPermission = (
-    permission: string,
-): { uid?: string; path?: string; mode: string } | null => {
-    const byUid = parseFsUidPermission(permission);
-    if (byUid) {
-        return ACL_ANSWERABLE_MODES.has(byUid.mode) ? byUid : null;
-    }
-    const byPath = parseFsPathPermission(permission);
-    if (!byPath || byPath.hasManage || byPath.rest.length !== 1) return null;
-    const mode = byPath.rest[0]!;
-    return ACL_ANSWERABLE_MODES.has(mode) ? { path: byPath.path, mode } : null;
-};
-
 // Rides every row a request writes, and the per-(user, app) cache after that.
 const GRANT_EXTRA_MAX_BYTES = 4096;
 const DISPATCH_ID_MAX_LENGTH = 128;
@@ -300,62 +306,6 @@ const SECOND_FACTOR_FAILURE_LIMIT = {
     window: 30 * 60_000,
 } as const;
 
-interface FailureLimit {
-    scope: string;
-    limit: number;
-    window: number;
-}
-
-/**
- * Wrong passwords per account on `/login`, from every network together. While a
- * window is spent, password sign-in is refused whatever the password, except
- * from a device known to the account. Each attempt reserves a slot in the
- * region's limiter, kept only when the password is wrong. Keyed by
- * {@link passwordBudgetSubject}.
- */
-const PASSWORD_FAILURE_LIMITS: readonly FailureLimit[] = [
-    { scope: 'login-password-failure', limit: 20, window: 60 * 60_000 },
-    {
-        scope: 'login-password-failure-day',
-        limit: 50,
-        window: 24 * 60 * 60_000,
-    },
-];
-
-/**
- * The same windows in the system KV, which every region reads: charged on a
- * wrong password, so guesses spread over regions share one budget.
- */
-const SHARED_PASSWORD_FAILURE_LIMITS: readonly FailureLimit[] = [
-    { scope: 'login-password-failure-global', limit: 20, window: 60 * 60_000 },
-    {
-        scope: 'login-password-failure-global-day',
-        limit: 50,
-        window: 24 * 60 * 60_000,
-    },
-];
-
-/**
- * Whose wrong-password budget an attempt spends: the account under its current
- * password, so any password replacement starts a fresh budget everywhere.
- */
-const passwordBudgetSubject = (user: UserRow): string =>
-    `${user.uuid}:${passwordTag(user) ?? 'none'}`;
-
-// Redis reserves atomically; the KV backend lists, then writes.
-const regionalPasswordBackend = (): 'redis' | undefined =>
-    listConfiguredRateLimitBackends().available.includes('redis')
-        ? 'redis'
-        : undefined;
-
-/**
- * One lockout alarm and owner email a day per account and password, in every
- * region.
- */
-const PASSWORD_LOCK_NOTICE_SECONDS = 24 * 60 * 60;
-const passwordLockNoticeKey = (subject: string): string =>
-    `login-lock-notice:${subject}`;
-
 /** Wrong email confirmation codes per account. Charged only on a wrong code. */
 const CONFIRM_CODE_FAILURE_LIMITS: readonly FailureLimit[] = [
     { scope: 'confirm-email-failure', limit: 10, window: 60 * 60_000 },
@@ -365,32 +315,6 @@ const CONFIRM_CODE_FAILURE_LIMITS: readonly FailureLimit[] = [
         window: 24 * 60 * 60_000,
     },
 ];
-
-/** Whether every window of a failure budget has room left. Fails open. */
-const failureBudgetOpen = async (
-    limits: readonly FailureLimit[],
-    subject: string,
-    backend?: 'kv' | 'redis',
-): Promise<boolean> =>
-    (
-        await Promise.all(
-            limits.map(({ scope, limit, window }) =>
-                peekRateLimit(`${scope}:${subject}`, limit, window, backend),
-            ),
-        )
-    ).every(Boolean);
-
-const chargeFailure = async (
-    limits: readonly FailureLimit[],
-    subject: string,
-    backend?: 'kv',
-): Promise<void> => {
-    await Promise.all(
-        limits.map(({ scope, limit, window }) =>
-            checkRateLimit(`${scope}:${subject}`, limit, window, backend),
-        ),
-    );
-};
 
 /**
  * Drop credentials a handler has finished with, parsed and raw, so nothing
@@ -430,6 +354,30 @@ const OTP_LOGIN_TOKEN_USED_WINDOW_MS = 10 * 60_000;
 // How long a failed-SMS-send record stays readable by its error_id — long
 // enough to cover the typical support round-trip.
 const SMS_SEND_ERROR_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** How a send answers a Prelude refusal; any other Prelude error is a 502. */
+const PRELUDE_REFUSAL_RESPONSES: Record<
+    PreludeRefusal,
+    { status: number; message: string; legacyCode: string }
+> = {
+    rate_limited: {
+        status: 429,
+        message:
+            'Too many codes were requested for this number. Wait a few minutes and try again.',
+        legacyCode: 'too_many_requests',
+    },
+    country: {
+        status: 400,
+        message: 'Phone verification is not available for this country.',
+        legacyCode: 'phone_country_not_supported',
+    },
+    number: {
+        status: 400,
+        message:
+            "Codes can't be sent to this number. Check it, or use a different mobile number.",
+        legacyCode: 'bad_request',
+    },
+};
 
 /**
  * Auth controller — login/logout, permission grants/revokes, session
@@ -710,13 +658,18 @@ export class AuthController extends PuterController {
 
         // The budget is reserved alongside the compare, so a burst can't all
         // pass on its last slot. A 2FA account's checks run at its code.
-        const budget = passwordBudgetSubject(user);
         if (!user.otp_enabled) {
             this.services.signIn.preloadAccountFacts(req, user, 'password');
         }
         const [compared, reserved] = await Promise.allSettled([
             bcrypt.compare(password, user.password as string),
-            this.#reservePasswordAttempt(req, user, budget),
+            this.services.signIn.reservePasswordAttempt(
+                user,
+                knownDeviceStatus(req, user.uuid, {
+                    token: this.services.token,
+                    kv: this.stores.kv,
+                }),
+            ),
         ]);
         if (compared.status === 'rejected') {
             if (reserved.status === 'fulfilled') await reserved.value.release();
@@ -738,7 +691,7 @@ export class AuthController extends PuterController {
             );
         }
         if (!passwordMatch) {
-            await this.#recordPasswordFailure(req, user, budget);
+            await this.services.signIn.recordPasswordFailure(req, user);
             throw new HttpError(401, 'Incorrect password.', {
                 legacyCode: 'password_mismatch',
             });
@@ -811,47 +764,8 @@ export class AuthController extends PuterController {
         ],
     })
     async handleLoginOtp(req: Request, res: Response): Promise<void> {
-        const { token, code } = req.body ?? {};
-        if (!token)
-            throw new HttpError(400, 'token is required.', {
-                legacyCode: 'bad_request',
-            });
-        if (!code)
-            throw new HttpError(400, 'code is required.', {
-                legacyCode: 'bad_request',
-            });
-
-        let decoded;
-        try {
-            decoded = this.services.token.verify<{
-                user_uid: string;
-                purpose: string;
-                auth_id?: string;
-                oidcContinuation?: unknown;
-            }>('otp', token);
-        } catch {
-            throw new HttpError(400, 'Invalid token.', {
-                legacyCode: 'bad_request',
-            });
-        }
-        if (!decoded.user_uid || decoded.purpose !== 'otp-login') {
-            throw new HttpError(400, 'Invalid token.', {
-                legacyCode: 'bad_request',
-            });
-        }
-
-        const user = await this.stores.user.getByUuid(decoded.user_uid);
-        if (!user)
-            throw new HttpError(404, 'User not found.', {
-                legacyCode: 'not_found',
-            });
-        if (user.suspended) {
-            throw new HttpError(401, 'This account is suspended.', {
-                legacyCode: 'account_suspended',
-            });
-        }
-
-        await this.#assertSecondFactorAttemptsRemain(user.uuid);
+        const { token, code, decoded, user } =
+            await this.#beginSecondFactor(req);
         if (!verifyOtp(user.username, user.otp_secret, code)) {
             await this.#recordSecondFactorFailure(user.uuid);
             res.json({ proceed: false });
@@ -871,6 +785,83 @@ export class AuthController extends PuterController {
         );
     }
 
+    // -- SSO revalidation landing ------------------------------------
+
+    /**
+     * Where a revalidation popup lands once the identity provider has
+     * re-confirmed the user: tell the opener, then close. A constant page, so
+     * it gets its own generous bucket instead of sharing the sign-in routes'.
+     */
+    @Get('/auth/revalidate-done', {
+        subdomain: '',
+        rateLimit: {
+            scope: 'oidc-revalidate-done',
+            limit: 600,
+            window: 60_000,
+        },
+    })
+    async handleRevalidateDone(_req: Request, res: Response): Promise<void> {
+        const origin = this.config.origin ?? '';
+        res.set('Content-Type', 'text/html; charset=utf-8');
+        res.send(`<!DOCTYPE html><html><head><title>Re-validated</title></head><body><script>
+(function(){
+var origin = ${JSON.stringify(origin)};
+if (window.opener) {
+  try { window.opener.postMessage({ type: 'puter-revalidate-done' }, origin); } catch (e) {}
+  window.close();
+} else {
+  document.body.innerHTML = '<p>Re-validated. You can close this tab.</p>';
+}
+})();
+</script><p>Re-validated. Closing&hellip;</p></body></html>`);
+    }
+
+    // -- SSO popup return --------------------------------------------
+
+    /**
+     * Hand back what a popup-return proof attests. The popup can't trust the
+     * opener origin in its own query string, so it redeems the signed proof
+     * here. Public on purpose, and on the GUI origin too since the binding
+     * cookie is host-only.
+     */
+    @Post('/auth/oidc/verify-popup-return', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'oidc-verify-popup-return',
+            limit: 60,
+            window: 60_000,
+        },
+    })
+    async handleVerifyPopupReturn(req: Request, res: Response): Promise<void> {
+        const proof = req.body?.opener_state;
+        if (typeof proof !== 'string' || !proof) {
+            throw new HttpError(400, 'Missing `opener_state`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        const decoded = verifyOidcPopupReturn(this.services.token, proof);
+        const cookieNonce = req.cookies?.[OIDC_POPUP_RETURN_COOKIE_NAME];
+        if (
+            !decoded ||
+            typeof decoded.nonce !== 'string' ||
+            typeof cookieNonce !== 'string' ||
+            !secretsEqual(cookieNonce, decoded.nonce)
+        ) {
+            throw new HttpError(400, 'Invalid `opener_state`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        // Single-use; a rejected call must not burn the cookie.
+        res.clearCookie(OIDC_POPUP_RETURN_COOKIE_NAME, { path: '/' });
+        res.json({
+            opener_origin: decoded.opener_origin ?? null,
+            msg_id: decoded.msg_id ?? null,
+            action: decoded.action ?? null,
+            oidc_login: decoded.oidc_login === true,
+            user_uuid: decoded.user_uuid ?? null,
+        });
+    }
+
     // -- Login: recovery code ----------------------------------------
 
     @Post('/login/recovery-code', {
@@ -888,47 +879,8 @@ export class AuthController extends PuterController {
         ],
     })
     async handleLoginRecoveryCode(req: Request, res: Response): Promise<void> {
-        const { token, code } = req.body ?? {};
-        if (!token)
-            throw new HttpError(400, 'token is required.', {
-                legacyCode: 'bad_request',
-            });
-        if (!code)
-            throw new HttpError(400, 'code is required.', {
-                legacyCode: 'bad_request',
-            });
-
-        let decoded;
-        try {
-            decoded = this.services.token.verify<{
-                user_uid: string;
-                purpose: string;
-                auth_id?: string;
-                oidcContinuation?: unknown;
-            }>('otp', token);
-        } catch {
-            throw new HttpError(400, 'Invalid token.', {
-                legacyCode: 'bad_request',
-            });
-        }
-        if (!decoded.user_uid || decoded.purpose !== 'otp-login') {
-            throw new HttpError(400, 'Invalid token.', {
-                legacyCode: 'bad_request',
-            });
-        }
-
-        const user = await this.stores.user.getByUuid(decoded.user_uid);
-        if (!user)
-            throw new HttpError(404, 'User not found.', {
-                legacyCode: 'not_found',
-            });
-        if (user.suspended) {
-            throw new HttpError(401, 'This account is suspended.', {
-                legacyCode: 'account_suspended',
-            });
-        }
-
-        await this.#assertSecondFactorAttemptsRemain(user.uuid);
+        const { token, code, decoded, user } =
+            await this.#beginSecondFactor(req);
         if (typeof code !== 'string') {
             throw new HttpError(400, 'code must be a string.', {
                 legacyCode: 'bad_request',
@@ -962,6 +914,66 @@ export class AuthController extends PuterController {
             'recovery_code',
             decoded.oidcContinuation,
         );
+    }
+
+    /**
+     * The checks both second-factor legs open with: the `otp-login` token from
+     * `/login` is valid, its account exists, isn't suspended, and has
+     * wrong-code budget left.
+     */
+    async #beginSecondFactor(req: Request): Promise<{
+        token: string;
+        code: string;
+        decoded: {
+            user_uid: string;
+            purpose: string;
+            auth_id?: string;
+            oidcContinuation?: unknown;
+        };
+        user: UserRow;
+    }> {
+        const { token, code } = req.body ?? {};
+        if (!token)
+            throw new HttpError(400, 'token is required.', {
+                legacyCode: 'bad_request',
+            });
+        if (!code)
+            throw new HttpError(400, 'code is required.', {
+                legacyCode: 'bad_request',
+            });
+
+        let decoded;
+        try {
+            decoded = this.services.token.verify<{
+                user_uid: string;
+                purpose: string;
+                auth_id?: string;
+                oidcContinuation?: unknown;
+            }>('otp', token);
+        } catch {
+            throw new HttpError(400, 'Invalid token.', {
+                legacyCode: 'bad_request',
+            });
+        }
+        if (!decoded.user_uid || decoded.purpose !== 'otp-login') {
+            throw new HttpError(400, 'Invalid token.', {
+                legacyCode: 'bad_request',
+            });
+        }
+
+        const user = await this.stores.user.getByUuid(decoded.user_uid);
+        if (!user)
+            throw new HttpError(404, 'User not found.', {
+                legacyCode: 'not_found',
+            });
+        if (user.suspended) {
+            throw new HttpError(401, 'This account is suspended.', {
+                legacyCode: 'account_suspended',
+            });
+        }
+
+        await this.#assertSecondFactorAttemptsRemain(user.uuid);
+        return { token, code, decoded, user };
     }
 
     // -- Signup ------------------------------------------------------
@@ -1172,7 +1184,7 @@ export class AuthController extends PuterController {
                 ? req.body.fingerprint
                 : null;
         const checkEvent = await checkSignupBonus(this.clients.event, code, {
-            ip: (req.ip || req.socket?.remoteAddress || null) as string | null,
+            ip: requestIp(req),
             fingerprint,
         });
 
@@ -1229,7 +1241,7 @@ export class AuthController extends PuterController {
             const user = await this.stores.user.getByUuid(
                 req.actor.user.uuid as string,
             );
-            if (user && user.password === null && user.email === null) {
+            if (user && isTemporaryAccount(user)) {
                 this.#cascadeDeleteUser(user.id).catch((e) => {
                     console.warn('[logout] temp-user cleanup failed:', e);
                 });
@@ -1269,7 +1281,7 @@ export class AuthController extends PuterController {
                 legacyCode: 'bad_request',
             });
 
-        const code = String(crypto.randomInt(100000, 1000000));
+        const code = generateEmailConfirmCode();
         await this.stores.user.update(user.id, {
             email_confirm_code: code,
         });
@@ -1451,12 +1463,9 @@ export class AuthController extends PuterController {
      * eligibility flag the card endpoints check. Returns whether the fallback
      * is open so send responses (success or 429) can advertise it.
      */
-    private async recordPhoneAttemptForFallback(user: {
-        id: number;
-        phone?: string | null;
-        card_fingerprint?: string | null;
-        requires_phone_verification?: boolean | number | null;
-    }): Promise<boolean> {
+    private async recordPhoneAttemptForFallback(
+        user: PhoneGatedUser & { id: number },
+    ): Promise<boolean> {
         const attempts = await this.bumpPhoneAttempts(user.id);
         if (attempts < cardFallbackAfterAttempts(this.config)) return false;
         return this.openCardFallback(user);
@@ -1466,15 +1475,10 @@ export class AuthController extends PuterController {
      * Stamp the eligibility flag the card endpoints check, when the user is
      * phone-gated and the fallback is on. Returns whether it is now open.
      */
-    private async openCardFallback(user: {
-        id: number;
-        phone?: string | null;
-        card_fingerprint?: string | null;
-        requires_phone_verification?: boolean | number | null;
-    }): Promise<boolean> {
-        if (!user.requires_phone_verification) return false;
-        // A number on file can only be stood in for by the card on file.
-        if (isPhoneOnFileStep(user) && !user.card_fingerprint) return false;
+    private async openCardFallback(
+        user: PhoneGatedUser & { id: number },
+    ): Promise<boolean> {
+        if (!canCardReplacePhone(user)) return false;
         const deps = this.cardFallbackDeps();
         if (!(await isCardFallbackEnabled(this.config, deps))) return false;
         try {
@@ -1505,10 +1509,9 @@ export class AuthController extends PuterController {
         }
     }
 
-    private async isCardFallbackEligible(user: {
-        id: number;
-        requires_phone_verification?: boolean | number | null;
-    }): Promise<boolean> {
+    private async isCardFallbackEligible(
+        user: PhoneGatedUser & { id: number },
+    ): Promise<boolean> {
         return isCardFallbackEligible(
             this.config,
             user,
@@ -1641,14 +1644,6 @@ export class AuthController extends PuterController {
             );
         }
 
-        // Counted before the abuse / Prelude checks so a blocked attempt still
-        // counts toward the fallback threshold.
-        const fallbackAvailable =
-            await this.recordPhoneAttemptForFallback(user);
-        const fallbackFields = fallbackAvailable
-            ? { card_fallback_available: true }
-            : {};
-
         // Abuse caps live ENTIRELY in a listening abuse extension, consulted
         // via `puter.phone-verification.check`. The backend ships no thresholds
         // or detection of its own (so none of it is readable in the open-source
@@ -1667,6 +1662,8 @@ export class AuthController extends PuterController {
             allowed: true,
             reason: null as string | null,
             card_fallback_instead: false,
+            refuseWithoutFallback: false,
+            countsTowardFallback: true,
         };
         try {
             await this.clients.event?.emitAndWait(
@@ -1677,13 +1674,30 @@ export class AuthController extends PuterController {
         } catch (e) {
             console.warn('[send-confirm-phone] abuse-check hook failed:', e);
         }
+        // Counted before the send, so one the provider blocks still counts
+        // toward the fallback threshold. A refused send counts too, unless
+        // the extension says this one doesn't.
+        const fallbackAvailable =
+            abuseCheck.allowed !== false ||
+            abuseCheck.countsTowardFallback !== false
+                ? await this.recordPhoneAttemptForFallback(user)
+                : false;
+        const fallbackFields = fallbackAvailable
+            ? { card_fallback_available: true }
+            : {};
         // A veto that routes to the card fallback needs the fallback to exist;
-        // without it there is nothing to offer, so the send goes ahead.
+        // without it there is nothing to offer, so the send goes ahead. An
+        // account no card can stand in for stays refused, and so does a veto
+        // the extension marks `refuseWithoutFallback`.
         let vetoFallbackFields = fallbackFields;
         if (abuseCheck.allowed === false && abuseCheck.card_fallback_instead) {
             if (await this.openCardFallback(user))
                 vetoFallbackFields = { card_fallback_available: true };
-            else abuseCheck.allowed = true;
+            else if (
+                canCardReplacePhone(user) &&
+                !abuseCheck.refuseWithoutFallback
+            )
+                abuseCheck.allowed = true;
         }
         // Forward the verdict verbatim: a generic 429 plus the opaque reason for
         // the client to message on. The backend never interprets the reason —
@@ -1781,6 +1795,21 @@ export class AuthController extends PuterController {
             }
         } catch (e) {
             if (e instanceof HttpError) throw e;
+            if (e instanceof PreludeRequestError && e.refusal) {
+                const answer = PRELUDE_REFUSAL_RESPONSES[e.refusal];
+                throw await this.smsSendError(
+                    answer.status,
+                    answer.message,
+                    `prelude_${e.code}`,
+                    {
+                        userId: user.id,
+                        userUid: user.uuid,
+                        country: parsed.country,
+                        detail: e,
+                    },
+                    { legacyCode: answer.legacyCode, fields: fallbackFields },
+                );
+            }
             throw await this.smsSendError(
                 502,
                 'Could not send verification code.',
@@ -1893,6 +1922,15 @@ export class AuthController extends PuterController {
                 String(code),
             ));
         } catch (e) {
+            if (
+                e instanceof PreludeRequestError &&
+                e.refusal === 'rate_limited'
+            )
+                throw new HttpError(
+                    429,
+                    'Too many attempts for this code. Request a new code.',
+                    { legacyCode: 'too_many_requests' },
+                );
             console.warn('[confirm-phone] checkVerification failed:', e);
             throw new HttpError(502, 'Could not verify code.', {
                 legacyCode: 'upstream_error' as never,
@@ -2015,7 +2053,7 @@ export class AuthController extends PuterController {
             user_id: user.id,
             email: user.email!,
             user_uid: user.uuid,
-            ip: (req.ip || req.socket?.remoteAddress || null) as string | null,
+            ip: requestIp(req),
             device_fingerprint: req.deviceFingerprint ?? null,
             purpose,
             enabled: null as boolean | null,
@@ -2393,11 +2431,11 @@ export class AuthController extends PuterController {
     }
 
     /**
-     * Pages on a recovery request for a built-in admin account. `dedup` per IP,
-     * so one source retrying is one incident.
+     * Raises a critical alarm on a recovery request for a built-in admin
+     * account.
      */
     #adminRecoveryAttempted(req: Request, target: string): void {
-        const ip = req.ip || req.socket?.remoteAddress || null;
+        const ip = requestIp(req);
         try {
             this.clients.alarm?.create(
                 `auth:admin-pass-recovery-attempt:${ip ?? 'unknown'}`,
@@ -2410,7 +2448,6 @@ export class AuthController extends PuterController {
                     requester_username: req.actor?.user?.username ?? null,
                 },
                 'critical',
-                { dedup: true },
             );
         } catch (e) {
             console.warn('[send-pass-recovery-email] admin alarm failed:', e);
@@ -2537,7 +2574,7 @@ export class AuthController extends PuterController {
         }
 
         // Atomic check: only update if the recovery token still matches
-        const password_hash = await bcrypt.hash(password, 8);
+        const password_hash = await hashPassword(password);
         let result;
         try {
             result = await this.stores.user.update(
@@ -2619,7 +2656,7 @@ export class AuthController extends PuterController {
 
         const user = req.userProtected!.user;
 
-        const password_hash = await bcrypt.hash(new_pass, 8);
+        const password_hash = await hashPassword(new_pass);
         // Clearing the forced-change gate is what lets a team seat back
         // in; nothing else writes these two columns to their cleared state.
         await this.stores.user.update(user.id, {
@@ -3210,8 +3247,8 @@ export class AuthController extends PuterController {
         }
 
         // Promote: set username/email/password on the existing row
-        const password_hash = await bcrypt.hash(password, 8);
-        const email_confirm_code = String(crypto.randomInt(100000, 1000000));
+        const password_hash = await hashPassword(password);
+        const email_confirm_code = generateEmailConfirmCode();
         const email_confirm_token = uuidv4();
 
         // bcrypt above is slow enough for someone else to take the address in
@@ -3574,7 +3611,7 @@ export class AuthController extends PuterController {
         const userId = actor.user?.id;
         if ((parsed.store === 'fs' || !parsed.store) && username && userId) {
             await this.services.fs.mkdir(userId, {
-                path: `/${username}/AppData/${parsed.targetAppUid}`,
+                path: appDataRootPath(username, parsed.targetAppUid),
                 createMissingParents: true,
             } as never);
         }
@@ -3960,43 +3997,31 @@ export class AuthController extends PuterController {
         );
         const viaScan = answerable.filter((p) => !viaAcl.has(p));
 
-        let granted: Map<string, boolean>;
-        try {
-            granted = await this.services.permission.checkMany(actor, viaScan);
-        } catch {
-            granted = new Map<string, boolean>();
-        }
+        // Together: the GUI gives up on this after five seconds and prompts.
+        const [granted, reached] = await Promise.all([
+            (async () => {
+                try {
+                    return await this.services.permission.checkMany(
+                        actor,
+                        viaScan,
+                    );
+                } catch {
+                    return new Map<string, boolean>();
+                }
+            })(),
+            Promise.all(
+                [...viaAcl].map((perm) =>
+                    this.services.acl.checkFsScope(actor, perm),
+                ),
+            ),
+        ]);
         for (const perm of viaScan) {
             result[perm] = granted.get(perm) ?? false;
         }
-        // Together: the GUI gives up on this after five seconds and prompts.
-        const reached = await Promise.all(
-            [...viaAcl].map((perm) => this.#appReachesFsEntry(actor, perm)),
-        );
         [...viaAcl].forEach((perm, i) => {
             result[perm] = reached[i]!;
         });
         res.json({ permissions: result });
-    }
-
-    /** Asked of ACL, so this cannot answer kinder than the operation will. */
-    async #appReachesFsEntry(actor: Actor, permission: string) {
-        const target = aclAnswerableFsPermission(permission);
-        if (!target) return false;
-        try {
-            const entry = target.uid
-                ? await this.stores.fsEntry.getEntryByUuid(target.uid)
-                : await this.stores.fsEntry.getEntryByPath(target.path!);
-            if (!entry) return false;
-            return await this.services.acl.check(
-                actor,
-                this.services.acl.fsDescriptor(entry.path),
-                target.mode as AclMode,
-            );
-        } catch {
-            // Unreadable means unknown, and an extra prompt is the safe miss.
-            return false;
-        }
     }
 
     // -- Session management ------------------------------------------
@@ -4107,6 +4132,39 @@ export class AuthController extends PuterController {
         res.json({});
     }
 
+    // -- Email preferences -------------------------------------------
+
+    /**
+     * Turns notification and marketing emails on or off. Off is the same
+     * opt-out the unsubscribe link in those emails records.
+     */
+    @Post('/auth/email-notifications', {
+        subdomain: 'api',
+        requireUserActor: true,
+        allowUnconfirmed: true,
+        rateLimit: {
+            scope: 'email-notifications',
+            limit: 30,
+            window: 60_000,
+            key: 'user',
+        },
+    })
+    async handleSetEmailNotifications(
+        req: Request,
+        res: Response,
+    ): Promise<void> {
+        const { enabled } = (req.body ?? {}) as { enabled?: unknown };
+        if (typeof enabled !== 'boolean') {
+            throw new HttpError(400, '`enabled` must be a boolean', {
+                legacyCode: 'bad_request',
+            });
+        }
+        await this.stores.user.update(req.actor!.user.id!, {
+            unsubscribed: !enabled,
+        });
+        res.json({ email_notifications: enabled });
+    }
+
     // -- Dev app permissions -----------------------------------------
 
     @Post('/auth/grant-dev-app', {
@@ -4200,69 +4258,31 @@ export class AuthController extends PuterController {
         rateLimit: AUTH_LIST_LIMIT,
     })
     async handleListPermissions(req: Request, res: Response): Promise<void> {
-        const userId = req.actor!.user.id;
-        const db = this.clients.db;
-
-        const [appPerms, userPermsOut, userPermsIn] = await Promise.all([
-            db.read(
-                // The permissions table stores the numeric `app_id` FK; the
-                // public shape exposes the app's `uid`.
-                'SELECT a.`uid` AS app_uid, p.`permission`, p.`extra` ' +
-                    'FROM `user_to_app_permissions` p ' +
-                    'JOIN `apps` a ON a.`id` = p.`app_id` ' +
-                    'WHERE p.`user_id` = ?',
-                [userId],
-            ),
-            db.read(
-                'SELECT u.`username`, p.`permission`, p.`extra` FROM `user_to_user_permissions` p ' +
-                    'JOIN `user` u ON u.`id` = p.`holder_user_id` WHERE p.`issuer_user_id` = ?',
-                [userId],
-            ),
-            db.read(
-                'SELECT u.`username`, p.`permission`, p.`extra` FROM `user_to_user_permissions` p ' +
-                    'JOIN `user` u ON u.`id` = p.`issuer_user_id` WHERE p.`holder_user_id` = ?',
-                [userId],
-            ),
-        ]);
-
-        type Row = {
-            app_uid?: string;
-            username?: string;
-            permission: string;
-            extra?: string | Record<string, unknown> | null;
-        };
+        const { toApps, toUsers, fromUsers } =
+            await this.stores.permission.listGrantsForUser(req.actor!.user.id!);
 
         res.json({
-            myself_to_app: (appPerms as Row[]).map((r) => ({
-                app_uid: r.app_uid,
+            myself_to_app: toApps.map((r) => ({
+                app_uid: r.appUid,
                 permission: r.permission,
-                extra:
-                    typeof r.extra === 'string'
-                        ? JSON.parse(r.extra)
-                        : (r.extra ?? {}),
+                extra: r.extra,
             })),
-            myself_to_user: (userPermsOut as Row[]).map((r) => ({
+            myself_to_user: toUsers.map((r) => ({
                 user: r.username,
                 permission: r.permission,
-                extra:
-                    typeof r.extra === 'string'
-                        ? JSON.parse(r.extra)
-                        : (r.extra ?? {}),
+                extra: r.extra,
             })),
             // A key-value share grant names its owner's uuid and the exact
             // key prefix it covers. The handle is the only name its holder is
             // meant to have for that region, so the grant behind it is not
             // part of what they are shown. The owner still sees their own side
             // above, and in `GET /events/kv-handles`.
-            user_to_myself: (userPermsIn as Row[])
+            user_to_myself: fromUsers
                 .filter((r) => !isKvSharePermission(r.permission))
                 .map((r) => ({
                     user: r.username,
                     permission: r.permission,
-                    extra:
-                        typeof r.extra === 'string'
-                            ? JSON.parse(r.extra)
-                            : (r.extra ?? {}),
+                    extra: r.extra,
                 })),
         });
     }
@@ -4318,31 +4338,13 @@ export class AuthController extends PuterController {
                 await this.services.auth.subdomainOwnerIdFromOrigin(
                     canonicalOrigin,
                 );
-            app = await this.stores.app.createFromOrigin(
+            // Throws rather than issue a token when the sweep of a reused
+            // uid's old grants fails.
+            app = await this.services.app.ensureOriginApp(
                 app_uid,
                 canonicalOrigin,
                 { ownerUserId },
             );
-            // An origin's uid is a deterministic uuidv5, so a deleted app
-            // reappears here under the identical uid. Withdraw any cross-app
-            // data grants left pointing at it before this new row can inherit
-            // consent the user gave its predecessor. Only `createFromOrigin`
-            // reuses a uid, here or wherever else an origin app is bootstrapped:
-            // `AppStore.create` mints a random uuid4, which no deleted app can
-            // ever hold again.
-            //
-            // Called directly rather than through `app.changed`: the token is
-            // issued below, so this has to be able to stop that, and
-            // `emitAndWait` swallows listener errors. Letting it throw is the
-            // point — a sweep that failed leaves the old grants live against an
-            // app whoever controls the origin now has just claimed.
-            await this.services.appPermission.withdrawAppDataGrants(
-                app_uid,
-                'uid reused by a new app',
-            );
-            // Key-value shares the predecessor left read as gone already,
-            // being older than this row; this only cleans them up.
-            this.services.kvShare.retireSharesOlderThanApp(app);
         }
         if (!app) {
             throw new HttpError(404, `App ${app_uid} does not exist`, {
@@ -4391,7 +4393,7 @@ export class AuthController extends PuterController {
             const userId = req.actor!.user?.id;
             if (username && userId) {
                 await this.services.fs.mkdir(userId, {
-                    path: `/${username}/AppData/${app_uid}`,
+                    path: appDataRootPath(username, app_uid),
                     createMissingParents: true,
                     thumbnail: (app as { icon?: string | null }).icon ?? null,
                 } as never);
@@ -5050,7 +5052,7 @@ export class AuthController extends PuterController {
         }
 
         const token = signStepUpToken(this.services.token, user as never);
-        const isApiHost = req.subdomains?.at(-1) === 'api';
+        const isApiHost = activeSubdomain(req) === 'api';
         if (!isApiHost) {
             res.cookie(
                 STEP_UP_COOKIE_NAME,
@@ -5181,117 +5183,6 @@ export class AuthController extends PuterController {
         await checkRateLimit(`${scope}:${userUid}`, limit, window);
     }
 
-    /**
-     * Reserve this attempt in the account's wrong-password budget. Locked when
-     * a regional window refuses the reservation or a shared window is spent,
-     * unless the device signed in to the account before (whose wrong guesses
-     * still count). The device read also serves the sign-in that may follow.
-     * `release` gives the reservation back; it never rejects.
-     */
-    async #reservePasswordAttempt(
-        req: Request,
-        user: UserRow,
-        budget: string,
-    ): Promise<{ locked: boolean; release: () => Promise<void> }> {
-        const regional = regionalPasswordBackend();
-        const [reservations, sharedOpen, device] = await Promise.all([
-            Promise.all(
-                PASSWORD_FAILURE_LIMITS.map(({ scope, limit, window }) =>
-                    reserveRateLimit(
-                        `${scope}:${budget}`,
-                        limit,
-                        window,
-                        regional,
-                    ),
-                ),
-            ),
-            failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
-            knownDeviceStatus(req, user.uuid, {
-                token: this.services.token,
-                kv: this.stores.kv,
-            }),
-        ]);
-        const spent = !sharedOpen || reservations.some((r) => !r.ok);
-        return {
-            // An account with no email can't reset its way out, so a lock
-            // would let anyone keep it out of new browsers.
-            locked: spent && !device.known && Boolean(user.email),
-            release: async () => {
-                await Promise.all(reservations.map((r) => r.release()));
-            },
-        };
-    }
-
-    /** The reservation charged this region; the shared windows are charged here. */
-    async #recordPasswordFailure(
-        req: Request,
-        user: UserRow,
-        budget: string,
-    ): Promise<void> {
-        await chargeFailure(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv');
-        const open = await Promise.all([
-            failureBudgetOpen(
-                PASSWORD_FAILURE_LIMITS,
-                budget,
-                regionalPasswordBackend(),
-            ),
-            failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
-        ]);
-        if (open.every(Boolean)) return;
-        await this.#notifyPasswordLock(req, user, budget);
-    }
-
-    /**
-     * Alarm and email the owner that password sign-in is locked, once a day per
-     * account and password. Best effort: a failed notice never changes the
-     * answer.
-     */
-    async #notifyPasswordLock(
-        req: Request,
-        user: UserRow,
-        budget: string,
-    ): Promise<void> {
-        const claimed = await claimOnce(
-            this.stores.kv,
-            passwordLockNoticeKey(budget),
-            PASSWORD_LOCK_NOTICE_SECONDS,
-        );
-        if (!claimed) return;
-        try {
-            this.clients.alarm?.create(
-                `auth:login-locked:${user.uuid}`,
-                user.email
-                    ? 'Password sign-in locked after repeated wrong passwords'
-                    : 'Repeated wrong passwords on an account with no email (not locked)',
-                {
-                    username: user.username,
-                    user_uuid: user.uuid,
-                    ip: req.ip || req.socket?.remoteAddress || null,
-                },
-                'warning',
-                { dedup: true },
-            );
-        } catch (e) {
-            console.warn('[login] lockout alarm failed:', e);
-        }
-        if (!this.clients.email || !user.email) return;
-        const origin = this.config.origin ?? '';
-        try {
-            await this.clients.email.send(
-                user.email,
-                'login_locked_notification',
-                {
-                    username: user.username,
-                    reset_link: `${origin}/action/password-recovery`,
-                    sessions_link: `${origin}/dashboard#security`,
-                },
-                { stream: 'auth' },
-            );
-        } catch (e) {
-            console.warn('[login] lockout notice send failed:', e);
-        }
-    }
-
     async #sendPasswordChangeNotification(user: {
         email?: string | null;
         username: string;
@@ -5404,7 +5295,7 @@ export class AuthController extends PuterController {
                 ? undefined
                 : completeOidcLoginReturn(res, resolvedUser, oidcContinuation, {
                       config: this.config,
-                      oidc: this.services.oidc,
+                      token: this.services.token,
                   });
         // The row it hands back carries the gates the sign-in just set, so
         // the client opens the right verification flow straight away.

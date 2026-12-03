@@ -100,6 +100,10 @@ export class AIChatToolUseStream extends AIChatConstructStream {
         try {
             input = JSON.parse(this.buffer);
         } catch {
+            // Arguments are user data: log only enough to find the call.
+            console.warn(
+                `[ai-chat] tool call arguments were not valid JSON; passing {} (${this.contentBlock.name}, ${this.contentBlock.id}, ${this.buffer.length} chars)`,
+            );
             input = {};
         }
         this.chatStream.writeChunk(
@@ -131,8 +135,8 @@ export class AIChatMessageStream extends AIChatConstructStream {
 // toward the billing estimate for a stream whose usage is never reported.
 const ENVELOPE_KEYS = new Set(['type', 'id', 'usage']);
 
-/** Characters of model-authored payload in one outgoing chunk value. */
-const payloadChars = (value) => {
+/** Characters of model-authored payload in an outgoing chunk or message. */
+export const payloadChars = (value) => {
     if (typeof value === 'string') return value.length;
     if (Array.isArray(value)) {
         return value.reduce((n, v) => n + payloadChars(v), 0);

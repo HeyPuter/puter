@@ -21,13 +21,20 @@ import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { Actor } from '../../../../../core/actor.js';
 import { withAiCreditHold } from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
-import { upstreamFetch } from '../../../../util/upstreamErrors.js';
+import {
+    malformedUpstreamResponse,
+    upstreamFetch,
+    upstreamJson,
+} from '../../../../util/upstreamErrors.js';
 import type {
     ISpeechToTextDeps,
     ISpeechToTextModel,
     ITranscribeArgs,
 } from '../../../interfaces/speechToText/types.js';
-import { SpeechToTextProvider } from '../../../interfaces/speechToText/SpeechToTextProvider.js';
+import {
+    billableAudioSeconds,
+    SpeechToTextProvider,
+} from '../../../interfaces/speechToText/SpeechToTextProvider.js';
 
 /**
  * Speech-to-text via the xAI (Grok) STT API.
@@ -43,6 +50,7 @@ const API_BASE = 'https://api.x.ai/v1';
 const MAX_AUDIO_FILE_SIZE = 500 * 1024 * 1024; // 500 MB per xAI docs
 // Covers the upload as well as the transcription.
 const STT_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_TRANSCRIPT_REPLY_BYTES = 32 * 1024 * 1024;
 // $0.10 per hour = 10 cents per hour = 10 * 1_000_000 microcents per hour
 // Per second: 10_000_000 / 3600 ≈ 2778 microcents per second
 const UCENTS_PER_SECOND = 2778;
@@ -122,13 +130,6 @@ export class XAISpeechToTextProvider extends SpeechToTextProvider {
         return this.#handleTranscription(args);
     }
 
-    #isHttpUrl(value: unknown): value is string {
-        return (
-            typeof value === 'string' &&
-            (value.startsWith('https://') || value.startsWith('http://'))
-        );
-    }
-
     async #handleTranscription(args: ITranscribeArgs) {
         const pinnedModel =
             args.model && PINNED_MODELS.includes(args.model)
@@ -164,18 +165,12 @@ export class XAISpeechToTextProvider extends SpeechToTextProvider {
         if (args.sample_rate)
             formData.append('sample_rate', String(args.sample_rate));
 
-        // A URL goes to xAI as-is and is downloaded there; its duration can't
-        // be known upfront, so the hold covers a conservative 60 seconds.
-        // Actual usage is metered from the duration xAI reports.
-        let estimatedSeconds = 60;
-        if (this.#isHttpUrl(args.file)) {
-            formData.append('url', args.file);
-        } else {
-            // The file must be the last field, per xAI's docs.
-            const { blob, filename } = await this.#loadAudio(args.file, actor);
-            estimatedSeconds = Math.max(1, Math.ceil(blob.size / 16000));
-            formData.append('file', blob, filename);
-        }
+        // The hold estimates seconds from bytes at 128 kbps; usage is metered
+        // from the duration xAI reports.
+        const { blob, filename } = await this.#loadAudio(args.file, actor);
+        const estimatedSeconds = Math.max(1, Math.ceil(blob.size / 16000));
+        // The file must be the last field, per xAI's docs.
+        formData.append('file', blob, filename);
 
         const metering = this.deps.metering;
         return withAiCreditHold(
@@ -194,11 +189,20 @@ export class XAISpeechToTextProvider extends SpeechToTextProvider {
                     },
                     { providerLabel: 'xAI STT', timeoutMs: STT_TIMEOUT_MS },
                 );
-                const result = await response.json();
-                const actualSeconds =
-                    typeof result.duration === 'number'
-                        ? Math.ceil(result.duration)
-                        : estimatedSeconds;
+                const result = (await upstreamJson(
+                    'xai',
+                    'xAI STT',
+                    response,
+                    MAX_TRANSCRIPT_REPLY_BYTES,
+                )) as { duration?: unknown } | null;
+                if (!result || typeof result !== 'object') {
+                    throw malformedUpstreamResponse('xai', 'xAI STT');
+                }
+                const actualSeconds = billableAudioSeconds(
+                    result.duration,
+                    estimatedSeconds,
+                    blob.size,
+                );
                 metering.incrementUsage(
                     actor,
                     'xai:stt:second',
@@ -211,8 +215,9 @@ export class XAISpeechToTextProvider extends SpeechToTextProvider {
     }
 
     /**
-     * The audio as the Blob the upload sends. The loaded buffer stays local, so
-     * only the Blob's copy is held for the upload.
+     * The audio as the Blob the upload sends. A URL is downloaded here rather
+     * than by xAI, so the hold is sized from its bytes. The loaded buffer stays
+     * local, so only the Blob's copy is held for the upload.
      */
     async #loadAudio(
         file: unknown,
@@ -223,7 +228,7 @@ export class XAISpeechToTextProvider extends SpeechToTextProvider {
             this.deps.fs,
             actor,
             file,
-            { maxBytes: MAX_AUDIO_FILE_SIZE },
+            { maxBytes: MAX_AUDIO_FILE_SIZE, acceptWebInput: true },
         );
         return {
             blob: new Blob([loaded.buffer as BlobPart], {

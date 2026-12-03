@@ -24,6 +24,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     RESPONSE_CLOSE_LISTENER_BUDGET,
     setupPuterTestEnv,
+    spendAllowance,
     TEST_USER_CREDENTIALS,
     trackResponseCloseListeners,
     type PuterTestEnv,
@@ -206,5 +207,37 @@ describe('WebDAV GET over HTTP', () => {
         );
         expect(peak).toBeGreaterThan(0);
         expect(peak).toBeLessThanOrEqual(RESPONSE_CLOSE_LISTENER_BUDGET);
+    });
+
+    // Last: it spends the test user's whole allowance.
+    it('refuses an account out of budget, without the storage reserve', async () => {
+        const file = await writeFile('dav-reserve.bin', randomBytes(4096));
+        const user = await env.server.stores.user.getByUsername(
+            env.users.user.username,
+        );
+        const actor = { user: user! };
+        await spendAllowance(env.server, actor);
+        // KV and the FS API would still run on the reserve; WebDAV doesn't.
+        expect(
+            await env.server.services.metering.creditStateCached(actor),
+        ).toEqual({
+            hasCredits: false,
+            hasStorageReserve: true,
+        });
+
+        const refused = await dav(file.path, {
+            headers: { Range: 'bytes=0-9', Origin: 'https://app.example' },
+        });
+        expect(refused.status).toBe(402);
+        expect(refused.headers.get('x-puter-usage')).toBeNull();
+        // Describing what is stored stays open.
+        expect(
+            (
+                await dav(file.path, {
+                    method: 'PROPFIND',
+                    headers: { Depth: '0' },
+                })
+            ).status,
+        ).toBe(207);
     });
 });

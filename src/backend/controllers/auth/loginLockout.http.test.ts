@@ -172,7 +172,6 @@ describe('per-account wrong-password budget on /login', () => {
             expect.stringContaining('not locked'),
             expect.anything(),
             'warning',
-            expect.anything(),
         );
     });
 

@@ -23,6 +23,7 @@ import type { puterClients } from '../../../clients';
 import type { puterServices } from '../../../services';
 import type { puterStores } from '../../../stores';
 import type { IConfig, LayerInstances } from '../../../types';
+import { normalizeHost } from '../../../util/hosts.js';
 
 interface Layers {
     clients: LayerInstances<typeof puterClients>;
@@ -44,13 +45,6 @@ interface FetchResponse {
     body: ReadableStream<Uint8Array> | null;
 }
 
-function normalizeHost(value: string | undefined | null): string | null {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim().toLowerCase().replace(/^\./, '');
-    if (!trimmed) return null;
-    return trimmed.split(':')[0] || null;
-}
-
 // `<name>.workers.puter.localhost` → `name`. Returns null for the bare zone or
 // any host outside it. Flip this if your dev DNS puts the name elsewhere.
 function workerNameFromHost(host: string): string | null {
@@ -64,20 +58,33 @@ function workerNameFromHost(host: string): string | null {
 export const isLocalWorkerHost = (hostName: string): boolean =>
     workerNameFromHost(hostName) !== null;
 
+// `/path?query` of a request target, which a client may send in absolute form
+// (`GET http://host/path?query`).
+function originForm(target: string): string {
+    if (!/^https?:\/\//i.test(target)) return target;
+    const { pathname, search } = new URL(target);
+    return pathname + search;
+}
+
 // Express (Node) request → WHATWG Request the Worker's `fetch(request)` sees.
 // Must run BEFORE any body-parsing middleware so `req` is still an unconsumed
 // stream; otherwise the Worker gets an empty body on POST/PUT.
 function toFetchRequest(req: Parameters<RequestHandler>[0]): Request {
-    const url = `http://${req.headers.host ?? WORKER_HOST_SUFFIX}${req.originalUrl}`;
+    const url = `http://${req.headers.host ?? WORKER_HOST_SUFFIX}${originForm(req.originalUrl)}`;
 
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {
+        // `MF-*` request headers instruct Miniflare, which only the server does.
+        if (key.toLowerCase().startsWith('mf-')) continue;
         if (Array.isArray(value)) {
             for (const v of value) headers.append(key, v);
         } else if (value != null) {
             headers.set(key, value);
         }
     }
+
+    // The edge names the client itself, so a value the client sent is replaced.
+    if (req.ip) headers.set('cf-connecting-ip', req.ip.replace(/^::ffff:/, ''));
 
     const method = (req.method ?? 'GET').toUpperCase();
     const hasBody = method !== 'GET' && method !== 'HEAD';
@@ -96,14 +103,30 @@ function sendFetchResponse(
     res: Parameters<RequestHandler>[1],
     response: FetchResponse,
 ): void {
+    // What Puter's middleware set for its own API (CORS, helmet) is not the
+    // worker's to send: on the edge its response carries its own headers only.
+    for (const name of res.getHeaderNames()) res.removeHeader(name);
+
     res.status(response.status);
-    response.headers.forEach((value, key) => {
-        // Node manages framing headers itself; forwarding them corrupts the
-        // response (double content-length, stale transfer-encoding).
-        const lower = key.toLowerCase();
-        if (lower === 'content-length' || lower === 'transfer-encoding') return;
-        res.setHeader(key, value);
+    // Miniflare notes a body it decoded; the length it reports is then the
+    // encoded one and no longer matches.
+    let decoded = false;
+    response.headers.forEach((_value, key) => {
+        if (key.toLowerCase() === 'mf-content-encoding') decoded = true;
     });
+    // Each cookie is an entry of its own, and setting one replaces the last.
+    const cookies: string[] = [];
+    response.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        // Node writes transfer-encoding itself.
+        if (lower === 'transfer-encoding') return;
+        if (lower === 'content-length' && decoded) return;
+        // `MF-*` headers are Miniflare's notes to its caller, not the worker's.
+        if (lower.startsWith('mf-')) return;
+        if (lower === 'set-cookie') cookies.push(value);
+        else res.setHeader(key, value);
+    });
+    if (cookies.length > 0) res.setHeader('set-cookie', cookies);
 
     if (!response.body) {
         res.end();
@@ -112,7 +135,12 @@ function sendFetchResponse(
 
     const nodeStream = Readable.fromWeb(response.body as never);
     nodeStream.on('error', () => res.destroy());
+    // A client that leaves stops the worker's stream, which has no other reader.
+    res.on('close', () => nodeStream.destroy());
     nodeStream.pipe(res);
+    // `compression()` holds output until it is flushed, so without this a
+    // streamed body reaches the client only when it ends.
+    nodeStream.on('data', () => (res as { flush?: () => void }).flush?.());
 }
 
 /**

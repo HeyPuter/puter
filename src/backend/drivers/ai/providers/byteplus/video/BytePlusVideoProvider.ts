@@ -20,11 +20,19 @@
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import {
+    fetchBoundedJson,
+    malformedUpstreamResponse,
+} from '../../../../util/upstreamErrors.js';
 import type {
     IGenerateVideoParams,
     IVideoModel,
 } from '../../../interfaces/video/types.js';
 import { capSecondsToRemainingCredits } from '../../../interfaces/video/creditCap.js';
+import {
+    positiveWholeSeconds,
+    snapAspectRatio,
+} from '../../../interfaces/video/videoParams.js';
 import { VideoProvider } from '../../../interfaces/video/VideoProvider.js';
 import {
     JobHold,
@@ -40,7 +48,12 @@ import {
 const DEFAULT_TEST_VIDEO_URL = 'https://assets.puter.site/txt2vid.mp4';
 const DEFAULT_BASE_URL = 'https://ark.ap-southeast.bytepluses.com/api/v3';
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_MODEL = 'dreamina-seedance-2-0-mini-260615';
+
+const stringOr = (value: unknown): string | undefined =>
+    typeof value === 'string' && value ? value : undefined;
 
 const ARK_RATIOS = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'];
 
@@ -54,12 +67,7 @@ type BytePlusVideoConfig = {
 interface ArkVideoTask {
     id: string;
     status:
-        | 'queued'
-        | 'running'
-        | 'cancelled'
-        | 'succeeded'
-        | 'failed'
-        | 'expired';
+        'queued' | 'running' | 'cancelled' | 'succeeded' | 'failed' | 'expired';
     content?: { video_url?: string };
     usage?: { completion_tokens?: number; total_tokens?: number };
     resolution?: string;
@@ -167,7 +175,7 @@ export class BytePlusVideoProvider extends VideoProvider {
         const perSecondMicroCents = tokensPerSecond * centsPerToken * 1_000_000;
 
         const requestedSeconds = Math.min(
-            this.#coerceSeconds(seconds ?? duration) ?? spec.duration.default,
+            positiveWholeSeconds(seconds ?? duration) ?? spec.duration.default,
             spec.duration.max,
         );
         // `durationSeconds` enumerates the model's whole-second range, so a
@@ -199,7 +207,7 @@ export class BytePlusVideoProvider extends VideoProvider {
             if (spec.supportsAudio) {
                 body.generate_audio = audioOn;
             }
-            const ratio = this.#deriveRatio(width, height);
+            const ratio = snapAspectRatio(width, height, ARK_RATIOS);
             if (ratio) {
                 body.ratio = ratio;
             }
@@ -229,11 +237,15 @@ export class BytePlusVideoProvider extends VideoProvider {
                 const finalCentsPerToken =
                     model.costs?.[finalCostKey] ?? centsPerToken;
                 const estimate = Math.round(tokensPerSecond * cappedSeconds);
+                const reported = finalTask?.usage?.completion_tokens;
                 const tokens =
-                    finalTask?.usage?.completion_tokens ??
-                    (finalTask?.status === 'succeeded' || !settled
-                        ? estimate
-                        : 0);
+                    typeof reported === 'number' &&
+                    Number.isFinite(reported) &&
+                    reported >= 0
+                        ? reported
+                        : finalTask?.status === 'succeeded' || !settled
+                          ? estimate
+                          : 0;
                 if (!tokens) return;
                 await this.#meteringService.incrementUsage(
                     actor,
@@ -244,6 +256,9 @@ export class BytePlusVideoProvider extends VideoProvider {
             };
 
             const task = await this.#createTask(body);
+            if (typeof task.id !== 'string' || !task.id) {
+                throw malformedUpstreamResponse('byteplus', 'BytePlus');
+            }
             const finalTask = await this.#pollUntilComplete(
                 task.id,
                 meter,
@@ -251,21 +266,17 @@ export class BytePlusVideoProvider extends VideoProvider {
             );
 
             if (finalTask.status !== 'succeeded') {
-                const errorMessage =
-                    finalTask.error?.message ??
-                    `Video generation ${finalTask.status}`;
                 throw videoJobFailure(
                     'byteplus',
-                    errorMessage,
-                    finalTask.error?.code,
+                    stringOr(finalTask.error?.message) ??
+                        `Video generation ${stringOr(finalTask.status) ?? 'failed'}`,
+                    stringOr(finalTask.error?.code),
                 );
             }
 
             const videoUrl = finalTask.content?.video_url;
             if (typeof videoUrl !== 'string' || !videoUrl.trim()) {
-                throw new Error(
-                    'BytePlus response did not include a video URL',
-                );
+                throw malformedUpstreamResponse('byteplus', 'BytePlus');
             }
 
             return videoUrl;
@@ -385,7 +396,7 @@ export class BytePlusVideoProvider extends VideoProvider {
             fetch: () =>
                 this.#request(
                     'GET',
-                    `/contents/generations/tasks/${taskId}`,
+                    `/contents/generations/tasks/${encodeURIComponent(taskId)}`,
                 ) as Promise<ArkVideoTask>,
             isPending: (task) =>
                 task.status === 'queued' || task.status === 'running',
@@ -399,31 +410,38 @@ export class BytePlusVideoProvider extends VideoProvider {
         path: string,
         opts: { body?: Record<string, unknown> } = {},
     ): Promise<unknown> {
-        const response = await fetch(`${this.#baseUrl}${path}`, {
-            method,
-            headers: {
-                Authorization: `Bearer ${this.#apiKey}`,
-                ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        const { response, payload } = await fetchBoundedJson<{
+            error?: { code?: unknown; message?: unknown };
+        }>(
+            `${this.#baseUrl}${path}`,
+            {
+                method,
+                headers: {
+                    Authorization: `Bearer ${this.#apiKey}`,
+                    ...(opts.body
+                        ? { 'Content-Type': 'application/json' }
+                        : {}),
+                },
+                ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
             },
-            ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
-        });
-        let payload: { error?: { code?: string; message?: string } } = {};
-        try {
-            payload = (await response.json()) ?? {};
-        } catch {
-            // Non-JSON body; the status alone decides.
-        }
+            {
+                timeoutMs: REQUEST_TIMEOUT_MS,
+                maxBytes: MAX_RESPONSE_BYTES,
+                tooLarge: () =>
+                    malformedUpstreamResponse('byteplus', 'BytePlus'),
+            },
+        );
         if (!response.ok) {
             // Carry the upstream status so the poller can retry 429/5xx and
             // the driver boundary maps it like any SDK error.
             throw Object.assign(
                 new Error(
-                    payload.error?.message ??
+                    stringOr(payload.error?.message) ??
                         `BytePlus video API error (status ${response.status})`,
                 ),
                 {
                     status: response.status,
-                    code: payload.error?.code,
+                    code: stringOr(payload.error?.code),
                     provider: 'byteplus',
                 },
             );
@@ -481,39 +499,5 @@ export class BytePlusVideoProvider extends VideoProvider {
             return audioKey;
         }
         return 'video_tokens';
-    }
-
-    #coerceSeconds(value: unknown): number | undefined {
-        if (typeof value === 'number' && Number.isFinite(value)) {
-            const rounded = Math.round(value);
-            return rounded > 0 ? rounded : undefined;
-        }
-        if (typeof value === 'string') {
-            const numeric = Number.parseInt(value, 10);
-            return Number.isFinite(numeric) && numeric > 0
-                ? numeric
-                : undefined;
-        }
-        return undefined;
-    }
-
-    /** Snap width/height to one of Ark's supported aspect-ratio strings. */
-    #deriveRatio(width?: number, height?: number): string | undefined {
-        if (
-            typeof width !== 'number' ||
-            typeof height !== 'number' ||
-            !Number.isFinite(width) ||
-            !Number.isFinite(height) ||
-            width <= 0 ||
-            height <= 0
-        ) {
-            return undefined;
-        }
-        const gcd = (a: number, b: number): number =>
-            b === 0 ? a : gcd(b, a % b);
-        const d = gcd(Math.round(width), Math.round(height)) || 1;
-        const candidate = `${Math.round(width) / d}:${Math.round(height) / d}`;
-        // Unsupported ratios are omitted so Ark's `adaptive` default applies.
-        return ARK_RATIOS.includes(candidate) ? candidate : undefined;
     }
 }

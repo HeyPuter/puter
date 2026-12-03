@@ -17,14 +17,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { EventClient } from '../../clients/event/EventClient';
+import type { EventMap } from '../../clients/event/types';
 import type { Actor } from '../../core/actor';
-import { isSystemActor } from '../../core/actor';
+import { isSystemActor, viaWorkerOf } from '../../core/actor';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { IConfig } from '../../types';
-import { isFreeSubscription } from './consts.js';
+import { DEFAULT_STORAGE_RESERVE_SHARE, isFreeSubscription } from './consts.js';
 import type { MeteringService } from './MeteringService';
+import type { UsageInput } from './types';
 
 // -- Credit enforcement ----------------------------------------------
 //
@@ -82,17 +84,30 @@ export const creditEnforcementExempt = (
     return false;
 };
 
-/** Whether the credit gate lets this actor through. */
-export const actorHasCredits = async (
-    metering: CreditMetering | undefined,
+/**
+ * Share of the free plan's monthly allowance the storage reserve holds; see
+ * `IConfig.meteringEnforcement.storageReserve`.
+ */
+export const storageReserveShare = (config: EnforcementConfig): number => {
+    const share = config.meteringEnforcement?.storageReserve;
+    return typeof share === 'number' && share >= 0 && share <= 1
+        ? share
+        : DEFAULT_STORAGE_RESERVE_SHARE;
+};
+
+/**
+ * The cases in which no balance is asked about at all: no metering to ask,
+ * enforcement switched off, or an exempt caller. Shared by the credit and the
+ * storage checks so the two cannot drift.
+ */
+const creditCheckWaived = (
+    metering: object | undefined,
     actor: Actor | undefined,
     config: EnforcementConfig,
-): Promise<boolean> => {
-    if (!metering) return true;
-    if (!enforcementEnabled(config)) return true;
-    if (creditEnforcementExempt(actor, config)) return true;
-    return metering.hasAnyUsageCached(actor!);
-};
+): boolean =>
+    !metering ||
+    !enforcementEnabled(config) ||
+    creditEnforcementExempt(actor, config);
 
 /**
  * Reject an actor with nothing left to spend. Same status and code the AI
@@ -105,10 +120,103 @@ export const assertActorHasCredits = async (
     config: EnforcementConfig,
     events?: Pick<EventClient, 'emitAndWait'>,
 ): Promise<void> => {
-    if (await actorHasCredits(metering, actor, config)) return;
-    if (await creditsRefilled(events, actor)) return;
+    if (creditCheckWaived(metering, actor, config)) return;
+    if (await metering!.hasAnyUsageCached(actor!)) return;
+    if ((await creditRelief(events, actor)).refilled) return;
     throw insufficientCreditsError();
 };
+
+// -- Storage reserve --
+// KV and file operations run on a small monthly reserve once allowance and
+// purchased credit are gone. Only the gates below admit on it.
+
+/** Set on a response admitted on the storage reserve. */
+export const USAGE_HEADER = 'X-Puter-Usage';
+export const USAGE_EXHAUSTED = 'exhausted';
+
+/** The part of the metering service the storage gate calls. */
+export type StorageMetering = Pick<MeteringService, 'creditStateCached'>;
+
+type ReserveRequest = Pick<Request, 'storageReserveUser'> & {
+    res?: Pick<Response, 'headersSent' | 'setHeader'>;
+};
+
+export interface StorageCheckOptions {
+    events?: Pick<EventClient, 'emitAndWait'>;
+    /** The request to mark, and whose response to stamp, when admitted on it. */
+    req?: ReserveRequest;
+}
+
+/**
+ * Whether a KV or file operation may run. With `events`, listeners are asked
+ * for relief before the reserve is drawn on. A request admitted on the reserve
+ * is marked for {@link drawsOnStorageReserve} and its response stamped with
+ * {@link USAGE_HEADER}.
+ */
+export const actorCanUseStorage = async (
+    metering: StorageMetering | undefined,
+    actor: Actor | undefined,
+    config: EnforcementConfig,
+    { events, req }: StorageCheckOptions = {},
+): Promise<boolean> => {
+    if (creditCheckWaived(metering, actor, config)) return true;
+    const { hasCredits, hasStorageReserve } = await metering!.creditStateCached(
+        actor!,
+    );
+    if (hasCredits) return true;
+    if ((await creditRelief(events, actor)).refilled) return true;
+    // Only a marked request's usage is charged to the reserve, and usage by a
+    // worker or an events handler never is, so neither may run on it.
+    if (!hasStorageReserve || !req || viaWorkerOf(actor)) {
+        return false;
+    }
+    req.storageReserveUser = actor!.user.uuid;
+    // Only the dav host exposes headers of its own, and it's off the reserve.
+    if (req.res && !req.res.headersSent) {
+        req.res.setHeader(USAGE_HEADER, USAGE_EXHAUSTED);
+        req.res.setHeader('Access-Control-Expose-Headers', USAGE_HEADER);
+    }
+    return true;
+};
+
+/**
+ * {@link assertActorHasCredits} for KV and file operations, which may also run
+ * on the storage reserve. Not for any other surface.
+ */
+export const assertActorCanUseStorage = async (
+    metering: StorageMetering | undefined,
+    actor: Actor | undefined,
+    config: EnforcementConfig,
+    opts: StorageCheckOptions = {},
+): Promise<void> => {
+    if (!(await actorCanUseStorage(metering, actor, config, opts))) {
+        throw insufficientCreditsError();
+    }
+};
+
+/**
+ * Whether usage billed to `actor` for serving `req` may draw on the storage
+ * reserve: only a request admitted on it, and only for the account admitted.
+ */
+export const drawsOnStorageReserve = (
+    req: Pick<Request, 'storageReserveUser'> | undefined,
+    actor: Actor,
+): boolean =>
+    req?.storageReserveUser !== undefined &&
+    req.storageReserveUser === actor.user?.uuid;
+
+/** `usages`, tagged to draw on the storage reserve when `req` may. */
+export const withStorageReserve = (
+    req: Pick<Request, 'storageReserveUser'> | undefined,
+    actor: Actor,
+    usages: UsageInput[],
+): UsageInput[] =>
+    drawsOnStorageReserve(req, actor)
+        ? usages.map((usage) => ({
+              ...usage,
+              storageReserveCost: usage.costOverride,
+          }))
+        : usages;
 
 /** The 402 for a request the account's remaining credits can't cover. */
 export const insufficientCreditsError = (): HttpError =>
@@ -118,24 +226,40 @@ export const insufficientCreditsError = (): HttpError =>
         { legacyCode: 'insufficient_funds' },
     );
 
-/** Whether `error` is the refusal `insufficientCreditsError` makes. */
-export const isInsufficientCreditsError = (error: unknown): boolean => {
-    const { statusCode, legacyCode } = (error ?? {}) as Partial<HttpError>;
-    return statusCode === 402 && legacyCode === 'insufficient_funds';
-};
+/** What `metering.out-of-credits` listeners did for an actor short of credit. */
+export interface CreditRelief {
+    /** Credit was added, so the balance is worth reading again. */
+    refilled: boolean;
+    /** How far below zero the actor may run instead; 0 for no overdraft. */
+    overdraft: number;
+}
 
 /**
- * Tells listeners an actor is about to be refused for lack of credit. True when
- * one of them added credit, so the refused work is worth one more try.
+ * Tells listeners an actor is about to be refused for lack of credit.
+ * `shortfall` is the balance the gate read, what running requests hold of it,
+ * and the least the work needs; a listener can only grant an overdraft when it
+ * is given.
  */
-export const creditsRefilled = async (
+export const creditRelief = async (
     events: Pick<EventClient, 'emitAndWait'> | undefined,
     actor: Actor | undefined,
-): Promise<boolean> => {
-    if (!events || !actor?.user?.uuid) return false;
-    const refusal = { actor, refilled: false };
+    shortfall?: { balance: number; held?: number; required: number },
+): Promise<CreditRelief> => {
+    if (!events || !actor?.user?.uuid) return { refilled: false, overdraft: 0 };
+    const refusal: EventMap['metering.out-of-credits'] = {
+        actor,
+        refilled: false,
+        ...shortfall,
+    };
     await events.emitAndWait('metering.out-of-credits', refusal, {});
-    return refusal.refilled;
+    const overdraft = Number(refusal.overdraft);
+    return {
+        refilled: refusal.refilled === true,
+        overdraft:
+            !refusal.refilled && Number.isFinite(overdraft) && overdraft > 0
+                ? overdraft
+                : 0,
+    };
 };
 
 /** The part of the metering service the subscription check calls. */

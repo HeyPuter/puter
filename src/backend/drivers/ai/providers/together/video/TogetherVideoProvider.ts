@@ -36,6 +36,10 @@ import type {
     IVideoModel,
 } from '../../../interfaces/video/types.js';
 import { capSecondsToRemainingCredits } from '../../../interfaces/video/creditCap.js';
+import {
+    positiveWholeSeconds,
+    snapAspectRatio,
+} from '../../../interfaces/video/videoParams.js';
 import { VideoProvider } from '../../../interfaces/video/VideoProvider.js';
 import {
     JobHold,
@@ -43,6 +47,11 @@ import {
     VIDEO_HOLD_TTL_MS,
     videoJobFailure,
 } from '../../../shared/polling.js';
+import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
+import {
+    malformedUpstreamResponse,
+    withUpstreamConnection,
+} from '../../../../util/upstreamErrors.js';
 import {
     TOGETHER_VIDEO_GENERATION_MODELS,
     type ITogetherVideoModel,
@@ -93,6 +102,7 @@ export class TogetherVideoProvider extends VideoProvider {
         this.#client = new Together({
             apiKey: config.apiKey,
             timeout: REQUEST_TIMEOUT_MS,
+            fetch: jsonCheckedFetch,
         });
         this.#meteringService = meteringService;
         this.#files = files;
@@ -191,9 +201,7 @@ export class TogetherVideoProvider extends VideoProvider {
             throw new Error(`No pricing configured for video model ${model}`);
         }
 
-        let normalizedSeconds = this.#coercePositiveInteger(
-            seconds ?? duration,
-        );
+        let normalizedSeconds = positiveWholeSeconds(seconds ?? duration);
 
         if (!no_extra_params) {
             normalizedSeconds ??= DEFAULT_DURATION_SECONDS;
@@ -262,10 +270,10 @@ export class TogetherVideoProvider extends VideoProvider {
             }
             if (resolutionTier !== undefined) {
                 createPayload.resolution = resolutionTier;
-                const ratio = this.#deriveRatio(
-                    width,
-                    height,
-                    selectedModel?.ratios,
+                const ratio = snapAspectRatio(
+                    this.#isFiniteNumber(width) ? Number(width) : undefined,
+                    this.#isFiniteNumber(height) ? Number(height) : undefined,
+                    selectedModel?.ratios ?? [],
                 );
                 if (ratio) {
                     createPayload.ratio = ratio;
@@ -369,7 +377,17 @@ export class TogetherVideoProvider extends VideoProvider {
                 );
             };
 
-            const job = await this.#client.videos.create(createPayload);
+            const job = await withUpstreamConnection(
+                'together',
+                'Together AI',
+                () =>
+                    this.#client.videos.create(createPayload, {
+                        maxRetries: 0,
+                    }),
+            );
+            if (typeof job?.id !== 'string' || !job.id) {
+                throw malformedUpstreamResponse('together', 'Together AI');
+            }
             const finalJob = await this.#pollUntilComplete(
                 job.id,
                 meter,
@@ -388,7 +406,9 @@ export class TogetherVideoProvider extends VideoProvider {
                     typeof errorMessage === 'string'
                         ? errorMessage
                         : JSON.stringify(errorMessage),
-                    finalJob?.error?.code,
+                    typeof finalJob?.error?.code === 'string'
+                        ? finalJob.error.code
+                        : undefined,
                 );
             }
 
@@ -404,7 +424,7 @@ export class TogetherVideoProvider extends VideoProvider {
                 return videoUrl;
             }
 
-            throw new Error('Together AI response did not include a video URL');
+            throw malformedUpstreamResponse('together', 'Together AI');
         } finally {
             await jobHold.release();
         }
@@ -444,7 +464,14 @@ export class TogetherVideoProvider extends VideoProvider {
             provider: 'together',
             providerLabel: 'Together AI',
             intervalMs: POLL_INTERVAL_MS,
-            fetch: () => (this.#client as any).videos.retrieve(jobId),
+            fetch: async () => {
+                const job = await (this.#client as any).videos.retrieve(jobId);
+                // Read as a missed poll, like any other 5xx.
+                if (!job || typeof job !== 'object') {
+                    throw malformedUpstreamResponse('together', 'Together AI');
+                }
+                return job;
+            },
             isPending: (job) =>
                 job.status === 'queued' || job.status === 'in_progress',
             meter,
@@ -484,43 +511,6 @@ export class TogetherVideoProvider extends VideoProvider {
             if (match) return match;
         }
         return tiers[0];
-    }
-
-    /** Snap width/height to one of the model's `ratio` strings. */
-    #deriveRatio(
-        width?: number,
-        height?: number,
-        ratios?: string[] | null,
-    ): string | undefined {
-        if (
-            !ratios?.length ||
-            !this.#isFiniteNumber(width) ||
-            !this.#isFiniteNumber(height)
-        ) {
-            return undefined;
-        }
-        const w = Math.round(Number(width));
-        const h = Math.round(Number(height));
-        if (w <= 0 || h <= 0) return undefined;
-        const gcd = (a: number, b: number): number =>
-            b === 0 ? a : gcd(b, a % b);
-        const d = gcd(w, h) || 1;
-        const candidate = `${w / d}:${h / d}`;
-        return ratios.includes(candidate) ? candidate : undefined;
-    }
-
-    #coercePositiveInteger(value: unknown): number | undefined {
-        if (typeof value === 'number' && Number.isFinite(value)) {
-            const rounded = Math.round(value);
-            return rounded > 0 ? rounded : undefined;
-        }
-        if (typeof value === 'string') {
-            const numeric = Number.parseInt(value, 10);
-            return Number.isFinite(numeric) && numeric > 0
-                ? numeric
-                : undefined;
-        }
-        return undefined;
     }
 
     #isFiniteNumber(value: unknown): boolean {

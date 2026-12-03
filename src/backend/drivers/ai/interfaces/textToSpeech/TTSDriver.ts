@@ -28,6 +28,7 @@ import {
 } from '../../../../util/aiCostFactor.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
 import { assertScalarOptions } from '../../shared/scalarOptions.js';
+import { withMediaLog } from '../../shared/mediaLog.js';
 import { usesGoogleGeminiEndpoint } from '../../providers/gemini/geminiRest.js';
 import { ProviderRegistry } from '../../shared/providerRegistry.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
@@ -35,7 +36,6 @@ import { TTS_CATALOG, TTS_DRIVER_ALIASES } from './providerAliases.js';
 import { AWSPollyTTSProvider } from '../../providers/aws/textToSpeech/AWSPollyTTSProvider.js';
 import { ElevenLabsTTSProvider } from '../../providers/elevenlabs/textToSpeech/ElevenLabsTTSProvider.js';
 import { GeminiTTSProvider } from '../../providers/gemini/textToSpeech/GeminiTTSProvider.js';
-import { KlingTTSProvider } from '../../providers/kling/textToSpeech/KlingTTSProvider.js';
 import { OpenAITTSProvider } from '../../providers/openai/textToSpeech/OpenAITTSProvider.js';
 import { SpeechifyTTSProvider } from '../../providers/speechify/textToSpeech/SpeechifyTTSProvider.js';
 import { XAITTSProvider } from '../../providers/xai/textToSpeech/XAITTSProvider.js';
@@ -165,11 +165,23 @@ export class TTSDriver extends PuterDriver {
             );
         }
 
-        return provider.synthesize(
-            this.#providerArgs(providerName, args),
-        ) as Promise<
-            DriverStreamResult | { url: string; content_type: string }
-        >;
+        const providerArgs = this.#providerArgs(providerName, args);
+        // Polly names its voice engine where the other providers name a model.
+        const model = providerArgs.model ?? providerArgs.engine;
+        return withMediaLog(
+            this.clients.event,
+            {
+                kind: 'tts',
+                actor,
+                parameters: providerArgs,
+                model: typeof model === 'string' ? model : null,
+                provider: providerName,
+            },
+            () =>
+                provider.synthesize(providerArgs) as Promise<
+                    DriverStreamResult | { url: string; content_type: string }
+                >,
+        );
     }
 
     // -- Provider routing --------------------------------------------
@@ -294,18 +306,6 @@ export class TTSDriver extends PuterDriver {
                 (apiKey) => new SpeechifyTTSProvider(m, { apiKey }),
                 providers['speechify'],
                 providers['speechify-tts'],
-            ),
-        );
-        // One `kling` key covers video, image and TTS.
-        register('kling', () =>
-            keyed(
-                (apiKey) =>
-                    new KlingTTSProvider(m, {
-                        apiKey,
-                        apiBaseUrl: providers['kling']?.apiBaseUrl as
-                            string | undefined,
-                    }),
-                providers['kling'],
             ),
         );
     }

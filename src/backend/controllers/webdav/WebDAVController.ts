@@ -20,6 +20,7 @@
 import type { Team2faLookup } from '../../core/http/middleware/gates.js';
 import { compare as bcryptCompare } from 'bcrypt';
 import type { Request, Response } from 'express';
+import { lookup as lookupMime } from 'mime-types';
 import { posix as pathPosix } from 'node:path';
 import type { Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
@@ -49,6 +50,7 @@ import { PREFLIGHT_MAX_AGE, type RouteOptions } from '../../core/http/types.js';
 import { verify as verifyOtp } from '../../services/auth/OTPUtil.js';
 import { expandTildePath } from '../../services/fs/resolveNode.js';
 import { rootShowsHome } from '../../services/fs/rootListing.js';
+import type { WriteResponse } from '../../services/fs/types.js';
 import {
     maskEntryPath,
     maskPathForRequest,
@@ -73,6 +75,7 @@ import {
     parseLockTimeout,
     refreshLock,
 } from './locks.js';
+import { preconditionsHold } from './preconditions.js';
 import {
     DAV_AUTH_FAILURE_IP_LIMIT,
     DAV_AUTH_FAILURE_LIMIT,
@@ -84,6 +87,10 @@ import {
     peekRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
 import { assertActorHasCredits } from '../../services/metering/enforcement.js';
+import { SignInRefusedError } from '../../services/auth/SignInService.js';
+import type { UserRow } from '../../stores/user/UserStore.js';
+import { runAfterResponse } from '../auth/webSession.js';
+import { isCharsetMismatch } from '../../util/dbError.js';
 import { isTemporaryPasswordExpired } from '../../util/temporaryPassword.js';
 import type { ResolvedShare } from '../../services/share/ShareService.js';
 
@@ -166,8 +173,8 @@ export class WebDAVController extends PuterController {
     }
 
     // GET/HEAD/PUT/COPY move file content or duplicate it in the object store,
-    // so they carry the same budget gate the FS routes declare with
-    // `requireCredits`: DAV serves the same files over a metered host, and
+    // so they carry the plain credit gate, without the storage reserve the file
+    // API admits on: DAV serves the same files over a metered host, and
     // leaving it out would make mounting the drive the way around enforcement.
     // The verbs that only describe or remove things stay open, as they do over
     // HTTP. HEAD is metered with GET because a client asking for headers is a
@@ -214,19 +221,24 @@ export class WebDAVController extends PuterController {
 
     @Delete(DAV_ROUTE, DAV_ROUTE_OPTIONS)
     delete(req: Request, res: Response): Promise<void> {
-        return this.#serve(req, res, (ctx) => this.#delete(res, ctx));
+        return this.#serve(req, res, (ctx) => this.#delete(req, res, ctx));
     }
 
     @Copy(DAV_ROUTE, DAV_ROUTE_OPTIONS)
     copy(req: Request, res: Response): Promise<void> {
-        return this.#serve(req, res, (ctx) => this.#copy(req, res, ctx), {
-            credits: true,
-        });
+        return this.#serve(
+            req,
+            res,
+            (ctx) => this.#transfer('copy', req, res, ctx),
+            { credits: true },
+        );
     }
 
     @Move(DAV_ROUTE, DAV_ROUTE_OPTIONS)
     move(req: Request, res: Response): Promise<void> {
-        return this.#serve(req, res, (ctx) => this.#move(req, res, ctx));
+        return this.#serve(req, res, (ctx) =>
+            this.#transfer('move', req, res, ctx),
+        );
     }
 
     @Lock(DAV_ROUTE, DAV_ROUTE_OPTIONS)
@@ -447,29 +459,33 @@ export class WebDAVController extends PuterController {
         // If 2FA is enabled the password MUST be suffixed with the 6-digit
         // TOTP code — HTTP Basic has no channel for a second factor.
         const otpEnabled = Boolean(user.otp_enabled);
-        let passwordOk = false;
-        if (otpEnabled) {
-            if (password.length <= 6) {
-                await this.#recordAuthFailure(req, failureAccount);
-                res.status(401)
-                    .set('WWW-Authenticate', 'Basic realm="WebDAV"')
-                    .send('Invalid credentials');
-                return null;
-            }
-            const basePassword = password.slice(0, -6);
-            const otpCode = password.slice(-6);
-            const baseOk = await bcryptCompare(basePassword, user.password);
-            const otpOk =
-                baseOk &&
-                typeof user.otp_secret === 'string' &&
-                verifyOtp(user.username, user.otp_secret, otpCode);
-            passwordOk = Boolean(otpOk);
-        } else {
-            passwordOk = await bcryptCompare(password, user.password);
+        if (otpEnabled && password.length <= 6) {
+            await this.#recordAuthFailure(req, failureAccount);
+            res.status(401)
+                .set('WWW-Authenticate', 'Basic realm="WebDAV"')
+                .send('Invalid credentials');
+            return null;
         }
+        const basePassword = otpEnabled ? password.slice(0, -6) : password;
+        const [baseOk, client] = await Promise.all([
+            bcryptCompare(basePassword, user.password),
+            this.services.signIn.passwordClientState(req, user),
+        ]);
+        const passwordOk =
+            baseOk &&
+            (!otpEnabled ||
+                (typeof user.otp_secret === 'string' &&
+                    verifyOtp(
+                        user.username,
+                        user.otp_secret,
+                        password.slice(-6),
+                    )));
 
         if (!passwordOk) {
-            await this.#recordAuthFailure(req, failureAccount);
+            await Promise.all([
+                this.#recordAuthFailure(req, failureAccount),
+                baseOk ? null : this.#chargeWrongPassword(req, user),
+            ]);
             res.status(401)
                 .set('WWW-Authenticate', 'Basic realm="WebDAV"')
                 .send('Invalid credentials');
@@ -485,10 +501,90 @@ export class WebDAVController extends PuterController {
             return null;
         }
 
+        const signedIn = client.recent
+            ? user
+            : await this.#signIn(req, res, user, basePassword, client.known);
+
         // The same row→actor mapping the cookie / `-token` paths use, so the
         // gates in #context see every flag (requires_password_change,
         // otp_enabled, the verification flags) rather than a hand-picked few.
-        return this.services.auth.buildPasswordActor(user);
+        return this.services.auth.buildPasswordActor(signedIn);
+    }
+
+    /**
+     * The sign-in decisions /login makes, for a password that verified from an
+     * address with no sign-in to the account in the last day. A DAV client
+     * can't take an interactive step, so a verification gate that is pending,
+     * or that the sign-in sets, refuses it.
+     */
+    async #signIn(
+        req: Request,
+        res: Response,
+        user: UserRow,
+        password: string,
+        known: boolean,
+    ): Promise<UserRow> {
+        this.#assertUsable(user);
+        const device = Promise.resolve({ known, anyRecorded: true });
+        const attempt = await this.services.signIn.reservePasswordAttempt(
+            user,
+            device,
+        );
+        void attempt.release();
+        if (attempt.locked) {
+            throw new HttpError(
+                429,
+                'Too many incorrect passwords for this account. Reset your password, or try again later.',
+                { legacyCode: 'too_many_requests', code: 'login_locked' },
+            );
+        }
+        const afterResponse = (task: () => Promise<void>) =>
+            runAfterResponse(res, task);
+        const credentialCheck = this.services.signIn.prepareCredentialCheck(
+            req,
+            user,
+            password,
+        );
+        if (credentialCheck) afterResponse(credentialCheck);
+
+        let signedIn: UserRow;
+        try {
+            ({ user: signedIn } = await this.services.signIn.signIn({
+                req,
+                user,
+                method: 'webdav',
+                device,
+                afterResponse,
+            }));
+        } catch (e) {
+            // Counted like a wrong password, so a client retrying a refused
+            // sign-in stops at the failure limit.
+            if (e instanceof SignInRefusedError) {
+                await this.#recordAuthFailure(req, user.username);
+            }
+            throw e;
+        }
+        this.#assertUsable(signedIn);
+        await this.services.signIn.rememberPasswordClient(req, signedIn);
+        return signedIn;
+    }
+
+    /**
+     * A wrong password spends the account's /login budget too. The kept
+     * reservation is that budget's regional charge.
+     */
+    async #chargeWrongPassword(req: Request, user: UserRow): Promise<void> {
+        await this.services.signIn.reservePasswordAttempt(
+            user,
+            Promise.resolve(null),
+        );
+        await this.services.signIn.recordPasswordFailure(req, user);
+    }
+
+    #assertUsable(user: UserRow): void {
+        const { user: actorUser } = this.services.auth.buildPasswordActor(user);
+        assertNotSuspended(actorUser);
+        assertVerifiedAccount(actorUser);
     }
 
     // -- OPTIONS ------------------------------------------------------
@@ -825,6 +921,26 @@ export class WebDAVController extends PuterController {
             .end();
     }
 
+    // Decided on the primary's row: a cached copy can carry an old ETag.
+    async #assertPreconditions(
+        req: Request,
+        entry: FSEntry | null,
+    ): Promise<void> {
+        if (
+            req.headers['if-match'] === undefined &&
+            req.headers['if-none-match'] === undefined
+        ) {
+            return;
+        }
+        const current =
+            entry &&
+            (await this.stores.fsEntry.getEntryByUuidFromPrimary(entry.uuid));
+        const targetEtag = current && entryEtag(current.uuid, current.modified);
+        if (!preconditionsHold(req.headers, targetEtag)) {
+            throw preconditionFailed();
+        }
+    }
+
     // -- PUT ---------------------------------------------------------
 
     async #put(
@@ -859,6 +975,7 @@ export class WebDAVController extends PuterController {
             throw new HttpError(400, 'Missing Content-Length', {
                 legacyCode: 'bad_request',
             });
+        await this.#assertPreconditions(req, existing);
 
         // Expect: 100-continue
         if (req.headers.expect === '100-continue') {
@@ -867,15 +984,38 @@ export class WebDAVController extends PuterController {
             );
         }
 
-        const writeResult = await this.services.fs.write(userId, {
-            fileMetadata: {
-                path: davPath,
-                size: contentLength,
-                overwrite: true,
-                createMissingParents: true,
-            },
-            fileContent: req,
-        });
+        const createOnly = isCreateOnly(req);
+        let writeResult: WriteResponse;
+        try {
+            writeResult = await this.services.fs.write(userId, {
+                fileMetadata: {
+                    path: davPath,
+                    size: contentLength,
+                    overwrite: !createOnly,
+                    createMissingParents: true,
+                },
+                fileContent: req,
+            });
+        } catch (err) {
+            // A file created since the check refuses a create-only write.
+            let createdSince: FSEntry | null = null;
+            if (
+                createOnly &&
+                err instanceof HttpError &&
+                err.statusCode === 409
+            ) {
+                try {
+                    createdSince = await this.stores.fsEntry.getEntryByPath(
+                        davPath,
+                        { useTryHardRead: true, skipCache: true },
+                    );
+                } catch {
+                    // The write's own 409 is the better answer.
+                }
+            }
+            if (createdSince) throw preconditionFailed();
+            throw err;
+        }
 
         this.#emitGuiEvent(
             existing ? 'outer.gui.item.updated' : 'outer.gui.item.added',
@@ -895,6 +1035,7 @@ export class WebDAVController extends PuterController {
     // -- DELETE -------------------------------------------------------
 
     async #delete(
+        req: Request,
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
@@ -907,113 +1048,83 @@ export class WebDAVController extends PuterController {
         const entry = await this.stores.fsEntry.getEntryByPath(davPath);
         if (!entry) throw davNotFound();
         await this.#assertAccess(actor, entry.path, 'write');
+        await this.#assertPreconditions(req, entry);
 
         await this.services.fs.remove(userId, { entry, recursive: true });
         this.#emitGuiEvent('outer.gui.item.removed', entry);
         res.status(204).end();
     }
 
-    // -- COPY --------------------------------------------------------
+    // -- COPY / MOVE -------------------------------------------------
 
-    async #copy(
-        req: Request,
-        res: Response,
-        { actor, davPath, lockToken }: DavContext,
-    ): Promise<void> {
-        const destPath = await this.#parseDestination(req);
-        if (
-            !(await hasWritePermission(this.clients.redis, destPath, lockToken))
-        ) {
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
-        }
-
-        const userId = actor.user!.id as number;
-        const source = await this.stores.fsEntry.getEntryByPath(davPath);
-        if (!source) throw davNotFound();
-        await this.#assertAccess(actor, source.path, 'read');
-        await this.#assertCreate(actor, destPath);
-
-        const overwrite = req.headers.overwrite !== 'F';
-        const destExists = await this.stores.fsEntry.getEntryByPath(destPath, {
-            foldedNames: true,
-        });
-        if (destExists && !overwrite)
-            throw new HttpError(412, 'Destination exists and Overwrite=F', {
-                legacyCode: 'conflict',
-            });
-
-        const destParent = await this.stores.fsEntry.getEntryByPath(
-            pathPosix.dirname(destPath),
-        );
-        if (!destParent?.isDir)
-            throw new HttpError(
-                409,
-                'Destination parent missing or not a directory',
-                { legacyCode: 'dest_is_not_a_directory' },
-            );
-
-        const copy = await this.services.fs.copy(userId, {
-            source,
-            destinationParent: destParent,
-            newName: pathPosix.basename(destPath),
-            overwrite,
-        });
-        // Announcing what the copy replaced keeps a ghost row off other clients.
-        this.#emitGuiEvent('outer.gui.item.added', copy, undefined, destExists);
-        res.status(destExists ? 204 : 201).end();
-    }
-
-    // -- MOVE --------------------------------------------------------
-
-    async #move(
+    async #transfer(
+        kind: 'copy' | 'move',
         req: Request,
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
         const destPath = await this.#parseDestination(req);
         const r = this.clients.redis;
-        if (!(await hasWritePermission(r, davPath, lockToken)))
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
-        if (!(await hasWritePermission(r, destPath, lockToken)))
+        // A copy leaves the source in place, so only a move needs its lock.
+        const [sourceWritable, destWritable] = await Promise.all([
+            kind === 'move' ? hasWritePermission(r, davPath, lockToken) : true,
+            hasWritePermission(r, destPath, lockToken),
+        ]);
+        if (!sourceWritable || !destWritable)
             throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
 
         const userId = actor.user!.id as number;
         const source = await this.stores.fsEntry.getEntryByPath(davPath);
         if (!source) throw davNotFound();
-        await this.#assertAccess(actor, source.path, 'write');
+        await this.#assertAccess(
+            actor,
+            source.path,
+            kind === 'move' ? 'write' : 'read',
+        );
         await this.#assertCreate(actor, destPath);
 
         const overwrite = req.headers.overwrite !== 'F';
-        const destExists = await this.stores.fsEntry.getEntryByPath(destPath, {
-            foldedNames: true,
-        });
+        const [destExists, destParent] = await Promise.all([
+            this.stores.fsEntry.getEntryByPath(destPath, { foldedNames: true }),
+            this.stores.fsEntry.getEntryByPath(pathPosix.dirname(destPath)),
+        ]);
         if (destExists && !overwrite)
             throw new HttpError(412, 'Destination exists and Overwrite=F', {
                 legacyCode: 'conflict',
             });
-
-        const destParent = await this.stores.fsEntry.getEntryByPath(
-            pathPosix.dirname(destPath),
-        );
         if (!destParent?.isDir)
             throw new HttpError(
                 409,
                 'Destination parent missing or not a directory',
                 { legacyCode: 'dest_is_not_a_directory' },
             );
+        await this.#assertPreconditions(req, source);
 
-        const moved = await this.services.fs.move(userId, {
+        const transfer = {
             source,
             destinationParent: destParent,
             newName: pathPosix.basename(destPath),
             overwrite,
-        });
-        this.#emitGuiEvent(
-            'outer.gui.item.moved',
-            moved,
-            { old_path: davPath },
-            destExists,
-        );
+        };
+        // Announcing what the transfer replaced keeps a ghost row off other
+        // clients.
+        if (kind === 'copy') {
+            const copy = await this.services.fs.copy(userId, transfer);
+            this.#emitGuiEvent(
+                'outer.gui.item.added',
+                copy,
+                undefined,
+                destExists,
+            );
+        } else {
+            const moved = await this.services.fs.move(userId, transfer);
+            this.#emitGuiEvent(
+                'outer.gui.item.moved',
+                moved,
+                { old_path: davPath },
+                destExists,
+            );
+        }
         res.status(destExists ? 204 : 201).end();
     }
 
@@ -1294,8 +1405,26 @@ function sendDavError(res: Response, err: unknown): void {
         res.status(err.statusCode).send(err.message);
         return;
     }
+    if (isCharsetMismatch(err)) {
+        res.status(400).send('Bad Request');
+        return;
+    }
     console.error('[webdav] unhandled error', err);
     res.status(500).send('Internal Server Error');
+}
+
+function preconditionFailed(): HttpError {
+    return new HttpError(412, 'Precondition Failed', {
+        legacyCode: 'conflict',
+    });
+}
+
+/** `If-None-Match: *` alone: create only, never overwrite. */
+function isCreateOnly(req: Request): boolean {
+    return (
+        req.headers['if-match'] === undefined &&
+        req.headers['if-none-match']?.trim() === '*'
+    );
 }
 
 /** Nothing there — or nothing the caller may know is there; they read alike. */
@@ -1383,7 +1512,7 @@ function propfindEntry(
 
     if (!isDir && entry) {
         props += `\n        <D:getcontentlength>${entry.size ?? 0}</D:getcontentlength>`;
-        const mime = mimeFromExt(pathPosix.extname(name));
+        const mime = lookupMime(name) || 'application/octet-stream';
         props += `\n        <D:getcontenttype>${escapeXml(mime)}</D:getcontenttype>`;
     }
 
@@ -1395,36 +1524,6 @@ function propfindEntry(
       <D:status>HTTP/1.1 200 OK</D:status>
     </D:propstat>
   </D:response>`;
-}
-
-const MIME_MAP: Record<string, string> = {
-    '.html': 'text/html',
-    '.htm': 'text/html',
-    '.css': 'text/css',
-    '.js': 'application/javascript',
-    '.mjs': 'application/javascript',
-    '.json': 'application/json',
-    '.xml': 'application/xml',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.ico': 'image/x-icon',
-    '.pdf': 'application/pdf',
-    '.txt': 'text/plain',
-    '.md': 'text/markdown',
-    '.csv': 'text/csv',
-    '.mp3': 'audio/mpeg',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
-    '.zip': 'application/zip',
-    '.wasm': 'application/wasm',
-};
-
-function mimeFromExt(ext: string): string {
-    return MIME_MAP[ext.toLowerCase()] ?? 'application/octet-stream';
 }
 
 function lockResponseXml(

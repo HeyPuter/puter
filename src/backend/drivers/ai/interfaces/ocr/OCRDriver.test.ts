@@ -846,6 +846,31 @@ describe('OCRDriver.recognize (mistral)', () => {
         expect(mistralOcrProcessMock).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['a count past the page limit', 5000, 1000],
+        ['a count that is not a number', '7', 2],
+        ['a negative count', -3, 2],
+    ])('bills %s as pages a document can have', async (_, reported, billed) => {
+        const { actor } = await makeUser();
+        mistralOcrProcessMock.mockResolvedValueOnce({
+            model: 'mistral-ocr-latest',
+            pages: [{ index: 0, markdown: 'a' }, { index: 1, markdown: 'b' }],
+            usageInfo: { pagesProcessed: reported },
+        });
+
+        await withActor(actor, () =>
+            driver.recognize({
+                source: dataUrl(Buffer.from('imgdata'), 'image/png'),
+                provider: 'mistral',
+            }),
+        );
+
+        const [, , pages] = incrementUsageSpy.mock.calls.find(
+            ([, type]) => type === 'mistral-ocr:mistral-ocr-4-1:page',
+        )!;
+        expect(pages).toBe(billed);
+    });
+
     it('packages an image as an image_url chunk with a base64 data URL', async () => {
         const { actor } = await makeUser();
         mistralOcrProcessMock.mockResolvedValueOnce({
@@ -1568,5 +1593,61 @@ describe('OCRDriver default provider selection', () => {
         // No `provider` arg → AWS (preferred default) is hit, not Mistral.
         expect(textractSendMock).toHaveBeenCalledTimes(1);
         expect(mistralOcrProcessMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('OCRDriver.recognize request log', () => {
+    it('logs the resolved model with the source summarized', async () => {
+        const { actor } = await makeUser();
+        textractSendMock.mockResolvedValueOnce({ Blocks: [] });
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        const source = dataUrl(Buffer.from('imgdata'), 'image/png');
+
+        await withActor(actor, () =>
+            driver.recognize({ source, provider: 'aws-textract' }),
+        );
+
+        expect(emit).toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.objectContaining({
+                kind: 'ocr',
+                actor,
+                model_used: expect.any(String),
+                service_used: 'aws-textract',
+                parameters: expect.objectContaining({
+                    source: `[data URI image/png, ${source.length} chars]`,
+                }),
+            }),
+            {},
+        );
+    });
+});
+
+describe('OCRDriver.recognize request cost', () => {
+    it('reports the pages it meters under the logged request', async () => {
+        const { actor } = await makeUser();
+        textractSendMock.mockResolvedValueOnce({
+            Blocks: [{ BlockType: 'PAGE' }, { BlockType: 'PAGE' }],
+        });
+        const emit = vi.spyOn(server.clients.event, 'emit');
+
+        await withActor(actor, () =>
+            driver.recognize({
+                source: dataUrl(Buffer.from('imgdata'), 'image/png'),
+                provider: 'aws-textract',
+            }),
+        );
+
+        const events = (key: string) =>
+            emit.mock.calls
+                .filter(([k]) => k === key)
+                .map(([, event]) => event as Record<string, unknown>);
+        const [logged] = events('ai.log.media');
+        const costs = events('ai.log.media.cost');
+        expect(costs.length).toBeGreaterThan(0);
+        for (const cost of costs) {
+            expect(cost.completionId).toBe(logged!.completionId);
+            expect(cost.ucents).toBeGreaterThan(0);
+        }
     });
 });

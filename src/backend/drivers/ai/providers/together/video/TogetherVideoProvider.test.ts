@@ -142,6 +142,7 @@ describe('TogetherVideoProvider construction', () => {
         expect(togetherCtor).toHaveBeenCalledWith({
             apiKey: 'test-key',
             timeout: 60_000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -665,7 +666,7 @@ describe('TogetherVideoProvider.generate polling', () => {
 
         await expect(
             withTestActor(() => provider.generate({ prompt: 'hi' })),
-        ).rejects.toThrow(/did not include a video URL/);
+        ).rejects.toThrow(/unexpected response/);
     });
 
     it('throws when a job is cancelled mid-flight', async () => {
@@ -717,7 +718,7 @@ describe('TogetherVideoProvider.generate per-second models', () => {
         expect('height' in sent).toBe(false);
         expect('ratio' in sent).toBe(false);
         // The flat-rate gate is not consulted for per-second models.
-        expect(admitSpy).not.toHaveBeenCalled();
+        expect(admitSpy).toHaveBeenCalledTimes(1);
 
         const seedance = TOGETHER_VIDEO_GENERATION_MODELS.find(
             (m) => m.model === 'ByteDance/Seedance-2.5',
@@ -764,6 +765,36 @@ describe('TogetherVideoProvider.generate per-second models', () => {
         // unsupported ratio is left to the model.
         expect(sent.resolution).toBe('1080P');
         expect('ratio' in sent).toBe(false);
+    });
+
+    it('meters Wan 2.7 at $0.10/s for 720P and $0.15/s for 1080P', async () => {
+        const provider = makeProvider();
+        completeJob();
+        await withTestActor(() =>
+            provider.generate({
+                prompt: 'hi',
+                model: 'togetherai:wan-ai/wan2.7-i2v',
+                seconds: 5,
+                input_reference: 'https://example.com/first.png',
+            }),
+        );
+        completeJob();
+        await withTestActor(() =>
+            provider.generate({
+                prompt: 'hi',
+                model: 'togetherai:wan-ai/wan2.7-t2v',
+                seconds: 10,
+                size: '1080P',
+            }),
+        );
+
+        const [, usageType, count, cost] = incrementUsageSpy.mock.calls[0]!;
+        expect(usageType).toBe('together-video:Wan-AI/wan2.7-i2v');
+        expect(count).toBe(5);
+        expect(cost).toBe(10 * 5 * 1_000_000);
+        const [, , count1080, cost1080] = incrementUsageSpy.mock.calls[1]!;
+        expect(count1080).toBe(10);
+        expect(cost1080).toBe(15 * 10 * 1_000_000);
     });
 
     it('forwards generate_audio when set', async () => {

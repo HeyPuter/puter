@@ -327,6 +327,22 @@ describe('SpeechToTextDriver argument validation', () => {
         expect(transcriptionsCreateMock).not.toHaveBeenCalled();
     });
 
+    it('checks the model before reading the audio', async () => {
+        const { actor, userId } = await makeUser();
+        const username = (await server.stores.user.getById(userId))!.username;
+        await expect(
+            withActor(actor, () =>
+                driver.transcribe({
+                    file: `/${username}/missing.mp3`,
+                    model: 'totally-not-real',
+                }),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            message: 'Unsupported model: totally-not-real',
+        });
+    });
+
     it('throws 400 when response_format is not supported by the chosen model', async () => {
         const { actor } = await makeUser();
         await expect(
@@ -769,7 +785,7 @@ describe('SpeechToTextDriver metering', () => {
         });
         const result = await withActor(actor, () =>
             driver.transcribe({
-                file: dataUrl(Buffer.from('a'), 'audio/mp3'),
+                file: dataUrl(Buffer.alloc(8000, 0), 'audio/mp3'),
                 response_format: 'text',
             }),
         );
@@ -919,5 +935,98 @@ describe('SpeechToTextDriver provider routing', () => {
             ),
         ).rejects.toMatchObject({ statusCode: 400 });
         expect(transcriptionsCreateMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('SpeechToTextDriver request log', () => {
+    it('logs a transcription with its audio summarized', async () => {
+        const { actor } = await makeUser();
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        const file = dataUrl(Buffer.from('audio'), 'audio/mpeg');
+
+        await withActor(actor, () =>
+            driver.transcribe({
+                file,
+                model: 'gpt-transcribe',
+                test_mode: true,
+            }),
+        );
+
+        expect(emit).toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.objectContaining({
+                kind: 'stt',
+                actor,
+                model_used: 'gpt-transcribe',
+                service_used: 'openai',
+                parameters: expect.objectContaining({
+                    file: `[data URI audio/mpeg, ${file.length} chars]`,
+                }),
+            }),
+            {},
+        );
+    });
+
+    it.each([
+        ['a retired model', { model: 'whisper-1' }, 400],
+        ['a translation', { translate: true }, 400],
+    ])(
+        'logs nothing for %s the provider refuses',
+        async (_case, { model, translate }, statusCode) => {
+            const { actor } = await makeUser();
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            const args = {
+                file: dataUrl(Buffer.from('audio'), 'audio/mpeg'),
+                ...(model ? { model } : {}),
+            };
+
+            await expect(
+                withActor(actor, () =>
+                    translate
+                        ? driver.translate(args)
+                        : driver.transcribe(args),
+                ),
+            ).rejects.toMatchObject({ statusCode });
+
+            expect(emit).not.toHaveBeenCalledWith(
+                'ai.log.media',
+                expect.anything(),
+                expect.anything(),
+            );
+        },
+    );
+
+    it('logs nothing for a transcription the credit gate refuses', async () => {
+        const { actor } = await makeUser();
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        admitSpy.mockResolvedValueOnce(null);
+
+        await expect(
+            withActor(actor, () =>
+                driver.transcribe({
+                    file: dataUrl(Buffer.from('audio'), 'audio/mpeg'),
+                    model: 'gpt-transcribe',
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 402 });
+
+        expect(transcriptionsCreateMock).not.toHaveBeenCalled();
+        expect(emit).not.toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.anything(),
+            expect.anything(),
+        );
+    });
+
+    it('logs nothing without an actor', async () => {
+        const emit = vi.spyOn(server.clients.event, 'emit');
+
+        await driver.transcribe({ file: undefined, test_mode: true });
+
+        expect(emit).not.toHaveBeenCalledWith(
+            'ai.log.media',
+            expect.anything(),
+            expect.anything(),
+        );
     });
 });

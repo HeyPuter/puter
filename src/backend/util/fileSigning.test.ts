@@ -20,12 +20,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { FSEntry } from '../stores/fs/FSEntry.js';
-import {
-    isSignatureValid,
-    mimeFromName,
-    signFile,
-    verifySignature,
-} from './fileSigning.js';
+import { mimeFromName, signFile, verifySignature } from './fileSigning.js';
 
 // Pass-through spy, to count how often a key is derived from the raw secret.
 const { hmacKeys } = vi.hoisted(() => ({ hmacKeys: [] as unknown[] }));
@@ -58,6 +53,17 @@ const makeEntry = (): FSEntry =>
         created: 0,
         userId: OWNER_ID,
     }) as unknown as FSEntry;
+
+const isSignatureValid = (
+    ...args: Parameters<typeof verifySignature>
+): boolean => {
+    try {
+        verifySignature(...args);
+        return true;
+    } catch {
+        return false;
+    }
+};
 
 const queryFromUrl = (url: string) => {
     const u = new URL(url);
@@ -92,6 +98,39 @@ describe('fileSigning round-trip', () => {
         const signed = signFile(makeEntry(), CONFIG);
         const q = queryFromUrl(signed.read_url);
         expect(isSignatureValid(q, 'write', CONFIG, OWNER_ID)).toBe(false);
+    });
+
+    it('caps the expiry at notAfter however late it signs', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(100_000);
+            const notAfter = 120;
+            expect(
+                signFile(makeEntry(), CONFIG, { ttlSeconds: 3600, notAfter })
+                    .expires,
+            ).toBe(notAfter);
+            vi.setSystemTime(115_500);
+            const later = signFile(makeEntry(), CONFIG, {
+                ttlSeconds: 3600,
+                notAfter,
+            });
+            expect(later.expires).toBe(notAfter);
+            expect(
+                isSignatureValid(
+                    queryFromUrl(later.read_url),
+                    'read',
+                    CONFIG,
+                    OWNER_ID,
+                ),
+            ).toBe(true);
+            // A shorter TTL still wins.
+            expect(
+                signFile(makeEntry(), CONFIG, { ttlSeconds: 2, notAfter })
+                    .expires,
+            ).toBe(118);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 
@@ -284,9 +323,9 @@ describe('fileSigning legacy signature visibility', () => {
                     .update(`${uid}/read/${CONFIG.secret}/${expires}`)
                     .digest('hex'),
             };
-            expect(
-                fresh.isSignatureValid(legacy, 'read', CONFIG, OWNER_ID),
-            ).toBe(true);
+            expect(() =>
+                fresh.verifySignature(legacy, 'read', CONFIG, OWNER_ID),
+            ).not.toThrow();
             expect(warn).toHaveBeenCalledTimes(1);
             // The log is operational, not forensic — no uid or signature in it.
             expect(warn.mock.calls[0]?.[0]).not.toContain(uid);

@@ -19,9 +19,11 @@
 
 import type { NextFunction, Request, RequestHandler } from 'express';
 import {
+    assertActorCanUseStorage,
     assertActorHasCredits,
     assertActorHasSubscription,
     type CreditMetering,
+    type StorageMetering,
     type SubscriptionGateHook,
     type SubscriptionMetering,
     type SubscriptionRequirement,
@@ -33,6 +35,7 @@ import {
     type CardFallbackDeps,
 } from '../../../util/cardFallback';
 import { reserveUsernames } from '../../../util/reservedUsernames';
+import { activeSubdomain } from '../../../util/subdomains';
 import { isEmailGateLast } from '../../../util/verificationOrder';
 import {
     isAccountContext,
@@ -125,9 +128,7 @@ const settleGate = async (
 export const subdomainGate = (allowed: string | string[]): RequestHandler => {
     const allowList = Array.isArray(allowed) ? allowed : [allowed];
     return (req, _res, next) => {
-        // Express `req.subdomains` is reverse-of-URL order; the leftmost
-        // subdomain (the active one) is the last element.
-        const active = req.subdomains?.[req.subdomains.length - 1] ?? '';
+        const active = activeSubdomain(req);
         if (!allowList.includes(active)) {
             next('route');
             return;
@@ -544,11 +545,20 @@ export const requireSubscriptionGate = (
  * (`requireCredits`). Anonymous callers pass: signed-URL routes authorize on
  * the URL, with no account to charge. Answered from the metering service's
  * per-actor cache, so it normally costs a map lookup. A caller that is out of
- * budget still passes when an `events` listener tops it up.
+ * budget still passes when an `events` listener tops it up, and with
+ * `'storageReserve'` (file routes only) while the storage reserve lasts.
  */
 export const requireCreditsGate = (
-    metering: CreditMetering | undefined,
+    metering: (CreditMetering & StorageMetering) | undefined,
     config: IConfig,
+    requirement: true | 'storageReserve',
     events?: Pick<EventClient, 'emitAndWait'>,
 ): RequestHandler =>
-    gate((req) => assertActorHasCredits(metering, req.actor, config, events));
+    gate((req) =>
+        requirement === 'storageReserve'
+            ? assertActorCanUseStorage(metering, req.actor, config, {
+                  events,
+                  req,
+              })
+            : assertActorHasCredits(metering, req.actor, config, events),
+    );

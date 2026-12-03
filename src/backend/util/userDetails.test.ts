@@ -27,6 +27,7 @@ import type { IConfig } from '../types.js';
 import type { UserRow } from '../stores/user/UserStore.js';
 import {
     buildUserDetails,
+    isTemporaryAccount,
     passwordTag,
     scrubSensitive,
     withoutSecrets,
@@ -127,7 +128,21 @@ describe('buildUserDetails', () => {
             isUser: false,
         });
         expect(details).not.toHaveProperty('directories');
+        expect(details.email_notifications).toBeUndefined();
         expect(details.card_fallback_available).toBe(false);
+    });
+
+    it('reports notification emails off for an account that unsubscribed', async () => {
+        const user = await makeUser();
+        expect(
+            (await buildUserDetails(user, deps(), { isUser: true }))
+                .email_notifications,
+        ).toBe(true);
+        const unsubscribed = { ...user, unsubscribed: 1 } as UserRow;
+        expect(
+            (await buildUserDetails(unsubscribed, deps(), { isUser: true }))
+                .email_notifications,
+        ).toBe(false);
     });
 });
 
@@ -168,7 +183,12 @@ describe('buildUserDetails lookups', () => {
             user,
             {
                 ...d,
-                config: { ...d.config, teams_enabled: true },
+                // A revalidate URL is only built against a configured origin.
+                config: {
+                    ...d.config,
+                    origin: 'https://puter.test',
+                    teams_enabled: true,
+                },
                 services: {
                     oidc: {
                         getLinkedProviderForUser: () =>
@@ -246,6 +266,49 @@ describe('buildUserDetails lookups', () => {
             warn.mockRestore();
         }
         expect(tailKeys(details)).toEqual(['directories', 'last_activity_ts']);
+    });
+});
+
+describe('the revalidate URL', () => {
+    it("uses an auth.reauth.options listener's URL for an OIDC-only account", async () => {
+        const user = { ...(await makeUser()), password: null };
+        const listener = (
+            _key: unknown,
+            data: { userUuid: string; revalidateUrl: string | null },
+        ) => {
+            if (data.userUuid === user.uuid) {
+                data.revalidateUrl = 'https://puter.test/auth/sso/revalidate';
+            }
+        };
+        server.clients.event.on('auth.reauth.options', listener);
+        try {
+            const details = await buildUserDetails(user, deps(), {
+                isUser: true,
+            });
+            expect(details.oidc_revalidate_url).toBe(
+                'https://puter.test/auth/sso/revalidate',
+            );
+        } finally {
+            server.clients.event.off('auth.reauth.options', listener);
+        }
+    });
+
+    it('does not ask for one for a password account', async () => {
+        const user = await makeUser();
+        const heard: string[] = [];
+        const listener = (_key: unknown, data: { userUuid: string }) => {
+            heard.push(data.userUuid);
+        };
+        server.clients.event.on('auth.reauth.options', listener);
+        try {
+            const details = await buildUserDetails(user, deps(), {
+                isUser: true,
+            });
+            expect(details).not.toHaveProperty('oidc_revalidate_url');
+            expect(heard).not.toContain(user.uuid);
+        } finally {
+            server.clients.event.off('auth.reauth.options', listener);
+        }
     });
 });
 
@@ -340,5 +403,43 @@ describe('passwordTag', () => {
         expect(tag).not.toContain('firsthash');
         expect(passwordTag({ password: null })).toBeNull();
         expect(passwordTag({})).toBeNull();
+    });
+});
+
+describe('isTemporaryAccount', () => {
+    it('is an account with neither a password nor an email', () => {
+        expect(isTemporaryAccount({ password: null, email: null })).toBe(true);
+        expect(isTemporaryAccount({})).toBe(true);
+        expect(isTemporaryAccount({ password: null, email: 'a@b.c' })).toBe(
+            false,
+        );
+        expect(isTemporaryAccount({ password: 'hash', email: null })).toBe(
+            false,
+        );
+    });
+
+    it('reads hasPassword before password', () => {
+        expect(isTemporaryAccount({ hasPassword: true, email: null })).toBe(
+            false,
+        );
+        expect(
+            isTemporaryAccount({ hasPassword: false, password: 'hash' }),
+        ).toBe(true);
+    });
+
+    it('counts an empty string as missing only with blankIsMissing', () => {
+        expect(isTemporaryAccount({ password: null, email: '' })).toBe(false);
+        expect(
+            isTemporaryAccount(
+                { password: null, email: '' },
+                { blankIsMissing: true },
+            ),
+        ).toBe(true);
+        expect(
+            isTemporaryAccount(
+                { password: '', email: null },
+                { blankIsMissing: true },
+            ),
+        ).toBe(true);
     });
 });

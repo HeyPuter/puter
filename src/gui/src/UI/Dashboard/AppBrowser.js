@@ -21,7 +21,7 @@ import { isTouchPrimaryDevice } from './ContextMenu/ContextMenu.js';
 import { bindBackdropDismiss } from './dashboardOverlay.js';
 import { reconcileAppOrder, serializeAppOrder, mergeSavedOrder, APPS_ORDER_KV_KEY } from './appOrder.js';
 import { parseRemovedApps, serializeRemovedApps, REMOVED_APPS_KV_KEY } from './removedApps.js';
-import { appTileLink } from './appLink.js';
+import { appCopyLink } from './appLink.js';
 import { appIconAttrs } from '../../helpers/appIcon.js';
 import { user_facing_windows } from '../../helpers/windowVisibility.js';
 import { focusExistingAppWindow } from '../../helpers/focusAppWindow.js';
@@ -59,7 +59,7 @@ const KV_READ_FAILED = Symbol('kv read failed');
  * @param {{ editable?: boolean, onLaunch?: (app: { appName: string, targetLink?: string }) => void, actions?: Object, guestApps?: Object[] }} options
  */
 export function createAppBrowser ({ editable = true, onLaunch, actions = {}, guestApps } = {}) {
-    const { showContextMenu, showAlert, launchApp, revokeAppSessions, beginTileLaunch, settleTileLaunch } = actions;
+    const { showContextMenu, showAlert, launchApp, revokeAppSessions, beginTileLaunch, settleTileLaunch, openSite } = actions;
 
     /** Lowercase app names that must not offer Uninstall in the My Apps tile context menu. */
     const APP_NAMES_NO_UNINSTALL = new Set([
@@ -68,10 +68,14 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
     ]);
 
     // -- Add-an-app tile --
-    /** Puter's app marketplace — the add-an-app tile's route to installing one. */
-    const APP_CENTER_APP_NAME = 'app-center';
-    /** Puter's AI app builder, which generates an app from a description. */
-    const BUILDER_APP_NAME = 'builder';
+    /**
+     * Where each of the add-an-app modal's app options goes: a site opened
+     * signed in, in a new tab, or the app opened in-page when the browser
+     * refuses the tab.
+     */
+    const ADD_APP_DESTINATIONS = {
+        ai: { site: 'https://builder.puter.com/', appName: 'builder' },
+    };
 
     // -- Drag-to-reorder tuning --
     const DRAG_START_DISTANCE = 5;      // px a pointer must travel before a drag begins
@@ -131,7 +135,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
     // wait lets the drop animation finish first.
     const GROUP_CREATE_OPEN_DELAY_MS = 260;
 
-    // How long a /app/<name> landing waits for the launching app's tile to be
+    // How long an in-page launch waits for the launching app's tile to be
     // visible before giving up on the click→morph→open intro and launching with
     // the plain fade (see beginDeepLinkLaunch). The wait covers the dashboard
     // window, the app-list fetches, a possibly-deferred first render, and the
@@ -228,7 +232,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
             ? `src="${html_encode(window.icons['app-default.svg'])}"`
             : appIconAttrs(app, window.icons['app.svg']);
 
-        let h = `<div class="myapps-tile" role="button" tabindex="-1" data-app-name="${html_encode(app.name)}" data-app-title="${html_encode(title)}" data-app-uid="${html_encode(app.uid || '')}" data-target-link="${html_encode(targetLink)}" title="${html_encode(title)}">`;
+        let h = `<div class="myapps-tile" role="button" tabindex="-1" data-app-name="${html_encode(app.name)}" data-app-title="${html_encode(title)}" data-app-uid="${html_encode(app.uid || '')}" data-target-link="${html_encode(targetLink)}" data-index-url="${html_encode(app.index_url || '')}" title="${html_encode(title)}">`;
         h += '<div class="myapps-tile-icon">';
         h += `<img ${iconAttrs} alt="" draggable="false">`;
         // iOS-style uninstall badge; only shown while reorder mode is on (CSS).
@@ -585,7 +589,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                     await revokeAppSessions(appUid);
                 } catch ( e ) {
                     console.error('Uninstalled the app but could not end its sessions:', e);
-                    showAlert(i18n('uninstall_sessions_failed', [displayName], false));
+                    showAlert(i18n('uninstall_sessions_failed', [displayName]), $el_window);
                 }
             }).catch(async err => {
                 console.error('Failed to uninstall app:', err);
@@ -599,23 +603,17 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                     self._apps.splice(Math.min(removedIndex, self._apps.length), 0, removedApp);
                     self.renderApps($el_window, { preservePage: true, instant: true });
                 }
-                showAlert(i18n('uninstall_failed', { name: displayName }, false));
+                showAlert(i18n('uninstall_failed', { name: displayName }), $el_window);
             });
         });
     }
 
-    // What the grid's add-an-app tile asks: which of the three ways to get an app
-    // do you want? Install one that already exists, have one built for you, or ask
-    // for one that doesn't exist yet. Uses the same modal shell as the uninstall
-    // confirmation above, with the options as rows rather than a question.
+    // What the grid's add-an-app tile asks: which way to get an app do you want?
+    // Have one built for you, or ask for one that doesn't exist yet. Uses the same
+    // modal shell as the uninstall confirmation above, with the options as rows
+    // rather than a question.
     function showAddAppModal ({ $el_window }) {
         const options = [
-            {
-                key: 'browse',
-                icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>',
-                title: i18n('add_app_browse'),
-                desc: i18n('add_app_browse_desc'),
-            },
             {
                 key: 'ai',
                 icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M11 3.5 12.7 8.3 17.5 10 12.7 11.7 11 16.5 9.3 11.7 4.5 10 9.3 8.3z"/><path d="M18 14.5 18.8 16.7 21 17.5 18.8 18.3 18 20.5 17.2 18.3 15 17.5 17.2 16.7z"/></svg>',
@@ -633,7 +631,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
         let h = '<div class="myapps-modal-overlay">';
         h += `<div class="myapps-modal myapps-add-modal" role="dialog" aria-modal="true" aria-label="${i18n('add_app')}">`;
 
-        // The three ways in.
+        // The ways in.
         h += '<div class="myapps-add-pane" data-pane="options">';
         h += `<h3>${i18n('add_app')}</h3>`;
         h += '<div class="myapps-add-options">';
@@ -724,9 +722,9 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
             else close();
         });
 
-        // Opened exactly like an /app/<name> landing: the same pedagogical
-        // click→morph→open intro plays (see beginDeepLinkLaunch) — and since
-        // choosing App Center or the AI builder is usually asking for an app the
+        // When the browser refuses the site's tab, the app opens in-page and
+        // the click→morph→open intro plays (see beginDeepLinkLaunch) — and since
+        // choosing the AI builder is usually asking for an app the
         // grid doesn't have yet, the intro is also what INSTALLS it: the tile
         // arrives in the grid with the install choreography, and only then does
         // the window grow out of the app's own slot. The user watches the app
@@ -762,7 +760,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                     launched = outcome?.launchResult?.launched !== false;
                 }).catch(err => {
                     console.error(`Failed to launch ${appName}:`, err);
-                    showAlert(i18n('something_went_wrong', [], false));
+                    showAlert(i18n('something_went_wrong'), $el_window);
                 }).finally(() => {
                     browser.settleDeepLinkLaunch(appName, tile, launched);
                 });
@@ -784,10 +782,12 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                 showPane('request');
                 return;
             }
-            // An app is opening — the modal has nothing left to say.
+            const destination = ADD_APP_DESTINATIONS[key];
+            if ( ! destination ) return;
+            // Something is opening — the modal has nothing left to say.
             close();
-            if ( key === 'browse' ) openApp(APP_CENTER_APP_NAME);
-            else if ( key === 'ai' ) openApp(BUILDER_APP_NAME);
+            // Opened here, inside the click, so popup blockers allow the tab.
+            if ( ! openSite?.(destination.site) ) openApp(destination.appName);
         });
 
         // Nothing to send until something has been written.
@@ -1166,7 +1166,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                         })
                         .catch((err) => {
                             console.error(`Failed to launch ${appName}:`, err);
-                            showAlert(i18n('something_went_wrong', [], false));
+                            showAlert(i18n('something_went_wrong'), $el_window);
                         })
                         .finally(() => {
                             self._launchingApps.delete(appName);
@@ -1239,6 +1239,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                 const appTitle = $(this).attr('data-app-title');
                 const appUid = $(this).attr('data-app-uid');
                 const targetLink = $(this).attr('data-target-link');
+                const indexUrl = $(this).attr('data-index-url');
                 const noUninstall = APP_NAMES_NO_UNINSTALL.has((appName || '').toLowerCase());
                 // Same window set the running dot counts: Quit is offered for what
                 // the user has open, not for a helper another app is running in
@@ -1246,26 +1247,11 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                 const isRunning = !! appName
                     && user_facing_windows($(`.window[data-app="${html_encode(appName)}"]`)).length > 0;
 
-                // Every app opens in a new browser tab the way tiles did before
-                // in-page windows: external tiles via their site link, everything
-                // else via its /app/<name> URL.
                 const items = [
-                    {
-                        html: i18n('open_in_new_tab'),
-                        onClick: () => {
-                            if ( targetLink && targetLink !== '' ) {
-                                window.open(targetLink, '_blank', 'noopener,noreferrer');
-                            } else if ( appName ) {
-                                window.open(`/app/${encodeURIComponent(appName)}`, '_blank', 'noopener,noreferrer');
-                            }
-                        },
-                    },
-                    // The same destination the item above opens, as an absolute
-                    // URL so it is worth pasting somewhere other than this page.
                     {
                         html: i18n('copy_link'),
                         onClick: async () => {
-                            const link = appTileLink({ appName, targetLink }, window.location.origin);
+                            const link = appCopyLink({ appName, targetLink, indexUrl }, window.location.origin);
                             if ( link ) await window.copy_to_clipboard(link);
                         },
                     },
@@ -3709,7 +3695,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
             }
         },
 
-        // A direct landing on /app/<name> (see initgui's dashboard branch) plays
+        // An in-page launch the user didn't start from a tile (the add-app modal) plays
         // the same click→morph→open sequence a real tile click does, so the user
         // sees WHICH tile the app came from — and where minimize will put it
         // back. This waits for the tile to be genuinely visible (grid loaded,

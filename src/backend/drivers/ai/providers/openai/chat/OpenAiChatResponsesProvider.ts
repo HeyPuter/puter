@@ -45,7 +45,10 @@ import {
     sdkClientOptions,
     sdkRetryOptions,
 } from '../../../interfaces/chat/utils/sdkClient.js';
-import { meterChatUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
+import {
+    meterChatUsage,
+    warnUnreadUsageFields,
+} from '../../../interfaces/chat/utils/meterChatUsage.js';
 
 const ANTHROPIC_WEB_SEARCH_TYPE = (type: unknown): boolean =>
     type === 'web_search_20250305' ||
@@ -370,6 +373,11 @@ export class OpenAiResponsesChatProvider implements IChatProvider {
                               }
                             : {}),
                     },
+                );
+                warnUnreadUsageFields(
+                    this.meteringModelKey(modelUsed.id),
+                    usage,
+                    OpenAiUtil.OPENAI_USAGE_FIELDS,
                 );
                 setUsageCosts?.(metered.costs);
                 setUsageDetails?.({

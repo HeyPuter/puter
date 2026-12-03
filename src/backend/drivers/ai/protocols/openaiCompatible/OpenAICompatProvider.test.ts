@@ -17,7 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, expect, it } from 'vitest';
+import { Writable } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MeteringService } from '../../../../services/metering/MeteringService.js';
 import type {
     IChatMessageResult,
@@ -28,6 +29,8 @@ import {
     type OpenAICompatOptions,
     OpenAICompatProvider,
 } from './OpenAICompatProvider.js';
+// @ts-expect-error — sibling JS module without an adjacent .d.ts
+import { AIChatStream } from '../../interfaces/chat/utils/Streaming.js';
 
 const CATALOG: IChatModel[] = [
     {
@@ -291,5 +294,129 @@ describe('OpenAICompatProvider', () => {
             model: 'wire-name',
             extra: true,
         });
+    });
+});
+
+// Warnings dedupe per process by provider and field, so each test meters
+// under a provider of its own.
+describe('OpenAICompatProvider unread usage fields', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const unreadWarnings = () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        return () =>
+            warn.mock.calls
+                .flat()
+                .map(String)
+                .filter((line) => line.includes('is not read by metering'));
+    };
+    const withUsage = (usage: Record<string, unknown>) => ({
+        ...completion,
+        usage,
+    });
+    const newVendorFields = {
+        ...completion.usage,
+        prompt_tokens_details: { cached_tokens: 40, audio_tokens: 40_000 },
+        completion_tokens_details: { image_tokens: 9_000 },
+        web_search_requests: 3,
+    };
+
+    it('warns once per field a completion reports beyond what it meters, and bills it the same', async () => {
+        const warnings = unreadWarnings();
+        const plain = makeProvider({ meteringPrefix: 'acme' });
+        await complete(plain.provider, {});
+        const { provider, meteringCalls } = makeProvider(
+            { meteringPrefix: 'acme' },
+            withUsage(newVendorFields),
+            withUsage(newVendorFields),
+        );
+        await complete(provider, {});
+        await complete(provider, {});
+
+        expect(warnings()).toEqual([
+            '[ai-chat] usage field prompt_tokens_details.audio_tokens on acme:acme:Org/Model-X is not read by metering',
+            '[ai-chat] usage field completion_tokens_details.image_tokens on acme:acme:Org/Model-X is not read by metering',
+            '[ai-chat] usage field web_search_requests on acme:acme:Org/Model-X is not read by metering',
+        ]);
+        expect(meteringCalls).toEqual([
+            plain.meteringCalls[0],
+            plain.meteringCalls[0],
+        ]);
+    });
+
+    it('stays quiet for fields it meters, counts inside them, and zero or non-count new fields', async () => {
+        const warnings = unreadWarnings();
+        const { provider } = makeProvider(
+            { meteringPrefix: 'quiet' },
+            withUsage({
+                prompt_tokens: 100,
+                completion_tokens: 10,
+                total_tokens: 110,
+                prompt_tokens_details: {
+                    cached_tokens: 40,
+                    cache_write_tokens: 5,
+                    audio_tokens: 0,
+                },
+                completion_tokens_details: {
+                    reasoning_tokens: 4,
+                    audio_tokens: null,
+                },
+                web_search_requests: 'none',
+                service_tier: 'default',
+            }),
+        );
+        await complete(provider, {});
+        expect(warnings()).toEqual([]);
+    });
+
+    it("checks a streamed completion's final usage", async () => {
+        const warnings = unreadWarnings();
+        const { provider } = makeProvider(
+            { meteringPrefix: 'streamed' },
+            (async function* () {
+                yield { choices: [{ delta: { content: 'hi' } }] };
+                yield {
+                    choices: [{ delta: {}, finish_reason: 'stop' }],
+                    usage: { ...completion.usage, web_search_requests: 2 },
+                };
+            })(),
+        );
+        const result = (await complete(provider, {
+            stream: true,
+        })) as unknown as {
+            init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
+        };
+        await result.init_chat_stream({
+            chatStream: new AIChatStream({
+                stream: new Writable({ write: (_c, _e, done) => done() }),
+            }),
+        });
+        expect(warnings()).toEqual([
+            '[ai-chat] usage field web_search_requests on streamed:acme:Org/Model-X is not read by metering',
+        ]);
+    });
+
+    it("reads a vendor's own field list, or none", async () => {
+        const warnings = unreadWarnings();
+        const usage = withUsage({ ...completion.usage, energy_kwh: 2 });
+        const listed = makeProvider(
+            {
+                meteringPrefix: 'listed',
+                usageFields: new Set(['prompt_tokens', 'energy_kwh']),
+            },
+            usage,
+        );
+        const unchecked = makeProvider(
+            { meteringPrefix: 'unchecked', usageFields: null },
+            usage,
+        );
+        await complete(listed.provider, {});
+        await complete(unchecked.provider, {});
+        expect(warnings()).toEqual([
+            '[ai-chat] usage field completion_tokens on listed:acme:Org/Model-X is not read by metering',
+            '[ai-chat] usage field prompt_tokens_details.cached_tokens on listed:acme:Org/Model-X is not read by metering',
+        ]);
     });
 });

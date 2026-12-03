@@ -29,7 +29,6 @@ import { isWeblinkName, weblinkChangeIconMenuItem } from '../helpers/weblink.js'
 import { is_owned_by_me } from '../helpers/pathOwner.js';
 import { can_rename, can_restructure, invalidate_shared_roots } from '../helpers/sharedAccess.js';
 import build_open_with_items from '../helpers/openWithItems.js';
-import openWithAI from '../helpers/openWithAI.js';
 import refresh_item_container from '../helpers/refreshItemContainer.js';
 
 async function UIItem (options) {
@@ -456,29 +455,18 @@ async function UIItem (options) {
             // items as argument
             //--------------------------------------------------------
             if ( options.associated_app_name ) {
-                // an array that hold the items to sign
-                const items_to_open = [];
-
-                // prepare items to sign
-                for ( let i = 0; i < items_to_move.length; i++ ) {
-                    items_to_open.push({
-                        name: $(items_to_move[i]).attr('data-name'),
-                        uid: $(items_to_move[i]).attr('data-uid'),
-                        action: 'write',
-                        path: $(items_to_move[i]).attr('data-path'),
-                    });
-                }
-
-                // open each item
-                for ( let i = 0; i < items_to_open.length; i++ ) {
-                    const item = items_to_open[i];
+                // Each item opens the app in a new browser tab, opened before
+                // any await so the drop still counts as the user's gesture. A
+                // tab the popup blocker refuses opens in-page instead.
+                for ( const el_dropped of items_to_move ) {
+                    // Without 'noopener': the app asks this tab for its token (see launch_app).
+                    const newTab = window.open('', '_blank');
                     launch_app({
                         name: options.associated_app_name,
-                        file_path: item.path,
-                        // app_obj: open_item_meta.suggested_apps[0],
-                        window_title: item.name,
-                        file_uid: item.uid,
-                        file_signature: item,
+                        file_path: $(el_dropped).attr('data-path'),
+                        file_uid: $(el_dropped).attr('data-uid'),
+                        window_title: $(el_dropped).attr('data-name'),
+                        ...(newTab ? { newTab } : {}),
                         trigger: 'file_drop',
                     });
                 }
@@ -666,26 +654,6 @@ async function UIItem (options) {
         if ( !e.ctrlKey && !e.metaKey ) {
             $(this).closest('.item-container').find('.item-selected').not(this).removeClass('item-selected');
             window.update_explorer_footer_selected_items_count($el_parent_window);
-        }
-        //----------------------------------------------------------------
-        // On an OpenFileDialog?
-        //----------------------------------------------------------------
-        if ( $el_parent_window.attr('data-is_openFileDialog') === 'true' ) {
-            if ( ! options.is_dir )
-            {
-                $el_parent_window.find('.openfiledialog-open-btn').removeClass('disabled');
-            }
-            else
-            {
-                $el_parent_window.find('.openfiledialog-open-btn').addClass('disabled');
-            }
-        }
-        //----------------------------------------------------------------
-        // On a SaveFileDialog?
-        //----------------------------------------------------------------
-        if ( $el_parent_window.attr('data-is_saveFileDialog') === 'true' && !options.is_dir ) {
-            $el_parent_window.find('.savefiledialog-filename').val($(el_item).attr('data-name'));
-            $el_parent_window.find('.savefiledialog-save-btn').removeClass('disabled');
         }
     });
 
@@ -1084,18 +1052,6 @@ async function UIItem (options) {
                 });
 
                 // -------------------------------------------
-                // Open with AI
-                // -------------------------------------------
-                if ( ! is_trash ) {
-                    menu_items.push({
-                        html: i18n('open_with_ai'),
-                        onClick: function () {
-                            openWithAI(el_item);
-                        },
-                    });
-                }
-
-                // -------------------------------------------
                 // -
                 // -------------------------------------------
                 if ( options.associated_app_name || is_trash )
@@ -1129,27 +1085,6 @@ async function UIItem (options) {
                 menu_items.push('-');
             }
 
-            // -------------------------------------------
-            // Deploy As App
-            // -------------------------------------------
-            if ( !is_trashed && !is_trash && options.is_dir ) {
-                menu_items.push({
-                    html: i18n('deploy_as_app'),
-                    disabled: !options.is_dir,
-                    onClick: async function () {
-                        launch_app({
-                            name: 'dev-center',
-                            file_path: $(el_item).attr('data-path'),
-                            file_uid: $(el_item).attr('data-uid'),
-                            params: {
-                                source_path: $(el_item).attr('data-path'),
-                            },
-                        });
-                    },
-                });
-
-                menu_items.push('-');
-            }
             // -------------------------------------------
             // Empty Trash
             // -------------------------------------------

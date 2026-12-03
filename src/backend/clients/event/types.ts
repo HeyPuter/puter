@@ -83,7 +83,38 @@ export type KvOp = 'set' | 'del' | 'expire';
 export type KvMutation = KvOp | 'flush';
 
 /** How an interactive sign-in proved the account. */
-export type SignInMethod = 'password' | 'otp' | 'recovery_code' | 'oidc';
+export type SignInMethod =
+    | 'password'
+    | 'otp'
+    | 'recovery_code'
+    | 'oidc'
+    | 'webdav';
+
+/** The AI requests checked through `ai.prompt.validate`. */
+export type AiPromptKind = 'chat' | 'realtime';
+
+/** The AI requests logged through `ai.log.media`. */
+export type AiMediaKind = 'image' | 'video' | 'tts' | 'stt' | 'sts' | 'ocr';
+
+/** A prompt check: a listener sets `allow = false` to refuse the prompt. */
+export type AiPromptValidateEvent = {
+    username: string;
+    actor: Actor;
+    completionId: string;
+    kind?: AiPromptKind;
+    intended_service: string;
+    parameters: unknown;
+    allow?: boolean;
+    abuse?: unknown;
+    custom?: unknown;
+    /**
+     * Set when the caller reports an allowed prompt on `ai.log.prompt` once it
+     * is answered or charged. A listener that logs the prompt itself clears
+     * it.
+     */
+    deferLog?: boolean;
+    [key: string]: unknown;
+};
 
 export type EventMap = {
     // ---- Server lifecycle ----
@@ -101,15 +132,13 @@ export type EventMap = {
     };
 
     // ---- AI ----
-    'ai.prompt.validate': {
-        username: string;
-        intended_service: string;
-        parameters: unknown;
-        allow?: boolean;
-        abuse?: unknown;
-        custom?: unknown;
-        [key: string]: unknown;
-    };
+    'ai.prompt.validate': AiPromptValidateEvent;
+    /**
+     * An allowed prompt whose check left `deferLog` set, emitted once it is
+     * answered or records a charge. Carries the check's event, with
+     * `parameters` as checked and file bytes summarized.
+     */
+    'ai.log.prompt': AiPromptValidateEvent;
     'ai.prompt.complete': {
         username: string;
         completionId: string;
@@ -141,13 +170,26 @@ export type EventMap = {
             costs_currency: string;
         };
     };
-    'ai.log.image': {
+    /**
+     * A media request, emitted once it is answered or records a charge. File
+     * bytes in `parameters` arrive summarized.
+     */
+    'ai.log.media': {
+        kind: AiMediaKind;
         actor: unknown;
         completionId: string;
         parameters: unknown;
-        intended_service: string;
-        model_used: string;
+        /** Null when the provider picks its own default model. */
+        model_used: string | null;
         service_used: string;
+    };
+    /**
+     * One AI charge recorded while serving a logged media request, in µ¢ before
+     * any cost factor. A request can record several.
+     */
+    'ai.log.media.cost': {
+        completionId: string;
+        ucents: number;
     };
 
     // ---- Apps ----
@@ -394,7 +436,8 @@ export type EventMap = {
         dormant_days: number | null;
         is_dormant: boolean;
         known_device: boolean;
-        session_uuid: string;
+        /** Null for a client that signs in on every request, such as WebDAV. */
+        session_uuid: string | null;
     };
     /** A sign-in's password is known to be exposed, once per source. */
     'puter.signin.credential_exposed': {
@@ -492,6 +535,12 @@ export type EventMap = {
         // With `allowed` false, offer the card fallback in place of SMS. Only
         // honored while the fallback is on; otherwise the send proceeds.
         card_fallback_instead?: boolean;
+        // With `card_fallback_instead`, keep the refusal when there is no
+        // fallback to offer.
+        refuseWithoutFallback?: boolean;
+        // With `allowed` false, set false to keep this attempt out of the
+        // count that opens the card fallback.
+        countsTowardFallback?: boolean;
         [key: string]: unknown;
     };
     // Fire-and-forget signal that a code was actually sent — the abuse
@@ -505,6 +554,16 @@ export type EventMap = {
         // Browser-signals dispatch id the client sent with this request, or
         // null when it sent none.
         dispatch_id: string | null;
+    };
+    /**
+     * Where a password-less account signs in again before a protected action,
+     * emitted via `emitAndWait`. An SSO listener sets `revalidateUrl`; core
+     * falls back to its own OIDC route when none does.
+     */
+    'auth.reauth.options': {
+        userId: number;
+        userUuid: string;
+        revalidateUrl: string | null;
     };
     'user.phone-verified': {
         user_id: number;
@@ -543,6 +602,12 @@ export type EventMap = {
     // default on only where a card gate actually works, which means it gets
     // asked often and must stay cheap.
     'puter.card-verification.status': {
+        enabled: boolean | null;
+    };
+    // Asked before `phone_verification_card_fallback.enabled` is read. A
+    // listener sets `enabled` to switch the SMS-to-card fallback on or off in
+    // place of config; left null, config decides.
+    'puter.card-fallback.policy': {
         enabled: boolean | null;
     };
     'puter.card-verification.confirm': {
@@ -631,12 +696,32 @@ export type EventMap = {
         subscriptionId: string;
     };
     /**
-     * An actor is about to be refused for lack of credit. Emitted with
-     * `emitAndWait`: a listener that adds credit sets `refilled`, and the
-     * refused work is tried once more. Per refusal, so a listener returns
-     * before any I/O for an actor it has nothing to do for.
+     * An actor is about to be refused, or have its work cut short, for lack of
+     * credit. Emitted with `emitAndWait`: a listener that adds credit sets
+     * `refilled`, and the refused work is tried once more. A listener that will
+     * pay afterwards sets `overdraft` instead, the amount the actor may run
+     * below zero. Per refusal, so a listener returns before any I/O for an
+     * actor it has nothing to do for.
      */
-    'metering.out-of-credits': { actor: Actor; refilled: boolean };
+    'metering.out-of-credits': {
+        actor: Actor;
+        refilled: boolean;
+        /** The balance the gate read, where it read one. */
+        balance?: number;
+        /**
+         * What the actor's running requests hold against `balance`, overdrafts
+         * granted to them included.
+         */
+        held?: number;
+        /** The least the work needs to run at all. */
+        required?: number;
+        overdraft?: number;
+    };
+    /**
+     * Spend past an actor's balance was recorded as owed; `overdrawn` is the
+     * total they owe now. Only requests admitted on an overdraft cause it.
+     */
+    'metering.overdrawn': { userUuid: string; overdrawn: number };
 
     // ---- Filesystem ----
     'fs.copy.node': {
@@ -1166,7 +1251,11 @@ export type EventMap = {
      * an account has budget left, so a top-up only lifts enforcement once they
      * have all dropped that answer.
      */
-    'outer.pubsub.metering.credits-changed': { userUuid: string };
+    'outer.pubsub.metering.credits-changed': {
+        userUuid: string;
+        /** False for a change that added nothing to spend. */
+        rearm?: boolean;
+    };
 } & IExtensionEventMap;
 
 /** A union of `Names`, each of which has to be an email template. */
