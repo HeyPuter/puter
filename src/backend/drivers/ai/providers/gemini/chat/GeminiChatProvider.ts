@@ -76,7 +76,7 @@ const COMPAT_ONLY_MODELS = GEMINI_MODELS.filter(
 
 /**
  * The raw usage fields `meteredUsage` reads, in the OpenAI-compatible shape and
- * the native one, plus the native total, which only sums them.
+ * the native one.
  */
 export const GEMINI_USAGE_FIELDS: ReadonlySet<string> = new Set([
     'prompt_tokens',
@@ -258,9 +258,27 @@ export class GeminiChatProvider extends OpenAICompatProvider {
     }
 
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
+        // Non-stream grounding metadata lives in choices[0].message; a stream
+        // hands over what its handler accumulated as `extra_content`.
+        const choices = source.choices as
+            | Array<{ message?: { extra_content?: GroundingContent } }>
+            | undefined;
+        const extraContent = source.extra_content as
+            GroundingContent | undefined;
+        const grounded = Boolean(
+            choices?.[0]?.message?.extra_content?.grounding_metadata ??
+            extraContent?.grounding_metadata,
+        );
+        // Only the OpenAI-compatible endpoint reports these counts or
+        // grounding; every other response came from the native API.
+        const compat = source.usage as
+            Partial<UsageSource['usage']> | undefined;
         if (
             GEMINI_NATIVE_MODELS.has(model.id) ||
-            'promptTokenCount' in (source.usage ?? {})
+            (!grounded &&
+                compat?.prompt_tokens === undefined &&
+                compat?.completion_tokens === undefined &&
+                compat?.total_tokens === undefined)
         ) {
             return nativeMeteredUsage(
                 source.usage as unknown as
@@ -268,14 +286,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
                 model.costs.audio_tokens !== undefined,
             );
         }
-        // Non-stream grounding metadata lives in choices[0].message; a stream
-        // hands over what its handler accumulated as `extra_content`.
         const { usage } = source;
-        const choices = source.choices as
-            | Array<{ message?: { extra_content?: GroundingContent } }>
-            | undefined;
-        const extraContent = source.extra_content as
-            GroundingContent | undefined;
 
         const cached_tokens = usage?.prompt_tokens_details?.cached_tokens ?? 0;
         // Explicit reasoning counts are included in completions; otherwise Google
@@ -301,11 +312,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
                 cached_tokens,
                 thinking_tokens,
                 // Grounding search is a per-request fee not reflected in token counts
-                grounding_requests:
-                    (choices?.[0]?.message?.extra_content?.grounding_metadata ??
-                    extraContent?.grounding_metadata)
-                        ? 1
-                        : 0,
+                grounding_requests: grounded ? 1 : 0,
             },
         };
     }
@@ -362,23 +369,31 @@ const geminiPart = (part: unknown): unknown => {
 };
 
 const count = (value: number | undefined): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+    typeof value === 'number' && Number.isFinite(value) && value >= 0
+        ? value
+        : undefined;
 
 /**
  * Native `usageMetadata` as metered. Candidates and thoughts are separate
- * output counts; cached tokens are part of the prompt. Metadata with no counts
+ * output counts; cached tokens are part of the prompt. A missing prompt count
+ * is what the total leaves after the other counts. Metadata with no counts
  * meters nothing, so the driver estimates the completion instead.
  */
 const nativeMeteredUsage = (
     metadata: GenerateContentResponseUsageMetadata | undefined,
     splitAudio: boolean,
 ): { usage: Record<string, number>; usageDetails?: UsageDetails } => {
-    const prompt = count(metadata?.promptTokenCount);
+    const total = count(metadata?.totalTokenCount);
     const candidates = count(metadata?.candidatesTokenCount);
     const thoughts = count(metadata?.thoughtsTokenCount);
     const cached = count(metadata?.cachedContentTokenCount) ?? 0;
     // Server-tool prompt tokens; no server tool is ever enabled here.
     const toolUse = count(metadata?.toolUsePromptTokenCount) ?? 0;
+    const prompt =
+        count(metadata?.promptTokenCount) ??
+        (total
+            ? total - (candidates ?? 0) - (thoughts ?? 0) - toolUse
+            : undefined);
     if (
         prompt === undefined &&
         candidates === undefined &&

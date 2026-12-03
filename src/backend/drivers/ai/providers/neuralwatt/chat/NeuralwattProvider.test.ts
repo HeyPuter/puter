@@ -380,6 +380,29 @@ describe('NeuralwattProvider.complete request shape', () => {
         },
     };
 
+    it('returns a completion without a usage block unmetered', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'neuralwatt:deepseek-v4-flash',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+
     it('strips the neuralwatt: prefix from the wire model id', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);

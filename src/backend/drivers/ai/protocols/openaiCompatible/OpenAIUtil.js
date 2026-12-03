@@ -1141,7 +1141,7 @@ export const handle_completion_output = async (
                   ret.usageDetails = d;
               },
           })
-        : {
+        : completion_usage && {
               input_tokens: completion_usage.prompt_tokens,
               output_tokens: completion_usage.completion_tokens,
           };

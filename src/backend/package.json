@@ -28,7 +28,6 @@
     "@opentelemetry/sdk-node": "^0.221.0",
     "@opentelemetry/sdk-trace-base": "^2.8.0",
     "@opentelemetry/semantic-conventions": "^1.28.0",
-    "@pagerduty/pdjs": "^2.2.4",
     "@smithy/node-http-handler": "^2.5.0",
     "@socket.io/redis-streams-adapter": "^0.3.1",
     "axios": "^1.20.0",
@@ -68,7 +67,7 @@
     "undici": "^7.30.2",
     "uuid": "^14.0.3",
     "validator": "^13.15.35",
-    "ws": "^8.22.2"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",

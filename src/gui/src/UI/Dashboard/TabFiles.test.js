@@ -693,6 +693,85 @@ describe('TabFiles refreshing a folder during a refresh of it', () => {
     });
 });
 
+describe('TabFiles drawing a file whose new thumbnail is still being made', () => {
+    const OLD = 'https://thumbnails.example/old';
+    const photo = (overrides = {}) => ({
+        uid: 'photo', name: 'photo.png', path: '/alice/Pictures/photo.png', type: 'image/png',
+        is_dir: false, size: 4, modified: 1, thumbnail: OLD, ...overrides,
+    });
+    const img = () => $('.files .item .item-icon > img')[0];
+    let observe;
+
+    beforeEach(async () => {
+        window.user = { username: 'alice', directories: {} };
+        window.home_path = '/alice';
+        window.trash_path = TRASH;
+        window.appdata_path = '/alice/AppData';
+        window.shared_path = 'puter://shared';
+        window.icons = { 'file.svg': 'file.svg', 'file-image.svg': 'file-image.svg' };
+        window.byte_format = bytes => `${bytes} B`;
+        window.determine_website_url = () => null;
+        // Stubbed by the tests above.
+        vi.mocked(TabFiles.renderItem).mockRestore?.();
+        vi.spyOn(TabFiles, 'createItemListeners').mockImplementation(() => {});
+        mountListing([], '/alice/Pictures');
+        TabFiles.renderingDirectory = false;
+        TabFiles.currentView = 'grid';
+        TabFiles.trashedNames ??= new Map();
+        observe = vi.fn((_row, _fsentry, _place, options) => !! options?.showsOld);
+        TabFiles.missingThumbnails = { observe, reset: vi.fn() };
+        await TabFiles.renderItem(photo());
+    });
+
+    afterEach(() => {
+        vi.mocked(TabFiles.createItemListeners).mockRestore();
+        TabFiles.missingThumbnails = undefined;
+        TabFiles.currentView = 'list';
+        window.icons = {};
+    });
+
+    const refreshWith = (entry) => {
+        window.puter = { fs: { readdir: vi.fn(async () => [entry]) } };
+        return TabFiles.renderDirectory('/alice/Pictures');
+    };
+
+    it('keeps the old one on screen through refreshes of the folder', async () => {
+        const shown = img();
+        await refreshWith(photo({ modified: 2, thumbnail: null }));
+        expect(img()).toBe(shown);
+        await refreshWith(photo({ modified: 2, thumbnail: null }));
+        expect(img()).toBe(shown);
+        expect($('.files .item .item-icon > img')).toHaveLength(1);
+    });
+
+    it('shows the type icon when no new one is coming', async () => {
+        observe.mockReturnValue(false);
+        await refreshWith(photo({ modified: 2, thumbnail: null }));
+        expect(img().classList.contains('row-thumb')).toBe(false);
+    });
+
+    it('shows the new one when the listing has it', async () => {
+        observe.mockReturnValue(false);
+        await refreshWith(photo({ modified: 2, thumbnail: 'https://thumbnails.example/new' }));
+        expect(img().getAttribute('src')).toBe('https://thumbnails.example/new');
+    });
+
+    it('keeps one stored while the listing was being fetched', async () => {
+        observe.mockReturnValue(false);
+        await refreshWith(photo({ thumbnail: null }));
+        expect(img().getAttribute('src')).toBe(OLD);
+    });
+
+    it('keeps the old one when the file is renamed', async () => {
+        const $row = $('.files .item');
+        const fsentry = Object.assign($row.data('fsentry'), { name: 'b.png', path: '/alice/Pictures/b.png', thumbnail: null });
+        observe.mockReturnValue(true);
+        TabFiles.followRename($row, fsentry, '/alice/Pictures/photo.png');
+        await new Promise(resolve => setTimeout(resolve));
+        expect(img().getAttribute('src')).toBe(OLD);
+    });
+});
+
 describe('TabFiles.toggleSelectMode', () => {
     beforeEach(() => {
         window.trash_path = TRASH;

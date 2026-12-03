@@ -31,7 +31,7 @@ import { ZAI_MODELS } from '../../../providers/zai/chat/models.js';
 import type { IChatModel } from '../types.js';
 import { meterChatUsage, warnUnreadUsageFields } from './meterChatUsage.js';
 import { splitCachedPrompt } from '../../../protocols/openaiCompatible/OpenAIUtil.js';
-import { usageCost } from './pricing.js';
+import { costsForRequest, usageCost } from './pricing.js';
 
 type Recorded = [Record<string, number>, string, Record<string, number>];
 
@@ -470,7 +470,8 @@ describe('cached reads on OpenAI-compatible catalogs', () => {
                 total_tokens: 110_000,
             }),
         );
-        const costs = m.costs as Record<string, number>;
+        // The rates of a 100,000-token prompt, for a model priced by length.
+        const costs = costsForRequest(m, 100_000) as Record<string, number>;
         const cachedRate = costs.cached_tokens ?? costs.prompt_tokens;
         expect(calls[0]![2]).toEqual({
             prompt_tokens: 80_000 * costs.prompt_tokens,

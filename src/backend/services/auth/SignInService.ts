@@ -695,7 +695,6 @@ export class SignInService extends PuterService {
                     'Sign-in with a password the edge proxy reports as exposed',
                     { username: user.username, user_uuid: user.uuid },
                     'critical',
-                    { dedup: true },
                 );
             } catch (e) {
                 console.warn('[auth] credential exposure alarm failed:', e);
@@ -951,7 +950,6 @@ export class SignInService extends PuterService {
                     ip: requestIp(req),
                 },
                 'warning',
-                { dedup: true },
             );
         } catch (e) {
             console.warn('[login] lockout alarm failed:', e);

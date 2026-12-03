@@ -406,7 +406,7 @@ describe('a deleted app`s retire', () => {
                 expect.any(String),
                 expect.objectContaining({ error: expect.any(Error) }),
                 'info',
-                { dedup: true, channel: 'platform' },
+                { channel: 'platform' },
             );
         } finally {
             failing.mockRestore();
@@ -443,7 +443,7 @@ describe('a deleted app`s retire', () => {
                 expect.any(String),
                 expect.objectContaining({ error: expect.any(Error) }),
                 'info',
-                { dedup: true, channel: 'platform' },
+                { channel: 'platform' },
             );
         } finally {
             unwritable.mockRestore();

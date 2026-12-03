@@ -92,6 +92,15 @@ interface LineageRow {
     path: string | null;
 }
 
+type AncestorRow = {
+    id: number | string;
+    uuid: string;
+    parent_uid: string | null;
+    name: string;
+    path: string | null;
+    depth: number | string;
+};
+
 // One directory's children sort by bare name; otherwise as above. Anything
 // unrecognised sorts by name.
 const CHILD_SORT_EXPRESSIONS: Record<DescendantSortField, string> = {
@@ -1148,7 +1157,7 @@ export class FSEntryStore extends PuterStore {
             // FK violation on parent_id/user_id — e.g. the user namespace
             // doesn't exist). The path is unreachable from the client's
             // perspective; surface as 404 rather than letting a generic
-            // Error become a 500 + page on-call.
+            // Error become a 500 + critical alarm.
             throw new HttpError(
                 404,
                 `Parent path does not exist: ${pathPosix.basename(normalizedPath)}`,
@@ -1452,10 +1461,17 @@ export class FSEntryStore extends PuterStore {
         return this.getEntryByUuidFromPrimary(targetUuid);
     }
 
-    /** The primary's chain from the home row to `uuid`; null if broken. */
-    async #primaryLineageOf(
+    async getAncestorUuidsFromPrimary(
         uuid: string,
-    ): Promise<{ rows: LineageRow[]; names: string[] } | null> {
+    ): Promise<{ uuids: string[]; complete: boolean }> {
+        const rows = await this.#primaryAncestorRows(uuid);
+        return {
+            uuids: rows.map((row) => row.uuid),
+            complete: rows.at(-1)?.parent_uid === null,
+        };
+    }
+
+    async #primaryAncestorRows(uuid: string): Promise<AncestorRow[]> {
         const sql = `
             WITH RECURSIVE
               ancestors(id, uuid, parent_uid, name, path, depth) AS (
@@ -1474,14 +1490,14 @@ export class FSEntryStore extends PuterStore {
             FROM ancestors
             ORDER BY depth ASC
         `;
-        const rows = (await this.clients.db.pread(sql, [uuid])) as Array<{
-            id: number | string;
-            uuid: string;
-            parent_uid: string | null;
-            name: string;
-            path: string | null;
-            depth: number | string;
-        }>;
+        return (await this.clients.db.pread(sql, [uuid])) as AncestorRow[];
+    }
+
+    /** The primary's chain from the home row to `uuid`; null if broken. */
+    async #primaryLineageOf(
+        uuid: string,
+    ): Promise<{ rows: LineageRow[]; names: string[] } | null> {
+        const rows = await this.#primaryAncestorRows(uuid);
         if (rows.length === 0) return null;
 
         // Highest-depth row should be the home (parent_uid IS NULL). If it

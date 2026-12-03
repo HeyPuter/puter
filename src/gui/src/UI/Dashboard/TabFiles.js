@@ -255,8 +255,7 @@ const TabFiles = {
                     _this.showRowIcon($(row).find('.item-icon > img').first(), icon);
                 });
             },
-            // The row kept its old thumbnail for a new one that isn't
-            // coming. The same item in an open file dialog kept it too.
+            // The row kept its old thumbnail for a new one that isn't coming.
             onDropped: (row, fsentry) => {
                 if ( ! row.isConnected ) return;
                 _this.rowIcon(fsentry).then(icon => {
@@ -1959,9 +1958,12 @@ const TabFiles = {
      */
     followRename ($row, fsentry, oldPath) {
         this.insertAtSortedPosition($row, fsentry);
-        this.rowIcon(fsentry).then(icon => {
-            this.showRowIcon($row.find('.item-icon > img').first(), icon);
-        });
+        // A row waiting on its new thumbnail keeps the old one.
+        if ( ! this.fillMissingThumbnail($row[0], fsentry) ) {
+            this.rowIcon(fsentry).then(icon => {
+                this.showRowIcon($row.find('.item-icon > img').first(), icon);
+            });
+        }
         if ( fsentry.is_dir && oldPath && fsentry.path && fsentry.path !== oldPath ) {
             this.folderMoved(oldPath, fsentry.path);
         }
@@ -2994,6 +2996,8 @@ const TabFiles = {
         const isSameDirRefresh = typeof target === 'string' && target === this.currentPath;
         this.refreshInFlight = isSameDirRefresh;
         const $files = this.$el_window.find('.files-tab .files');
+        // The thumbnails on screen, for files whose new one is still being made.
+        const shownThumbs = new Map();
         const prevScrollTop = isSameDirRefresh ? $files.scrollTop() : 0;
 
         const clearListing = () => {
@@ -3245,6 +3249,7 @@ const TabFiles = {
         }
 
         const sortedContents = this.sortFiles(directoryContents);
+        if ( isSameDirRefresh ) this.carryThumbnails(sortedContents);
         // Icons resolve at different speeds (weblinks and .app files read
         // theirs from the file) and a row is appended once its icon lands, so
         // resolve every icon first and append in sorted order. allSettled so
@@ -3270,6 +3275,9 @@ const TabFiles = {
                     direction: editor.selectionDirection,
                 };
             }
+            $files.find('.item .item-icon > img.row-thumb').each((_, img) => {
+                shownThumbs.set($(img).closest('.item').attr('data-uid'), img);
+            });
             clearListing();
         }
 
@@ -3294,7 +3302,7 @@ const TabFiles = {
                 ? iconResults[i].value
                 : { image: window.icons['file.svg'], type: 'icon' };
             try {
-                await this.renderItem(sortedContents[i], iconResult);
+                await this.renderItem(sortedContents[i], iconResult, shownThumbs.get(sortedContents[i].uid));
             } catch ( err ) {
                 console.error('Failed to render item:', err);
             }
@@ -3314,6 +3322,26 @@ const TabFiles = {
         this.hideSpinner();
         this.renderingDirectory = false;
         if ( openEditor ) this.reopenNameEditor(openEditor);
+    },
+
+    /**
+     * Gives listed entries the thumbnail their row already has for the same
+     * version of the file: one stored while the listing was being fetched
+     * isn't in it.
+     *
+     * @param {Object[]} entries - The fresh listing, updated in place
+     * @returns {void}
+     */
+    carryThumbnails (entries) {
+        const known = new Map();
+        this.$el_window.find('.files-tab .files .item').each((_, row) => {
+            const fsentry = $(row).data('fsentry');
+            if ( fsentry?.thumbnail ) known.set(fsentry.uid, fsentry);
+        });
+        for ( const entry of entries ) {
+            const before = known.get(entry.uid);
+            if ( ! entry.thumbnail && before?.modified === entry.modified ) entry.thumbnail = before.thumbnail;
+        }
     },
 
     /**
@@ -3430,9 +3458,11 @@ const TabFiles = {
      * @param {Object} file - The file/folder object from the filesystem API
      * @param {{ image: string, type: string }} [iconResult] - A pre-resolved
      *     icon (see renderDirectory); looked up here when omitted
+     * @param {HTMLImageElement} [shownThumb] - The thumbnail the file's row
+     *     showed before a refresh, kept while a new one is made
      * @returns {void}
      */
-    async renderItem (file, iconResult = null) {
+    async renderItem (file, iconResult = null, shownThumb = undefined) {
         // A trashed item's raw name is its uid; the breadcrumbs of a trashed
         // folder opened from here show the name it had instead.
         const metadata = parse_item_metadata(file.metadata);
@@ -3446,7 +3476,11 @@ const TabFiles = {
         if ( this.currentPath === window.shared_path ) paintAvatars(row);
 
         this.createItemListeners(row, file);
-        this.fillMissingThumbnail(row, file);
+        // The image itself, not its URL: an overwrite deletes the old
+        // thumbnail, so its URL may not load again.
+        if ( this.fillMissingThumbnail(row, file, { showsOld: !!shownThumb }) && shownThumb ) {
+            row.querySelector('.item-icon > img').replaceWith(shownThumb);
+        }
     },
 
     /**
@@ -3812,6 +3846,10 @@ const TabFiles = {
                 if ( ! _this.applyHiddenRule($(el_item), fsentry.name ?? new_name) ) return;
                 $(el_item).attr('data-type', fsentry.type ?? '');
                 _this.insertAtSortedPosition($(el_item), fsentry);
+                // rename_file gave the row's own entry its new name and path.
+                file.type = fsentry.type;
+                // A row waiting on its new thumbnail keeps the old one.
+                if ( _this.fillMissingThumbnail(el_item, file) ) return;
                 _this.rowIcon(fsentry).then(icon => {
                     _this.showRowIcon($(el_item).find('.item-icon > img').first(), icon);
                 });
