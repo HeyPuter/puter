@@ -101,6 +101,7 @@ const TARGETS: Target[] = [
             'byteplus-image-generation',
             'cloudflare-image-generation',
             'gemini-image-generation',
+            'minimax-image-generation',
             'openai-image-generation',
             'replicate-image-generation',
             'xai-image-generation',
