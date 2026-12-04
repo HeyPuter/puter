@@ -291,6 +291,18 @@ describe('ai.chat driver payloads', () => {
         });
     });
 
+    it('chat(prompt, options) forwards top_p and service_tier', async () => {
+        await ai.chat('hello', {
+            top_p: 0.9,
+            service_tier: 'priority',
+        });
+        expect(lastBody().args).toEqual({
+            messages: [{ content: 'hello' }],
+            top_p: 0.9,
+            service_tier: 'priority',
+        });
+    });
+
     it('chat(prompt, options) forwards the OpenAI prompt-cache options', async () => {
         await ai.chat('hello', {
             prompt_cache_key: 'ck',
