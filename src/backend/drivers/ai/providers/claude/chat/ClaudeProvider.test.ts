@@ -1721,13 +1721,21 @@ describe('ClaudeProvider.complete non-stream output', () => {
             },
         });
 
-        await withTestActor(() =>
+        const result = (await withTestActor(() =>
             provider.complete({
                 model: 'claude-haiku-4-5-20251001',
                 messages: [{ role: 'user', content: 'hi' }],
                 compaction: true,
             }),
-        );
+        )) as { usageDetails: Record<string, unknown> };
+
+        expect(result.usageDetails).toMatchObject({
+            inputTokens: 2000,
+            outputTokens: 300,
+            cacheReadTokens: 500,
+        });
+        expect(result.usageDetails).not.toHaveProperty('cacheWrite5mTokens');
+        expect(result.usageDetails).not.toHaveProperty('cacheWrite1hTokens');
 
         const haiku = CLAUDE_MODELS.find(
             (m) => m.id === 'claude-haiku-4-5-20251001',
