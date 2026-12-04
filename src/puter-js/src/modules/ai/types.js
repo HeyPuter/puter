@@ -76,6 +76,8 @@
  * specified.
  * @property {number} [temperature] Sampling temperature between 0 and 2. Lower values are more focused
  * and deterministic, higher values more random. Defaults to the model's own default.
+ * @property {number} [top_p] Nucleus sampling: the model considers only the tokens whose cumulative
+ * probability reaches this value, between 0 and 1. Some reasoning models ignore it.
  * @property {number} [max_tokens]
  * @property {boolean} [vision] Deprecated and ignored. Passing an image sets it automatically.
  * @property {string} [driver]
@@ -84,6 +86,9 @@
  * An explicit serviceSpeed takes precedence.
  * @property {ServiceSpeed} [serviceSpeed] Preferred service speed. Falls back to
  * fast, then standard when the requested speed is unavailable. Faster service may cost more.
+ * @property {'auto' | 'default' | 'flex' | 'scale' | 'priority' | 'fast' | 'ultrafast' | 'standard'} [service_tier]
+ * Native service tier to request, such as `priority` or `ultrafast` for OpenAI and `auto` for
+ * Mistral. An explicit serviceSpeed takes precedence.
  * @property {boolean} [fallback] Set to `false` to fail the request when the first provider tried
  * fails, instead of retrying it on another provider that serves the same model.
  * @property {boolean} [refusalFallback] Claude only. Set to `false` to get a declined request's
