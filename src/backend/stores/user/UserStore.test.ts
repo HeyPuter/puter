@@ -574,9 +574,31 @@ describe('UserStore batched and uncached lookups', () => {
         expect((await server.stores.user.getByIds(null as never)).size).toBe(0);
     });
 
+    it('getByUuids resolves known uuids, skips unknown ones and dedupes input', async () => {
+        const a = await makeUser();
+        const b = await makeUser();
+        // Warm one so the lookup mixes cache hits and database reads.
+        await server.stores.user.getByUuid(a.uuid);
 
+        const found = await server.stores.user.getByUuids([
+            a.uuid,
+            b.uuid,
+            a.uuid,
+            uuidv4(),
+            42 as never,
+        ]);
 
+        expect(found.size).toBe(2);
+        expect(found.get(a.uuid)?.id).toBe(a.id);
+        expect(found.get(b.uuid)?.id).toBe(b.id);
+    });
 
+    it('getByUuids tolerates empty and non-array input', async () => {
+        expect((await server.stores.user.getByUuids([])).size).toBe(0);
+        expect((await server.stores.user.getByUuids(null as never)).size).toBe(
+            0,
+        );
+    });
 
     it('getByIds serves warm ids from cache and cold ids from the database', async () => {
         const warm = await makeUser();
@@ -1334,7 +1356,9 @@ describe('UserStore deleted-row tombstones', () => {
         const user = await makeUser();
         const redis = server.clients.redis;
         await server.stores.user.getByUsername(user.username);
-        expect(await redis.get(`users:username:${user.username}`)).not.toBeNull();
+        expect(
+            await redis.get(`users:username:${user.username}`),
+        ).not.toBeNull();
 
         await server.services.userAccount.cascadeDelete(user.id);
 
