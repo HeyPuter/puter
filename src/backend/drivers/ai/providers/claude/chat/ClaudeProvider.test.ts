@@ -2755,6 +2755,55 @@ describe('ClaudeProvider metering', () => {
         );
     });
 
+    it.each([
+        ['no lifetime split', null, 4000, 0],
+        [
+            'a split covering part of them',
+            { ephemeral_5m_input_tokens: 3000, ephemeral_1h_input_tokens: 0 },
+            4000,
+            0,
+        ],
+        ['only a 1h count', { ephemeral_1h_input_tokens: 1000 }, 3000, 1000],
+    ])('bills and reports advisor cache writes reported with %s, uncovered ones as 5m writes', async (_label, cacheCreation, write5m, write1h) => {
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'hi' }],
+            usage: {
+                input_tokens: 1102,
+                output_tokens: 50,
+                iterations: [
+                    { type: 'message', input_tokens: 1102, output_tokens: 50 },
+                    {
+                        type: 'advisor_message',
+                        model: 'claude-opus-4-8',
+                        input_tokens: 2717,
+                        output_tokens: 202,
+                        cache_creation_input_tokens: 4000,
+                        cache_creation: cacheCreation,
+                    },
+                ],
+            },
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'claude-haiku-4-5-20251001',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'advisor_20260301', model: 'claude-opus-4-8' }],
+            }),
+        )) as { usageDetails: { iterations: Record<string, unknown>[] } };
+
+        const [advUsage] = recordSpy.mock.calls[1]!;
+        expect(advUsage).toMatchObject({
+            advisor_ephemeral_5m_input_tokens: write5m,
+            advisor_ephemeral_1h_input_tokens: write1h,
+        });
+        expect(result.usageDetails.iterations[1]).toMatchObject({
+            cacheWrite5mTokens: write5m,
+            cacheWrite1hTokens: write1h,
+        });
+    });
+
     it('reports the upstream top-level usage and every raw iteration in usageDetails', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({
