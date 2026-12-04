@@ -949,6 +949,29 @@ describe('XAIProvider resolved catalog snapshot', () => {
 });
 
 describe('XAIProvider.complete non-stream output', () => {
+    it('returns a reply that came without usage and meters nothing for it', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'grok-4.6',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+
     it('returns the first choice and runs the metered usage calculator', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce({

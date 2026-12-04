@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 4, 2026
+
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when an xAI, Mistral, or Azure-hosted model answered without reporting its token usage. The call returns the response.
+
 ## December 3, 2026
 
 - Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.

@@ -699,6 +699,29 @@ describe('OpenAiChatProvider.complete request shape', () => {
 // ── Non-stream completion ───────────────────────────────────────────
 
 describe('OpenAiChatProvider.complete non-stream output', () => {
+    it('returns a reply that came without usage and meters nothing for it', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'gpt-6-luna',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+
     it('returns the first choice and meters usage with cached-token splitting', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce({
