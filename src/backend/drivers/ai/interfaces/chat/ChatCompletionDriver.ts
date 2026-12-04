@@ -1854,7 +1854,10 @@ export class ChatCompletionDriver extends PuterDriver {
 
     /**
      * The model a call names. With neither a model nor a provider named, the
-     * default provider's default model, which is written into `args.model`.
+     * default provider's default model, which is written into `args.model`. A
+     * `puterId` names its provider's route, which then serves first, as if
+     * `provider` were set; with fallback on, a route marked by a recent failure
+     * is passed over like any other.
      */
     async #resolveRequestedModel(
         args: ICompleteArguments,
@@ -1880,7 +1883,26 @@ export class ChatCompletionDriver extends PuterDriver {
                 legacyCode: 'bad_request',
             });
         }
+        if (!intendedProvider) {
+            const named = this.#namedRoute(args.model);
+            if (
+                named &&
+                (args.fallback === false ||
+                    !isRouteUnhealthy(named.provider!, named.id))
+            ) {
+                return { model: named, intendedProvider: named.provider! };
+            }
+        }
         return { model, intendedProvider };
+    }
+
+    /** The route whose `puterId` is exactly `modelId`, if any. */
+    #namedRoute(modelId: string): IChatModel | undefined {
+        const key = normalizeModelKey(modelId);
+        return this.#modelIdMap[key]?.find(
+            (m) =>
+                m.puterId !== undefined && normalizeModelKey(m.puterId) === key,
+        );
     }
 
     /** Normalizes messages, tools and `tool_choice` in place. */

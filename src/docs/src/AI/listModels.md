@@ -22,7 +22,7 @@ A string containing the provider you want to list the models for.
 
 Resolves to an array of model objects. Each object always contains `id` and `provider`, and may include fields such as `name`, `aliases`, `context`, `max_tokens`, and a `cost` object (`currency`, `tokens`, `input` and `output` costs in cents). Additional provider-specific capability fields may also be present.
 
-The `puterId` field contains the qualified model name in `<service>:<provider>/<model>` form. Pass this name as the `model` option to [`puter.ai.chat()`](/AI/chat/). The `id` field and aliases also remain accepted model names. When an upstream catalog supplies no provider namespace, the qualified name uses the service name as its namespace.
+The `puterId` field contains the qualified model name in `<service>:<provider>/<model>` form. Pass it as the `model` option to [`puter.ai.chat()`](/AI/chat/) to send the request to that service first. The `id` field and aliases also work as model names, and let Puter choose the service. See [Providers](/AI/chat/#providers). When an upstream catalog supplies no provider namespace, the qualified name uses the service name as its namespace.
 
 Example model entry:
 
