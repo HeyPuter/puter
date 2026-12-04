@@ -1,14 +1,24 @@
-import axios from 'axios';
+import axios, { type AxiosError } from 'axios';
 import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { extension } from '@heyputer/backend/src/extensions';
 import { PuterService } from '@heyputer/backend/src/services/types.js';
 import type { JobRunContext } from '@heyputer/backend/src/services/jobs/JobScheduler.js';
 import { readProviderKey } from '@heyputer/backend/src/util/aiProviderKey.js';
 import { runWithConcurrencyLimit } from '@heyputer/backend/src/util/concurrency.js';
+import {
+    doublingBackoffMs,
+    parseRetryAfterMs,
+} from '@heyputer/backend/src/util/retryBackoff.js';
 
 const EVERY_MS = 30 * 60_000;
 const MAX_PAGES = 1_000;
 const MAX_MODELS = 20_000;
+const PAGE_ATTEMPTS = 3;
+const RETRY_BACKOFF = { baseMs: 1_000, maxMs: 10_000 };
+
+/** A failure whose message is safe to show in an alarm. */
+class CatalogError extends Error {}
 
 type Format = 'openai' | 'claude' | 'gemini' | 'elevenlabs' | 'replicate';
 interface ModelEndpoint {
@@ -184,14 +194,14 @@ export class AIModelMonitorService extends PuterService {
                 models = catalog.value;
                 const snapshot = { source, models };
                 if (Buffer.byteLength(JSON.stringify(snapshot)) > 350 * 1024)
-                    throw new Error('Model snapshot too large');
+                    throw new CatalogError('model snapshot too large');
                 operation = 'writeSnapshot';
                 // Persist before notifying so a rejected write cannot replay a change.
                 await this.stores.kv.set({ key, value: snapshot }, opts);
-            } catch {
+            } catch (error) {
                 signal.throwIfAborted();
-                // Upstream and storage errors can embed private response details.
                 const fetchFailed = operation === 'fetch';
+                const reason = fetchFailed ? failureReason(error) : undefined;
                 this.clients.alarm.create(
                     fetchFailed
                         ? `ai_model_catalog_fetch_failed:${endpoint.provider}`
@@ -202,19 +212,21 @@ export class AIModelMonitorService extends PuterService {
                     {
                         provider: endpoint.provider,
                         configKey: key,
-                        ...(!fetchFailed
-                            ? {
+                        ...(fetchFailed
+                            ? { reason }
+                            : {
                                   operation:
                                       operation === 'readSnapshot'
                                           ? 'read'
                                           : 'write',
-                              }
-                            : {}),
+                              }),
                     },
                     'info',
                     {
                         channel: 'ai_providers',
-                        summary: `${endpoint.name} model catalog ${fetchFailed ? 'could not be fetched' : 'snapshot could not be updated'}`,
+                        summary: fetchFailed
+                            ? `${endpoint.name} model catalog could not be fetched (${reason})`
+                            : `${endpoint.name} model catalog snapshot could not be updated`,
                     },
                 );
                 return;
@@ -276,24 +288,18 @@ async function fetchModels(
     const models = new Set<string>();
     for (let page = 0; page < MAX_PAGES; page++) {
         if (visited.has(url.href))
-            throw new Error('Repeated model catalog page');
+            throw new CatalogError('repeated page cursor');
         visited.add(url.href);
-        const { data: body } = await axios.get(url.href, {
-            headers,
-            signal,
-            timeout: 15_000,
-            maxContentLength: 8 * 1024 * 1024,
-            maxRedirects: 0,
-        });
+        const body = await fetchPage(url.href, headers, signal, page + 1);
         const rows =
             format === 'elevenlabs'
                 ? body
                 : format === 'gemini'
-                  ? body.models
+                  ? body?.models
                   : format === 'replicate'
-                    ? body.results
-                    : body.data;
-        if (!Array.isArray(rows)) throw new Error('Invalid model catalog');
+                    ? body?.results
+                    : body?.data;
+        if (!Array.isArray(rows)) throw new CatalogError('invalid response');
         for (const row of rows) {
             const id =
                 format === 'elevenlabs'
@@ -306,25 +312,25 @@ async function fetchModels(
                             : undefined
                         : row?.id;
             if (typeof id !== 'string' || !id || id.length > 256)
-                throw new Error('Invalid model id');
+                throw new CatalogError('invalid model id');
             models.add(id);
             if (models.size > MAX_MODELS)
-                throw new Error('Model catalog too large');
+                throw new CatalogError(`more than ${MAX_MODELS} models`);
         }
         let next: URL | undefined;
         if (body.has_more === true) {
             if (typeof body.last_id !== 'string' || !body.last_id)
-                throw new Error('Missing model cursor');
+                throw new CatalogError('missing page cursor');
             next = new URL(url);
             next.searchParams.set('after_id', body.last_id);
         } else if (format === 'gemini' && body.nextPageToken) {
             if (typeof body.nextPageToken !== 'string')
-                throw new Error('Invalid model cursor');
+                throw new CatalogError('invalid page cursor');
             next = new URL(url);
             next.searchParams.set('pageToken', body.nextPageToken);
         } else if (format === 'replicate' && body.next) {
             if (typeof body.next !== 'string')
-                throw new Error('Invalid model cursor');
+                throw new CatalogError('invalid page cursor');
             next = new URL(body.next, url);
         }
         if (!next) return [...models].sort();
@@ -334,10 +340,77 @@ async function fetchModels(
             next.username ||
             next.password
         )
-            throw new Error('Invalid model page URL');
+            throw new CatalogError('invalid page URL');
         url = next;
     }
-    throw new Error('Incomplete model catalog');
+    throw new CatalogError(`more than ${MAX_PAGES} pages`);
+}
+
+/** Fetches one page, retrying rate limits, server errors, and network failures. */
+async function fetchPage(
+    url: string,
+    headers: Record<string, string>,
+    signal: AbortSignal,
+    page: number,
+) {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            const { data } = await axios.get(url, {
+                headers,
+                signal,
+                timeout: 15_000,
+                maxContentLength: 8 * 1024 * 1024,
+                maxRedirects: 0,
+            });
+            return data;
+        } catch (error) {
+            signal.throwIfAborted();
+            const response = axios.isAxiosError(error)
+                ? error.response
+                : undefined;
+            const retryable = response
+                ? response.status === 429 || response.status >= 500
+                : axios.isAxiosError(error) && !isTooLarge(error);
+            if (!retryable || attempt >= PAGE_ATTEMPTS)
+                throw new CatalogError(
+                    `${describeRequestError(error)} on page ${page}`,
+                );
+            const backoff = doublingBackoffMs(attempt, RETRY_BACKOFF);
+            const retryAfter = parseRetryAfterMs(
+                response?.headers?.['retry-after'],
+            );
+            await sleep(
+                Math.min(
+                    RETRY_BACKOFF.maxMs,
+                    Math.max(backoff, retryAfter ?? 0),
+                ),
+                undefined,
+                { signal },
+            );
+        }
+    }
+}
+
+/**
+ * Upstream error bodies can hold account details, so only the kind of failure
+ * is kept.
+ */
+function describeRequestError(error: unknown): string {
+    if (!axios.isAxiosError(error)) return 'request failed';
+    if (error.response) return `HTTP ${error.response.status}`;
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
+        return 'timeout';
+    if (isTooLarge(error)) return 'response too large';
+    return 'network error';
+}
+
+// Axios also tags 5xx responses ERR_BAD_RESPONSE; without a response it means maxContentLength.
+function isTooLarge(error: AxiosError): boolean {
+    return !error.response && error.code === 'ERR_BAD_RESPONSE';
+}
+
+function failureReason(error: unknown): string {
+    return error instanceof CatalogError ? error.message : 'unknown error';
 }
 
 extension.registerService('aiModelMonitor', AIModelMonitorService);
