@@ -27,10 +27,13 @@ import {
     abortableDelay,
     pollTimeoutError,
     pollUntilSettled,
+    stopFollowingJobs,
     videoJobFailure,
 } from './polling.js';
+import { FINAL_FLUSH_TIMEOUT_MS } from '../../../util/gracefulShutdown.js';
 
-afterEach(() => {
+afterEach(async () => {
+    await stopFollowingJobs(Date.now());
     vi.useRealTimers();
 });
 
@@ -467,6 +470,426 @@ describe('pollUntilSettled', () => {
             await kept[0];
             expect(meter).toHaveBeenCalledWith(pending, false);
             expect(hold.release).toHaveBeenCalledOnce();
+        });
+    });
+
+    describe('when the process stops following jobs', () => {
+        // Teardown's budget for the video hook. Jobs are polled as usual until
+        // 2 s before the deadline; a last poll must answer 0.5 s before it.
+        const stopWithinBudget = () =>
+            stopFollowingJobs(Date.now() + FINAL_FLUSH_TIMEOUT_MS);
+
+        const deferred = <T>() => {
+            let resolve!: (value: T) => void;
+            const promise = new Promise<T>((r) => {
+                resolve = r;
+            });
+            return { promise, resolve };
+        };
+
+        it('keeps polling on the interval, so a job settling then is charged its reported cost', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockResolvedValue(done);
+            const started = Date.now();
+            const result = poll(fetch, { meter });
+            await vi.advanceTimersByTimeAsync(4_000);
+
+            let stoppedAt: number | undefined;
+            const stopping = stopWithinBudget().then(() => {
+                stoppedAt = Date.now();
+            });
+            await vi.advanceTimersByTimeAsync(1_000);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(done, true);
+            expect(await result).toBe(done);
+            expect(stoppedAt! - started).toBe(5_000);
+        });
+
+        it('gives a job whose next poll falls past the deadline one last poll first', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockResolvedValue(done);
+            const result = poll(fetch, { meter });
+            await vi.advanceTimersByTimeAsync(1_000);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(2_999);
+            expect(fetch).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(1);
+            await stopping;
+
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(done, true);
+            expect(await result).toBe(done);
+        });
+
+        it('waits for a poll in flight, charging the job at what it answers', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const answer = deferred<Job>();
+            const result = poll(() => answer.promise, { meter });
+            await vi.advanceTimersByTimeAsync(0);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(4_000);
+            expect(meter).not.toHaveBeenCalled();
+            answer.resolve(done);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(done, true);
+            expect(await result).toBe(done);
+            expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('charges a poll unanswered by its deadline as given up and ignores a later answer', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const answer = deferred<Job>();
+            const rejection = rejectionOf(
+                poll(() => answer.promise, { meter }),
+            );
+            await vi.advanceTimersByTimeAsync(0);
+
+            const started = Date.now();
+            let stoppedAt: number | undefined;
+            const stopping = stopWithinBudget().then(() => {
+                stoppedAt = Date.now();
+            });
+            await vi.advanceTimersByTimeAsync(4_500);
+            await stopping;
+
+            expect(stoppedAt! - started).toBe(4_500);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(undefined, false);
+            expect(await rejection).toMatchObject({
+                statusCode: 504,
+                legacyCode: 'upstream_timeout',
+            });
+            answer.resolve(done);
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(meter).toHaveBeenCalledOnce();
+        });
+
+        it('charges a job still pending at its last poll as given up and rejects with a 504', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi.fn(() => Promise.resolve(pending));
+            const rejection = rejectionOf(poll(fetch, { meter }));
+            await vi.advanceTimersByTimeAsync(0);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(3_000);
+            await stopping;
+
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(pending, false);
+            expect(await rejection).toMatchObject({
+                statusCode: 504,
+                legacyCode: 'upstream_timeout',
+            });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(fetch).toHaveBeenCalledTimes(2);
+        });
+
+        it('keeps polling a job past its window, so one settling then is charged its reported cost', async () => {
+            vi.useFakeTimers();
+            const hold = fakeHold();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockResolvedValue(done);
+            const rejection = rejectionOf(
+                poll(fetch, {
+                    windowMs: 0,
+                    initial: pending,
+                    meter,
+                    hold: new JobHold(hold),
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(8_000);
+            expect(await rejection).toMatchObject({ statusCode: 504 });
+            expect(meter).not.toHaveBeenCalled();
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(2_000);
+            await stopping;
+
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(done, true);
+            expect(hold.release).toHaveBeenCalledOnce();
+        });
+
+        it('gives a job past its window one last poll and charges it as given up if still pending', async () => {
+            vi.useFakeTimers();
+            const hold = fakeHold();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi.fn(() => Promise.resolve(pending));
+            const rejection = rejectionOf(
+                poll(fetch, {
+                    windowMs: 0,
+                    initial: pending,
+                    meter,
+                    hold: new JobHold(hold),
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await rejection).toMatchObject({ statusCode: 504 });
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(3_000);
+            await stopping;
+
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(pending, false);
+            expect(hold.release).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(fetch).toHaveBeenCalledTimes(2);
+        });
+
+        it('keeps the polling window for a job that hands off to its late follow during it', async () => {
+            vi.useFakeTimers();
+            const started = Date.now();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi.fn(() =>
+                Promise.resolve(
+                    Date.now() - started >= 11_000 ? done : pending,
+                ),
+            );
+            const rejection = rejectionOf(
+                poll(fetch, { meter, windowMs: 6_000 }),
+            );
+            await vi.advanceTimersByTimeAsync(9_000);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(await rejection).toMatchObject({ statusCode: 504 });
+            await vi.advanceTimersByTimeAsync(2_000);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(done, true);
+        });
+
+        it('charges a job whose last poll never answers as given up, by the answer deadline', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockReturnValue(new Promise<Job>(() => {}));
+            const rejection = rejectionOf(poll(fetch, { meter }));
+            await vi.advanceTimersByTimeAsync(1_000);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(4_499);
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(pending, false);
+            expect(await rejection).toMatchObject({ statusCode: 504 });
+        });
+
+        it('charges a job whose last poll fails transiently as given up, keeping the error', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const blip = Object.assign(new Error('upstream 503'), {
+                status: 503,
+            });
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockRejectedValue(blip);
+            const rejection = rejectionOf(poll(fetch, { meter }));
+            await vi.advanceTimersByTimeAsync(1_000);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(3_000);
+            await stopping;
+
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(pending, false);
+            expect(await rejection).toMatchObject({
+                statusCode: 504,
+                cause: blip,
+            });
+        });
+
+        it('charges a job past its window whose last poll fails transiently as given up', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockRejectedValue(
+                    Object.assign(new Error('upstream 503'), { status: 503 }),
+                );
+            const rejection = rejectionOf(
+                poll(fetch, { windowMs: 0, initial: pending, meter }),
+            );
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await rejection).toMatchObject({ statusCode: 504 });
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(3_000);
+            await stopping;
+
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(pending, false);
+        });
+
+        it('charges a job past its window whose last poll never answers as given up', async () => {
+            vi.useFakeTimers();
+            const hold = fakeHold();
+            const meter = vi.fn(() => Promise.resolve());
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockResolvedValueOnce(pending)
+                .mockReturnValue(new Promise<Job>(() => {}));
+            const rejection = rejectionOf(
+                poll(fetch, {
+                    windowMs: 0,
+                    initial: pending,
+                    meter,
+                    hold: new JobHold(hold),
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await rejection).toMatchObject({ statusCode: 504 });
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(4_500);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(pending, false);
+            expect(hold.release).toHaveBeenCalledOnce();
+        });
+
+        it('leaves no abort listener behind for each poll a job makes', async () => {
+            vi.useFakeTimers();
+            const added = vi.spyOn(EventTarget.prototype, 'addEventListener');
+            const removed = vi.spyOn(
+                EventTarget.prototype,
+                'removeEventListener',
+            );
+            const fetch = vi.fn<(p: Job | undefined) => Promise<Job>>();
+            for (let i = 0; i < 11; i++) fetch.mockResolvedValueOnce(pending);
+            fetch.mockResolvedValue(done);
+            const result = poll(fetch);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(await result).toBe(done);
+
+            const abortCalls = (spy: typeof added) =>
+                spy.mock.calls.filter(([type]) => type === 'abort').length;
+            expect(fetch).toHaveBeenCalledTimes(12);
+            expect(abortCalls(added) - abortCalls(removed)).toBe(0);
+            added.mockRestore();
+            removed.mockRestore();
+        });
+
+        it('waits for a settled job being metered and meters it only once', async () => {
+            vi.useFakeTimers();
+            let finishMetering!: () => void;
+            const meter = vi.fn(
+                () =>
+                    new Promise<void>((resolve) => {
+                        finishMetering = resolve;
+                    }),
+            );
+            const result = poll(() => Promise.resolve(done), { meter });
+            await vi.advanceTimersByTimeAsync(0);
+
+            let stopped = false;
+            const stopping = stopWithinBudget().then(() => {
+                stopped = true;
+            });
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(stopped).toBe(false);
+
+            finishMetering();
+            await stopping;
+            expect(await result).toBe(done);
+            expect(meter).toHaveBeenCalledOnce();
+            expect(meter).toHaveBeenCalledWith(done, true);
+        });
+
+        it('gives every followed job its last poll at once', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const slowDone = () =>
+                new Promise<Job>((resolve) =>
+                    setTimeout(() => resolve(done), 1_200),
+                );
+            const fetch = vi
+                .fn<(p: Job | undefined) => Promise<Job>>()
+                .mockImplementation(slowDone);
+            for (let i = 0; i < 25; i++) fetch.mockResolvedValueOnce(pending);
+            const rejections = Array.from({ length: 25 }, () =>
+                poll(fetch, { meter }),
+            );
+            await vi.advanceTimersByTimeAsync(0);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(4_500);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledTimes(25);
+            expect(meter.mock.calls.every(([job]) => job === done)).toBe(true);
+            await Promise.all(rejections);
+        });
+
+        it('stops a job that starts following while the last polls are out', async () => {
+            vi.useFakeTimers();
+            const meter = vi.fn(() => Promise.resolve());
+            const answer = deferred<Job>();
+            const first = rejectionOf(poll(() => answer.promise, { meter }));
+            await vi.advanceTimersByTimeAsync(0);
+
+            const stopping = stopWithinBudget();
+            await vi.advanceTimersByTimeAsync(3_500);
+            const fetch = vi.fn(() => Promise.resolve(pending));
+            const late = rejectionOf(poll(fetch, { meter }));
+            answer.resolve(pending);
+            await vi.advanceTimersByTimeAsync(1_000);
+            await stopping;
+
+            expect(meter).toHaveBeenCalledTimes(2);
+            expect(meter).toHaveBeenNthCalledWith(2, pending, false);
+            expect(await first).toMatchObject({ statusCode: 504 });
+            expect(await late).toMatchObject({ statusCode: 504 });
+            expect(fetch).toHaveBeenCalledTimes(2);
+        });
+
+        it('returns at once when no job is followed', async () => {
+            expect(await poll(() => Promise.resolve(done))).toBe(done);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            const abort = vi.spyOn(AbortController.prototype, 'abort');
+            const started = Date.now();
+            await stopWithinBudget();
+            expect(Date.now() - started).toBeLessThan(1_000);
+            expect(abort).not.toHaveBeenCalled();
+            abort.mockRestore();
         });
     });
 });
