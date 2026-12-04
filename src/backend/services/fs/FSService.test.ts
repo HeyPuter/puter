@@ -44,7 +44,10 @@ import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FSService } from './FSService.js';
-import { UNLIMITED_STORAGE_ALLOWANCE } from './FSService.js';
+import {
+    SIZE_CHECK_DELAY_MS,
+    UNLIMITED_STORAGE_ALLOWANCE,
+} from './FSService.js';
 
 // ── Harness ─────────────────────────────────────────────────────────
 //
@@ -705,6 +708,219 @@ describe('FSService overwrite and dedupe resolution', () => {
         expect(stored.size).toBe(Buffer.byteLength(body));
     });
 
+    it('deletes the upload of an overwrite that landed', async () => {
+        const path = `${user.home}/Documents/landed.txt`;
+        await writeFile(user, path, 'old');
+        const store = server.stores.s3Object;
+        const upload = vi.spyOn(store, 'uploadFromServer');
+
+        const written = await writeFile(user, path, 'new!', {
+            overwrite: true,
+        });
+        const staged = upload.mock.calls[0]![0];
+        upload.mockRestore();
+
+        expect(staged.objectKey).not.toBe(written.uuid);
+        expect(await readBack(written)).toBe('new!');
+        await expect(
+            store.headObjectSize(
+                staged.bucket,
+                staged.objectKey,
+                store.resolveRegion(written.bucketRegion),
+            ),
+        ).rejects.toThrow();
+    });
+
+    it('gives a file the size of the bytes it serves once two overwrites settle', async () => {
+        const path = `${user.home}/Documents/settled.txt`;
+        const file = await writeFile(user, path, 'old');
+        const first = 'a'.repeat(1234);
+        const second = 'b'.repeat(2345);
+        const schedule = globalThis.setTimeout;
+        const held: Array<() => Promise<void>> = [];
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+            callback: () => Promise<void>,
+            ms?: number,
+            ...args: unknown[]
+        ) => {
+            if (ms !== SIZE_CHECK_DELAY_MS) {
+                return schedule(callback, ms, ...args);
+            }
+            held.push(callback);
+            return { unref: () => undefined };
+        }) as unknown as typeof setTimeout);
+        // The first write's row update waits until the second write is done,
+        // so the file serves the second's bytes under the first's size.
+        const db = server.clients.db;
+        const write = (Object.getPrototypeOf(db) as typeof db).write;
+        let reachRow!: () => void;
+        const atRow = new Promise<void>((resolve) => (reachRow = resolve));
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        vi.spyOn(db, 'write').mockImplementation(async (sql, params) => {
+            if (/^\s*UPDATE fsentries/i.test(sql) && params?.includes(1234)) {
+                reachRow();
+                await released;
+            }
+            return write.call(db, sql, params);
+        });
+
+        const firstWrite = writeFile(user, path, first, { overwrite: true });
+        await atRow;
+        await writeFile(user, path, second, { overwrite: true });
+        release();
+        await firstWrite;
+        expect((await primaryEntry(file.uuid)).size).toBe(1234);
+
+        await Promise.all(held.map((check) => check()));
+        vi.restoreAllMocks();
+
+        const settled = await primaryEntry(file.uuid);
+        expect(await readBack(settled)).toBe(second);
+        expect(settled.size).toBe(2345);
+    });
+
+    it('leaves a file that moved mid-upload as it was', async () => {
+        const original = await writeFile(
+            user,
+            `${user.home}/Documents/mover.txt`,
+            'original',
+        );
+        const away = await fs.mkdir(user.userId, {
+            path: `${user.home}/Documents/away`,
+        });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        let started!: () => void;
+        const reading = new Promise<void>((resolve) => {
+            started = resolve;
+        });
+        let sent = false;
+        const body = new Readable({
+            read() {
+                started();
+                if (sent) return;
+                sent = true;
+                void gate.then(() => {
+                    this.push('replacement');
+                    this.push(null);
+                });
+            },
+        });
+
+        const writing = caught(() =>
+            fs.write(user.userId, {
+                fileMetadata: {
+                    path: `${user.home}/Documents/mover.txt`,
+                    size: 11,
+                    overwrite: true,
+                },
+                fileContent: body,
+            }),
+        );
+        await reading;
+        await fs.move(user.userId, {
+            source: original,
+            destinationParent: away,
+        });
+        release();
+        const error = await writing;
+
+        expect(error.statusCode).toBe(409);
+        const moved = (await entryAt(user, '/Documents/away/mover.txt'))!;
+        expect(moved.uuid).toBe(original.uuid);
+        expect(moved.size).toBe(8);
+        expect(await readBack(moved)).toBe('original');
+        expect(await entryAt(user, '/Documents/mover.txt')).toBeNull();
+    });
+
+    it('records the size of bytes moved onto a file renamed and replaced during the move', async () => {
+        const original = await writeFile(
+            user,
+            `${user.home}/Documents/swapped.txt`,
+            'original',
+        );
+        const store = server.stores.s3Object;
+        const copy = store.copyObjectOfAnySize.bind(store);
+        let replacement: FSEntry | undefined;
+        vi.spyOn(store, 'copyObjectOfAnySize').mockImplementationOnce(
+            async (...args) => {
+                await fs.move(user.userId, {
+                    source: original,
+                    destinationParent: (await entryAt(user, '/Documents'))!,
+                    newName: 'swapped-old.txt',
+                });
+                replacement = await writeFile(
+                    user,
+                    `${user.home}/Documents/swapped.txt`,
+                    'other',
+                );
+                return copy(...args);
+            },
+        );
+
+        const error = await caught(() =>
+            writeFile(
+                user,
+                `${user.home}/Documents/swapped.txt`,
+                'replaced!!',
+                {
+                    overwrite: true,
+                },
+            ),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const renamed = await primaryEntry(original.uuid);
+        expect(await readBack(renamed)).toBe('replaced!!');
+        expect(renamed.size).toBe(10);
+        const other = await primaryEntry(replacement!.uuid);
+        expect(await readBack(other)).toBe('other');
+        expect(other.size).toBe(5);
+    });
+
+    it('records the size of bytes moved onto a file that moved during the move', async () => {
+        const original = await writeFile(
+            user,
+            `${user.home}/Documents/drifter.txt`,
+            'original',
+        );
+        const away = await fs.mkdir(user.userId, {
+            path: `${user.home}/Documents/drift-away`,
+        });
+        const store = server.stores.s3Object;
+        const copy = store.copyObjectOfAnySize.bind(store);
+        vi.spyOn(store, 'copyObjectOfAnySize').mockImplementationOnce(
+            async (...args) => {
+                await fs.move(user.userId, {
+                    source: original,
+                    destinationParent: away,
+                });
+                return copy(...args);
+            },
+        );
+
+        const error = await caught(() =>
+            writeFile(
+                user,
+                `${user.home}/Documents/drifter.txt`,
+                'replaced!!',
+                {
+                    overwrite: true,
+                },
+            ),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const moved = (await primaryEntry(original.uuid))!;
+        expect(await readBack(moved)).toBe('replaced!!');
+        expect(moved.size).toBe(10);
+    });
+
     it('dedupes into an unused " (n)" name, skipping names already taken', async () => {
         await writeFile(user, `${user.home}/Documents/d.txt`, 'a');
         await writeFile(user, `${user.home}/Documents/d (1).txt`, 'a');
@@ -970,6 +1186,47 @@ describe('FSService storage allowance', () => {
                 fileContent: 'y'.repeat(60),
             }),
         ).resolves.toMatchObject({ wasOverwrite: true });
+    });
+
+    it('leaves the file an overwrite refused after its upload would replace as it was', async () => {
+        const user = await quotaUser(64);
+        const path = `${user.home}/Documents/kept.txt`;
+        const existing = (await user.write('kept.txt', 'old')).fsEntry;
+
+        const prepared = await limitedFs.prepareBatchWrites(user.userId, [
+            { fileMetadata: { path, size: 40, overwrite: true } },
+        ]);
+        await limitedFs.assertStorageAllowanceForPreparedBatch(prepared);
+        const uploaded = await limitedFs.uploadPreparedBatchItem({
+            preparedBatch: prepared,
+            itemIndex: 0,
+            fileContent: 'n'.repeat(40),
+        });
+        // Another write takes the room the overwrite was admitted with.
+        await user.write('filler.txt', 'f'.repeat(40));
+
+        const error = await caught(() =>
+            limitedFs.finalizePreparedBatchWrites(prepared, [uploaded]),
+        );
+        expect(error.statusCode).toBe(413);
+
+        const stored =
+            (await limitedServer.stores.fsEntry.getEntryByUuidFromPrimary(
+                existing.uuid,
+            ))!;
+        expect(stored.size).toBe(3);
+        const read = await limitedFs.readContent(stored, {});
+        const chunks: Buffer[] = [];
+        for await (const chunk of read.body) chunks.push(Buffer.from(chunk));
+        expect(Buffer.concat(chunks).toString()).toBe('old');
+        const s3 = limitedServer.stores.s3Object;
+        await expect(
+            s3.headObjectSize(
+                prepared.items[0]!.normalizedInput.bucket,
+                uploaded.objectKey,
+                prepared.items[0]!.normalizedInput.bucketRegion,
+            ),
+        ).rejects.toThrow();
     });
 
     it('rejects a signed write that would exceed the allowance', async () => {
@@ -2068,7 +2325,7 @@ describe('FSService batch writes', () => {
         deleteObject.mockRestore();
     });
 
-    it('leaves an overwritten object in place when cleaning up a failed batch', async () => {
+    it("drops an overwrite's upload but never the file it replaces when cleaning up a failed batch", async () => {
         const existing = await writeFile(
             user,
             `${user.home}/Documents/keepme.txt`,
@@ -2085,6 +2342,8 @@ describe('FSService batch writes', () => {
                 },
             },
         ]);
+        const staged = prepared.items[0]!.objectKey;
+        expect(staged).not.toBe(existing.uuid);
         await fs.cleanupPreparedBatchUploads(prepared, [
             {
                 index: 0,
@@ -2093,9 +2352,248 @@ describe('FSService batch writes', () => {
                 contentHashSha256: null,
             },
         ]);
-
         expect(deleteObject).not.toHaveBeenCalled();
+
+        await fs.cleanupPreparedBatchUploads(prepared, [
+            {
+                index: 0,
+                objectKey: staged,
+                uploadedSize: 1,
+                contentHashSha256: null,
+            },
+        ]);
+        expect(deleteObject).toHaveBeenCalledTimes(1);
+        expect(deleteObject.mock.calls[0]?.[1]).toBe(staged);
+        expect(await readBack(existing)).toBe('original');
         deleteObject.mockRestore();
+    });
+
+    it('leaves an overwritten file as it was when another item of the batch fails', async () => {
+        const existing = await writeFile(
+            user,
+            `${user.home}/Documents/sibling-keep.txt`,
+            'original',
+        );
+        const store = server.stores.s3Object;
+        const upload = store.uploadFromServer.bind(store);
+        vi.spyOn(store, 'uploadFromServer').mockImplementation(
+            async (input, region) => {
+                if (input.contentType === 'text/x-refused') {
+                    throw new Error('s3 upload failed');
+                }
+                return upload(input, region);
+            },
+        );
+
+        await expect(
+            fs.batchWrites(user.userId, [
+                {
+                    fileMetadata: {
+                        path: `${user.home}/Documents/sibling-keep.txt`,
+                        size: 11,
+                        overwrite: true,
+                    },
+                    fileContent: 'replacement',
+                },
+                {
+                    fileMetadata: {
+                        path: `${user.home}/Documents/sibling-fail.txt`,
+                        size: 1,
+                        contentType: 'text/x-refused',
+                    },
+                    fileContent: 'B',
+                },
+            ]),
+        ).rejects.toThrow('s3 upload failed');
+        vi.restoreAllMocks();
+
+        const stored = (await entryAt(user, '/Documents/sibling-keep.txt'))!;
+        expect(stored.uuid).toBe(existing.uuid);
+        expect(stored.size).toBe(8);
+        expect(await readBack(stored)).toBe('original');
+    });
+
+    it('keeps the rows a failed batch already wrote readable', async () => {
+        const path = (name: string) => `${user.home}/Documents/${name}`;
+        const prepared = await fs.prepareBatchWrites(user.userId, [
+            { fileMetadata: { path: path('kept-a.txt'), size: 1 } },
+            {
+                fileMetadata: {
+                    path: path('kept-b.txt'),
+                    size: 1,
+                    overwrite: true,
+                },
+            },
+        ]);
+        await fs.assertStorageAllowanceForPreparedBatch(prepared);
+        const uploaded = await Promise.all(
+            ['a', 'b'].map((fileContent, itemIndex) =>
+                fs.uploadPreparedBatchItem({
+                    preparedBatch: prepared,
+                    itemIndex,
+                    fileContent,
+                }),
+            ),
+        );
+        // Another writer creates kept-b first, and deletes it again while
+        // this batch's bytes are moving onto its key.
+        const winner = await writeFile(user, path('kept-b.txt'), 'w');
+        const store = server.stores.s3Object;
+        const copy = store.copyObjectOfAnySize.bind(store);
+        vi.spyOn(store, 'copyObjectOfAnySize').mockImplementationOnce(
+            async (...args) => {
+                await fs.remove(user.userId, { entry: winner });
+                return copy(...args);
+            },
+        );
+
+        const error = await caught(() =>
+            fs.finalizePreparedBatchWrites(prepared, uploaded),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const created = (await entryAt(user, '/Documents/kept-a.txt'))!;
+        expect(await readBack(created)).toBe('a');
+        await expect(
+            store.headObjectSize(
+                store.resolveBucket(winner.bucket),
+                winner.uuid,
+                store.resolveRegion(winner.bucketRegion),
+            ),
+        ).rejects.toThrow();
+    });
+
+    type WriteResult = Awaited<ReturnType<typeof server.clients.db.write>>;
+
+    /** Runs the batch INSERT carrying `key` through `around`. */
+    const aroundInsertOf = (
+        key: string,
+        around: (insert: () => Promise<WriteResult>) => Promise<WriteResult>,
+    ) => {
+        const db = server.clients.db;
+        const write = (Object.getPrototypeOf(db) as typeof db).write;
+        let ran = false;
+        vi.spyOn(db, 'write').mockImplementation(async (sql, params) => {
+            const insert = () => write.call(db, sql, params);
+            if (
+                ran ||
+                !/INTO\s+`?fsentries`?/i.test(sql) ||
+                !(params ?? []).includes(key)
+            ) {
+                return insert();
+            }
+            ran = true;
+            return around(insert);
+        });
+    };
+
+    const prepareAndUpload = async (
+        items: Array<{ path: string; content: string; overwrite?: boolean }>,
+    ) => {
+        const prepared = await fs.prepareBatchWrites(
+            user.userId,
+            items.map(({ path, content, overwrite }) => ({
+                fileMetadata: { path, size: content.length, overwrite },
+            })),
+        );
+        await fs.assertStorageAllowanceForPreparedBatch(prepared);
+        const uploaded = await Promise.all(
+            items.map(({ content }, itemIndex) =>
+                fs.uploadPreparedBatchItem({
+                    preparedBatch: prepared,
+                    itemIndex,
+                    fileContent: content,
+                }),
+            ),
+        );
+        return { prepared, uploaded };
+    };
+
+    it('keeps the objects of rows a refused batch inserted', async () => {
+        const path = (name: string) => `${user.home}/Documents/${name}`;
+        const { prepared, uploaded } = await prepareAndUpload([
+            { path: path('landed-a.txt'), content: 'a' },
+            { path: path('landed-b.txt'), content: 'b' },
+        ]);
+        // b's row is gone again by the time the batch reads its rows back.
+        const lost = uploaded[1]!.objectKey;
+        aroundInsertOf(lost, async (insert) => {
+            const written = await insert();
+            await server.clients.db.write(
+                'DELETE FROM fsentries WHERE uuid = ?',
+                [lost],
+            );
+            return written;
+        });
+
+        const error = await caught(() =>
+            fs.finalizePreparedBatchWrites(prepared, uploaded),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const created = (await entryAt(user, '/Documents/landed-a.txt'))!;
+        expect(created.uuid).toBe(uploaded[0]!.objectKey);
+        expect(await readBack(created)).toBe('a');
+        const store = server.stores.s3Object;
+        await expect(
+            store.headObjectSize(
+                store.resolveBucket(created.bucket),
+                lost,
+                store.resolveRegion(created.bucketRegion),
+            ),
+        ).rejects.toThrow();
+    });
+
+    it('refuses to take over a file another writer created in another bucket', async () => {
+        const path = `${user.home}/Documents/remote-winner.txt`;
+        const { prepared, uploaded } = await prepareAndUpload([
+            { path, content: 'ours', overwrite: true },
+        ]);
+        const store = server.stores.s3Object;
+        await server.clients.s3
+            .get('eu-central-1')
+            .send(new CreateBucketCommand({ Bucket: 'race-far-bucket' }));
+        let winner: FSEntry | undefined;
+        aroundInsertOf(uploaded[0]!.objectKey, async () => {
+            winner = await writeFile(user, path, 'theirs');
+            await store.uploadFromServer(
+                {
+                    bucket: 'race-far-bucket',
+                    objectKey: winner.uuid,
+                    contentType: 'text/plain',
+                    body: 'theirs',
+                },
+                'eu-central-1',
+            );
+            await server.clients.db.write(
+                'UPDATE fsentries SET bucket = ?, bucket_region = ? WHERE uuid = ?',
+                ['race-far-bucket', 'eu-central-1', winner.uuid],
+            );
+            await server.stores.fsEntry.invalidateEntryCacheByUuid(winner.uuid);
+            // The winner took the path, so this batch's insert is ignored.
+            return { affectedRows: 0 } as WriteResult;
+        });
+
+        const error = await caught(() =>
+            fs.finalizePreparedBatchWrites(prepared, uploaded),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const stored = await primaryEntry(winner!.uuid);
+        expect(stored.bucket).toBe('race-far-bucket');
+        expect(await readBack(stored)).toBe('theirs');
+        await expect(
+            store.headObjectSize(
+                store.resolveBucket(prepared.items[0]!.normalizedInput.bucket),
+                uploaded[0]!.objectKey,
+                store.resolveRegion(
+                    prepared.items[0]!.normalizedInput.bucketRegion,
+                ),
+            ),
+        ).rejects.toThrow();
     });
 });
 
@@ -2637,6 +3135,163 @@ describe('FSService signed (direct-to-S3) writes', () => {
                 { uploadId: started!.sessionId },
             ]);
             expect(await liveSize(existing)).toBe(3);
+        });
+
+        it('records the size of bytes promoted onto a file that moved during the promote', async () => {
+            const path = `${user.home}/Documents/staged-drift.txt`;
+            const existing = await writeFile(user, path, 'OLD-CONTENT');
+            const away = await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/staged-drift-away`,
+            });
+            const started = await start(path, {
+                fileMetadata: { path, size: 3, overwrite: true },
+            });
+            await fetch(started.url!, { method: 'PUT', body: 'NEW' });
+            const store = server.stores.s3Object;
+            const copy = store.copyObjectOfAnySize.bind(store);
+            vi.spyOn(store, 'copyObjectOfAnySize').mockImplementationOnce(
+                async (...args) => {
+                    await fs.move(user.userId, {
+                        source: existing,
+                        destinationParent: away,
+                    });
+                    return copy(...args);
+                },
+            );
+
+            const error = await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: started.sessionId,
+                }),
+            );
+            vi.restoreAllMocks();
+
+            expect(error.statusCode).toBe(409);
+            const moved = await primaryEntry(existing.uuid);
+            expect(await readBack(moved)).toBe('NEW');
+            expect(moved.size).toBe(3);
+        });
+
+        it('records the size of bytes promoted onto a file renamed and replaced during the promote', async () => {
+            const path = `${user.home}/Documents/staged-swap.txt`;
+            const existing = await writeFile(user, path, 'OLD-CONTENT');
+            const started = await start(path, {
+                fileMetadata: { path, size: 3, overwrite: true },
+            });
+            await fetch(started.url!, { method: 'PUT', body: 'NEW' });
+            const store = server.stores.s3Object;
+            const copy = store.copyObjectOfAnySize.bind(store);
+            let replacement: FSEntry | undefined;
+            vi.spyOn(store, 'copyObjectOfAnySize').mockImplementationOnce(
+                async (...args) => {
+                    await fs.move(user.userId, {
+                        source: existing,
+                        destinationParent: (await entryAt(user, '/Documents'))!,
+                        newName: 'staged-swap-old.txt',
+                    });
+                    replacement = await writeFile(user, path, 'OTHER');
+                    return copy(...args);
+                },
+            );
+
+            const error = await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: started.sessionId,
+                }),
+            );
+            vi.restoreAllMocks();
+
+            expect(error.statusCode).toBe(409);
+            const renamed = await primaryEntry(existing.uuid);
+            expect(await readBack(renamed)).toBe('NEW');
+            expect(renamed.size).toBe(3);
+            expect(await readBack(await primaryEntry(replacement!.uuid))).toBe(
+                'OTHER',
+            );
+        });
+
+        it('records the size of a batch overwrite promoted beside one that was refused', async () => {
+            const keptPath = `${user.home}/Documents/staged-pair-a.txt`;
+            const movedPath = `${user.home}/Documents/staged-pair-b.txt`;
+            const kept = await writeFile(user, keptPath, 'OLD-CONTENT');
+            const moving = await writeFile(user, movedPath, 'OLD-CONTENT');
+            const away = await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/staged-pair-away`,
+            });
+
+            const started = await fs.batchStartUrlWrites(user.userId, [
+                { fileMetadata: { path: keptPath, size: 3, overwrite: true } },
+                { fileMetadata: { path: movedPath, size: 4, overwrite: true } },
+            ]);
+            await fetch(started[0]!.url!, { method: 'PUT', body: 'NEW' });
+            await fetch(started[1]!.url!, { method: 'PUT', body: 'NEW!' });
+            await fs.move(user.userId, {
+                source: moving,
+                destinationParent: away,
+            });
+
+            const error = await caught(() =>
+                fs.batchCompleteUrlWrite(
+                    user.userId,
+                    started.map((item) => ({ uploadId: item!.sessionId })),
+                ),
+            );
+
+            expect(error.statusCode).toBe(409);
+            const stored = await primaryEntry(kept.uuid);
+            expect(stored.size).toBe(Buffer.byteLength(await readBack(stored)));
+            expect(await readBack(await primaryEntry(moving.uuid))).toBe(
+                'OLD-CONTENT',
+            );
+        });
+
+        it('spends only a promoted session when its row write is refused', async () => {
+            const path = `${user.home}/Documents/staged-batch-moved.txt`;
+            const freshPath = `${user.home}/Documents/staged-batch-fresh.txt`;
+            const existing = await writeFile(user, path, 'OLD-CONTENT');
+            const started = await fs.batchStartUrlWrites(user.userId, [
+                { fileMetadata: { path, size: 3, overwrite: true } },
+                { fileMetadata: { path: freshPath, size: 5 } },
+            ]);
+            await fetch(started[0]!.url!, { method: 'PUT', body: 'NEW' });
+            await fetch(started[1]!.url!, { method: 'PUT', body: 'FRESH' });
+            const store = server.stores.s3Object;
+            const copy = store.copyObjectOfAnySize.bind(store);
+            vi.spyOn(store, 'copyObjectOfAnySize').mockImplementationOnce(
+                async (...args) => {
+                    await fs.move(user.userId, {
+                        source: existing,
+                        destinationParent: (await entryAt(user, '/Documents'))!,
+                        newName: 'staged-batch-moved-away.txt',
+                    });
+                    return copy(...args);
+                },
+            );
+
+            const error = await caught(() =>
+                fs.batchCompleteUrlWrite(
+                    user.userId,
+                    started.map((item) => ({ uploadId: item!.sessionId })),
+                ),
+            );
+            vi.restoreAllMocks();
+
+            expect(error.statusCode).toBe(409);
+            const statusOf = async (sessionId: string) =>
+                (
+                    await server.stores.fsEntry.getPendingEntryBySessionId(
+                        sessionId,
+                    )
+                )?.status;
+            expect(await statusOf(started[0]!.sessionId)).toBe('failed');
+            expect(await statusOf(started[1]!.sessionId)).toBe('pending');
+            const moved = await primaryEntry(existing.uuid);
+            expect(moved.size).toBe(Buffer.byteLength(await readBack(moved)));
+
+            const [retried] = await fs.batchCompleteUrlWrite(user.userId, [
+                { uploadId: started[1]!.sessionId },
+            ]);
+            expect(await readBack(retried!.fsEntry)).toBe('FRESH');
         });
 
         it('aborting a batch-signed overwrite leaves the live object alone', async () => {

@@ -94,6 +94,11 @@ export interface FSEntryCreateInput extends FSEntryWriteInput {
     uuid: string;
     bucket: string;
     bucketRegion: string;
+    /**
+     * Only update the row at `path` holding `uuid`, never insert: anything else
+     * there, or nothing, is a 409.
+     */
+    replaceOnly?: boolean;
 }
 
 export interface PendingUploadSession {

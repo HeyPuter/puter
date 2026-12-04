@@ -151,6 +151,12 @@ const thumbnailEntryNotFound = () =>
         legacyCode: 'not_found',
     });
 
+/** A `replaceOnly` write whose row moved, was replaced or was deleted. */
+export const writeTargetChanged = () =>
+    new HttpError(409, 'Write target changed mid-write', {
+        legacyCode: 'conflict',
+    });
+
 const ENTRY_CACHE_TTL_SECONDS = 60;
 const entryCacheKey = (
     by: 'id' | 'uuid' | 'path',
@@ -1665,6 +1671,22 @@ export class FSEntryStore extends PuterStore {
         return rows[0] ? this.#mapFSEntryRow(rows[0]) : null;
     }
 
+    /** Uncached primary read of the rows holding `uuids`, in no set order. */
+    async getEntriesByUuidsFromPrimary(uuids: string[]): Promise<FSEntry[]> {
+        const chunks = await runWithConcurrencyLimit(
+            chunk(uuids, BULK_QUERY_CHUNK_SIZE),
+            DEFAULT_DB_CHUNK_CONCURRENCY,
+            async (uuidChunk) => {
+                const rows = (await this.clients.db.pread(
+                    `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE uuid IN (${uuidChunk.map(() => '?').join(', ')})`,
+                    uuidChunk,
+                )) as unknown as FSEntryRow[];
+                return rows.map((row) => this.#mapFSEntryRow(row));
+            },
+        );
+        return chunks.flat();
+    }
+
     async getEntryById(id: number): Promise<FSEntry | null> {
         return this.#getEntryBy('id', id);
     }
@@ -2219,12 +2241,35 @@ export class FSEntryStore extends PuterStore {
                     skipCache: true,
                 },
             );
+            // A replica that hasn't seen the row a replace names yet must not
+            // refuse it.
+            await Promise.all(
+                userEntries.map(async (entry) => {
+                    if (
+                        !entry.input.replaceOnly ||
+                        existingEntriesByPath.get(entry.targetPath)?.uuid ===
+                            entry.input.uuid
+                    ) {
+                        return;
+                    }
+                    const row = await this.getEntryByUuidFromPrimary(
+                        entry.input.uuid,
+                    );
+                    if (row && entryNamesMatch(row.path, entry.targetPath)) {
+                        existingEntriesByPath.set(entry.targetPath, row);
+                    }
+                }),
+            );
 
             const now = Math.floor(Date.now() / 1000);
+            // Started only once every entry has passed its checks, so a
+            // refused entry leaves no write of the batch half-done.
             const updateOperations: Array<{
                 existingEntry: FSEntry;
                 updatedEntry: FSEntry;
-                promise: Promise<unknown>;
+                replaceOnly: boolean;
+                statement: string;
+                values: unknown[];
             }> = [];
             const updatedResultsByIndex = new Map<number, FSEntry>();
             const insertCandidates: NormalizedEntryWrite[] = [];
@@ -2258,6 +2303,9 @@ export class FSEntryStore extends PuterStore {
                         );
                     }
                     if (existingEntry.uuid !== entry.input.uuid) {
+                        if (entry.input.replaceOnly) {
+                            throw writeTargetChanged();
+                        }
                         updatedResultsByIndex.set(entry.index, existingEntry);
                         continue;
                     }
@@ -2268,25 +2316,38 @@ export class FSEntryStore extends PuterStore {
                         existingEntry,
                         now,
                     );
-                    const { updatedEntry } = overwrite;
                     updateOperations.push({
                         existingEntry,
-                        updatedEntry,
-                        promise: this.clients.db.write(
-                            overwrite.statement,
-                            overwrite.values,
-                        ),
+                        updatedEntry: overwrite.updatedEntry,
+                        replaceOnly: Boolean(entry.input.replaceOnly),
+                        statement: overwrite.statement,
+                        values: overwrite.values,
                     });
-                    updatedResultsByIndex.set(entry.index, updatedEntry);
+                    updatedResultsByIndex.set(
+                        entry.index,
+                        overwrite.updatedEntry,
+                    );
                     continue;
                 }
 
+                if (entry.input.replaceOnly) throw writeTargetChanged();
                 insertCandidates.push(entry);
             }
 
             if (updateOperations.length > 0) {
+                // A row read from a lagging replica may already be gone or
+                // moved; a replace that matched nothing didn't happen.
                 const updateResults = await Promise.allSettled(
-                    updateOperations.map((operation) => operation.promise),
+                    updateOperations.map(async (operation) => {
+                        const written = await this.clients.db.write(
+                            operation.statement,
+                            operation.values,
+                        );
+                        if (operation.replaceOnly && written.affectedRows < 1) {
+                            throw writeTargetChanged();
+                        }
+                        return written;
+                    }),
                 );
                 const successfulUpdateOperations = updateResults.flatMap(
                     (result, index) => {
@@ -2425,43 +2486,17 @@ export class FSEntryStore extends PuterStore {
                 (entry) => !insertedEntriesByUuid.has(entry.input.uuid),
             );
             if (unreadCandidates.length > 0) {
-                const insertUuidChunks = chunk(
+                // By uuid alone: the rows just written belong to the parent's
+                // owner, not necessarily the acting user.
+                const insertedEntries = await this.getEntriesByUuidsFromPrimary(
                     unreadCandidates.map((entry) => entry.input.uuid),
-                    BULK_QUERY_CHUNK_SIZE,
                 );
-
-                const insertedChunkResults = await runWithConcurrencyLimit(
-                    insertUuidChunks,
-                    DEFAULT_DB_CHUNK_CONCURRENCY,
-                    async (insertUuidChunk) => {
-                        if (insertUuidChunk.length === 0) {
-                            return [];
-                        }
-
-                        const placeholders = insertUuidChunk
-                            .map(() => '?')
-                            .join(', ');
-                        // By uuid alone — the rows just written belong to the
-                        // parent's owner, not necessarily the acting user.
-                        const rows = (await this.clients.db.pread(
-                            `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE uuid IN (${placeholders})`,
-                            insertUuidChunk,
-                        )) as unknown as FSEntryRow[];
-
-                        const insertedEntries = rows.map((row) =>
-                            this.#mapFSEntryRow(row),
-                        );
-                        await this.#writeEntriesToCache(insertedEntries);
-                        return insertedEntries;
-                    },
-                );
-                for (const insertedEntries of insertedChunkResults) {
-                    for (const insertedEntry of insertedEntries) {
-                        insertedEntriesByUuid.set(
-                            insertedEntry.uuid,
-                            insertedEntry,
-                        );
-                    }
+                await this.#writeEntriesToCache(insertedEntries);
+                for (const insertedEntry of insertedEntries) {
+                    insertedEntriesByUuid.set(
+                        insertedEntry.uuid,
+                        insertedEntry,
+                    );
                 }
             }
 
@@ -2609,6 +2644,11 @@ export class FSEntryStore extends PuterStore {
         existing: FSEntry,
         now: number,
     ): { updatedEntry: FSEntry } & BatchEntry {
+        // A replace only lands while the row is still where it was read; a
+        // move or an ancestor's rename rewrites `path`.
+        const replaceOnlyGuard = entry.input.replaceOnly
+            ? ' AND (path = ? OR path IS NULL)'
+            : '';
         const isPublic =
             entry.input.isPublic === undefined
                 ? null
@@ -2646,7 +2686,7 @@ export class FSEntryStore extends PuterStore {
                      modified = ?,
                      accessed = ?,
                      size = ?
-                 WHERE id = ?`,
+                 WHERE id = ?${replaceOnlyGuard}`,
             values: [
                 entry.bucket,
                 entry.bucketRegion,
@@ -2665,6 +2705,7 @@ export class FSEntryStore extends PuterStore {
                 now,
                 entry.size,
                 existing.id,
+                ...(entry.input.replaceOnly ? [existing.path] : []),
             ],
         };
     }
@@ -3725,6 +3766,25 @@ export class FSEntryStore extends PuterStore {
         await this.#invalidateEntryCache(updated);
         await this.#writeEntryToCache(updated);
         return updated;
+    }
+
+    /** Sets a file's size only while it still reads `expected`. */
+    async setSizeIfUnchanged(
+        uuid: string,
+        expected: number | null,
+        size: number,
+    ): Promise<boolean> {
+        const written = await this.clients.db.write(
+            'UPDATE fsentries SET size = ? WHERE uuid = ? AND size = ?',
+            [size, uuid, expected],
+        );
+        if (written.affectedRows < 1) return false;
+        const updated = await this.getEntryByUuidFromPrimary(uuid);
+        if (updated) {
+            await this.#invalidateEntryCache(updated);
+            await this.#writeEntryToCache(updated);
+        }
+        return true;
     }
 
     // Authoritative root lookup. A user's home directory is the row with
