@@ -1759,7 +1759,21 @@ describe('ClaudeProvider.complete non-stream output', () => {
         );
     });
 
-    it('bills a compaction pass that reports cache writes without a lifetime split as 5m writes', async () => {
+    it.each([
+        ['no lifetime split', null, 4000, 0],
+        [
+            'a split covering part of them',
+            { ephemeral_5m_input_tokens: 3000, ephemeral_1h_input_tokens: 0 },
+            4000,
+            0,
+        ],
+        [
+            'only a 1h count',
+            { ephemeral_1h_input_tokens: 1000 },
+            3000,
+            1000,
+        ],
+    ])('bills compaction cache writes reported with %s, uncovered ones as 5m writes', async (_label, cacheCreation, write5m, write1h) => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce({
             content: [{ type: 'text', text: 'done' }],
@@ -1775,7 +1789,7 @@ describe('ClaudeProvider.complete non-stream output', () => {
                         output_tokens: 3000,
                         cache_read_input_tokens: 0,
                         cache_creation_input_tokens: 4000,
-                        cache_creation: null,
+                        cache_creation: cacheCreation,
                     },
                     {
                         type: 'message',
@@ -1799,8 +1813,8 @@ describe('ClaudeProvider.complete non-stream output', () => {
 
         const [usage] = recordSpy.mock.calls[0]!;
         expect(usage).toMatchObject({
-            ephemeral_5m_input_tokens: 4000,
-            ephemeral_1h_input_tokens: 0,
+            ephemeral_5m_input_tokens: write5m,
+            ephemeral_1h_input_tokens: write1h,
         });
     });
 });

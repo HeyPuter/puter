@@ -1615,12 +1615,13 @@ export class ClaudeProvider implements IChatProvider {
             }
             // compaction and any other iteration type: billed at executor rates.
             exec.input_tokens += it.input_tokens ?? 0;
-            exec.ephemeral_5m_input_tokens +=
-                it.cache_creation?.ephemeral_5m_input_tokens ??
-                it.cache_creation_input_tokens ??
-                0;
-            exec.ephemeral_1h_input_tokens +=
-                it.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+            // As at the top level: writes the split doesn't cover bill at 5m.
+            const write1h = it.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+            exec.ephemeral_5m_input_tokens += Math.max(
+                it.cache_creation?.ephemeral_5m_input_tokens ?? 0,
+                (it.cache_creation_input_tokens ?? 0) - write1h,
+            );
+            exec.ephemeral_1h_input_tokens += write1h;
             exec.cache_read_input_tokens += it.cache_read_input_tokens ?? 0;
             exec.output_tokens += it.output_tokens ?? 0;
         }
