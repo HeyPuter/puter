@@ -1684,6 +1684,139 @@ describe('ClaudeProvider.complete non-stream output', () => {
             4500 * Number(haiku.costs.output_tokens),
         );
     });
+
+    it('bills the cache reads and writes of the compaction pass', async () => {
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'done' }],
+            usage: {
+                input_tokens: 2000,
+                output_tokens: 300,
+                cache_read_input_tokens: 500,
+                cache_creation_input_tokens: 0,
+                iterations: [
+                    {
+                        type: 'compaction',
+                        input_tokens: 1000,
+                        output_tokens: 3000,
+                        cache_read_input_tokens: 150_000,
+                        cache_creation_input_tokens: 5000,
+                        cache_creation: {
+                            ephemeral_5m_input_tokens: 4000,
+                            ephemeral_1h_input_tokens: 1000,
+                        },
+                    },
+                    {
+                        type: 'message',
+                        input_tokens: 2000,
+                        output_tokens: 300,
+                        cache_read_input_tokens: 500,
+                        cache_creation_input_tokens: 0,
+                        cache_creation: {
+                            ephemeral_5m_input_tokens: 0,
+                            ephemeral_1h_input_tokens: 0,
+                        },
+                    },
+                ],
+            },
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'claude-haiku-4-5-20251001',
+                messages: [{ role: 'user', content: 'hi' }],
+                compaction: true,
+            }),
+        )) as { usageDetails: Record<string, unknown> };
+
+        expect(result.usageDetails).toMatchObject({
+            inputTokens: 2000,
+            outputTokens: 300,
+            cacheReadTokens: 500,
+        });
+        expect(result.usageDetails).not.toHaveProperty('cacheWrite5mTokens');
+        expect(result.usageDetails).not.toHaveProperty('cacheWrite1hTokens');
+
+        const haiku = CLAUDE_MODELS.find(
+            (m) => m.id === 'claude-haiku-4-5-20251001',
+        )!;
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage).toMatchObject({
+            input_tokens: 3000,
+            output_tokens: 3300,
+            cache_read_input_tokens: 150_500,
+            ephemeral_5m_input_tokens: 4000,
+            ephemeral_1h_input_tokens: 1000,
+        });
+        expect(overrides.cache_read_input_tokens).toBe(
+            150_500 * Number(haiku.costs.cache_read_input_tokens),
+        );
+        expect(overrides.ephemeral_5m_input_tokens).toBe(
+            4000 * Number(haiku.costs.ephemeral_5m_input_tokens),
+        );
+        expect(overrides.ephemeral_1h_input_tokens).toBe(
+            1000 * Number(haiku.costs.ephemeral_1h_input_tokens),
+        );
+    });
+
+    it.each([
+        ['no lifetime split', null, 4000, 0],
+        [
+            'a split covering part of them',
+            { ephemeral_5m_input_tokens: 3000, ephemeral_1h_input_tokens: 0 },
+            4000,
+            0,
+        ],
+        [
+            'only a 1h count',
+            { ephemeral_1h_input_tokens: 1000 },
+            3000,
+            1000,
+        ],
+    ])('bills compaction cache writes reported with %s, uncovered ones as 5m writes', async (_label, cacheCreation, write5m, write1h) => {
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce({
+            content: [{ type: 'text', text: 'done' }],
+            usage: {
+                input_tokens: 2000,
+                output_tokens: 300,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                iterations: [
+                    {
+                        type: 'compaction',
+                        input_tokens: 1000,
+                        output_tokens: 3000,
+                        cache_read_input_tokens: 0,
+                        cache_creation_input_tokens: 4000,
+                        cache_creation: cacheCreation,
+                    },
+                    {
+                        type: 'message',
+                        input_tokens: 2000,
+                        output_tokens: 300,
+                        cache_read_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                        cache_creation: null,
+                    },
+                ],
+            },
+        });
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'claude-haiku-4-5-20251001',
+                messages: [{ role: 'user', content: 'hi' }],
+                compaction: true,
+            }),
+        );
+
+        const [usage] = recordSpy.mock.calls[0]!;
+        expect(usage).toMatchObject({
+            ephemeral_5m_input_tokens: write5m,
+            ephemeral_1h_input_tokens: write1h,
+        });
+    });
 });
 
 // ── Streaming deltas ────────────────────────────────────────────────

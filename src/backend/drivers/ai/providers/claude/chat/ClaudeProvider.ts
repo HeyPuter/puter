@@ -1588,6 +1588,9 @@ export class ClaudeProvider implements IChatProvider {
         if (uncoveredWrites > 0) {
             exec.ephemeral_5m_input_tokens += uncoveredWrites;
         }
+        const topCacheReadTokens = exec.cache_read_input_tokens;
+        const topCacheWrite5mTokens = exec.ephemeral_5m_input_tokens;
+        const topCacheWrite1hTokens = exec.ephemeral_1h_input_tokens;
 
         let advisorInput = 0;
         let advisorW5m = 0;
@@ -1612,6 +1615,14 @@ export class ClaudeProvider implements IChatProvider {
             }
             // compaction and any other iteration type: billed at executor rates.
             exec.input_tokens += it.input_tokens ?? 0;
+            // As at the top level: writes the split doesn't cover bill at 5m.
+            const write1h = it.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+            exec.ephemeral_5m_input_tokens += Math.max(
+                it.cache_creation?.ephemeral_5m_input_tokens ?? 0,
+                (it.cache_creation_input_tokens ?? 0) - write1h,
+            );
+            exec.ephemeral_1h_input_tokens += write1h;
+            exec.cache_read_input_tokens += it.cache_read_input_tokens ?? 0;
             exec.output_tokens += it.output_tokens ?? 0;
         }
 
@@ -1696,14 +1707,14 @@ export class ClaudeProvider implements IChatProvider {
         const details: UsageDetails = {
             inputTokens: topInputTokens,
             outputTokens: topOutputTokens,
-            ...(exec.cache_read_input_tokens
-                ? { cacheReadTokens: exec.cache_read_input_tokens }
+            ...(topCacheReadTokens
+                ? { cacheReadTokens: topCacheReadTokens }
                 : {}),
-            ...(exec.ephemeral_5m_input_tokens
-                ? { cacheWrite5mTokens: exec.ephemeral_5m_input_tokens }
+            ...(topCacheWrite5mTokens
+                ? { cacheWrite5mTokens: topCacheWrite5mTokens }
                 : {}),
-            ...(exec.ephemeral_1h_input_tokens
-                ? { cacheWrite1hTokens: exec.ephemeral_1h_input_tokens }
+            ...(topCacheWrite1hTokens
+                ? { cacheWrite1hTokens: topCacheWrite1hTokens }
                 : {}),
             ...(searches ? { webSearchRequests: searches } : {}),
             ...(fetches ? { webFetchRequests: fetches } : {}),
