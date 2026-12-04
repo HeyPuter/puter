@@ -1129,7 +1129,10 @@ export class ChatCompletionDriver extends PuterDriver {
                                 variantSpeed ??
                                 details?.serviceSpeed ??
                                 details?.speed ??
-                                'standard',
+                                // No usage means no served tier to read.
+                                (messageResult.usage
+                                    ? 'standard'
+                                    : selection.speed),
                         };
                     }
                     return result;
