@@ -135,6 +135,8 @@ const UPLOAD_RESERVATION_GRACE_MS = 5 * 60_000;
 const UPLOAD_RESERVATION_SETTLE_MS = 60_000;
 /** Signed uploads one storage owner may have outstanding at once. */
 export const MAX_PENDING_UPLOADS_PER_OWNER = 10_000;
+/** How long after bytes are copied onto a file its size is checked against them. */
+export const SIZE_CHECK_DELAY_MS = 10_000;
 
 const RESERVED_METADATA_KEYS: readonly string[] = ['objectKey'];
 
@@ -3265,6 +3267,40 @@ export class FSService extends PuterService {
             at.region,
             at.size,
         );
+        setTimeout(
+            () => this.#checkSize(toKey, at),
+            SIZE_CHECK_DELAY_MS,
+        ).unref();
+    }
+
+    /**
+     * Two writes to one file can copy in one order and write its row in the
+     * other. Each checks once they have settled, so the row ends up with the
+     * size of the bytes it serves.
+     */
+    async #checkSize(
+        key: string,
+        at: { bucket: string; region: string },
+    ): Promise<void> {
+        try {
+            const [row, stored] = await Promise.all([
+                this.stores.fsEntry.getEntryByUuidFromPrimary(key),
+                this.#probeObjectSize(at.bucket, key, at.region),
+            ]);
+            const s3 = this.stores.s3Object;
+            if (
+                !row ||
+                typeof stored !== 'number' ||
+                row.size === stored ||
+                s3.resolveBucket(row.bucket) !== at.bucket ||
+                s3.resolveRegion(row.bucketRegion) !== at.region
+            ) {
+                return;
+            }
+            await this.stores.fsEntry.setSizeIfUnchanged(key, row.size, stored);
+        } catch (error) {
+            console.warn('[fs] size check failed', error);
+        }
     }
 
     /** Never throws: the copy already landed, so the source is only litter. */

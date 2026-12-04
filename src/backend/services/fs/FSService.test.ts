@@ -44,7 +44,10 @@ import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FSService } from './FSService.js';
-import { UNLIMITED_STORAGE_ALLOWANCE } from './FSService.js';
+import {
+    SIZE_CHECK_DELAY_MS,
+    UNLIMITED_STORAGE_ALLOWANCE,
+} from './FSService.js';
 
 // ── Harness ─────────────────────────────────────────────────────────
 //
@@ -726,6 +729,55 @@ describe('FSService overwrite and dedupe resolution', () => {
                 store.resolveRegion(written.bucketRegion),
             ),
         ).rejects.toThrow();
+    });
+
+    it('gives a file the size of the bytes it serves once two overwrites settle', async () => {
+        const path = `${user.home}/Documents/settled.txt`;
+        const file = await writeFile(user, path, 'old');
+        const first = 'a'.repeat(1234);
+        const second = 'b'.repeat(2345);
+        const schedule = globalThis.setTimeout;
+        const held: Array<() => Promise<void>> = [];
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+            callback: () => Promise<void>,
+            ms?: number,
+            ...args: unknown[]
+        ) => {
+            if (ms !== SIZE_CHECK_DELAY_MS) {
+                return schedule(callback, ms, ...args);
+            }
+            held.push(callback);
+            return { unref: () => undefined };
+        }) as unknown as typeof setTimeout);
+        // The first write's row update waits until the second write is done,
+        // so the file serves the second's bytes under the first's size.
+        const db = server.clients.db;
+        const write = (Object.getPrototypeOf(db) as typeof db).write;
+        let reachRow!: () => void;
+        const atRow = new Promise<void>((resolve) => (reachRow = resolve));
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        vi.spyOn(db, 'write').mockImplementation(async (sql, params) => {
+            if (/^\s*UPDATE fsentries/i.test(sql) && params?.includes(1234)) {
+                reachRow();
+                await released;
+            }
+            return write.call(db, sql, params);
+        });
+
+        const firstWrite = writeFile(user, path, first, { overwrite: true });
+        await atRow;
+        await writeFile(user, path, second, { overwrite: true });
+        release();
+        await firstWrite;
+        expect((await primaryEntry(file.uuid)).size).toBe(1234);
+
+        await Promise.all(held.map((check) => check()));
+        vi.restoreAllMocks();
+
+        const settled = await primaryEntry(file.uuid);
+        expect(await readBack(settled)).toBe(second);
+        expect(settled.size).toBe(2345);
     });
 
     it('leaves a file that moved mid-upload as it was', async () => {

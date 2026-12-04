@@ -4472,6 +4472,23 @@ describe('FSEntryStore replace-only writes', () => {
     });
 });
 
+describe('FSEntryStore conditional size', () => {
+    it('sets a size only while the row still has the one expected', async () => {
+        const user = await makeUser();
+        const file = await createFile(user, `${user.home}/Documents/cas.txt`, {
+            size: 3,
+        });
+
+        await expect(store.setSizeIfUnchanged(file.uuid, 4, 9)).resolves.toBe(
+            false,
+        );
+        await expect(store.setSizeIfUnchanged(file.uuid, 3, 9)).resolves.toBe(
+            true,
+        );
+        expect((await store.getEntryByUuid(file.uuid))?.size).toBe(9);
+    });
+});
+
 describe('FSEntryStore subtree walks', () => {
     let user: StoreUser;
     let root: FSEntry;

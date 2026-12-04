@@ -3768,6 +3768,25 @@ export class FSEntryStore extends PuterStore {
         return updated;
     }
 
+    /** Sets a file's size only while it still reads `expected`. */
+    async setSizeIfUnchanged(
+        uuid: string,
+        expected: number | null,
+        size: number,
+    ): Promise<boolean> {
+        const written = await this.clients.db.write(
+            'UPDATE fsentries SET size = ? WHERE uuid = ? AND size = ?',
+            [size, uuid, expected],
+        );
+        if (written.affectedRows < 1) return false;
+        const updated = await this.getEntryByUuidFromPrimary(uuid);
+        if (updated) {
+            await this.#invalidateEntryCache(updated);
+            await this.#writeEntryToCache(updated);
+        }
+        return true;
+    }
+
     // Authoritative root lookup. A user's home directory is the row with
     // `parent_uid IS NULL AND user_id = ?`, regardless of what `path`/`name`
     // currently are — legacy rows may have drifted (e.g. stale username after
