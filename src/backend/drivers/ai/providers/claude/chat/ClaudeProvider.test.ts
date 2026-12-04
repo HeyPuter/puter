@@ -1304,6 +1304,34 @@ describe('ClaudeProvider model resolution', () => {
         usage: { input_tokens: 1, output_tokens: 1 },
     };
 
+    it.each([
+        ['sonnet-5.5', 'claude-sonnet-5-5'],
+        ['sonnet-5-5', 'claude-sonnet-5-5'],
+        ['opus-5', 'claude-opus-5'],
+        ['fable-5.2', 'claude-fable-5-2'],
+        ['opus-4.5', 'claude-opus-4-5-20251101'],
+        ['haiku-5.5', 'claude-haiku-5-5'],
+    ])('resolves the short name %s to %s', async (model, id) => {
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce(baseResponse);
+
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        expect(messagesCreateMock.mock.calls[0]![0].model).toBe(id);
+    });
+
+    it('gives every Claude model its name without the claude- prefix', () => {
+        for (const m of CLAUDE_MODELS) {
+            const short = m.id.replace(/^claude-/, '').replace(/-\d{8}$/, '');
+            expect(m.aliases).toContain(short);
+        }
+    });
+
     it('resolves an alias to its canonical id', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce(baseResponse);
