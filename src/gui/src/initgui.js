@@ -128,7 +128,7 @@ import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { syncSessionCookie } from './util/sessionAuth.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
-import { readSavedAccount } from './helpers/savedAccounts.js';
+import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
 
 // Which URL parameter (if any) is carrying a token to sign in with:
 // `auth_token`, or `token` when returning from a remote backend's AuthMe.
@@ -158,7 +158,12 @@ const open_linked_account = async (action, reset_fs_cache) => {
         token: window.is_auth() ? window.auth_token : null,
         savedUsers: window.logged_in_users,
     });
-    let user = saved && await readSavedAccount({ saved, apiOrigin: window.api_origin });
+    let user = null;
+    if (saved) {
+        const read = await readSavedAccount({ saved, apiOrigin: window.api_origin });
+        user = read.user;
+        if (read.ended) forgetSavedAccount(saved);
+    }
     // Nothing reloads after this, so a page whose cookie stayed behind would
     // send its account changes to the other account.
     if (user && !await syncSessionCookie({ origin: window.gui_origin, authToken: saved.auth_token })) {

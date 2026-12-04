@@ -506,6 +506,7 @@ describe('a link naming an account', () => {
 
         expect(tokensSentTo('/whoami')[0]).toBe(BOB_TOKEN);
         expect(signedInAs(puter)).toEqual(asAlice);
+        expect(JSON.parse(localStorage.getItem('logged_in_users')).map((u) => u.uuid)).toEqual([USER.uuid]);
         expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
         expect(count('GET gui/session/sync-cookie')).toBe(0);
         expect(UIAlert).not.toHaveBeenCalled();
@@ -534,6 +535,7 @@ describe('a link naming an account', () => {
 
         expect(tokensSentTo('/session/sync-cookie')).toEqual([BOB_TOKEN]);
         expect(signedInAs(puter)).toEqual(asAlice);
+        expect(JSON.parse(localStorage.getItem('logged_in_users')).map((u) => u.uuid)).toEqual([USER.uuid, OTHER]);
         expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
         expect(UIAlert).not.toHaveBeenCalled();
     });
