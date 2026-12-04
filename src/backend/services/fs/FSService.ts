@@ -53,7 +53,10 @@ import type {
     ServerUploadInput,
     SignedUploadResult,
 } from '../../stores/fs/s3Types.js';
-import type { FSEntryStore } from '../../stores/fs/FSEntryStore.js';
+import {
+    type FSEntryStore,
+    writeTargetChanged,
+} from '../../stores/fs/FSEntryStore.js';
 import type { puterStores } from '../../stores/index.js';
 import type { LayerInstances } from '../../types.js';
 import {
@@ -1813,66 +1816,66 @@ export class FSService extends PuterService {
 
     /**
      * Deletes the batch's uploaded objects, never the file an overwrite
-     * replaces nor an object a new row now holds.
+     * replaces.
      */
     async #cleanupPreparedBatchUploads(
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
-        persistedKeys?: ReadonlySet<string>,
+        rowsMayExist: boolean,
     ): Promise<void> {
-        const cleanupTargets = uploadedItems
-            .map((uploadedItem) => {
-                const preparedItem = preparedBatch.itemsByIndex.get(
-                    uploadedItem.index,
-                );
-                if (
-                    !preparedItem ||
-                    uploadedItem.objectKey ===
-                        preparedItem.existingEntry?.uuid ||
-                    persistedKeys?.has(uploadedItem.objectKey)
-                ) {
-                    return null;
-                }
-
-                return {
+        const uploads = uploadedItems.flatMap((uploadedItem) => {
+            const preparedItem = preparedBatch.itemsByIndex.get(
+                uploadedItem.index,
+            );
+            if (
+                !preparedItem ||
+                uploadedItem.objectKey === preparedItem.existingEntry?.uuid
+            ) {
+                return [];
+            }
+            return [
+                {
                     bucket: preparedItem.normalizedInput.bucket,
-                    bucketRegion: preparedItem.normalizedInput.bucketRegion,
-                    objectKey: uploadedItem.objectKey,
-                };
-            })
-            .filter(
-                (
-                    target,
-                ): target is {
-                    bucket: string;
-                    bucketRegion: string;
-                    objectKey: string;
-                } => Boolean(target),
-            );
+                    region: preparedItem.normalizedInput.bucketRegion,
+                    key: uploadedItem.objectKey,
+                },
+            ];
+        });
+        await this.#deleteFailedUploads(uploads, rowsMayExist);
+    }
 
-        if (cleanupTargets.length === 0) {
-            return;
+    /**
+     * Deletes what a failed write uploaded. Once its rows may have been
+     * written, a key a row on the primary holds is kept: some rows of a batch
+     * can land before another is refused.
+     */
+    async #deleteFailedUploads(
+        uploads: Array<{ bucket: string; region: string; key: string }>,
+        rowsMayExist: boolean,
+    ): Promise<void> {
+        if (uploads.length === 0) return;
+        let held = new Set<string>();
+        if (rowsMayExist) {
+            try {
+                const rows =
+                    await this.stores.fsEntry.getEntriesByUuidsFromPrimary(
+                        uploads.map(({ key }) => key),
+                    );
+                held = new Set(rows.map((row) => row.uuid));
+            } catch (error) {
+                // Unknown which keys rows hold; leaving litter beats a row with
+                // no object.
+                console.error('[fs] failed write cleanup skipped', error);
+                return;
+            }
         }
-
-        const cleanupResults = await Promise.allSettled(
-            cleanupTargets.map((target) => {
-                return this.stores.s3Object.deleteObject(
-                    target.bucket,
-                    target.objectKey,
-                    target.bucketRegion,
-                );
-            }),
+        await Promise.all(
+            uploads
+                .filter(({ key }) => !held.has(key))
+                .map(({ bucket, region, key }) =>
+                    this.#deleteUploadedObject(bucket, key, region),
+                ),
         );
-
-        const cleanupFailures = cleanupResults.filter(
-            (result) => result.status === 'rejected',
-        );
-        if (cleanupFailures.length > 0) {
-            console.error(
-                'prodfsv2 failed to clean up batch upload objects',
-                cleanupFailures,
-            );
-        }
     }
 
     async #deleteUploadedObject(
@@ -2246,7 +2249,7 @@ export class FSService extends PuterService {
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
     ): Promise<WriteResponse[]> {
-        const persistedKeys = new Set<string>();
+        let rowsMayExist = false;
         try {
             if (preparedBatch.items.length !== uploadedItems.length) {
                 throw new HttpError(
@@ -2285,10 +2288,8 @@ export class FSService extends PuterService {
                 };
             });
 
-            const fsEntries = await this.#createUploadedEntries(
-                createItems,
-                persistedKeys,
-            );
+            rowsMayExist = true;
+            const fsEntries = await this.#createUploadedEntries(createItems);
             return preparedBatch.items.map((item, index) => {
                 const fsEntry = fsEntries[index];
                 if (!fsEntry) {
@@ -2312,7 +2313,7 @@ export class FSService extends PuterService {
             await this.#cleanupPreparedBatchUploads(
                 preparedBatch,
                 uploadedItems,
-                persistedKeys,
+                rowsMayExist,
             );
             throw error;
         }
@@ -3280,15 +3281,12 @@ export class FSService extends PuterService {
 
     /**
      * Creates the rows for objects uploaded under keys of their own. An
-     * overwrite moves its bytes onto the entry's key first, refused if the
+     * overwrite copies its bytes onto the entry's key first, refused if the
      * entry has left the path, and then replaces only that row. A new file
-     * whose path another writer took first moves onto that writer's key. Keys a
-     * new row took are added to `persistedKeys`, so a later failure's cleanup
-     * leaves them.
+     * whose path another writer took first copies onto that writer's key.
      */
     async #createUploadedEntries(
         items: Array<{ input: FSEntryCreateInput; liveKey?: string }>,
-        persistedKeys?: Set<string>,
     ): Promise<FSEntry[]> {
         const overwrites = items.flatMap(({ input, liveKey }) =>
             liveKey ? [{ input, liveKey }] : [],
@@ -3308,15 +3306,25 @@ export class FSService extends PuterService {
         );
 
         const raced = items.flatMap(({ input, liveKey }, index) => {
-            const heldBy = entries[index]?.uuid;
-            if (liveKey || !heldBy) return [];
-            if (heldBy === input.uuid) {
-                persistedKeys?.add(input.uuid);
-                return [];
-            }
-            return [{ input, index, liveKey: heldBy }];
+            const winner = entries[index];
+            if (liveKey || !winner || winner.uuid === input.uuid) return [];
+            return [{ input, index, liveKey: winner.uuid, winner }];
         });
         if (raced.length === 0) return entries;
+        // The copy lands in this upload's bucket, and the row follows it there;
+        // a winner's bytes in another bucket would be left behind uncounted.
+        const s3 = this.stores.s3Object;
+        if (
+            raced.some(({ input, winner }) => {
+                const ours = this.#objectLocationOf(input);
+                return (
+                    ours.bucket !== s3.resolveBucket(winner.bucket) ||
+                    ours.region !== s3.resolveRegion(winner.bucketRegion)
+                );
+            })
+        ) {
+            throw writeTargetChanged();
+        }
 
         const adopted = await this.#writeAfterCopies(
             raced,
@@ -4031,6 +4039,7 @@ export class FSService extends PuterService {
         const objectKey = uuidv4();
         let contentHashSha256: string | null;
         let fsEntry: FSEntry | undefined;
+        let rowsMayExist = false;
         try {
             await this.#uploadContent(
                 {
@@ -4070,6 +4079,7 @@ export class FSService extends PuterService {
                 : uploadBody.contentHashSha256;
 
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
+            rowsMayExist = true;
             [fsEntry] = await this.#createUploadedEntries([
                 { input: createInput, liveKey: existingEntry?.uuid },
             ]);
@@ -4077,10 +4087,15 @@ export class FSService extends PuterService {
                 throw new Error('Failed to create entry');
             }
         } catch (error) {
-            await this.#deleteUploadedObject(
-                normalizedInput.bucket,
-                objectKey,
-                normalizedInput.bucketRegion,
+            await this.#deleteFailedUploads(
+                [
+                    {
+                        bucket: normalizedInput.bucket,
+                        region: normalizedInput.bucketRegion,
+                        key: objectKey,
+                    },
+                ],
+                rowsMayExist,
             );
             throw error;
         }
@@ -4148,6 +4163,7 @@ export class FSService extends PuterService {
             await this.#cleanupPreparedBatchUploads(
                 preparedBatch,
                 uploadedItems,
+                false,
             );
             throw this.#toError(
                 failedUpload.reason,
@@ -4158,11 +4174,16 @@ export class FSService extends PuterService {
         return this.finalizePreparedBatchWrites(preparedBatch, uploadedItems);
     }
 
+    /** For a batch that failed before any of its rows were written. */
     async cleanupPreparedBatchUploads(
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
     ): Promise<void> {
-        await this.#cleanupPreparedBatchUploads(preparedBatch, uploadedItems);
+        await this.#cleanupPreparedBatchUploads(
+            preparedBatch,
+            uploadedItems,
+            false,
+        );
     }
 
     /**

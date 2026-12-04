@@ -2411,6 +2411,138 @@ describe('FSService batch writes', () => {
             ),
         ).rejects.toThrow();
     });
+
+    type WriteResult = Awaited<ReturnType<typeof server.clients.db.write>>;
+
+    /** Runs the batch INSERT carrying `key` through `around`. */
+    const aroundInsertOf = (
+        key: string,
+        around: (insert: () => Promise<WriteResult>) => Promise<WriteResult>,
+    ) => {
+        const db = server.clients.db;
+        const write = (Object.getPrototypeOf(db) as typeof db).write;
+        let ran = false;
+        vi.spyOn(db, 'write').mockImplementation(async (sql, params) => {
+            const insert = () => write.call(db, sql, params);
+            if (
+                ran ||
+                !/INTO\s+`?fsentries`?/i.test(sql) ||
+                !(params ?? []).includes(key)
+            ) {
+                return insert();
+            }
+            ran = true;
+            return around(insert);
+        });
+    };
+
+    const prepareAndUpload = async (
+        items: Array<{ path: string; content: string; overwrite?: boolean }>,
+    ) => {
+        const prepared = await fs.prepareBatchWrites(
+            user.userId,
+            items.map(({ path, content, overwrite }) => ({
+                fileMetadata: { path, size: content.length, overwrite },
+            })),
+        );
+        await fs.assertStorageAllowanceForPreparedBatch(prepared);
+        const uploaded = await Promise.all(
+            items.map(({ content }, itemIndex) =>
+                fs.uploadPreparedBatchItem({
+                    preparedBatch: prepared,
+                    itemIndex,
+                    fileContent: content,
+                }),
+            ),
+        );
+        return { prepared, uploaded };
+    };
+
+    it('keeps the objects of rows a refused batch inserted', async () => {
+        const path = (name: string) => `${user.home}/Documents/${name}`;
+        const { prepared, uploaded } = await prepareAndUpload([
+            { path: path('landed-a.txt'), content: 'a' },
+            { path: path('landed-b.txt'), content: 'b' },
+        ]);
+        // b's row is gone again by the time the batch reads its rows back.
+        const lost = uploaded[1]!.objectKey;
+        aroundInsertOf(lost, async (insert) => {
+            const written = await insert();
+            await server.clients.db.write(
+                'DELETE FROM fsentries WHERE uuid = ?',
+                [lost],
+            );
+            return written;
+        });
+
+        const error = await caught(() =>
+            fs.finalizePreparedBatchWrites(prepared, uploaded),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const created = (await entryAt(user, '/Documents/landed-a.txt'))!;
+        expect(created.uuid).toBe(uploaded[0]!.objectKey);
+        expect(await readBack(created)).toBe('a');
+        const store = server.stores.s3Object;
+        await expect(
+            store.headObjectSize(
+                store.resolveBucket(created.bucket),
+                lost,
+                store.resolveRegion(created.bucketRegion),
+            ),
+        ).rejects.toThrow();
+    });
+
+    it('refuses to take over a file another writer created in another bucket', async () => {
+        const path = `${user.home}/Documents/remote-winner.txt`;
+        const { prepared, uploaded } = await prepareAndUpload([
+            { path, content: 'ours', overwrite: true },
+        ]);
+        const store = server.stores.s3Object;
+        await server.clients.s3
+            .get('eu-central-1')
+            .send(new CreateBucketCommand({ Bucket: 'race-far-bucket' }));
+        let winner: FSEntry | undefined;
+        aroundInsertOf(uploaded[0]!.objectKey, async () => {
+            winner = await writeFile(user, path, 'theirs');
+            await store.uploadFromServer(
+                {
+                    bucket: 'race-far-bucket',
+                    objectKey: winner.uuid,
+                    contentType: 'text/plain',
+                    body: 'theirs',
+                },
+                'eu-central-1',
+            );
+            await server.clients.db.write(
+                'UPDATE fsentries SET bucket = ?, bucket_region = ? WHERE uuid = ?',
+                ['race-far-bucket', 'eu-central-1', winner.uuid],
+            );
+            await server.stores.fsEntry.invalidateEntryCacheByUuid(winner.uuid);
+            // The winner took the path, so this batch's insert is ignored.
+            return { affectedRows: 0 } as WriteResult;
+        });
+
+        const error = await caught(() =>
+            fs.finalizePreparedBatchWrites(prepared, uploaded),
+        );
+        vi.restoreAllMocks();
+
+        expect(error.statusCode).toBe(409);
+        const stored = await primaryEntry(winner!.uuid);
+        expect(stored.bucket).toBe('race-far-bucket');
+        expect(await readBack(stored)).toBe('theirs');
+        await expect(
+            store.headObjectSize(
+                store.resolveBucket(prepared.items[0]!.normalizedInput.bucket),
+                uploaded[0]!.objectKey,
+                store.resolveRegion(
+                    prepared.items[0]!.normalizedInput.bucketRegion,
+                ),
+            ),
+        ).rejects.toThrow();
+    });
 });
 
 describe('FSService signed (direct-to-S3) writes', () => {

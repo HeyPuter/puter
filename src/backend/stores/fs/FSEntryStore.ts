@@ -152,7 +152,7 @@ const thumbnailEntryNotFound = () =>
     });
 
 /** A `replaceOnly` write whose row moved, was replaced or was deleted. */
-const writeTargetChanged = () =>
+export const writeTargetChanged = () =>
     new HttpError(409, 'Write target changed mid-write', {
         legacyCode: 'conflict',
     });
@@ -1671,6 +1671,22 @@ export class FSEntryStore extends PuterStore {
         return rows[0] ? this.#mapFSEntryRow(rows[0]) : null;
     }
 
+    /** Uncached primary read of the rows holding `uuids`, in no set order. */
+    async getEntriesByUuidsFromPrimary(uuids: string[]): Promise<FSEntry[]> {
+        const chunks = await runWithConcurrencyLimit(
+            chunk(uuids, BULK_QUERY_CHUNK_SIZE),
+            DEFAULT_DB_CHUNK_CONCURRENCY,
+            async (uuidChunk) => {
+                const rows = (await this.clients.db.pread(
+                    `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE uuid IN (${uuidChunk.map(() => '?').join(', ')})`,
+                    uuidChunk,
+                )) as unknown as FSEntryRow[];
+                return rows.map((row) => this.#mapFSEntryRow(row));
+            },
+        );
+        return chunks.flat();
+    }
+
     async getEntryById(id: number): Promise<FSEntry | null> {
         return this.#getEntryBy('id', id);
     }
@@ -2470,43 +2486,17 @@ export class FSEntryStore extends PuterStore {
                 (entry) => !insertedEntriesByUuid.has(entry.input.uuid),
             );
             if (unreadCandidates.length > 0) {
-                const insertUuidChunks = chunk(
+                // By uuid alone: the rows just written belong to the parent's
+                // owner, not necessarily the acting user.
+                const insertedEntries = await this.getEntriesByUuidsFromPrimary(
                     unreadCandidates.map((entry) => entry.input.uuid),
-                    BULK_QUERY_CHUNK_SIZE,
                 );
-
-                const insertedChunkResults = await runWithConcurrencyLimit(
-                    insertUuidChunks,
-                    DEFAULT_DB_CHUNK_CONCURRENCY,
-                    async (insertUuidChunk) => {
-                        if (insertUuidChunk.length === 0) {
-                            return [];
-                        }
-
-                        const placeholders = insertUuidChunk
-                            .map(() => '?')
-                            .join(', ');
-                        // By uuid alone — the rows just written belong to the
-                        // parent's owner, not necessarily the acting user.
-                        const rows = (await this.clients.db.pread(
-                            `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE uuid IN (${placeholders})`,
-                            insertUuidChunk,
-                        )) as unknown as FSEntryRow[];
-
-                        const insertedEntries = rows.map((row) =>
-                            this.#mapFSEntryRow(row),
-                        );
-                        await this.#writeEntriesToCache(insertedEntries);
-                        return insertedEntries;
-                    },
-                );
-                for (const insertedEntries of insertedChunkResults) {
-                    for (const insertedEntry of insertedEntries) {
-                        insertedEntriesByUuid.set(
-                            insertedEntry.uuid,
-                            insertedEntry,
-                        );
-                    }
+                await this.#writeEntriesToCache(insertedEntries);
+                for (const insertedEntry of insertedEntries) {
+                    insertedEntriesByUuid.set(
+                        insertedEntry.uuid,
+                        insertedEntry,
+                    );
                 }
             }
 
