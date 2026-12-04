@@ -134,6 +134,7 @@ export class XAIProvider implements IChatProvider {
                 setUsageCosts,
                 setUsageDetails,
             }) => {
+                if (!usage) return undefined;
                 const serviceSpeed = servedServiceSpeed({
                     service_tier: servedTier,
                 });

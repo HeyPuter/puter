@@ -270,6 +270,61 @@ describe('ChatCompletionDriver streaming metering backstop', () => {
     });
 });
 
+describe('ChatCompletionDriver reply metering backstop', () => {
+    const replyWithoutUsage = (content: string) =>
+        ({
+            message: { role: 'assistant', content },
+            finish_reason: 'stop',
+        }) as unknown as IChatCompleteResult;
+
+    const estimatedCosts = (spy: ReturnType<typeof vi.spyOn>) =>
+        Object.fromEntries(
+            meteredUsages(spy)
+                .filter((u) => u.usageType.includes('estimated_'))
+                .map((u) => [
+                    u.usageType.slice(u.usageType.indexOf('estimated_')),
+                    u.costOverride,
+                ]),
+        );
+
+    it('prices a reply without usage at the service speed it was sent at', async () => {
+        vi.mocked(FakeChatProvider.prototype.models).mockResolvedValue([
+            { ...PRICED_MODEL, serviceSpeedRates: { fast: 2 } },
+        ] as never);
+        const fastDriver = await makeDriver();
+        const run = async (serviceSpeed: 'standard' | 'fast') => {
+            const metered = vi.spyOn(
+                server.services.metering,
+                'batchIncrementUsages',
+            );
+            vi.spyOn(FakeChatProvider.prototype, 'complete').mockResolvedValueOnce(
+                replyWithoutUsage('x'.repeat(4000)) as never,
+            );
+            const result = (await withTestActor(() =>
+                fastDriver.complete({
+                    model: 'priced',
+                    messages: [{ role: 'user', content: 'write me something' }],
+                    serviceSpeed,
+                }),
+            )) as { usageDetails?: { serviceSpeed?: string } };
+            const costs = estimatedCosts(metered);
+            metered.mockRestore();
+            return { costs, served: result.usageDetails?.serviceSpeed };
+        };
+
+        const standard = await run('standard');
+        const fast = await run('fast');
+
+        expect(fast.served).toBe('fast');
+        expect(fast.costs.estimated_input_tokens).toBe(
+            2 * standard.costs.estimated_input_tokens!,
+        );
+        expect(fast.costs.estimated_output_tokens).toBe(
+            2 * standard.costs.estimated_output_tokens!,
+        );
+    });
+});
+
 const freeUser = () => ({
     user: {
         uuid: `chat-gate-${Math.random().toString(36).slice(2)}`,

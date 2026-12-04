@@ -622,6 +622,29 @@ describe('AzureChatProvider.complete request shape', () => {
 // -- Usage accounting ------------------------------------------------
 
 describe('AzureChatProvider usage accounting', () => {
+    it('returns a reply that came without usage and meters nothing for it', async () => {
+        const provider = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'grok-4-1-fast-non-reasoning',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+
     it('meters an OpenAI deployment with cached tokens split out of prompt_tokens', async () => {
         const provider = makeProvider();
         createMock.mockResolvedValueOnce({

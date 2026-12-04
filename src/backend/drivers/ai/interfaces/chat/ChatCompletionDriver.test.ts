@@ -1091,6 +1091,30 @@ describe('ChatCompletionDriver.complete request log', () => {
         );
     });
 
+    it('returns a reply that came without usage when a service speed is requested', async () => {
+        const complete = FakeChatProvider.prototype.complete;
+        vi.spyOn(FakeChatProvider.prototype, 'complete').mockImplementation(
+            async function (this: FakeChatProvider, args) {
+                const { usage: _usage, ...reply } = (await complete.call(
+                    this,
+                    args,
+                )) as Record<string, unknown>;
+                return reply as never;
+            },
+        );
+
+        const result = (await withTestActor(() =>
+            driver.complete({
+                model: 'fake',
+                messages: [{ role: 'user', content: 'hi' }],
+                serviceSpeed: 'standard',
+            }),
+        )) as { message: unknown; usageDetails?: Record<string, unknown> };
+
+        expect(result.message).toBeDefined();
+        expect(result.usageDetails).toEqual({ serviceSpeed: 'standard' });
+    });
+
     it('reports a streamed prompt once the stream ends', async () => {
         const calls = recordEmits();
 
