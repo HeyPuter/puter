@@ -496,6 +496,7 @@ const en = {
         save_account_to_publish: 'Please create an account to proceed.',
         save_session: 'Save session',
         save_session_c2a: 'Create an account to save your current session and avoid losing your work.',
+        saved_account_session_ended: 'You’re no longer signed in to %% on this browser, so it was removed from your accounts.',
         search: 'Search',
         seconds: 'seconds',
         security: 'Security',

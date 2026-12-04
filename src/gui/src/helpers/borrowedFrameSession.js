@@ -95,7 +95,7 @@ export const savedAccountSession = async ({ hostUser, savedUsers, hostOrigin, ap
     try {
         // The page names its user itself, so the frame serves only an account
         // that signed in to the page, as the active account's frame does.
-        const [user, appCheck] = await Promise.all([
+        const [{ user }, appCheck] = await Promise.all([
             readSavedAccount({ saved, apiOrigin, fetchImpl }),
             fetchImpl(new URL('/auth/check-app', apiOrigin), {
                 method: 'POST',
