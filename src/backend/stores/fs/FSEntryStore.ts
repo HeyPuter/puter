@@ -151,6 +151,12 @@ const thumbnailEntryNotFound = () =>
         legacyCode: 'not_found',
     });
 
+/** A `replaceOnly` write whose row moved, was replaced or was deleted. */
+const writeTargetChanged = () =>
+    new HttpError(409, 'Write target changed mid-write', {
+        legacyCode: 'conflict',
+    });
+
 const ENTRY_CACHE_TTL_SECONDS = 60;
 const entryCacheKey = (
     by: 'id' | 'uuid' | 'path',
@@ -2219,12 +2225,35 @@ export class FSEntryStore extends PuterStore {
                     skipCache: true,
                 },
             );
+            // A replica that hasn't seen the row a replace names yet must not
+            // refuse it.
+            await Promise.all(
+                userEntries.map(async (entry) => {
+                    if (
+                        !entry.input.replaceOnly ||
+                        existingEntriesByPath.get(entry.targetPath)?.uuid ===
+                            entry.input.uuid
+                    ) {
+                        return;
+                    }
+                    const row = await this.getEntryByUuidFromPrimary(
+                        entry.input.uuid,
+                    );
+                    if (row && entryNamesMatch(row.path, entry.targetPath)) {
+                        existingEntriesByPath.set(entry.targetPath, row);
+                    }
+                }),
+            );
 
             const now = Math.floor(Date.now() / 1000);
+            // Started only once every entry has passed its checks, so a
+            // refused entry leaves no write of the batch half-done.
             const updateOperations: Array<{
                 existingEntry: FSEntry;
                 updatedEntry: FSEntry;
-                promise: Promise<unknown>;
+                replaceOnly: boolean;
+                statement: string;
+                values: unknown[];
             }> = [];
             const updatedResultsByIndex = new Map<number, FSEntry>();
             const insertCandidates: NormalizedEntryWrite[] = [];
@@ -2258,6 +2287,9 @@ export class FSEntryStore extends PuterStore {
                         );
                     }
                     if (existingEntry.uuid !== entry.input.uuid) {
+                        if (entry.input.replaceOnly) {
+                            throw writeTargetChanged();
+                        }
                         updatedResultsByIndex.set(entry.index, existingEntry);
                         continue;
                     }
@@ -2268,25 +2300,38 @@ export class FSEntryStore extends PuterStore {
                         existingEntry,
                         now,
                     );
-                    const { updatedEntry } = overwrite;
                     updateOperations.push({
                         existingEntry,
-                        updatedEntry,
-                        promise: this.clients.db.write(
-                            overwrite.statement,
-                            overwrite.values,
-                        ),
+                        updatedEntry: overwrite.updatedEntry,
+                        replaceOnly: Boolean(entry.input.replaceOnly),
+                        statement: overwrite.statement,
+                        values: overwrite.values,
                     });
-                    updatedResultsByIndex.set(entry.index, updatedEntry);
+                    updatedResultsByIndex.set(
+                        entry.index,
+                        overwrite.updatedEntry,
+                    );
                     continue;
                 }
 
+                if (entry.input.replaceOnly) throw writeTargetChanged();
                 insertCandidates.push(entry);
             }
 
             if (updateOperations.length > 0) {
+                // A row read from a lagging replica may already be gone or
+                // moved; a replace that matched nothing didn't happen.
                 const updateResults = await Promise.allSettled(
-                    updateOperations.map((operation) => operation.promise),
+                    updateOperations.map(async (operation) => {
+                        const written = await this.clients.db.write(
+                            operation.statement,
+                            operation.values,
+                        );
+                        if (operation.replaceOnly && written.affectedRows < 1) {
+                            throw writeTargetChanged();
+                        }
+                        return written;
+                    }),
                 );
                 const successfulUpdateOperations = updateResults.flatMap(
                     (result, index) => {
@@ -2609,6 +2654,11 @@ export class FSEntryStore extends PuterStore {
         existing: FSEntry,
         now: number,
     ): { updatedEntry: FSEntry } & BatchEntry {
+        // A replace only lands while the row is still where it was read; a
+        // move or an ancestor's rename rewrites `path`.
+        const replaceOnlyGuard = entry.input.replaceOnly
+            ? ' AND (path = ? OR path IS NULL)'
+            : '';
         const isPublic =
             entry.input.isPublic === undefined
                 ? null
@@ -2646,7 +2696,7 @@ export class FSEntryStore extends PuterStore {
                      modified = ?,
                      accessed = ?,
                      size = ?
-                 WHERE id = ?`,
+                 WHERE id = ?${replaceOnlyGuard}`,
             values: [
                 entry.bucket,
                 entry.bucketRegion,
@@ -2665,6 +2715,7 @@ export class FSEntryStore extends PuterStore {
                 now,
                 entry.size,
                 existing.id,
+                ...(entry.input.replaceOnly ? [existing.path] : []),
             ],
         };
     }

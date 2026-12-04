@@ -1011,8 +1011,8 @@ export class FSService extends PuterService {
                 overwrittenUids.add(existingEntry.uuid);
             }
 
-            // An overwrite reuses the entry's uuid as the object key, so the
-            // bytes must land in the bucket the entry already lives in —
+            // An overwrite's bytes end up under the entry's uuid, so they
+            // must land in the bucket the entry already lives in —
             // resolved the same way reads resolve it. Uploading to this
             // server's bucket instead would repoint the row and strand the
             // old object in the old bucket: a storage leak, and the replaced
@@ -1503,6 +1503,7 @@ export class FSService extends PuterService {
                 parsedMetadata.bucketRegion ??
                 this.#resolveBucketRegion(),
             overwrite: Boolean(session.overwriteTargetUid),
+            replaceOnly: Boolean(session.overwriteTargetUid),
         };
     }
 
@@ -1810,16 +1811,26 @@ export class FSService extends PuterService {
         if (overflow) throw overflow;
     }
 
+    /**
+     * Deletes the batch's uploaded objects, never the file an overwrite
+     * replaces nor an object a new row now holds.
+     */
     async #cleanupPreparedBatchUploads(
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
+        persistedKeys?: ReadonlySet<string>,
     ): Promise<void> {
         const cleanupTargets = uploadedItems
             .map((uploadedItem) => {
                 const preparedItem = preparedBatch.itemsByIndex.get(
                     uploadedItem.index,
                 );
-                if (!preparedItem || preparedItem.wasOverwrite) {
+                if (
+                    !preparedItem ||
+                    uploadedItem.objectKey ===
+                        preparedItem.existingEntry?.uuid ||
+                    persistedKeys?.has(uploadedItem.objectKey)
+                ) {
                     return null;
                 }
 
@@ -2077,7 +2088,7 @@ export class FSService extends PuterService {
             index: item.index,
             normalizedInput: item.normalizedInput,
             existingEntry: item.existingEntry,
-            objectKey: item.existingEntry?.uuid ?? uuidv4(),
+            objectKey: uuidv4(),
             wasOverwrite: item.wasOverwrite,
             requestedThumbnail: item.requestedThumbnail,
             guiMetadata: item.guiMetadata,
@@ -2235,6 +2246,7 @@ export class FSService extends PuterService {
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
     ): Promise<WriteResponse[]> {
+        const persistedKeys = new Set<string>();
         try {
             if (preparedBatch.items.length !== uploadedItems.length) {
                 throw new HttpError(
@@ -2254,7 +2266,7 @@ export class FSService extends PuterService {
                 uploadedItemMap.set(uploadedItem.index, uploadedItem);
             }
 
-            const createInputs = preparedBatch.items.map((item) => {
+            const createItems = preparedBatch.items.map((item) => {
                 const uploadedItem = uploadedItemMap.get(item.index);
                 if (!uploadedItem) {
                     throw new HttpError(
@@ -2264,13 +2276,19 @@ export class FSService extends PuterService {
                     );
                 }
                 item.normalizedInput.size = uploadedItem.uploadedSize;
-                return this.#toCreateInput(
-                    item.normalizedInput,
-                    uploadedItem.objectKey,
-                );
+                return {
+                    input: this.#toCreateInput(
+                        item.normalizedInput,
+                        uploadedItem.objectKey,
+                    ),
+                    liveKey: item.existingEntry?.uuid,
+                };
             });
 
-            const fsEntries = await this.#createUploadedEntries(createInputs);
+            const fsEntries = await this.#createUploadedEntries(
+                createItems,
+                persistedKeys,
+            );
             return preparedBatch.items.map((item, index) => {
                 const fsEntry = fsEntries[index];
                 if (!fsEntry) {
@@ -2294,6 +2312,7 @@ export class FSService extends PuterService {
             await this.#cleanupPreparedBatchUploads(
                 preparedBatch,
                 uploadedItems,
+                persistedKeys,
             );
             throw error;
         }
@@ -3195,15 +3214,39 @@ export class FSService extends PuterService {
                 legacyCode: 'conflict',
             });
         }
-        await this.#moveObjectOntoKey(
+        const at = { bucket, region, size };
+        await this.#copyObjectOntoKey(
             session.objectKey,
             liveKey,
-            { bucket, region, size },
+            at,
             session.contentType,
         );
+        await this.#deleteMovedSource(session.objectKey, at);
     }
 
-    async #moveObjectOntoKey(
+    /** The staged overwrites among `items`, by the live key each moved onto. */
+    #promotedOverwrites(
+        items: Array<{
+            session: PendingUploadSession;
+            size: number;
+            bucket: string;
+            region: string;
+        }>,
+    ): Array<{
+        liveKey: string;
+        bucket: string;
+        region: string;
+        size: number;
+    }> {
+        return items.flatMap(({ session, ...location }) => {
+            const liveKey = session.overwriteTargetUid;
+            return liveKey && liveKey !== session.objectKey
+                ? [{ liveKey, ...location }]
+                : [];
+        });
+    }
+
+    async #copyObjectOntoKey(
         fromKey: string,
         toKey: string,
         at: { bucket: string; region: string; size: number },
@@ -3221,69 +3264,187 @@ export class FSService extends PuterService {
             at.region,
             at.size,
         );
+    }
+
+    /** Never throws: the copy already landed, so the source is only litter. */
+    async #deleteMovedSource(
+        key: string,
+        at: { bucket: string; region: string },
+    ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(
-                at.bucket,
-                fromKey,
-                at.region,
-            );
+            await this.stores.s3Object.deleteObject(at.bucket, key, at.region);
         } catch (e) {
-            // The destination is already right; the source is only litter.
             console.warn('[fs] moved object left behind:', e);
         }
     }
 
     /**
-     * Creates the rows for objects already uploaded. A row another writer
-     * created first keeps its uuid, so those bytes move onto that key.
+     * Creates the rows for objects uploaded under keys of their own. An
+     * overwrite moves its bytes onto the entry's key first, refused if the
+     * entry has left the path, and then replaces only that row. A new file
+     * whose path another writer took first moves onto that writer's key. Keys a
+     * new row took are added to `persistedKeys`, so a later failure's cleanup
+     * leaves them.
      */
     async #createUploadedEntries(
-        inputs: FSEntryCreateInput[],
+        items: Array<{ input: FSEntryCreateInput; liveKey?: string }>,
+        persistedKeys?: Set<string>,
     ): Promise<FSEntry[]> {
-        const entries = await this.stores.fsEntry.batchCreateEntries(
-            inputs,
-            true,
+        const overwrites = items.flatMap(({ input, liveKey }) =>
+            liveKey ? [{ input, liveKey }] : [],
         );
-        const raced = inputs.flatMap((input, index) => {
-            const liveKey = entries[index]?.uuid;
-            return liveKey && liveKey !== input.uuid
-                ? [{ input, index, liveKey }]
-                : [];
+        const entries = await this.#writeAfterCopies(
+            overwrites,
+            { checkTarget: true },
+            () =>
+                this.stores.fsEntry.batchCreateEntries(
+                    items.map(({ input, liveKey }) =>
+                        liveKey
+                            ? { ...input, uuid: liveKey, replaceOnly: true }
+                            : input,
+                    ),
+                    true,
+                ),
+        );
+
+        const raced = items.flatMap(({ input, liveKey }, index) => {
+            const heldBy = entries[index]?.uuid;
+            if (liveKey || !heldBy) return [];
+            if (heldBy === input.uuid) {
+                persistedKeys?.add(input.uuid);
+                return [];
+            }
+            return [{ input, index, liveKey: heldBy }];
         });
         if (raced.length === 0) return entries;
 
-        await Promise.all(
-            raced.map(({ input, liveKey }) =>
-                this.#moveObjectOntoKey(
-                    input.uuid,
-                    liveKey,
-                    {
-                        bucket: this.stores.s3Object.resolveBucket(
-                            input.bucket,
-                        ),
-                        region: this.stores.s3Object.resolveRegion(
-                            input.bucketRegion,
-                        ),
-                        size: input.size,
-                    },
-                    input.contentType,
+        const adopted = await this.#writeAfterCopies(
+            raced,
+            { checkTarget: false },
+            () =>
+                this.stores.fsEntry.batchCreateEntries(
+                    raced.map(({ input, liveKey }) => ({
+                        ...input,
+                        uuid: liveKey,
+                        replaceOnly: true,
+                    })),
+                    true,
                 ),
-            ),
         );
-        const adopted = await this.stores.fsEntry.batchCreateEntries(
-            raced.map(({ input, liveKey }) => ({ ...input, uuid: liveKey })),
-            true,
-        );
-        raced.forEach(({ index, liveKey }, i) => {
-            const entry = adopted[i];
-            if (entry?.uuid !== liveKey) {
-                throw new HttpError(409, 'Write target changed mid-write', {
-                    legacyCode: 'conflict',
-                });
-            }
-            entries[index] = entry;
+        raced.forEach(({ index }, i) => {
+            entries[index] = adopted[i]!;
         });
         return entries;
+    }
+
+    /**
+     * Copies each upload onto its `liveKey`, then runs `write` while the
+     * uploads' own keys are deleted. With `checkTarget`, the entry holding a
+     * key must still be at the upload's path. If a copy or `write` fails, the
+     * bytes already on a live key are recorded and the error is thrown.
+     */
+    async #writeAfterCopies<T>(
+        moves: Array<{ input: FSEntryCreateInput; liveKey: string }>,
+        { checkTarget }: { checkTarget: boolean },
+        write: () => Promise<T>,
+    ): Promise<T> {
+        const copies = await runWithConcurrencyLimitSettled(
+            moves,
+            8,
+            async ({ input, liveKey }) => {
+                if (checkTarget) await this.#assertStillAtPath(liveKey, input);
+                await this.#copyObjectOntoKey(
+                    input.uuid,
+                    liveKey,
+                    this.#objectLocationOf(input),
+                    input.contentType,
+                );
+            },
+        );
+        const failed = copies.find((result) => result.status === 'rejected');
+        if (failed?.status === 'rejected') {
+            await this.#recordMovedBytes(
+                moves.filter((_, i) => copies[i]?.status === 'fulfilled'),
+            );
+            throw failed.reason;
+        }
+        const dropped = runWithConcurrencyLimitSettled(moves, 8, ({ input }) =>
+            this.#deleteMovedSource(input.uuid, this.#objectLocationOf(input)),
+        );
+        try {
+            return await write();
+        } catch (error) {
+            await this.#recordMovedBytes(moves);
+            throw error;
+        } finally {
+            await dropped;
+        }
+    }
+
+    /**
+     * A cached row at the path is enough to go on: one that has moved since is
+     * refused by the replace itself. Anything else is confirmed on the
+     * primary.
+     */
+    async #assertStillAtPath(
+        uuid: string,
+        input: FSEntryCreateInput,
+    ): Promise<void> {
+        const atPath = (entry: FSEntry | null) =>
+            entry !== null && entryNamesMatch(entry.path, input.path);
+        if (atPath(await this.stores.fsEntry.getEntryByUuid(uuid))) return;
+        if (atPath(await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid)))
+            return;
+        throw new HttpError(409, 'Upload target has moved', {
+            legacyCode: 'conflict',
+        });
+    }
+
+    #objectLocationOf(input: FSEntryCreateInput): {
+        bucket: string;
+        region: string;
+        size: number;
+    } {
+        return {
+            bucket: this.stores.s3Object.resolveBucket(input.bucket),
+            region: this.stores.s3Object.resolveRegion(input.bucketRegion),
+            size: input.size,
+        };
+    }
+
+    /**
+     * Bytes already moved onto `liveKey` whose row write didn't land, because
+     * the file moved or was deleted meanwhile: the row still holding that key
+     * records their size, and with no row left the object is deleted.
+     */
+    async #recordMovedBytes(
+        moved: Array<
+            | { input: FSEntryCreateInput; liveKey: string }
+            | { liveKey: string; bucket: string; region: string; size: number }
+        >,
+    ): Promise<void> {
+        await Promise.all(
+            moved.map(async (item) => {
+                const { liveKey } = item;
+                const { bucket, region, size } =
+                    'input' in item ? this.#objectLocationOf(item.input) : item;
+                try {
+                    await this.stores.fsEntry.updateEntry(liveKey, { size });
+                } catch (error) {
+                    if (
+                        !(error instanceof HttpError) ||
+                        error.statusCode !== 404
+                    ) {
+                        console.error(
+                            '[fs] moved bytes left unrecorded',
+                            error,
+                        );
+                        return;
+                    }
+                    await this.#deleteUploadedObject(bucket, liveKey, region);
+                }
+            }),
+        );
     }
 
     async completeUrlWrite(
@@ -3403,10 +3564,25 @@ export class FSService extends PuterService {
                 createInput.size = uploaded;
             }
 
-            const fsEntry = await this.stores.fsEntry.completePendingEntry(
-                session,
-                createInput,
-            );
+            let fsEntry: FSEntry;
+            try {
+                fsEntry = await this.stores.fsEntry.completePendingEntry(
+                    session,
+                    createInput,
+                );
+            } catch (error) {
+                await this.#recordMovedBytes(
+                    this.#promotedOverwrites([
+                        {
+                            session,
+                            size: createInput.size,
+                            bucket: reconcileBucket,
+                            region: reconcileRegion,
+                        },
+                    ]),
+                );
+                throw error;
+            }
             await this.#settleSessionUploadReservations([session]);
             this.#emitFsEvent(
                 session.overwriteTargetUid ? 'fs.write.file' : 'fs.create.file',
@@ -3619,24 +3795,40 @@ export class FSService extends PuterService {
             item.finalData.size = uploaded;
         }
 
+        const promotions = completionItems.map((item) => ({
+            session: item.session,
+            size: item.finalData.size ?? item.session.size,
+            bucket:
+                item.session.bucket ??
+                item.finalData.bucket ??
+                this.#resolveBucket(),
+            region:
+                item.session.bucketRegion ??
+                item.finalData.bucketRegion ??
+                this.#resolveBucketRegion(),
+        }));
         // Each staged overwrite goes onto its live key before any row moves.
         // A failure here leaves the sessions as any other one does, rather
         // than pending with their leases still held.
         try {
-            await Promise.all(
-                completionItems.map((item) =>
-                    this.#promoteStagedOverwrite(
-                        item.session,
-                        item.finalData.size ?? item.session.size,
-                        item.session.bucket ??
-                            item.finalData.bucket ??
-                            this.#resolveBucket(),
-                        item.session.bucketRegion ??
-                            item.finalData.bucketRegion ??
-                            this.#resolveBucketRegion(),
-                    ),
+            const promoted = await Promise.allSettled(
+                promotions.map(({ session, size, bucket, region }) =>
+                    this.#promoteStagedOverwrite(session, size, bucket, region),
                 ),
             );
+            const refused = promoted.find(
+                (result) => result.status === 'rejected',
+            );
+            if (refused?.status === 'rejected') {
+                await this.#recordMovedBytes(
+                    this.#promotedOverwrites(
+                        promotions.filter(
+                            (_, i) => promoted[i]?.status === 'fulfilled',
+                        ),
+                    ),
+                );
+                throw refused.reason;
+            }
         } catch (error) {
             try {
                 await this.stores.fsEntry.markPendingEntriesFailed(
@@ -3651,13 +3843,38 @@ export class FSService extends PuterService {
             throw error;
         }
 
-        const completedEntries =
-            await this.stores.fsEntry.batchCompletePendingEntries(
-                completionItems.map((item) => ({
-                    session: item.session,
-                    finalData: item.finalData,
-                })),
-            );
+        let completedEntries: FSEntry[];
+        try {
+            completedEntries =
+                await this.stores.fsEntry.batchCompletePendingEntries(
+                    completionItems.map((item) => ({
+                        session: item.session,
+                        finalData: item.finalData,
+                    })),
+                );
+        } catch (error) {
+            await this.#recordMovedBytes(this.#promotedOverwrites(promotions));
+            // A promoted session's staged object is gone, so only it is spent;
+            // the others stay pending for a retry.
+            const spent = completionItems
+                .map((item) => item.session)
+                .filter(
+                    (session) =>
+                        session.overwriteTargetUid &&
+                        session.overwriteTargetUid !== session.objectKey,
+                );
+            if (spent.length > 0) {
+                try {
+                    await this.stores.fsEntry.markPendingEntriesFailed(
+                        spent.map((session) => session.sessionId),
+                        this.#toErrorMessage(error),
+                    );
+                } finally {
+                    await this.#releaseSessionUploadReservations(spent);
+                }
+            }
+            throw error;
+        }
         await this.#settleSessionUploadReservations(
             completionItems.map((item) => item.session),
         );
@@ -3809,7 +4026,9 @@ export class FSService extends PuterService {
             streamBudgetFor(normalizedInput.size, storageBudget),
         );
         drawKnownLength(uploadBody, normalizedInput.size, storageBudget);
-        const objectKey = existingEntry?.uuid ?? uuidv4();
+        // An overwrite uploads under its own key too, and moves onto the
+        // entry's key only once the write is accepted.
+        const objectKey = uuidv4();
         let contentHashSha256: string | null;
         let fsEntry: FSEntry | undefined;
         try {
@@ -3851,19 +4070,18 @@ export class FSService extends PuterService {
                 : uploadBody.contentHashSha256;
 
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
-            [fsEntry] = await this.#createUploadedEntries([createInput]);
+            [fsEntry] = await this.#createUploadedEntries([
+                { input: createInput, liveKey: existingEntry?.uuid },
+            ]);
             if (!fsEntry) {
                 throw new Error('Failed to create entry');
             }
         } catch (error) {
-            // An overwrite's key is the live object; a new key is ours to drop.
-            if (!existingEntry) {
-                await this.#deleteUploadedObject(
-                    normalizedInput.bucket,
-                    objectKey,
-                    normalizedInput.bucketRegion,
-                );
-            }
+            await this.#deleteUploadedObject(
+                normalizedInput.bucket,
+                objectKey,
+                normalizedInput.bucketRegion,
+            );
             throw error;
         }
 
@@ -3963,17 +4181,18 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map((update): PromiseSettledResult<FSEntry> =>
-            isValid(update)
-                ? stored[next++]
-                : {
-                      status: 'rejected',
-                      reason: new HttpError(
-                          400,
-                          'Invalid file entry identifier for thumbnail update',
-                          { legacyCode: 'bad_request' },
-                      ),
-                  },
+        return updates.map(
+            (update): PromiseSettledResult<FSEntry> =>
+                isValid(update)
+                    ? stored[next++]
+                    : {
+                          status: 'rejected',
+                          reason: new HttpError(
+                              400,
+                              'Invalid file entry identifier for thumbnail update',
+                              { legacyCode: 'bad_request' },
+                          ),
+                      },
         );
     }
 
