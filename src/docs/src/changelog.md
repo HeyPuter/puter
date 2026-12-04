@@ -9,6 +9,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 3, 2026
 
+- Changed [`puter.ai.chat()`](/AI/chat/) so a request that every provider turns away with a rate limit waits as long as the provider asks, up to 10 seconds, and tries once more instead of failing. See [Providers](/AI/chat/#providers).
 - Changed [`puter.ai.chat()`](/AI/chat/) so providers that turn a request away with a rate limit don't count toward its three attempts, and a streamed response that fails before it sends any output moves to the next provider that serves the model instead of ending with an error. See [Providers](/AI/chat/#providers).
 - Changed [`puter.ai.chat()`](/AI/chat/) so a `puterId` from [`puter.ai.listModels()`](/AI/listModels/), such as `openrouter:meta/muse-spark-1.2`, runs on that provider first, as if `provider` were set. Other model names let Puter choose the provider. See [Providers](/AI/chat/#providers).
 - Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.
