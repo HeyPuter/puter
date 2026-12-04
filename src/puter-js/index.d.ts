@@ -38,6 +38,8 @@ export type {
     AIMessageContent,
     BuiltInTool,
     ChatMessage,
+    ChatModel,
+    ChatModelFields,
     ChatOptions,
     ServiceSpeed,
     ChatResponse,

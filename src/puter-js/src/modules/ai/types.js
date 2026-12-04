@@ -686,3 +686,36 @@ export {};
  * @typedef {{ type: 'error'; error: { code?: string; message?: string } & Record<string, unknown>; code?: string; message?: string }} RealtimeErrorEvent */
 /** Native provider events retain their provider-owned fields.
  * @typedef {Record<string, RealtimeServerEvent> & { text: RealtimeTextEvent; audio: RealtimeAudioEvent; transcript: RealtimeTranscriptEvent; interrupted: RealtimeInterruptedEvent; 'turn.done': RealtimeTurnDoneEvent; error: RealtimeErrorEvent; ready: { type: 'ready'; model: string; provider: 'openai'; reconnected?: boolean }; reconnecting: { type: 'reconnecting'; code: number; reason: string }; context_trimmed: { type: 'context_trimmed'; omittedItems: number }; close: { type: 'close'; code: number; reason: string } }} RealtimeEventMap */
+
+/**
+ * The fields every chat model entry has.
+ *
+ * @typedef {Object} ChatModelFields
+ * @property {string} id The model's ID on its provider.
+ * @property {string} puterId The qualified `<service>:<provider>/<model>` name. Passing it as
+ * `model` to `chat()` sends the request to that service first.
+ * @property {string} provider The Puter provider that serves this entry, such as `'claude'` or
+ * `'openrouter'`.
+ * @property {string[]} aliases Other names `chat()` accepts for this model.
+ * @property {number} context Context window, in tokens.
+ * @property {number} max_tokens Most output tokens one response can have.
+ * @property {string} costs_currency Unit of the values in `costs`, such as `'usd-cents'`.
+ * @property {Record<string, number>} costs Prices by usage type. `tokens` is how many tokens each
+ * token price covers; the other keys, such as `input_tokens` and `output_tokens`, are prices.
+ * @property {string} input_cost_key The `costs` key that holds the input token price.
+ * @property {string} output_cost_key The `costs` key that holds the output token price.
+ * @property {string} [name] Display name.
+ * @property {string} [description] Short description from the provider.
+ * @property {{ input: string[], output: string[] }} [modalities] Input and output types, such as
+ * `'text'`, `'image'` and `'pdf'`.
+ * @property {boolean} [tool_call] Whether the model accepts `tools`.
+ * @property {boolean} [open_weights] Whether the model's weights are public.
+ * @property {string} [release_date] Release date, as `YYYY-MM-DD`.
+ * @property {string} [knowledge] Training data cutoff, as `YYYY-MM`.
+ */
+
+/**
+ * A chat model, as `listModels()` returns it. Some providers add fields of their own.
+ *
+ * @typedef {ChatModelFields & Record<string, unknown>} ChatModel
+ */
