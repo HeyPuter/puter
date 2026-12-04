@@ -310,6 +310,7 @@ export class AzureChatProvider implements IChatProvider {
                 setUsageCosts,
                 setUsageDetails,
             }) => {
+                if (!usage) return undefined;
                 const cachedTokens =
                     usage.prompt_tokens_details?.cached_tokens ?? 0;
                 const trackedUsage = {

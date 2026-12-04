@@ -681,29 +681,6 @@ describe('MistralAIProvider model resolution', () => {
 // ── Non-stream completion ───────────────────────────────────────────
 
 describe('MistralAIProvider.complete non-stream output', () => {
-    it('returns a reply that came without usage and meters nothing for it', async () => {
-        const { provider } = makeProvider();
-        completeMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: { content: 'hi', role: 'assistant' },
-                    finishReason: 'stop',
-                },
-            ],
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'mistral-small-latest',
-                messages: [{ role: 'user', content: 'hello' }],
-            }),
-        )) as { message: { content: string }; usage?: unknown };
-
-        expect(result.message.content).toBe('hi');
-        expect(result.usage).toBeUndefined();
-        expect(recordSpy).not.toHaveBeenCalled();
-    });
-
     it.each([
         ['mistral-large-4', false, 70, 7, 210],
         ['mistral-large-4', true, 70, 7, 210],

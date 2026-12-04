@@ -426,7 +426,7 @@ export class MistralAIProvider implements IChatProvider {
                     delta?: unknown;
                 }) => (choice.delta as any).toolCalls,
                 coerce_completion_usage: (completion: ChatCompletionResponse) =>
-                    completion.usage && coerceMistralUsage(completion.usage),
+                    coerceMistralUsage(completion.usage),
             },
             completion: completion as ChatCompletionResponse,
             stream,

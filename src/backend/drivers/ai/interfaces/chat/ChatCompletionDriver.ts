@@ -1117,7 +1117,12 @@ export class ChatCompletionDriver extends PuterDriver {
                         const messageResult = result as IChatMessageResult;
                         const details =
                             messageResult.usageDetails ??
-                            usageDetailsFromUsage(messageResult.usage, model);
+                            (messageResult.usage
+                                ? usageDetailsFromUsage(
+                                      messageResult.usage,
+                                      model,
+                                  )
+                                : undefined);
                         messageResult.usageDetails = {
                             ...details,
                             serviceSpeed:

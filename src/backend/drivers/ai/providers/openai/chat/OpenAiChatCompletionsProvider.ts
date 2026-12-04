@@ -312,6 +312,7 @@ export class OpenAiChatProvider implements IChatProvider {
                 setUsageCosts,
                 setUsageDetails,
             }) => {
+                if (!usage) return undefined;
                 const serviceSpeed = servedServiceSpeed({ service_tier });
                 // GPT-5.6 and later report cache writes inside
                 // `prompt_tokens`, like cached reads; Chat Completions only

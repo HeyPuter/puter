@@ -1130,23 +1130,21 @@ export const handle_completion_output = async (
     // nobody and charged to nobody.
     const ret = completion.choices[0];
     const completion_usage = deviations.coerce_completion_usage(completion);
-    ret.usage =
-        completion_usage &&
-        (usage_calculator
-            ? usage_calculator({
-                  ...completion,
-                  usage: completion_usage,
-                  setUsageCosts: (c) => {
-                      ret.usageCosts = c;
-                  },
-                  setUsageDetails: (d) => {
-                      ret.usageDetails = d;
-                  },
-              })
-            : {
-                  input_tokens: completion_usage.prompt_tokens,
-                  output_tokens: completion_usage.completion_tokens,
-              });
+    ret.usage = usage_calculator
+        ? usage_calculator({
+              ...completion,
+              usage: completion_usage,
+              setUsageCosts: (c) => {
+                  ret.usageCosts = c;
+              },
+              setUsageDetails: (d) => {
+                  ret.usageDetails = d;
+              },
+          })
+        : completion_usage && {
+              input_tokens: completion_usage.prompt_tokens,
+              output_tokens: completion_usage.completion_tokens,
+          };
     if (usage_calculator && ret.usageDetails === undefined) {
         const usageDetails = usageDetailsFromTrackedUsage(ret.usage);
         if (usageDetails) ret.usageDetails = usageDetails;
