@@ -39,6 +39,7 @@ import { readProviderKey } from '../../../../util/aiProviderKey.js';
 import { BytePlusImageProvider } from '../../providers/byteplus/image/BytePlusImageProvider.js';
 import { CloudflareImageProvider } from '../../providers/cloudflare/image/CloudflareImageProvider.js';
 import { GeminiImageProvider } from '../../providers/gemini/image/GeminiImageProvider.js';
+import { MiniMaxImageProvider } from '../../providers/minimax/image/MiniMaxImageProvider.js';
 import { OpenAiImageProvider } from '../../providers/openai/image/OpenAiImageProvider.js';
 import { ReplicateImageGenerationProvider } from '../../providers/replicate/image/ReplicateImageGenerationProvider.js';
 import { resolveImageSize } from './imageDimensions.js';
@@ -73,6 +74,7 @@ export class ImageGenerationDriver extends PuterDriver {
         'xai-image-generation',
         'replicate-image-generation',
         'byteplus-image-generation',
+        'minimax-image-generation',
     ];
     readonly isDefault = true;
 
@@ -489,6 +491,13 @@ export class ImageGenerationDriver extends PuterDriver {
                     },
                     m,
                 );
+        }
+
+        const minimax = providers.minimax;
+        const minimaxKey = readProviderKey(minimax);
+        if (minimaxKey) {
+            this.#providers['minimax-image-generation'] =
+                new MiniMaxImageProvider(minimaxKey, minimax?.apiBaseUrl, m);
         }
     }
 

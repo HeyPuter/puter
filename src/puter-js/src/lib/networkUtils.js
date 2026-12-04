@@ -929,6 +929,10 @@ async function classifyRetry(outcome, ctx) {
     // exponential one when it's waiting on the account's own requests).
     if (status === GATE_REJECT_STATUS) {
         if (isQuotaRejection(parsed)) return null;
+        // Some generation requests cannot be replayed after dispatch.
+        if ([parsed, parsed?.error].some(
+            (e) => e?.code === 'upstream_rate_limited' && e.retryable === false,
+        )) return null;
         return isCreditHoldRejection(parsed)
             ? creditHoldRetry(ctx)
             : gateRetry(ctx);
@@ -1136,7 +1140,7 @@ function fetchUrl(url, opts = {}) {
     // `retry:true`; nothing retries when `retry:false` (writes/uploads).
     const idempotent = method === 'GET' || method === 'HEAD';
     const retrySafe = retry === false ? false : retry === true || idempotent;
-    // A 429 is the exception: the request never ran, so a write replays too.
+    // A local rate gate rejects before the request runs, so a write replays too.
     const retryGated = retry !== false;
 
     const loggingOn = () => globalThis.puter?.apiCallLogger?.isEnabled();

@@ -711,7 +711,7 @@ describe('transient retry', () => {
         expect(xhrs.length).toBe(1);
     });
 
-    // A 429 comes from a gate that runs before the handler, so nothing was
+    // A local 429 comes from a gate that runs before the handler, so nothing was
     // applied and a write is as safe to replay as a read. Uploads and bursts
     // of driver writes are the callers this matters to.
     it('retries a POST on 429 even though 503 would not', async () => {
@@ -726,6 +726,29 @@ describe('transient retry', () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect((await p).status).toBe(200);
         expect(xhrs.length).toBe(2);
+        vi.useRealTimers();
+    });
+
+    it.each([
+        { code: 'upstream_rate_limited', retryable: false },
+        { error: { code: 'upstream_rate_limited', retryable: false } },
+    ])('returns an upstream 429 to a write without replaying it (%j)', async (body) => {
+        const xhrs = installFakeXHR(sequence(respond({ status: 429, body })));
+        const resp = await fetchUrl('https://api.example/x', { method: 'POST' });
+        expect(resp.status).toBe(429);
+        expect(xhrs).toHaveLength(1);
+    });
+
+    it('still retries an upstream 429 without a replay restriction on a write', async () => {
+        vi.useFakeTimers();
+        const xhrs = installFakeXHR(sequence(
+            respond({ status: 429, body: { code: 'upstream_rate_limited' } }),
+            respond({ status: 200, body: {} }),
+        ));
+        const result = fetchUrl('https://api.example/x', { method: 'POST' });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect((await result).status).toBe(200);
+        expect(xhrs).toHaveLength(2);
         vi.useRealTimers();
     });
 

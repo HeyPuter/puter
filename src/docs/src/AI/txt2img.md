@@ -36,11 +36,11 @@ Additional settings for the generation request. Available options depend on the 
 | `aspect_ratio` | `String` | Aspect ratio (e.g., `'16:9'`). See [Output dimensions](#output-dimensions). |
 | `width` | `Number` | Output width in pixels. Set it together with `height`. See [Output dimensions](#output-dimensions). |
 | `height` | `Number` | Output height in pixels. Set it together with `width`. See [Output dimensions](#output-dimensions). |
-| `input_images` | `Array<String \| Blob>` | Input image(s) for image-to-image. Works with every provider. See [Input images (image-to-image)](#input-images-image-to-image). |
+| `input_images` | `Array<String \| Blob>` | Input image(s) for image-to-image. See [Input images (image-to-image)](#input-images-image-to-image). |
 | `input_image` | `String \| Blob` | Single-image shorthand for `input_images`. |
 | `input_image_mime_type` | `String` | MIME type of the input image(s), e.g. `'image/png'`. Used as a fallback when the type cannot be detected from the input. Pass it when supplying raw base64 without a data-URI prefix. |
 | `puter_output_path` | `String` | When set, the generated image is automatically saved to this path on the Puter filesystem. Relative paths are resolved against the app's data directory (or `~/` outside an app). The caller must have write permission to the destination. See [Saving to Puter filesystem](#saving-to-puter-filesystem). |
-| `provider` | `String` | Optional provider: `'openai'`, `'gemini'`, `'cloudflare'`, `'xai'`, `'replicate'`, `'byteplus'`. This is a preference: if it does not offer the requested model, Puter selects a provider that does. Selecting a route excluded by data policy returns `bad_request` instead. Inferred from `model` when omitted; use a provider-prefixed model ID to select an exact provider. |
+| `provider` | `String` | Optional provider: `'openai'`, `'gemini'`, `'cloudflare'`, `'xai'`, `'replicate'`, `'byteplus'`, `'minimax'`. This is a preference: if it does not offer the requested model, Puter selects a provider that does. Selecting a route excluded by data policy returns `bad_request` instead. Inferred from `model` when omitted; use a provider-prefixed model ID to select an exact provider. |
 | `test_mode` | `Boolean` | When `true`, returns a sample image without using credits |
 
 Some models accept additional options or handle these options differently. See [Model-specific features](#model-specific-features).
@@ -77,7 +77,7 @@ Invalid, non-positive, or non-finite dimensions fail with `bad_request`.
 
 ## Input images (image-to-image)
 
-To pass input images for image-to-image, use `input_images`, which works with every provider. For a single image, `input_image` is a shorthand. Each entry can be a **public URL**, a **data-URI**, **raw base64**, the **path of a file** in the user's Puter filesystem, or a **`Blob` or `File`**. Every form works with every provider.
+To pass input images for image-to-image, use `input_images` with a model that accepts reference images. For a single image, `input_image` is a shorthand. Each entry can be a **public URL**, a **data-URI**, **raw base64**, the **path of a file** in the user's Puter filesystem, or a **`Blob` or `File`**.
 
 Puter reads a Puter file with the caller's access, so a file the caller can't read fails with `access_denied` before generating. The file must be a PNG, JPEG, WebP or GIF image, and the Puter files one request names can be up to 32 MiB together. The `maskImage` option takes the same forms.
 
@@ -110,6 +110,12 @@ Available when `provider: 'openai'` or inferred from model (`gpt-image-2.6-sunbu
 | `ratio` | `Object` | Aspect ratio with `w` and `h` properties. All GPT Image models accept dynamic sizes subject to provider limits (16-pixel steps, 3:1 maximum ratio, 3840-pixel edge cap). When you pass an aspect ratio, OpenAI scales it up to a size within its pixel-count limits. |
 
 For more details, see the [OpenAI API reference](https://platform.openai.com/docs/api-reference/images/create).
+
+### MiniMax models
+
+Use `provider: 'minimax'` for `minimax-h3-image` (default) or select `minimax-h3-image-highspeed`. Both generate one image from text. Reference images and masks are unsupported.
+
+With exact pixel dimensions, the output must contain 655,360 to 20,000,000 pixels. With an aspect ratio or automatic sizing, `quality` selects `1K` (default), `2K`, or `4K`. Both sizing methods accept ratios from 1:3 through 3:1.
 
 ### Gemini models
 
