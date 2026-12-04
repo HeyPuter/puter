@@ -18,7 +18,7 @@
  */
 
 import type { RequestHandler } from 'express';
-import { Readable } from 'node:stream';
+import { finished, Readable } from 'node:stream';
 import type { puterClients } from '../../../clients';
 import type { puterServices } from '../../../services';
 import type { puterStores } from '../../../stores';
@@ -136,7 +136,7 @@ function sendFetchResponse(
     const nodeStream = Readable.fromWeb(response.body as never);
     nodeStream.on('error', () => res.destroy());
     // A client that leaves stops the worker's stream, which has no other reader.
-    res.on('close', () => nodeStream.destroy());
+    finished(res, () => nodeStream.destroy());
     nodeStream.pipe(res);
     // `compression()` holds output until it is flushed, so without this a
     // streamed body reaches the client only when it ends.
