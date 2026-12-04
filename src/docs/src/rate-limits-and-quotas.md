@@ -74,6 +74,8 @@ Shared by chat, image generation, video, TTS, speech and OCR. Each interface and
 
 A chat completion counts as a concurrent request until the model finishes it, even if your app disconnects first, because the model keeps generating and the completion is still billed. That's at most 10 minutes after the disconnect.
 
+When every provider for a chat model turns a request away with a rate limit, Puter waits as long as the provider asks, up to 10 seconds (1 second when it doesn't say), and tries once more. A request that would wait longer fails with `429 upstream_rate_limited`. See [Providers](/AI/chat/#providers).
+
 | Input                                          | Limit            |
 | ---------------------------------------------- | ---------------- |
 | Text for `txt2speech()`                        | 3,000 characters |
@@ -84,8 +86,10 @@ A chat completion counts as a concurrent request until the model finishes it, ev
 | Video URL in a chat message, Gemini models     | 20 MB            |
 | File attached to a chat message, Claude models | 30 MB            |
 | File attached to a chat message, OpenAI models | 5 MB             |
+| Puter files per chat request                   | 1,500            |
+| Puter files per chat request, combined size    | 128 MiB          |
 
-An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
+An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request with more Puter files than the limit fails with `400 bad_request`, and one whose Puter files are larger than the limit combined fails with `413 input_too_large`. In both cases no file is read and the model isn't called. Each attachment counts, even when several name the same file. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
 
 A URL given as the audio for [`speech2txt()`](/AI/speech2txt/) or [`speech2speech()`](/AI/speech2speech/), or as the input for [`img2txt()`](/AI/img2txt/), has 60 seconds to finish downloading. A slower one fails with `400 bad_request`.
 

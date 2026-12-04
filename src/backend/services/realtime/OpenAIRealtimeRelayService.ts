@@ -1155,13 +1155,15 @@ export class OpenAIRealtimeRelayService extends PuterService {
                     identity?.type === 'app-under-user'
                         ? identity.session
                         : undefined;
-                if (!(
-                    sessionUids?.has(sessionUid ?? '') ||
-                    sessionUids?.has(parentUid ?? '') ||
-                    (tokenUid &&
-                        identity?.type === 'access-token' &&
-                        identity.token_uid === tokenUid)
-                ))
+                if (
+                    !(
+                        sessionUids?.has(sessionUid ?? '') ||
+                        sessionUids?.has(parentUid ?? '') ||
+                        (tokenUid &&
+                            identity?.type === 'access-token' &&
+                            identity.token_uid === tokenUid)
+                    )
+                )
                     return;
                 if (token) {
                     kv.del(realtimeAuthKey(token));
@@ -1530,7 +1532,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
             const check: EventMap['ai.prompt.validate'] = {
                 username: actor!.user?.username || '',
                 kind: 'realtime',
-                actor,
+                actor: actor!,
                 completionId,
                 allow: true,
                 intended_service: METERING_DRIVER,
@@ -2376,7 +2378,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
                     code,
                 },
                 'info',
-                { dedup: true, channel: 'ai_providers' },
+                { channel: 'ai_providers' },
             );
             // The holds are released once this charge is recorded.
             meter(

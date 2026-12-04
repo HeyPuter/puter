@@ -20,9 +20,11 @@ A string containing the provider you want to list the models for.
 
 ## Return value
 
-Resolves to an array of model objects. Each object always contains `id` and `provider`, and may include fields such as `name`, `aliases`, `context`, `max_tokens`, and a `cost` object (`currency`, `tokens`, `input` and `output` costs in cents). Additional provider-specific capability fields may also be present.
+Resolves to an array of model objects. Each object has `id`, `puterId`, `provider`, `aliases`, `context`, `max_tokens`, `costs_currency`, `costs`, `input_cost_key`, and `output_cost_key`. Most also have `name`, and many have `modalities`, `tool_call`, `release_date`, and other details. Some providers add fields of their own.
 
-The `puterId` field contains the qualified model name in `<service>:<provider>/<model>` form. Pass this name as the `model` option to [`puter.ai.chat()`](/AI/chat/). The `id` field and aliases also remain accepted model names. When an upstream catalog supplies no provider namespace, the qualified name uses the service name as its namespace.
+The `costs` object holds prices in the currency unit that `costs_currency` names, such as `usd-cents`. Its `tokens` field is how many tokens each token price covers. The `input_cost_key` and `output_cost_key` fields name the `costs` keys that hold the input and output token prices.
+
+The `puterId` field contains the qualified model name in `<service>:<provider>/<model>` form. Pass it as the `model` option to [`puter.ai.chat()`](/AI/chat/) to send the request to that service first. The `id` field and aliases also work as model names, and let Puter choose the service. See [Providers](/AI/chat/#providers). When an upstream catalog supplies no provider namespace, the qualified name uses the service name as its namespace.
 
 Example model entry:
 
@@ -33,14 +35,19 @@ Example model entry:
     "puterId": "anthropic:anthropic/claude-opus-4-8",
     "provider": "claude",
     "name": "Claude Opus 4.8",
-    "aliases": ["claude-opus-4-8-latest"],
-    "context": 200000,
-    "max_tokens": 64000,
-    "cost": {
-      "currency": "usd-cents",
+    "aliases": ["claude-opus-4-8-latest", "claude-opus-4.8", "anthropic/claude-opus-4-8"],
+    "context": 1000000,
+    "max_tokens": 128000,
+    "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] },
+    "tool_call": true,
+    "costs_currency": "usd-cents",
+    "input_cost_key": "input_tokens",
+    "output_cost_key": "output_tokens",
+    "costs": {
       "tokens": 1000000,
-      "input": 500,
-      "output": 2500
+      "input_tokens": 500,
+      "cache_read_input_tokens": 50,
+      "output_tokens": 2500
     }
   }
 ]
