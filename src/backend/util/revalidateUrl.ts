@@ -55,8 +55,5 @@ export async function resolveRevalidateUrl(
         return null;
     }
     if (!provider) return null;
-    // Without an origin the URL would be relative to whatever page opens it.
-    const origin = (deps.config.origin ?? '').replace(/\/$/, '');
-    if (!origin) return null;
-    return `${origin}/auth/oidc/${provider}/start?flow=revalidate&user_uuid=${encodeURIComponent(user.uuid)}`;
+    return `${deps.config.origin}/auth/oidc/${provider}/start?flow=revalidate&user_uuid=${encodeURIComponent(user.uuid)}`;
 }

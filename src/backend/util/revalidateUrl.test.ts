@@ -60,7 +60,7 @@ const listen = (listener: EventListener<'auth.reauth.options'>) => {
 const user = { id: 41, uuid: uuidv4() };
 
 const deps = (linkedProvider: () => Promise<string | null>) => ({
-    config: { origin: `${ORIGIN}/` } as IConfig,
+    config: { origin: ORIGIN } as IConfig,
     event: server.clients.event,
     oidc: { getLinkedProviderForUser: linkedProvider },
 });
@@ -81,16 +81,6 @@ describe('resolveRevalidateUrl', () => {
             { userId: user.id, userUuid: user.uuid, revalidateUrl: null },
         ]);
         expect(linkedProvider).not.toHaveBeenCalled();
-    });
-
-    it('returns null rather than a relative URL when no origin is configured', async () => {
-        const linked = vi.fn(async () => 'google');
-        const url = await resolveRevalidateUrl(user, {
-            ...deps(linked),
-            config: {} as IConfig,
-        });
-
-        expect(url).toBeNull();
     });
 
     it('builds the core OIDC URL when no listener supplies one', async () => {

@@ -801,7 +801,7 @@ export class AuthController extends PuterController {
         },
     })
     async handleRevalidateDone(_req: Request, res: Response): Promise<void> {
-        const origin = this.config.origin ?? '';
+        const origin = this.config.origin;
         res.set('Content-Type', 'text/html; charset=utf-8');
         res.send(`<!DOCTYPE html><html><head><title>Re-validated</title></head><body><script>
 (function(){
@@ -2411,7 +2411,7 @@ if (window.opener) {
             { expiresIn: '1h' },
         );
 
-        const origin = this.config.origin ?? '';
+        const origin = this.config.origin;
         const link = `${origin}/action/set-new-password?token=${encodeURIComponent(jwt)}`;
 
         if (this.clients.email) {
@@ -2894,7 +2894,7 @@ if (window.opener) {
         );
 
         if (this.clients.email) {
-            const origin = this.config.origin ?? '';
+            const origin = this.config.origin;
             const link = `${origin}/change_email/confirm?token=${encodeURIComponent(linkJwt)}`;
             try {
                 await this.clients.email.send(

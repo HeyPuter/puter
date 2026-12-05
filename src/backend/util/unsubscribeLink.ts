@@ -43,7 +43,7 @@ export const unsubscribeUrl = (
     userUuid: string,
     secret: string,
 ): string =>
-    `${origin.replace(/\/+$/, '')}/unsubscribe?user_uuid=${encodeURIComponent(userUuid)}&token=${unsubscribeToken(userUuid, secret)}`;
+    `${origin}/unsubscribe?user_uuid=${encodeURIComponent(userUuid)}&token=${unsubscribeToken(userUuid, secret)}`;
 
 export const unsubscribeTokenValid = (
     userUuid: string,

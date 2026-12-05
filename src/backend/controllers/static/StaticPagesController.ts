@@ -55,7 +55,7 @@ const protectUnsubscribeResponse = (res: Response) => {
 
 export class StaticPagesController extends PuterController {
     registerRoutes(router: PuterRouter) {
-        const origin = this.config.origin ?? '';
+        const origin = this.config.origin;
         const docsOrigin = (() => {
             const d = this.config.domain;
             return d ? `https://docs.${d}` : '';

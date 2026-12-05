@@ -118,6 +118,16 @@ export const loadConfig = (): IConfig => {
     if (config.origin === undefined) {
         config.origin = `${protocol}://${domain}${portSuffix}`;
     }
+    // Every link the server builds back to itself (OIDC callbacks, redirects,
+    // emails) hangs off `origin`, so a deployment without a usable one can't run.
+    const origin =
+        typeof config.origin === 'string' ? URL.parse(config.origin) : null;
+    if (origin?.protocol !== 'https:' && origin?.protocol !== 'http:') {
+        throw new Error(
+            `[config] \`origin\` must be an http(s) URL, got ${JSON.stringify(config.origin)}`,
+        );
+    }
+    config.origin = origin.origin;
     // API lives on the `api.` subdomain on the same host+port as the main
     // origin (see PuterRouter subdomain handling in server.ts). Compute it
     // from pub_port/domain so a single-port override (e.g. port: 5101) flows

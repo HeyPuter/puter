@@ -27,7 +27,7 @@ const tokenOf = (url: string) => new URL(url).searchParams.get('token')!;
 
 describe('unsubscribeUrl', () => {
     it('links to /unsubscribe with the uuid and a token', () => {
-        const url = unsubscribeUrl('https://puter.test/', UUID, SECRET);
+        const url = unsubscribeUrl('https://puter.test', UUID, SECRET);
         expect(url).toMatch(
             new RegExp(
                 `^https://puter\\.test/unsubscribe\\?user_uuid=${UUID}&token=[A-Za-z0-9_-]{22}$`,
