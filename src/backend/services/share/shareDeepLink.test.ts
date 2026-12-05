@@ -73,10 +73,8 @@ describe('shareDeepLink', () => {
         );
     });
 
-    // A self-hoster's origin may carry a port, and may or may not end in a
-    // slash; neither should produce `//?shared=`.
-    it('tolerates a trailing slash on the origin', () => {
-        expect(shareDeepLink('http://localhost:4100/', '/a/b/c')).toBe(
+    it('keeps a self-hoster\'s port', () => {
+        expect(shareDeepLink('http://localhost:4100', '/a/b/c')).toBe(
             'http://localhost:4100/?shared=%2Fa%2Fb%2Fc',
         );
     });

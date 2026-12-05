@@ -74,7 +74,7 @@ export const shared_uids_from_paths = (paths) => {
  * @returns {string}
  */
 export const share_link_for = ({ owner, uid, name }, origin = window.location.origin) =>
-    `${origin.replace(/\/+$/, '')}/?shared=${encodeURIComponent(`/${owner}/${uid}/${name}`)}`;
+    `${origin}/?shared=${encodeURIComponent(`/${owner}/${uid}/${name}`)}`;
 
 /** The shared item itself, as opposed to something inside it. */
 export const is_share_root = (abs_path) =>

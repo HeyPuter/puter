@@ -755,7 +755,9 @@ interface IConfigOptional {
     teams_allowed_email_domains?: string[];
     /**
      * Fully-qualified externally-visible URL (protocol + domain + port).
-     * Computed from `protocol`/`domain`/`pub_port` if unset.
+     * Computed from `protocol`/`domain`/`pub_port` if unset. `loadConfig`
+     * refuses to boot without a valid one and reduces it to a bare origin, so
+     * it is always set and never ends in a slash.
      */
     origin: string;
     /**
@@ -1449,6 +1451,7 @@ export interface IExtensionConfig {
 export type IConfig = Partial<IConfigOptional> & {
     extensions: string[];
     port: number;
+    origin: string;
 } & IExtensionConfig;
 
 // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types

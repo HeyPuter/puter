@@ -654,7 +654,7 @@ export class SignInService extends PuterService {
             (await this.#claimExposureNotice(user, tag))
         ) {
             try {
-                const origin = this.config.origin ?? '';
+                const origin = this.config.origin;
                 notified =
                     (await this.clients.email.send(
                         user.email,
@@ -955,7 +955,7 @@ export class SignInService extends PuterService {
             console.warn('[login] lockout alarm failed:', e);
         }
         if (!this.clients.email || !user.email) return;
-        const origin = this.config.origin ?? '';
+        const origin = this.config.origin;
         try {
             await this.clients.email.send(
                 user.email,
@@ -985,7 +985,7 @@ export class SignInService extends PuterService {
         );
         if (!claimed) return;
         try {
-            const origin = this.config.origin ?? '';
+            const origin = this.config.origin;
             await this.clients.email.send(
                 user.email,
                 'new_sign_in_notification',

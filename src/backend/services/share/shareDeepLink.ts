@@ -95,7 +95,7 @@ export const sharedViewLink = (
     app?: string | null,
     recipientUuid?: string | null,
 ): string => {
-    const base = `${origin.replace(/\/+$/, '')}/?`;
+    const base = `${origin}/?`;
     const suffix =
         (app
             ? `&${SHARE_DEEP_LINK_APP_PARAM}=${encodeURIComponent(app)}`
