@@ -238,15 +238,22 @@ export function pushLoginScreen (flow, options = {}) {
             setAuthStatus($screen, i18n('login_password_required', [], false), { field: '[name="password"]' });
             return;
         }
-        const captcha_token = turnstile?.token();
-        if ( captcha_token === '' ) {
-            setAuthStatus($screen, i18n('captcha_required', [], false));
-            return;
-        }
-        setAuthStatus($screen, '');
 
         flow.setBusy(true);
         setFormBusy($form, true);
+
+        let captcha_token;
+        if ( turnstile ) {
+            try {
+                captcha_token = await turnstile.waitForToken((key) => setAuthStatus($screen, i18n(key, [], false)));
+            } catch ( reason ) {
+                setFormBusy($form, false);
+                flow.setBusy(false);
+                if ( ! flow.isClosed() ) setAuthStatus($screen, i18n(reason, [], false));
+                return;
+            }
+        }
+        setAuthStatus($screen, '');
 
         // After a `reauth_required` 401, the login re-attaches the same
         // stable identity.
