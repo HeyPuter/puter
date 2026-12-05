@@ -1354,12 +1354,19 @@ export class WebDAVController extends PuterController {
             throw new HttpError(400, 'Missing Destination header', {
                 legacyCode: 'bad_request',
             });
+        let pathname: string;
+        try {
+            pathname = new URL(dest, `http://${req.headers.host}`).pathname;
+        } catch {
+            pathname = dest;
+        }
         let raw: string;
         try {
-            const url = new URL(dest, `http://${req.headers.host}`);
-            raw = decodeURIComponent(url.pathname);
+            raw = decodeURIComponent(pathname);
         } catch {
-            raw = decodeURIComponent(dest);
+            throw new HttpError(400, 'Malformed Destination header', {
+                legacyCode: 'bad_request',
+            });
         }
         // The destination is addressed the same way as the request path, so a
         // client that browsed into a share names its target the same way too.
