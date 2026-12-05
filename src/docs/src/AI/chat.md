@@ -614,6 +614,8 @@ Fast service requests Priority processing. Token charges, including cached input
 
 ### MiniMax models
 
+Use `minimax:minimax/minimax-m4` for MiniMax M4. It accepts text, image and video input, supports tool calling, has a 1,000,000-token context window, and accepts up to 262,144 output tokens per request. M4 and M3.1 Flash accept `low`, `medium`, `high`, `xhigh` and `max` for `reasoning_effort`. When omitted, MiniMax uses `max`.
+
 MiniMax M3 uses Priority admission for fast service. Earlier models with an equivalent Highspeed variant use that variant. Other models use standard service.
 
 ### Mistral models

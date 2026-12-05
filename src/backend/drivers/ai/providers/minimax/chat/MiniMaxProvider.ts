@@ -18,17 +18,27 @@
  */
 
 import { OpenAI } from 'openai';
+import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type {
     IChatModel,
     ICompleteArguments,
+    PuterMessage,
 } from '../../../interfaces/chat/types.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import {
     type ChatProviderConfig,
     OpenAICompatProvider,
 } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
+import {
+    replayedReasoningTokens,
+    restoreReasoningContent,
+} from '../../../protocols/openaiCompatible/replayReasoning.js';
 import { MINIMAX_MODELS } from './models.js';
+
+const supportsEffort = (model: IChatModel) =>
+    model.id === 'minimax-m4' || model.id === 'minimax-m3.1-flash';
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export class MiniMaxProvider extends OpenAICompatProvider {
     constructor(config: ChatProviderConfig, meteringService: MeteringService) {
@@ -47,13 +57,52 @@ export class MiniMaxProvider extends OpenAICompatProvider {
         });
     }
 
+    requestPricing(args: ICompleteArguments, model: IChatModel) {
+        if (!supportsEffort(model)) return {};
+        return {
+            additionalPromptTokens: replayedReasoningTokens(
+                args.messages ?? [],
+            ),
+        };
+    }
+
+    protected override preservesToolCallOrder(model: IChatModel) {
+        return supportsEffort(model);
+    }
+
+    protected override preservesAssistantContent(model: IChatModel) {
+        return supportsEffort(model);
+    }
+
+    protected override prepareMessages(
+        messages: PuterMessage[],
+        model: IChatModel,
+    ) {
+        return supportsEffort(model)
+            ? restoreReasoningContent(messages)
+            : messages;
+    }
+
     protected override vendorParams(
         params: Record<string, unknown>,
         args: ICompleteArguments,
         model: IChatModel,
     ) {
+        const effort = supportsEffort(model)
+            ? (args.reasoning_effort ?? args.reasoning?.effort)
+            : undefined;
+        if (effort !== undefined && !efforts.includes(effort)) {
+            throw new HttpError(
+                400,
+                `reasoning_effort must be one of ${efforts.join(', ')} for ${model.id}`,
+                {
+                    legacyCode: 'bad_request',
+                },
+            );
+        }
         return {
             ...params,
+            ...(effort !== undefined && { reasoning_effort: effort }),
             // MiniMax names its models in mixed case on the wire.
             model: model.apiModel,
             max_tokens: Math.min(args.max_tokens ?? 1000, model.max_tokens),

@@ -27,7 +27,10 @@ import type {
 } from '../../../interfaces/chat/types.js';
 import { openAICompatParams } from '../../../protocols/openaiCompatible/openaiParams.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
-import { estimateTextTokens } from '../../../interfaces/chat/utils/usageEstimate.js';
+import {
+    replayedReasoningTokens,
+    restoreReasoningContent,
+} from '../../../protocols/openaiCompatible/replayReasoning.js';
 import {
     type ChatProviderConfig,
     OpenAICompatProvider,
@@ -45,12 +48,6 @@ const K31_REASONING_EFFORTS = ['low', 'high', 'max'];
 const K31_DEFAULT_MAX_COMPLETION_TOKENS = 131_072;
 
 const isK31 = (model: IChatModel) => K31_MODEL_IDS.has(model.id);
-
-/** A replayed assistant turn's reasoning, under the wire key or Puter's. */
-const replayedReasoning = (message: PuterMessage): string | undefined => {
-    const reasoning = message.reasoning_content ?? message.reasoning;
-    return typeof reasoning === 'string' ? reasoning : undefined;
-};
 
 export class MoonshotProvider extends OpenAICompatProvider {
     constructor(config: ChatProviderConfig, meteringService: MeteringService) {
@@ -79,15 +76,11 @@ export class MoonshotProvider extends OpenAICompatProvider {
      */
     requestPricing(args: ICompleteArguments, model: IChatModel) {
         if (!isK31(model)) return {};
-        const additionalPromptTokens = (args.messages ?? []).reduce(
-            (tokens, message) => {
-                if (message.role !== 'assistant') return tokens;
-                const reasoning = replayedReasoning(message);
-                return tokens + (reasoning ? estimateTextTokens(reasoning) : 0);
-            },
-            0,
-        );
-        return { additionalPromptTokens };
+        return {
+            additionalPromptTokens: replayedReasoningTokens(
+                args.messages ?? [],
+            ),
+        };
     }
 
     protected override preservesToolCallOrder(model: IChatModel) {
@@ -104,14 +97,7 @@ export class MoonshotProvider extends OpenAICompatProvider {
         model: IChatModel,
     ) {
         if (!isK31(model)) return messages;
-        return messages.map((message) => {
-            if (message.role !== 'assistant') return message;
-            const { reasoning, normalized: _normalized, ...rest } = message;
-            const replayed = replayedReasoning(message);
-            return replayed === undefined
-                ? rest
-                : { ...rest, reasoning_content: replayed };
-        });
+        return restoreReasoningContent(messages);
     }
 
     protected override vendorParams(

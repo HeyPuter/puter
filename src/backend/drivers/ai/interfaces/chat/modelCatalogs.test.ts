@@ -271,6 +271,7 @@ describe('provider catalog additions', () => {
         [MISTRAL_MODELS, 'zai-glm-5-3-flash', 15, 50, 3],
         [MISTRAL_MODELS, 'deepseek-v4-1-flash-1017', 30, 120, 0.7],
         [ZAI_MODELS, 'glm-5.3-flashx-legal', 37, 125, 7.5],
+        [MINIMAX_MODELS, 'minimax-m4', 80, 310, 5],
         [MINIMAX_MODELS, 'minimax-m3.1-flash', 15, 60, 1.5],
         [BYTEPLUS_MODELS, 'deepseek-v4-1-flash-261017', 30, 120, 0.6],
         [BYTEPLUS_MODELS, 'deepseek-v4-1-flash-economy-261017', 24, 96, 0.5],
@@ -591,6 +592,10 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
         },
     },
     MINIMAX_MODELS: {
+        'minimax-m4': {
+            reason: 'flat input, output and cache-read rates',
+            source: 'https://platform.minimax.io/docs/pricing/overview',
+        },
         'minimax-m3.1-flash': {
             reason: 'one rate row; only MiniMax-M3 has the 512k split',
             source: MINIMAX_PRICING,

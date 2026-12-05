@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 5, 2026
+
+- Added `minimax:minimax/minimax-m4` to [`puter.ai.chat()`](/AI/chat/). M4 and MiniMax M3.1 Flash now accept all five reasoning effort levels and preserve the model's reasoning when continuing a tool call.
+
 ## December 4, 2026
 
 - Fixed [`puter.ai.chat()`](/AI/chat/) dropping the `top_p` and `service_tier` options. Both are now sent with the request, and an explicit `serviceSpeed` takes precedence over `service_tier`.
