@@ -93,3 +93,72 @@ describe('scope', () => {
         expect([...handlers.known.keys()]).toEqual([]);
     });
 });
+
+describe('replace', () => {
+    // Fills the publish-base cache the way a client does: by listing.
+    const listed = async (handlers, names) => {
+        mockRequest.mockResolvedValueOnce({
+            handlers: names.map((name) => ({ name, hash: `cached-hash-${name}` })),
+        });
+        await handlers.list();
+    };
+
+    it('honors options.replace in publishAll across all items', async () => {
+        const handlers = makeHandlers();
+        await listed(handlers, ['a', 'b']);
+
+        await handlers.publishAll(
+            [
+                { name: 'a', handler: SOURCE },
+                { name: 'b', handler: SOURCE },
+            ],
+            { replace: true },
+        );
+
+        expect(routeOf(1)).toBe('/events/handlers/publishAll');
+        expect(bodyOf(1).handlers).toEqual([
+            { name: 'a', source: SOURCE, replace: true },
+            { name: 'b', source: SOURCE, replace: true },
+        ]);
+    });
+
+    it('lets an item override options.replace in publishAll', async () => {
+        const handlers = makeHandlers();
+        await listed(handlers, ['a', 'b']);
+
+        await handlers.publishAll(
+            [
+                { name: 'a', handler: SOURCE, replace: false },
+                { name: 'b', handler: SOURCE },
+            ],
+            { replace: true },
+        );
+
+        expect(bodyOf(1).handlers).toEqual([
+            { name: 'a', source: SOURCE, ifHash: 'cached-hash-a' },
+            { name: 'b', source: SOURCE, replace: true },
+        ]);
+    });
+
+    it('replaces only on a literal true', async () => {
+        const handlers = makeHandlers();
+        await listed(handlers, ['a']);
+
+        await handlers.publishAll([{ name: 'a', handler: SOURCE }], { replace: 'false' });
+
+        expect(bodyOf(1).handlers).toEqual([
+            { name: 'a', source: SOURCE, ifHash: 'cached-hash-a' },
+        ]);
+    });
+
+    it('sends ifHash when neither item nor options sets replace', async () => {
+        const handlers = makeHandlers();
+        await listed(handlers, ['a']);
+
+        await handlers.publishAll([{ name: 'a', handler: SOURCE }]);
+
+        expect(bodyOf(1).handlers).toEqual([
+            { name: 'a', source: SOURCE, ifHash: 'cached-hash-a' },
+        ]);
+    });
+});
