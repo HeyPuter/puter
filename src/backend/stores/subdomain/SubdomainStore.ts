@@ -898,10 +898,18 @@ export class SubdomainStore extends PuterStore {
     /**
      * Drop cached state, here and on peers, for rows deleted outside this
      * store, and emit `subdomain.delete` for each as the driver does, so CDN
-     * purges, deployed-worker teardown and other site cleanup still run.
+     * purges, deployed-worker teardown and other site cleanup still run. A name
+     * another row holds by now is skipped: the call may come long after the
+     * delete.
      */
     async forgetCascadeDeleted(rows: CascadeRow[]): Promise<void> {
         if (rows.length === 0) return;
+        // Read before the caches are dropped, so the read leaves nothing
+        // cached behind it.
+        const live = await this.getBySubdomains(
+            rows.map((row) => row.subdomain),
+            { primary: true },
+        );
         await this.#publishChanged(
             [],
             rows.map((row) => row.subdomain),
@@ -915,6 +923,10 @@ export class SubdomainStore extends PuterStore {
             this.#invalidateRootDirEntry(id),
         );
         for (const row of rows) {
+            // A name held by another row was registered again since: someone
+            // else's site now, and the teardown listeners go by name.
+            const holder = live.get(row.subdomain);
+            if (holder && String(holder.uuid) !== String(row.uuid)) continue;
             try {
                 this.clients.event.emit(
                     'subdomain.delete',

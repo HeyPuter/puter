@@ -40,9 +40,12 @@ describe('BackgroundTaskService', () => {
     });
 
     type Run = (payload: unknown, ctx: JobRunContext) => Promise<void>;
-    const registerKind = (run: Run) => {
+    const registerKind = (
+        run: Run,
+        options: { leaseMs?: number; runBudgetMs?: number } = {},
+    ) => {
         const kind = `test.${randomUUID()}`;
-        tasks.register(kind, { run });
+        tasks.register(kind, { run, ...options });
         return kind;
     };
     const rowOf = async (kind: string, subject: string) =>
@@ -216,13 +219,12 @@ describe('BackgroundTaskService', () => {
 
         await tasks.invoke(first, 'a', null);
         await tasks.invoke(second, 'a', null);
-        // The job starts its kind's sweep and returns without waiting for it.
+        // The job's run is one pass over its kind.
         await jobs.get(`backgroundTasks.sweep.${first}`)!.run({
             signal: new AbortController().signal,
             state: null,
             saveState: async () => {},
         });
-        await tasks.sweep(first);
 
         expect(ran).toEqual(['first']);
         expect(await rowOf(second, 'a')).toMatchObject({ attempts: 0 });
@@ -255,6 +257,166 @@ describe('BackgroundTaskService', () => {
         release();
         await slowSweep;
         expect(slowRunning).toBe(3);
+    });
+
+    it('claims nothing more once the sweep job is told to stop', async () => {
+        const stop = new AbortController();
+        const ran: string[] = [];
+        const kind = registerKind(async (payload) => {
+            ran.push(payload as string);
+            stop.abort();
+        });
+        for (const subject of ['a', 'b', 'c', 'd']) {
+            await tasks.invoke(kind, subject, subject);
+        }
+
+        await tasks.sweep(kind, { signal: stop.signal });
+
+        // The two it had started; the rest wait for the job's next run.
+        expect(ran).toHaveLength(2);
+        await tasks.sweep(kind, { signal: AbortSignal.abort() });
+        expect(ran).toHaveLength(2);
+        await tasks.sweep(kind);
+        expect(ran.sort()).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it('ends a pass when its time is up and carries on in the next one', async () => {
+        const done: string[] = [];
+        const kind = registerKind(async (payload) => {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            done.push(payload as string);
+        });
+        const subjects = ['a', 'b', 'c', 'd', 'e', 'f'];
+        for (const subject of subjects) {
+            await tasks.invoke(kind, subject, subject);
+        }
+
+        await tasks.sweep(kind, { budgetMs: 60 });
+        const left = await server.clients.db.pread(
+            'SELECT `subject` FROM `background_tasks` WHERE `kind` = ?',
+            [kind],
+        );
+        expect(left.length).toBeGreaterThan(0);
+        expect(left.length).toBeLessThan(subjects.length);
+
+        await tasks.sweep(kind);
+        expect(done.sort()).toEqual(subjects);
+    });
+
+    it('stops a run that used up its time and queues the task again, unfailed', async () => {
+        const attemptsSeen: number[] = [];
+        const kind: string = registerKind(
+            async (_payload, ctx) => {
+                attemptsSeen.push(Number((await rowOf(kind, 'a'))?.attempts));
+                if (attemptsSeen.length > 1) return;
+                // Work that checks its signal between batches.
+                await new Promise((resolve) =>
+                    ctx.signal.addEventListener('abort', resolve),
+                );
+                ctx.signal.throwIfAborted();
+            },
+            { runBudgetMs: 30 },
+        );
+        const errors = quietErrors();
+
+        await tasks.invoke(kind, 'a', null);
+        await tasks.sweep(kind);
+
+        // Ran twice in one pass, and the stop was not counted as a failure.
+        expect(attemptsSeen).toEqual([0, 0]);
+        expect(errors).not.toHaveBeenCalled();
+        errors.mockRestore();
+        expect(await rowOf(kind, 'a')).toBeUndefined();
+    });
+
+    it('gives up the task and the slot of a run that ignores its stop', async () => {
+        let calls = 0;
+        const kind = registerKind(
+            async () => {
+                calls += 1;
+                if (calls === 1) await new Promise(() => {});
+            },
+            { runBudgetMs: 20, leaseMs: 60 },
+        );
+        const errors = quietErrors();
+
+        await tasks.invoke(kind, 'a', null);
+        await tasks.sweep(kind, { budgetMs: 250 });
+        expect(calls).toBe(1);
+        expect(errors).toHaveBeenCalledWith(
+            expect.stringContaining('did not stop when told to'),
+        );
+        errors.mockRestore();
+
+        // Its lease has run out, so the task can be taken again.
+        await tasks.sweep(kind);
+        expect(calls).toBe(2);
+        expect(await rowOf(kind, 'a')).toBeUndefined();
+    });
+
+    it('starts only the invoked task on a node that runs jobs, and leaves the queue to the sweep', async () => {
+        const config = (
+            tasks as unknown as { config: { jobs?: { enabled?: boolean } } }
+        ).config;
+        const saved = config.jobs;
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const started: string[] = [];
+        const kind = registerKind(async (payload) => {
+            started.push(payload as string);
+            await held;
+        });
+        config.jobs = { ...saved, enabled: true };
+        try {
+            for (const subject of ['a', 'b', 'c']) {
+                await tasks.invoke(kind, subject, subject);
+            }
+            await vi.waitFor(() => expect(started).toHaveLength(2));
+        } finally {
+            config.jobs = saved;
+        }
+        release();
+        await vi.waitFor(async () =>
+            expect(await rowOf(kind, 'a')).toBeUndefined(),
+        );
+
+        // No slot was free for the third, and nothing drains on its own.
+        expect(started.sort()).toEqual(['a', 'b']);
+        expect(await rowOf(kind, 'c')).toMatchObject({ attempts: 0 });
+        await tasks.sweep(kind);
+        expect(started).toHaveLength(3);
+    });
+
+    it('holds a delayed task until it is invoked again', async () => {
+        let runs = 0;
+        const kind = registerKind(async () => {
+            runs += 1;
+        });
+
+        await tasks.invoke(kind, 'a', null, { delayMs: 60_000 });
+        await tasks.sweep(kind);
+        expect(runs).toBe(0);
+
+        await tasks.invoke(kind, 'a', null);
+        await tasks.sweep(kind);
+        expect(runs).toBe(1);
+    });
+
+    it('does not let a repeat invoke skip a failed task’s backoff', async () => {
+        let runs = 0;
+        const kind = registerKind(async () => {
+            runs += 1;
+            throw new Error('still down');
+        });
+        const errors = quietErrors();
+
+        await tasks.invoke(kind, 'a', null);
+        await tasks.sweep(kind);
+        await tasks.invoke(kind, 'a', null);
+        await tasks.sweep(kind);
+        errors.mockRestore();
+
+        expect(runs).toBe(1);
     });
 
     it('leaves a task of a kind this node does not know alone', async () => {

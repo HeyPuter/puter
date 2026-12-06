@@ -251,6 +251,12 @@ class RemovalStopped extends Error {}
 
 /** Background task that deletes what Empty Trash moved into a purge root. */
 const PURGE_TASK = 'fs.purge';
+/**
+ * How long a purge waits for the request that queued it to finish moving
+ * entries in. The request brings it forward when done; if it died, the purge
+ * still runs and removes what did move.
+ */
+const PURGE_HOLD_MS = 5 * 60_000;
 
 /**
  * Some objects could not be deleted, so their entries were kept along with the
@@ -5155,7 +5161,9 @@ export class FSService extends PuterService {
             }
 
             if (!input.descendantsOnly) {
-                await this.stores.fsEntry.deleteEntry(entry);
+                // Checked above when not recursive.
+                if (input.recursive) await this.#deleteEmptied(entry);
+                else await this.stores.fsEntry.deleteEntry(entry);
                 this.#emitRemoveEvents([entry], survivors);
             }
             return;
@@ -5194,13 +5202,21 @@ export class FSService extends PuterService {
      * them from there.
      */
     async #emptyTrash(trash: FSEntry): Promise<void> {
-        if (!(await this.stores.fsEntry.hasChildren(trash))) return;
-        const root = await this.stores.fsEntry.moveChildrenToPurgeRoot(trash);
-        await this.services.backgroundTasks.invoke(PURGE_TASK, root.uuid, {
-            rootUid: root.uuid,
+        const { fsEntry } = this.stores;
+        const tasks = this.services.backgroundTasks;
+        if (!(await fsEntry.hasChildren(trash))) return;
+        const root = await fsEntry.createPurgeRoot(trash.userId);
+        const purge = { rootUid: root.uuid };
+        // Queued before anything moves, so nothing moved is left without a
+        // purge if this request dies part-way.
+        await tasks.invoke(PURGE_TASK, root.uuid, purge, {
+            delayMs: PURGE_HOLD_MS,
         });
-        // An entry with no path, or one trashed during the move, stayed behind.
-        if (await this.stores.fsEntry.hasChildren(trash)) {
+        await fsEntry.moveChildrenToPurgeRoot(trash, root);
+        await tasks.invoke(PURGE_TASK, root.uuid, purge);
+        // An entry linked the old way, or one trashed during the move, stayed
+        // behind.
+        if (await fsEntry.hasChildren(trash)) {
             await this.#removeDescendants(trash, {
                 survivors: this.#memoizedChain(trash.path),
             });
@@ -5260,9 +5276,18 @@ export class FSService extends PuterService {
             if (proceed && !(await proceed())) throw new RemovalStopped();
             // S3 objects are batched per bucket+region.
             const undeleted = await this.#removeDescendantsStorage(entries);
+            // A directory the walk emptied can still hold a row linked only
+            // the other way, which deleting it would cascade over.
+            const held = await this.stores.fsEntry.withChildren(
+                entries.filter((entry) => entry.isDir),
+            );
             const removable: FSEntry[] = [];
             for (const entry of entries) {
-                if (undeleted.has(entry.uuid) || occupied.has(entry.uuid)) {
+                if (
+                    undeleted.has(entry.uuid) ||
+                    occupied.has(entry.uuid) ||
+                    held.has(entry.id)
+                ) {
                     kept += 1;
                     if (entry.parentUid) occupied.add(entry.parentUid);
                 } else {
@@ -5336,7 +5361,7 @@ export class FSService extends PuterService {
                 proceed: stillUninstalled,
             });
             if (!emptied || !(await stillUninstalled())) return;
-            await this.stores.fsEntry.deleteEntry(root);
+            await this.#deleteEmptied(root);
             this.#emitRemoveEvents([root], survivors);
         } catch (err) {
             console.warn('[fs] uninstalled app data removal failed', err);
@@ -5430,19 +5455,23 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Hard-delete every FS entry owned by `userId`, objects before rows and
-     * leaves before the directories holding them, so no row delete cascades.
-     * Used by account deletion; emits no `fs.remove.node`.
+     * Hard-delete every FS entry owned by `userId`: first every file it owns,
+     * objects before rows, then its directories, leaves before the directories
+     * holding them, so no row delete cascades. Used by account deletion; emits
+     * no `fs.remove.node`.
      *
-     * An entry whose object could not be deleted is kept and the call throws
-     * once everything else is gone. Safe to run again.
+     * An entry whose object could not be deleted is kept, with the directories
+     * above it, and the call throws once everything else is gone. Safe to run
+     * again.
      */
     async removeAllForUser(
         userId: number,
         signal?: AbortSignal,
     ): Promise<void> {
         const limit = FSService.SUBTREE_PAGE_SIZE;
+        const { fsEntry } = this.stores;
         let kept = 0;
+        let removed = 0;
         const removeTree = async (directory: FSEntry) => {
             try {
                 const emptied = await this.#removeDescendants(directory, {
@@ -5451,26 +5480,29 @@ export class FSService extends PuterService {
                 });
                 if (!emptied) signal?.throwIfAborted();
                 await this.#deleteEmptied(directory);
+                removed += 1;
             } catch (err) {
                 if (!(err instanceof HttpError)) throw err;
                 kept += 1;
             }
         };
         // Rows at or below `afterId` were visited; any still there were kept.
-        const drain = async (roots: boolean) => {
+        const drain = async (only: { roots?: boolean; files?: boolean }) => {
             let afterId = 0;
             for (;;) {
                 signal?.throwIfAborted();
-                const page = await this.stores.fsEntry.listOwnedFromPrimary(
-                    userId,
-                    { afterId, limit, roots },
-                );
+                const page = await fsEntry.listOwnedFromPrimary(userId, {
+                    afterId,
+                    limit,
+                    ...only,
+                });
                 if (page.length === 0) return;
                 afterId = page[page.length - 1]!.id;
                 const files = page.filter((entry) => !entry.isDir);
                 const undeleted = await this.#removeDescendantsStorage(files);
                 kept += undeleted.size;
-                await this.stores.fsEntry.deleteEntries(
+                removed += files.length - undeleted.size;
+                await fsEntry.deleteEntries(
                     files.filter((entry) => !undeleted.has(entry.uuid)),
                 );
                 // Deepest first, so a directory goes before one that holds it.
@@ -5482,10 +5514,19 @@ export class FSService extends PuterService {
                 }
             }
         };
-        // The home and purge roots hold nearly everything; what is left sits
-        // in other users' directories.
-        await drain(true);
-        await drain(false);
+        for (;;) {
+            kept = 0;
+            removed = 0;
+            // By owner, however a file is linked to its directory: a walk
+            // down the tree misses one linked only by `parent_id`.
+            await drain({ files: true });
+            // The home and purge roots hold nearly everything else; what is
+            // left sits in other users' directories.
+            await drain({ roots: true });
+            await drain({});
+            // A directory kept for one this pass then removed goes next pass.
+            if (kept === 0 || removed === 0) break;
+        }
         if (kept > 0) throw storageRemovalFailed(kept);
     }
 

@@ -1137,6 +1137,62 @@ describe('UserAccountService', () => {
             expect(await taskOf(user.id)).toBeUndefined();
         });
 
+        it('queues the teardown first, so a request that dies before suspending is finished by the task', async () => {
+            const user = await withFiles();
+            const died = vi
+                .spyOn(server.stores.user, 'update')
+                .mockRejectedValueOnce(new Error('request died'));
+
+            await expect(
+                server.services.userAccount.requestDelete(user.id),
+            ).rejects.toThrow('request died');
+            died.mockRestore();
+
+            expect((await fresh(user.id))?.suspended_reason).not.toBe(
+                'pending_deletion',
+            );
+            expect(await taskOf(user.id)).toMatchObject({ attempts: 0 });
+
+            const update = vi.spyOn(server.stores.user, 'update');
+            await server.services.backgroundTasks.sweep('user.delete');
+            // The task retired the account itself before deleting anything.
+            expect(update).toHaveBeenCalledWith(
+                user.id,
+                expect.objectContaining({
+                    suspended_reason: 'pending_deletion',
+                }),
+            );
+            update.mockRestore();
+            expect(await fresh(user.id)).toBeNull();
+        });
+
+        it('goes no further once the task is told to stop', async () => {
+            const user = await withFiles();
+            const stop = new AbortController();
+            stop.abort(new Error('run budget spent'));
+
+            await expect(
+                server.services.userAccount.cascadeDelete(user.id, {
+                    signal: stop.signal,
+                    state: null,
+                    saveState: async () => {},
+                }),
+            ).rejects.toThrow('run budget spent');
+
+            // Retired, with its files and its row still to go.
+            expect(await fresh(user.id)).toMatchObject({
+                suspended_reason: 'pending_deletion',
+            });
+            expect(
+                (
+                    await server.clients.db.pread(
+                        'SELECT id FROM fsentries WHERE user_id = ?',
+                        [user.id],
+                    )
+                ).length,
+            ).toBeGreaterThan(0);
+        });
+
         it('does nothing for an account that is already gone', async () => {
             await server.services.userAccount.requestDelete(987_654_321);
 
