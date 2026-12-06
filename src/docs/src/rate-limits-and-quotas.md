@@ -509,11 +509,12 @@ The last two apply to an `fs:` permission request for a path that doesn't exist 
 | Concurrent requests | 10 | Per network |
 | Failed sign-ins | 10 per 15 min | Per account being signed into |
 | Failed sign-ins | 50 per 15 min | Per network |
+| Wrong passwords | 20/hour, 50/day | Per account being signed into |
 | Lock timeout | Up to 1 hour | Per lock |
 
 Successful sign-ins don't count. Over either sign-in limit, `dav` answers `429` until the window passes, even for the right password, so a client retrying a stale password keeps itself locked out: fix the password, then wait. This only affects `dav`; the desktop, the API and `puter.auth` keep working.
 
-A wrong password on `dav` also counts toward the account's [wrong-password limit](#sign-in) for signing in to Puter. While that limit is spent, a password sign-in on `dav` answers `429` too, unless the same IP address signed in to the account on `dav` in the last day.
+Wrong passwords on `dav` have a per-account limit of their own. Once either window is spent, a password sign-in on `dav` answers `429` whatever the password, until the window passes or the password changes. An IP address that has already signed in to the account on `dav` with its current password can still sign in. Wrong passwords on `dav` don't count toward the account's [wrong-password limit](#sign-in) for signing in to Puter, but while that limit is spent, `dav` answers `429` the same way.
 
 A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
 

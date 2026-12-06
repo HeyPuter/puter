@@ -113,11 +113,23 @@ const SHARED_PASSWORD_FAILURE_LIMITS: readonly FailureLimit[] = [
 ];
 
 /**
+ * Where a password is presented. WebDAV has no challenge step, so it keeps a
+ * budget of its own: wrong passwords there never lock `/login`.
+ */
+export type PasswordChannel = 'login' | 'webdav';
+
+/**
  * Whose wrong-password budget an attempt spends: the account under its current
  * password, so any password replacement starts a fresh budget everywhere.
  */
-const passwordBudgetSubject = (user: UserRow): string =>
-    `${user.uuid}:${passwordTag(user) ?? 'none'}`;
+const passwordBudgetSubject = (
+    user: UserRow,
+    channel: PasswordChannel = 'login',
+): string => {
+    const subject = `${user.uuid}:${passwordTag(user) ?? 'none'}`;
+    // Leading: the limiter's KV backend counts every row under a key's prefix.
+    return channel === 'login' ? subject : `${channel}:${subject}`;
+};
 
 // Redis reserves atomically; the KV backend lists, then writes.
 const regionalPasswordBackend = (): 'redis' | undefined =>
@@ -467,33 +479,40 @@ export class SignInService extends PuterService {
     }
 
     /**
-     * Reserve this attempt in the account's wrong-password budget. Locked when
-     * a regional window refuses the reservation or a shared window is spent,
-     * unless `device` signed in to the account before (whose wrong guesses
-     * still count). The reservation is kept as the regional charge for a wrong
-     * password; `release` gives it back and never rejects.
+     * Reserve this attempt in the account's wrong-password budget for
+     * `channel`. Locked when a regional window refuses the reservation or a
+     * shared window is spent, unless `device` signed in to the account before
+     * (whose wrong guesses still count). A spent `/login` budget locks WebDAV
+     * too, never the reverse. The reservation is kept as the regional charge
+     * for a wrong password; `release` gives it back and never rejects.
      */
     async reservePasswordAttempt(
         user: UserRow,
         device: Promise<SignInDevice | null>,
+        channel: PasswordChannel = 'login',
     ): Promise<{ locked: boolean; release: () => Promise<void> }> {
-        const budget = passwordBudgetSubject(user);
+        const budget = passwordBudgetSubject(user, channel);
         const regional = regionalPasswordBackend();
-        const [reservations, sharedOpen, knownDevice] = await Promise.all([
-            Promise.all(
-                PASSWORD_FAILURE_LIMITS.map(({ scope, limit, window }) =>
-                    reserveRateLimit(
-                        `${scope}:${budget}`,
-                        limit,
-                        window,
-                        regional,
+        const [reservations, sharedOpen, loginOpen, knownDevice] =
+            await Promise.all([
+                Promise.all(
+                    PASSWORD_FAILURE_LIMITS.map(({ scope, limit, window }) =>
+                        reserveRateLimit(
+                            `${scope}:${budget}`,
+                            limit,
+                            window,
+                            regional,
+                        ),
                     ),
                 ),
-            ),
-            failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
-            device,
-        ]);
-        const spent = !sharedOpen || reservations.some((r) => !r.ok);
+                failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
+                channel === 'login'
+                    ? true
+                    : this.#passwordBudgetOpen(passwordBudgetSubject(user)),
+                device,
+            ]);
+        const spent =
+            !sharedOpen || !loginOpen || reservations.some((r) => !r.ok);
         return {
             // An account with no email can't reset its way out, so a lock
             // would let anyone keep it out of new browsers.
@@ -505,12 +524,31 @@ export class SignInService extends PuterService {
     }
 
     /**
-     * Charge a wrong password to the shared windows; the attempt's reservation
-     * charged this region. Alarms and emails the owner once a window is spent.
+     * Charge a wrong password to the shared windows of `channel`'s budget; the
+     * attempt's reservation charged this region. Alarms once a window is spent,
+     * and emails the owner when that locks `/login`.
      */
-    async recordPasswordFailure(req: Request, user: UserRow): Promise<void> {
-        const budget = passwordBudgetSubject(user);
+    async recordPasswordFailure(
+        req: Request,
+        user: UserRow,
+        channel: PasswordChannel = 'login',
+    ): Promise<void> {
+        const { ip, userAgent, tlsFingerprint } = requestFacts(req);
+        console.log(
+            `[auth] wrong-password user=${user.uuid} channel=${channel} ip=${ip ?? '-'} ` +
+                `tls=${tlsFingerprint ?? '-'} ua="${forLog(userAgent ?? '')}"`,
+        );
+        const budget = passwordBudgetSubject(user, channel);
         await chargeFailure(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv');
+        if (await this.#passwordBudgetOpen(budget)) return;
+        await this.#notifyPasswordLock(req, user, budget, channel);
+    }
+
+    /**
+     * Whether every window of a wrong-password budget has room, here and
+     * shared.
+     */
+    async #passwordBudgetOpen(budget: string): Promise<boolean> {
         const open = await Promise.all([
             failureBudgetOpen(
                 PASSWORD_FAILURE_LIMITS,
@@ -519,8 +557,7 @@ export class SignInService extends PuterService {
             ),
             failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
         ]);
-        if (open.every(Boolean)) return;
-        await this.#notifyPasswordLock(req, user, budget);
+        return open.every(Boolean);
     }
 
     /**
@@ -923,14 +960,15 @@ export class SignInService extends PuterService {
     }
 
     /**
-     * Alarm and email the owner that password sign-in is locked, once a day per
-     * account and password. Best effort: a failed notice never changes the
-     * answer.
+     * Alarm that a wrong-password budget is spent, once a day per account,
+     * password and channel, and email the owner when it locks `/login`. Best
+     * effort: a failed notice never changes the answer.
      */
     async #notifyPasswordLock(
         req: Request,
         user: UserRow,
         budget: string,
+        channel: PasswordChannel,
     ): Promise<void> {
         const claimed = await claimOnce(
             this.stores.kv,
@@ -938,22 +976,32 @@ export class SignInService extends PuterService {
             PASSWORD_LOCK_NOTICE_SECONDS,
         );
         if (!claimed) return;
+        const { ip, userAgent, tlsFingerprint } = requestFacts(req);
+        const what =
+            channel === 'login'
+                ? 'Password sign-in'
+                : 'WebDAV password sign-in';
         try {
             this.clients.alarm?.create(
-                `auth:login-locked:${user.uuid}`,
+                `auth:${channel}-locked:${user.uuid}`,
                 user.email
-                    ? 'Password sign-in locked after repeated wrong passwords'
+                    ? `${what} locked after repeated wrong passwords`
                     : 'Repeated wrong passwords on an account with no email (not locked)',
                 {
                     username: user.username,
                     user_uuid: user.uuid,
-                    ip: requestIp(req),
+                    channel,
+                    ip,
+                    tls_fingerprint: tlsFingerprint,
+                    user_agent: userAgent,
                 },
                 'warning',
             );
         } catch (e) {
             console.warn('[login] lockout alarm failed:', e);
         }
+        // The notice tells the owner to reset; a WebDAV lock leaves /login open.
+        if (channel !== 'login') return;
         if (!this.clients.email || !user.email) return;
         const origin = this.config.origin ?? '';
         try {

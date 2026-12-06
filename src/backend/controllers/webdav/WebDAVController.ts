@@ -487,10 +487,12 @@ export class WebDAVController extends PuterController {
                     )));
 
         if (!passwordOk) {
-            await Promise.all([
+            const [, locked] = await Promise.all([
                 this.#recordAuthFailure(req, failureAccount),
-                baseOk ? null : this.#chargeWrongPassword(req, user),
+                this.#failedPasswordLocked(req, user, client.known, !baseOk),
             ]);
+            // One answer whatever the password, so a spent budget ends guessing.
+            if (locked) throw passwordLockedError();
             res.status(401)
                 .set('WWW-Authenticate', 'Basic realm="WebDAV"')
                 .send('Invalid credentials');
@@ -534,15 +536,10 @@ export class WebDAVController extends PuterController {
         const attempt = await this.services.signIn.reservePasswordAttempt(
             user,
             device,
+            'webdav',
         );
         void attempt.release();
-        if (attempt.locked) {
-            throw new HttpError(
-                429,
-                'Too many incorrect passwords for this account. Reset your password, or try again later.',
-                { legacyCode: 'too_many_requests', code: 'login_locked' },
-            );
-        }
+        if (attempt.locked) throw passwordLockedError();
         const afterResponse = (task: () => Promise<void>) =>
             runAfterResponse(res, task);
         const credentialCheck = this.services.signIn.prepareCredentialCheck(
@@ -575,15 +572,31 @@ export class WebDAVController extends PuterController {
     }
 
     /**
-     * A wrong password spends the account's /login budget too. The kept
-     * reservation is that budget's regional charge.
+     * Whether the account's WebDAV wrong-password budget refuses this address,
+     * for a sign-in that failed. A wrong password spends that budget: the kept
+     * reservation is its regional charge.
      */
-    async #chargeWrongPassword(req: Request, user: UserRow): Promise<void> {
-        await this.services.signIn.reservePasswordAttempt(
+    async #failedPasswordLocked(
+        req: Request,
+        user: UserRow,
+        known: boolean,
+        wrongPassword: boolean,
+    ): Promise<boolean> {
+        const attempt = await this.services.signIn.reservePasswordAttempt(
             user,
-            Promise.resolve(null),
+            Promise.resolve({ known, anyRecorded: true }),
+            'webdav',
         );
-        await this.services.signIn.recordPasswordFailure(req, user);
+        if (wrongPassword) {
+            await this.services.signIn.recordPasswordFailure(
+                req,
+                user,
+                'webdav',
+            );
+        } else {
+            void attempt.release();
+        }
+        return attempt.locked;
     }
 
     #assertUsable(user: UserRow): void {
@@ -1430,6 +1443,14 @@ function sendDavError(res: Response, err: unknown): void {
     }
     console.error('[webdav] unhandled error', err);
     res.status(500).send('Internal Server Error');
+}
+
+function passwordLockedError(): HttpError {
+    return new HttpError(
+        429,
+        'Too many incorrect passwords for this account. Reset your password, or try again later.',
+        { legacyCode: 'too_many_requests', code: 'login_locked' },
+    );
 }
 
 function preconditionFailed(): HttpError {
