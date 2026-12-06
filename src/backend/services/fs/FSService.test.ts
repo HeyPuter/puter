@@ -7964,3 +7964,176 @@ describe('FSService Empty Trash', () => {
         expect(await purgeRoots(user.userId)).toEqual([]);
     });
 });
+
+describe('FSService Empty Trash edge cases', () => {
+    const emptyTrash = async (user: TestUser) =>
+        fs.remove(user.userId, {
+            entry: (await entryAt(user, '/Trash'))!,
+            recursive: true,
+            descendantsOnly: true,
+        });
+    const rowOf = async (uuid: string) =>
+        (
+            await server.clients.db.pread(
+                'SELECT id, path, parent_uid FROM fsentries WHERE uuid = ?',
+                [uuid],
+            )
+        )[0];
+    const purgeOf = async (userId: number) =>
+        (
+            await server.clients.db.pread(
+                "SELECT t.subject, t.next_attempt_at FROM `background_tasks` t JOIN fsentries f ON f.uuid = t.subject WHERE t.kind = 'fs.purge' AND f.user_id = ?",
+                [userId],
+            )
+        )[0];
+
+    it('leaves a folder whose name only differs from Trash by case alone', async () => {
+        const user = await makeUser();
+        const lookalike = await fs.mkdir(user.userId, {
+            path: `${user.home}/trash`,
+        });
+        const keep = await writeFile(user, `${user.home}/trash/keep.txt`, 'k');
+        await writeFile(user, `${user.home}/Trash/gone.txt`, 'g');
+
+        await emptyTrash(user);
+
+        expect(await rowOf(keep.uuid)).toMatchObject({
+            path: `${user.home}/trash/keep.txt`,
+            parent_uid: lookalike.uuid,
+        });
+        await server.services.backgroundTasks.sweep('fs.purge');
+        expect(await rowOf(keep.uuid)).toBeDefined();
+        expect(await entryAt(user, '/Trash/gone.txt')).toBeNull();
+    });
+
+    it('drops a path too long to rewrite and still purges the entry', async () => {
+        const user = await makeUser();
+        const folders = Array.from({ length: 28 }, () => 'a'.repeat(140));
+        const base = `${user.home}/Trash/${folders.join('/')}`;
+        // As long as a path may be.
+        const name = `${'f'.repeat(4096 - base.length - 1 - 4)}.txt`;
+        const file = await writeFile(user, `${base}/${name}`, 'x', {
+            createMissingParents: true,
+        });
+        expect(file.path).toHaveLength(4096);
+
+        await emptyTrash(user);
+
+        expect((await rowOf(file.uuid))?.path).toBeNull();
+        await server.services.backgroundTasks.sweep('fs.purge');
+        expect(await rowOf(file.uuid)).toBeUndefined();
+    });
+
+    it('still purges what moved when the request dies part-way', async () => {
+        const user = await makeUser();
+        const file = await writeFile(
+            user,
+            `${user.home}/Trash/doomed.txt`,
+            'd',
+        );
+        const store = server.stores.fsEntry;
+        const move = store.moveChildrenToPurgeRoot.bind(store);
+        const died = vi
+            .spyOn(store, 'moveChildrenToPurgeRoot')
+            .mockImplementationOnce(async (directory, root) => {
+                await move(directory, root);
+                throw new Error('request died');
+            });
+
+        await expect(emptyTrash(user)).rejects.toThrow('request died');
+        died.mockRestore();
+
+        // Queued before the move, held until the request would have finished.
+        const purge = await purgeOf(user.userId);
+        expect(Number(purge?.next_attempt_at)).toBeGreaterThan(Date.now());
+        await server.services.backgroundTasks.sweep('fs.purge');
+        expect(await rowOf(file.uuid)).toBeDefined();
+
+        await server.clients.db.write(
+            'UPDATE `background_tasks` SET `next_attempt_at` = 0 WHERE `subject` = ?',
+            [purge!.subject],
+        );
+        await server.services.backgroundTasks.sweep('fs.purge');
+        expect(await rowOf(file.uuid)).toBeUndefined();
+        expect(await purgeOf(user.userId)).toBeUndefined();
+    });
+
+    it('keeps a site rooted in an emptied Trash folder from being served', async () => {
+        const user = await makeUser();
+        const folder = await fs.mkdir(user.userId, {
+            path: `${user.home}/Trash/site`,
+        });
+
+        await emptyTrash(user);
+
+        expect(
+            await server.stores.subdomain.trashedRootDirIds([folder.id]),
+        ).toEqual(new Set([folder.id]));
+        await server.services.backgroundTasks.sweep('fs.purge');
+    });
+});
+
+describe('FSService entries linked only by parent_id', () => {
+    const unlinkUid = (entry: FSEntry) =>
+        server.clients.db.write(
+            'UPDATE fsentries SET parent_uid = NULL WHERE id = ?',
+            [entry.id],
+        );
+    const objectOf = (entry: FSEntry) =>
+        server.stores.s3Object.getObjectStream(
+            { bucket: entry.bucket!, objectKey: entry.uuid },
+            entry.bucketRegion!,
+        );
+
+    it('keeps a folder, and the file in it, that a listing cannot see', async () => {
+        const user = await makeUser();
+        const file = await writeFile(
+            user,
+            `${user.home}/Documents/old/legacy.txt`,
+            'l',
+            { createMissingParents: true },
+        );
+        await unlinkUid(file);
+        const folder = (await entryAt(user, '/Documents/old'))!;
+
+        const error = await caught(() =>
+            fs.remove(user.userId, { entry: folder, recursive: true }),
+        );
+
+        expect(error.statusCode).toBe(500);
+        expect(await entryAt(user, '/Documents/old')).not.toBeNull();
+        await expect(objectOf(file)).resolves.toBeDefined();
+    });
+
+    it('wipes an account whose files and folders are linked that way', async () => {
+        const doomed = await makeUser();
+        const file = await writeFile(
+            doomed,
+            `${doomed.home}/Documents/old/legacy.txt`,
+            'l',
+            { createMissingParents: true },
+        );
+        const nested = await writeFile(
+            doomed,
+            `${doomed.home}/Documents/old/deep/inner.txt`,
+            'i',
+            { createMissingParents: true },
+        );
+        await unlinkUid(file);
+        await unlinkUid((await entryAt(doomed, '/Documents/old/deep'))!);
+
+        await fs.removeAllForUser(doomed.userId);
+
+        expect(
+            await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE user_id = ?',
+                [doomed.userId],
+            ),
+        ).toEqual([]);
+        for (const entry of [file, nested]) {
+            await expect(objectOf(entry)).rejects.toMatchObject({
+                name: 'NoSuchKey',
+            });
+        }
+    });
+});

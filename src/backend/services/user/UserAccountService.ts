@@ -84,19 +84,26 @@ export class UserAccountService extends PuterService {
             force: true,
         });
         if (!user) return;
-        if (user.suspended_reason !== PENDING_DELETION_REASON) {
-            await this.stores.user.update(userId, {
-                suspended: 1,
-                suspended_at: Math.floor(Date.now() / 1000),
-                suspended_reason: PENDING_DELETION_REASON,
-            });
-        }
-        await this.services.auth.revokeAllSessionsForUserId(userId);
+        // Queued first: the task retires the account itself, so a request
+        // that dies here leaves nothing half done.
         await this.services.backgroundTasks.invoke(
             DELETE_TASK,
             String(userId),
             { userId },
         );
+        await this.#retire(user);
+    }
+
+    /** Suspend the account as being deleted and sign it out everywhere. */
+    async #retire(user: UserRow): Promise<void> {
+        if (user.suspended_reason !== PENDING_DELETION_REASON) {
+            await this.stores.user.update(user.id, {
+                suspended: 1,
+                suspended_at: Math.floor(Date.now() / 1000),
+                suspended_reason: PENDING_DELETION_REASON,
+            });
+        }
+        await this.services.auth.revokeAllSessionsForUserId(user.id);
     }
 
     /**
@@ -116,6 +123,8 @@ export class UserAccountService extends PuterService {
         let stripeCustomerId: string | null = null;
         // Cache keys the row answers under, captured while it still exists.
         let cachedIdentity: UserRow | null = null;
+        // A stopped task goes no further; the steps below tolerate a rerun.
+        const stopIfAborted = () => task?.signal.throwIfAborted();
         try {
             // Read from the primary, uncached; the row carries every column,
             // so a schema without `stripe_customer_id` still yields the rest.
@@ -131,6 +140,14 @@ export class UserAccountService extends PuterService {
             if (!cachedIdentity && saved) {
                 await this.#afterRowDeleted(userId, saved, true);
                 return;
+            }
+            // The request that queued this may not have got as far.
+            if (
+                task &&
+                cachedIdentity &&
+                cachedIdentity.suspended_reason !== PENDING_DELETION_REASON
+            ) {
+                await this.#retire(cachedIdentity);
             }
         } catch (e) {
             if (task) throw e;
@@ -161,19 +178,22 @@ export class UserAccountService extends PuterService {
         await this.services.fs.removeAllForUser(userId, task?.signal);
 
         try {
-            await this.#deleteSubdomains(userId);
+            await this.#deleteSubdomains(userId, task?.signal);
         } catch (e) {
             console.warn('[cascade-delete-user] subdomain cleanup failed:', e);
         }
+
+        stopIfAborted();
 
         // The user's apps cascade away with the row, with no `app.changed`, so
         // `user.delete` names them for what was tied to them.
         let appUids: string[] = [];
         try {
-            appUids = await this.#ownedAppUids(userId);
+            appUids = await this.#ownedAppUids(userId, task?.signal);
         } catch (e) {
             console.warn('[cascade-delete-user] owned-app lookup failed:', e);
         }
+        stopIfAborted();
         // Record them first so a hosted origin doesn't hand their uids to the
         // subdomain's next owner.
         await this.stores.app.recordDeletedForOwner(userId);
@@ -190,6 +210,8 @@ export class UserAccountService extends PuterService {
         } catch (e) {
             console.warn('[cascade-delete-user] kv share retire failed:', e);
         }
+
+        stopIfAborted();
 
         // Revoked first so open sockets and relays hear about it; the FK is
         // SET NULL, so the rows are then deleted explicitly.
@@ -228,6 +250,7 @@ export class UserAccountService extends PuterService {
             granted,
             holderUuids,
         };
+        stopIfAborted();
         if (task) await this.#saveTeardown(task, teardown);
         await this.stores.user.deleteById(userId, cachedIdentity);
         await this.#afterRowDeleted(userId, teardown, Boolean(task));
@@ -344,10 +367,14 @@ export class UserAccountService extends PuterService {
     }
 
     /** The uids of every app this user owns, a page at a time. */
-    async #ownedAppUids(userId: number): Promise<string[]> {
+    async #ownedAppUids(
+        userId: number,
+        signal?: AbortSignal,
+    ): Promise<string[]> {
         const uids: string[] = [];
         let afterId: number | undefined;
         for (;;) {
+            signal?.throwIfAborted();
             const apps = (await this.stores.app.list({
                 ownerUserId: userId,
                 afterId,
@@ -364,9 +391,13 @@ export class UserAccountService extends PuterService {
      * as the driver does. The FK cascade would drop the rows silently, leaving
      * cached lookups and deployed scripts behind.
      */
-    async #deleteSubdomains(userId: number): Promise<void> {
+    async #deleteSubdomains(
+        userId: number,
+        signal?: AbortSignal,
+    ): Promise<void> {
         let afterId: number | undefined;
         for (;;) {
+            signal?.throwIfAborted();
             const rows = (await this.stores.subdomain.listByUserId(userId, {
                 afterId,
             })) as Array<{ id: number; uuid: string; subdomain: string }>;

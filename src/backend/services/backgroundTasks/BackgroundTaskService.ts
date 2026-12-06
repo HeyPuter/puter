@@ -39,7 +39,14 @@ const TASK_CONCURRENCY = 2;
 const TASK_DEFAULT_LEASE_MS = 5 * 60_000;
 const TASK_RETRY_BASE_MS = 2_000;
 /** A task that keeps failing is still retried this often. */
-const TASK_RETRY_MAX_MS = 60 * 60_000;
+const TASK_RETRY_MAX_MS = 24 * 60 * 60_000;
+/**
+ * How long one pass of a kind's sweep job claims new tasks; the job's next run
+ * carries on. Under the job's cadence, and under the lease it runs on.
+ */
+const TASK_SWEEP_BUDGET_MS = 45_000;
+/** How long one run works before it is stopped and the task queued again. */
+const TASK_DEFAULT_RUN_BUDGET_MS = 10 * 60_000;
 /** Failed attempts that raise `background_task_failing`. */
 const TASK_FAILING_ALARM_AT = 5;
 const TASK_SHUTDOWN_WAIT_MS = 10_000;
@@ -48,13 +55,23 @@ const TASK_STATE_MAX_BYTES = 1024 * 1024;
 const TASK_KIND_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
 const TASK_SUBJECT_PATTERN = /^[A-Za-z0-9._-]{1,191}$/;
 
+/** A run stopped on purpose; its task is queued again, not failed. */
+class TaskRunStopped extends Error {}
+
 export interface BackgroundTaskDefinition {
     /** How long a run holds the task between renewals. Default 5 min. */
     leaseMs?: number;
     /**
-     * Do the work for `payload`. Runs again from the start after a failure or
-     * an interruption, so every step must tolerate having already happened.
-     * `ctx.state` is what an earlier attempt saved.
+     * How long one run may work. Past it `ctx.signal` aborts and the task is
+     * queued again behind the others, so long work is spread over many runs.
+     * Default 10 min.
+     */
+    runBudgetMs?: number;
+    /**
+     * Do the work for `payload`, checking `ctx.signal` between batches. Runs
+     * again from the start after a failure or an interruption, so every step
+     * must tolerate having already happened. `ctx.state` is what an earlier
+     * attempt saved.
      */
     run: (payload: unknown, ctx: JobRunContext) => Promise<void>;
 }
@@ -98,8 +115,14 @@ export class BackgroundTaskService extends PuterService {
         if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) {
             throw new Error(`background task ${kind}: invalid leaseMs`);
         }
+        const runBudgetMs =
+            definition.runBudgetMs ?? TASK_DEFAULT_RUN_BUDGET_MS;
+        if (!Number.isSafeInteger(runBudgetMs) || runBudgetMs <= 0) {
+            throw new Error(`background task ${kind}: invalid runBudgetMs`);
+        }
         this.#kinds.set(kind, {
             leaseMs,
+            runBudgetMs,
             run: definition.run,
             running: new Map(),
             sweeping: null,
@@ -109,10 +132,9 @@ export class BackgroundTaskService extends PuterService {
             every: TASK_SWEEP_MS,
             scope: 'fleet',
             nearPrimary: true,
-            // Not awaited: tasks hold their own leases and outlast this job's.
-            run: async () => {
-                void this.sweep(kind);
-            },
+            // One bounded pass per run; tasks still going when it ends hold
+            // their own leases.
+            run: ({ signal }) => this.sweep(kind, { signal }),
         });
     }
 
@@ -150,12 +172,15 @@ export class BackgroundTaskService extends PuterService {
 
     /**
      * Queue `kind` for `subject` and return once it is stored. Queuing the same
-     * pair again while it waits or runs is a no-op, payload included.
+     * pair again while it waits or runs keeps the first payload. With `delayMs`
+     * the task waits that long before it may start; queuing a task that is
+     * still waiting for its first run moves it up to the new time.
      */
     async invoke(
         kind: string,
         subject: string,
         payload: unknown,
+        { delayMs = 0 }: { delayMs?: number } = {},
     ): Promise<void> {
         if (!this.#kinds.has(kind)) {
             throw new Error(`background task not registered: ${kind}`);
@@ -168,7 +193,9 @@ export class BackgroundTaskService extends PuterService {
             kind,
             subject,
             JSON.stringify(payload ?? null),
+            delayMs,
         );
+        if (delayMs > 0) return;
         // A node that polls for no jobs starts no tasks either.
         if (this.config.jobs?.enabled === false) return;
         this.dispatch(kind, subject);
@@ -176,63 +203,131 @@ export class BackgroundTaskService extends PuterService {
 
     /**
      * Get a queued task running somewhere. Here: in this process, if it has
-     * room for another of its kind.
+     * room for another of its kind; otherwise the kind's sweep job finds it.
      */
     protected dispatch(kind: string, subject: string): void {
-        if (this.#draining) return;
         this.#start(kind, subject);
-        void this.sweep(kind);
     }
 
     /**
-     * Run the due tasks of `kind`, or of every kind registered here, a few of
-     * each kind at a time, until none is left to claim. Resolves once the runs
-     * have finished.
+     * One pass over the due tasks of `kind`, or of every kind registered here:
+     * runs them a few of each kind at a time until none is left to claim,
+     * `signal` aborts, or `budgetMs` is up. A pass that ran out leaves the rest
+     * queued, and tasks it started may still be running when it resolves.
      */
-    async sweep(kind?: string): Promise<void> {
+    async sweep(
+        kind?: string,
+        options: { signal?: AbortSignal; budgetMs?: number } = {},
+    ): Promise<void> {
         const kinds = kind === undefined ? [...this.#kinds.keys()] : [kind];
         await Promise.all(
             kinds.map((name) => {
                 const registered = this.#kinds.get(name);
                 if (!registered) return undefined;
-                return (registered.sweeping ??= this.#sweep(name, registered));
+                // Cleared after the pass settles, never during the call: a
+                // pass that ends at once would otherwise stay as the one going.
+                registered.sweeping ??= this.#sweep(
+                    name,
+                    registered,
+                    options,
+                ).finally(() => {
+                    registered.sweeping = null;
+                });
+                return registered.sweeping;
             }),
         );
     }
 
-    async #sweep(kind: string, registered: RegisteredKind): Promise<void> {
+    async #sweep(
+        kind: string,
+        registered: RegisteredKind,
+        {
+            signal,
+            budgetMs = TASK_SWEEP_BUDGET_MS,
+        }: { signal?: AbortSignal; budgetMs?: number },
+    ): Promise<void> {
         const { running } = registered;
+        const deadline = Date.now() + budgetMs;
+        const over = () =>
+            this.#draining ||
+            signal?.aborted === true ||
+            Date.now() >= deadline;
+        // Tasks this pass could not take: held elsewhere, whatever the
+        // replica still says.
+        const passed = new Set<string>();
         try {
             for (;;) {
-                if (this.#draining) return;
+                if (over()) return;
                 const free = TASK_CONCURRENCY - running.size;
                 const due = await this.stores.backgroundTask.listDue(
                     this.namespace,
                     [kind],
-                    // Rows running here may still read as due on the replica.
-                    free > 0 ? free + running.size : 0,
+                    // Rows running here or passed over may still read as due.
+                    free > 0 ? free + running.size + passed.size : 0,
                 );
-                for (const task of due) this.#start(kind, task.subject);
+                for (const task of due) {
+                    if (passed.has(task.subject)) continue;
+                    const run = this.#start(kind, task.subject);
+                    void run?.then((held) => {
+                        if (!held) passed.add(task.subject);
+                    });
+                }
                 if (running.size === 0) return;
-                const held = await Promise.all(running.values());
-                // Nothing claimed: the rest is held elsewhere or not due yet.
-                if (!held.some(Boolean)) return;
+                // Until a slot frees up, or the pass is over.
+                await this.#firstOf([...running.values()], deadline, signal);
             }
         } catch (err) {
             console.error(`[background-tasks] ${kind} sweep failed`, err);
-        } finally {
-            registered.sweeping = null;
         }
     }
 
-    /** Start a run here unless the kind's slots are full or it already runs. */
-    #start(kind: string, subject: string): void {
+    /**
+     * Resolves when one of `runs` settles, `deadline` passes or `signal`
+     * aborts.
+     */
+    async #firstOf(
+        runs: Promise<unknown>[],
+        deadline: number,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        try {
+            await Promise.race([
+                ...runs,
+                new Promise<void>((resolve) => {
+                    timer = setTimeout(
+                        resolve,
+                        Math.max(0, deadline - Date.now()),
+                    );
+                    timer.unref?.();
+                    onAbort = () => resolve();
+                    signal?.addEventListener('abort', onAbort, { once: true });
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
+            if (onAbort) signal?.removeEventListener('abort', onAbort);
+        }
+    }
+
+    /**
+     * Start a run here unless the kind's slots are full or it already runs. The
+     * run resolves true if it held the task.
+     */
+    #start(kind: string, subject: string): Promise<boolean> | null {
         const running = this.#kinds.get(kind)?.running;
-        if (!running || this.#draining) return;
-        if (running.size >= TASK_CONCURRENCY || running.has(subject)) return;
-        const run = (async () => {
+        if (!running || this.#draining) return null;
+        if (running.size >= TASK_CONCURRENCY || running.has(subject)) {
+            return null;
+        }
+        const free = () => {
+            if (running.get(subject) === run) running.delete(subject);
+        };
+        const run: Promise<boolean> = (async () => {
             try {
-                return await this.#run(kind, subject);
+                // A run that never returns gives its slot back with its lease.
+                return await this.#run(kind, subject, free);
             } catch (err) {
                 console.error(
                     `[background-tasks] ${kind}:${subject} errored`,
@@ -240,20 +335,29 @@ export class BackgroundTaskService extends PuterService {
                 );
                 return false;
             } finally {
-                running.delete(subject);
+                free();
             }
         })();
         running.set(subject, run);
+        return run;
     }
 
-    /** One attempt at the task. False if this node could not take it. */
-    async #run(kind: string, subject: string): Promise<boolean> {
+    /**
+     * One attempt at the task. False if this node could not take it. `onStuck`
+     * is called if the run was told to stop and its lease ran out before it
+     * did.
+     */
+    async #run(
+        kind: string,
+        subject: string,
+        onStuck: () => void,
+    ): Promise<boolean> {
         const definition = this.#kinds.get(kind);
         if (!definition) return false;
         const store = this.stores.backgroundTask;
         const at = [this.namespace, kind, subject] as const;
         const token = randomUUID();
-        const { leaseMs } = definition;
+        const { leaseMs, runBudgetMs } = definition;
         const claimed = await store.claim(...at, {
             token,
             owner: this.#owner(),
@@ -268,7 +372,6 @@ export class BackgroundTaskService extends PuterService {
             controller.abort(new JobLeaseLostError(reason, { cause }));
         };
         this.#aborts.add(controller);
-        if (this.#stopping) lose('server shutting down');
         const renewal = setInterval(() => {
             store.renew(...at, token, leaseMs).then(
                 (renewed) => renewed || lose('lease lost'),
@@ -276,6 +379,29 @@ export class BackgroundTaskService extends PuterService {
             );
         }, leaseMs / 3);
         renewal.unref?.();
+        const budget = setTimeout(() => {
+            if (signal.aborted) return;
+            controller.abort(new TaskRunStopped('run budget spent'));
+        }, runBudgetMs);
+        budget.unref?.();
+        // A stopped run keeps no lease: if it never returns, the task and
+        // this slot are free again once the lease it has runs out.
+        let stuck: ReturnType<typeof setTimeout> | undefined;
+        signal.addEventListener(
+            'abort',
+            () => {
+                clearInterval(renewal);
+                stuck = setTimeout(() => {
+                    console.error(
+                        `[background-tasks] ${kind}:${subject} did not stop when told to; its lease has run out`,
+                    );
+                    onStuck();
+                }, leaseMs);
+                stuck.unref?.();
+            },
+            { once: true },
+        );
+        if (this.#stopping) lose('server shutting down');
 
         let attempts = 0;
         let error: unknown = null;
@@ -305,6 +431,8 @@ export class BackgroundTaskService extends PuterService {
             error = err ?? new Error('background task failed');
         } finally {
             clearInterval(renewal);
+            clearTimeout(budget);
+            clearTimeout(stuck);
             this.#aborts.delete(controller);
         }
 

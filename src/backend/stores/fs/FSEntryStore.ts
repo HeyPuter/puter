@@ -40,6 +40,7 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
+import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
 import { escapeLike } from '../../util/sqlLike.js';
 import {
     keysetPage,
@@ -176,13 +177,10 @@ const THUMBNAIL_BATCH_CHARS = 4 * 1024 * 1024;
 // peers wait out ENTRY_CACHE_TTL_SECONDS.
 export const ENTRY_BROADCAST_CAP = 10_000;
 
-/**
- * A purge root is a top-level directory holding entries their owner already
- * deleted, until a background task removes them. No username can start with a
- * dot, so no home path leads into one.
- */
-export const PURGE_ROOT_PREFIX = '.purge-';
+/** `fsentries.path` holds this many characters. */
+const PATH_COLUMN_MAX = 4096;
 const PURGE_ROOT_NAME_PATTERN = `${escapeLike(PURGE_ROOT_PREFIX)}%`;
+/** A top-level directory holding entries on their way to being removed. */
 export const isPurgeRoot = (
     entry: Pick<FSEntry, 'isDir' | 'parentUid' | 'name'>,
 ): boolean =>
@@ -4200,13 +4198,8 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
-    /**
-     * Move everything in `directory` out of sight into a new purge root owned
-     * by the directory's owner, and return that root. Paths are rewritten first
-     * and only the children whose path moved are re-parented, so an entry
-     * arriving in between stays where it was put.
-     */
-    async moveChildrenToPurgeRoot(directory: FSEntry): Promise<FSEntry> {
+    /** A new, empty purge root owned by `userId`. */
+    async createPurgeRoot(userId: number): Promise<FSEntry> {
         const db = this.clients.db;
         const uuid = uuidv4();
         const name = `${PURGE_ROOT_PREFIX}${uuid}`;
@@ -4216,7 +4209,7 @@ export class FSEntryStore extends PuterStore {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
             [
                 uuid,
-                directory.userId,
+                userId,
                 name,
                 `/${name}`,
                 db.booleanValue(true),
@@ -4227,31 +4220,58 @@ export class FSEntryStore extends PuterStore {
         );
         const root = await this.getEntryByUuidFromPrimary(uuid);
         if (!root) throw new Error('purge root was not created');
-
-        await this.updatePathPrefixForUser(
-            directory.userId,
-            directory.path,
-            root.path,
-        );
-        const moved = `${escapeLike(root.path)}/%`;
-        await db.write(
-            `UPDATE fsentries SET parent_id = ?, parent_uid = ?
-             WHERE parent_uid = ? AND path LIKE ? ESCAPE '!'`,
-            [root.id, root.uuid, directory.uuid, moved],
-        );
-        // The rewrite dropped these from cache before their parent changed.
-        const children = (await db.pread(
-            'SELECT id, uuid, path FROM fsentries WHERE parent_uid = ? LIMIT ?',
-            [root.uuid, REBASED_INVALIDATION_MAX],
-        )) as Array<{ id: number; uuid: string; path: string }>;
-        await this.#invalidateMovedEntries(
-            children.map((row) => ({
-                id: Number(row.id),
-                uuid: row.uuid,
-                path: directory.path + String(row.path).slice(root.path.length),
-            })),
-        );
         return root;
+    }
+
+    /**
+     * Move everything in `directory` out of sight into purge root `root`. The
+     * children are re-parented in one statement, then paths are rewritten down
+     * the parent links a batch of directories at a time, so no statement grows
+     * with the subtree and no other directory's entries are touched, however
+     * its path compares. A path too long for the column once rewritten is
+     * dropped; the parent links still place the entry.
+     */
+    async moveChildrenToPurgeRoot(
+        directory: FSEntry,
+        root: FSEntry,
+    ): Promise<void> {
+        const db = this.clients.db;
+        const from = this.#normalizePath(directory.path);
+        const under = `${escapeLike(from)}/%`;
+        const length = db.case({
+            sqlite: 'LENGTH(path)',
+            otherwise: 'CHAR_LENGTH(path)',
+        });
+        const rewritten = db.case({
+            postgres: '? || SUBSTR(path, ?)',
+            otherwise: 'CONCAT(?, SUBSTR(path, ?))',
+        });
+        const fitted = `CASE WHEN ${length} + ? > ${PATH_COLUMN_MAX} THEN NULL ELSE ${rewritten} END`;
+        // SUBSTR counts characters, not UTF-16 code units.
+        const fromLength = [...from].length;
+        const pathParams = [
+            [...root.path].length - fromLength,
+            root.path,
+            fromLength + 1,
+        ];
+
+        // Only while the root still exists: its purge deletes an empty root.
+        const moved = await db.write(
+            `UPDATE fsentries
+             SET parent_id = ?, parent_uid = ?,
+                 path = CASE WHEN path LIKE ? ESCAPE '!' THEN ${fitted} ELSE NULL END
+             WHERE parent_uid = ?
+               AND EXISTS (SELECT 1 FROM (SELECT id FROM fsentries WHERE id = ?) AS live)`,
+            [root.id, root.uuid, under, ...pathParams, directory.uuid, root.id],
+        );
+        if (!moved.anyRowsAffected) return;
+        await this.#rebaseByParentLinks(
+            root.uuid,
+            under,
+            `path = ${fitted}`,
+            pathParams,
+        );
+        await this.#invalidateRebasedSubtree(from, root.path, [[under]]);
     }
 
     /**
@@ -4260,15 +4280,62 @@ export class FSEntryStore extends PuterStore {
      */
     async listOwnedFromPrimary(
         userId: number,
-        options: { afterId: number; limit: number; roots?: boolean },
+        options: {
+            afterId: number;
+            limit: number;
+            roots?: boolean;
+            /** Everything but directories. */
+            files?: boolean;
+        },
     ): Promise<FSEntry[]> {
-        const rows = (await this.clients.db.pread(
+        const db = this.clients.db;
+        const only =
+            (options.roots ? ' AND parent_uid IS NULL' : '') +
+            (options.files ? ` AND is_dir = ${db.booleanLiteral(false)}` : '');
+        const rows = (await db.pread(
             `SELECT ${this.#selectFsentriesColumns()} FROM fsentries
-             WHERE user_id = ? AND id > ?${options.roots ? ' AND parent_uid IS NULL' : ''}
+             WHERE user_id = ? AND id > ?${only}
              ORDER BY id LIMIT ?`,
             [userId, options.afterId, Math.max(1, options.limit)],
         )) as unknown as FSEntryRow[];
         return rows.map((row) => this.#mapFSEntryRow(row));
+    }
+
+    /**
+     * Which of `directories` something still points at, by either parent
+     * column, read from the primary. The delete cascade follows `parent_id` and
+     * a listing follows `parent_uid`, and a row may carry only one.
+     */
+    async withChildren(directories: FSEntry[]): Promise<Set<number>> {
+        const db = this.clients.db;
+        const held = new Set<number>();
+        await runWithConcurrencyLimit(
+            chunk(directories, BULK_QUERY_CHUNK_SIZE),
+            DEFAULT_DB_CHUNK_CONCURRENCY,
+            async (batch) => {
+                const marks = batch.map(() => '?').join(', ');
+                const idByUuid = new Map(
+                    batch.map((entry) => [entry.uuid, entry.id]),
+                );
+                // Two lookups, not an OR, which MySQL may answer with a scan.
+                const [byUid, byId] = await Promise.all([
+                    db.pread(
+                        `SELECT DISTINCT parent_uid AS parent FROM fsentries WHERE parent_uid IN (${marks})`,
+                        batch.map((entry) => entry.uuid),
+                    ),
+                    db.pread(
+                        `SELECT DISTINCT parent_id AS parent FROM fsentries WHERE parent_id IN (${marks})`,
+                        batch.map((entry) => entry.id),
+                    ),
+                ]);
+                for (const row of byUid) {
+                    const id = idByUuid.get(String(row.parent));
+                    if (id !== undefined) held.add(id);
+                }
+                for (const row of byId) held.add(Number(row.parent));
+            },
+        );
+        return held;
     }
 
     async deleteEntry(entry: FSEntry): Promise<void> {

@@ -45,20 +45,34 @@ export interface TaskClaim {
  * fenced on the run's lease token.
  */
 export class BackgroundTaskStore extends PuterStore {
-    /** Queue the task, due now. Leaves a row already queued alone. */
+    /**
+     * Queue the task, due `delayMs` from now. A row already queued keeps its
+     * payload; one still waiting for its first run moves up if this is sooner.
+     */
     async enqueue(
         namespace: string,
         kind: string,
         subject: string,
         payload: string,
+        delayMs = 0,
     ): Promise<void> {
         const db = this.clients.db;
         const now = Date.now();
-        await db.write(
+        const dueAt = `${db.nowMsExpr()} + ?`;
+        const inserted = await db.write(
             `${db.insertIgnoreInto('background_tasks')} ` +
                 '(`namespace`, `kind`, `subject`, `payload`, `attempts`, `next_attempt_at`, `created_at`, `updated_at`) ' +
-                `VALUES (?, ?, ?, ?, 0, ${db.nowMsExpr()}, ?, ?)${db.insertIgnoreSuffix()}`,
-            [namespace, kind, subject, payload, now, now],
+                `VALUES (?, ?, ?, ?, 0, ${dueAt}, ?, ?)${db.insertIgnoreSuffix()}`,
+            [namespace, kind, subject, payload, delayMs, now, now],
+        );
+        if (inserted.anyRowsAffected) return;
+        // Never a failed task: its wait is the backoff.
+        await db.write(
+            `UPDATE \`background_tasks\` SET \`next_attempt_at\` = ${dueAt}, \`updated_at\` = ? ` +
+                'WHERE `namespace` = ? AND `kind` = ? AND `subject` = ? ' +
+                'AND `attempts` = 0 AND `lease_token` IS NULL ' +
+                `AND \`next_attempt_at\` > ${dueAt}`,
+            [delayMs, now, namespace, kind, subject, delayMs],
         );
     }
 

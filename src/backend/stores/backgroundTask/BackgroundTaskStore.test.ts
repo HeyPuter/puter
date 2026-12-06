@@ -61,6 +61,38 @@ describe('BackgroundTaskStore', () => {
         expect((await rowOf(at))?.payload).toBe('{"n":1}');
     });
 
+    it('holds a delayed task back, and moves it up when queued again sooner', async () => {
+        const at = [`ns-${randomUUID()}`, 'test.kind', randomUUID()] as const;
+        await store.enqueue(...at, '{"n":1}', 60_000);
+        expect(await store.listDue(at[0], [at[1]], 10)).toEqual([]);
+        expect(await claimAs(at, 'early')).toBe(false);
+
+        // A later time changes nothing; a sooner one does.
+        await store.enqueue(...at, '{"n":2}', 120_000);
+        expect(await store.listDue(at[0], [at[1]], 10)).toEqual([]);
+        await store.enqueue(...at, '{"n":3}');
+
+        expect(await store.listDue(at[0], [at[1]], 10)).toHaveLength(1);
+        expect((await rowOf(at))?.payload).toBe('{"n":1}');
+    });
+
+    it('leaves the wait of a failed or held task alone when it is queued again', async () => {
+        const failed = await queued();
+        await claimAs(failed, 'first');
+        await store.release(...failed, 'first', {
+            delayMs: 60_000,
+            error: 'storage down',
+        });
+        await store.enqueue(...failed, '{}');
+        expect(await store.listDue(failed[0], [failed[1]], 10)).toEqual([]);
+
+        const held = await queued();
+        await claimAs(held, 'running');
+        const before = (await rowOf(held))?.next_attempt_at;
+        await store.enqueue(...held, '{}');
+        expect((await rowOf(held))?.next_attempt_at).toBe(before);
+    });
+
     it('lists only the kinds asked for, in their own namespace', async () => {
         const at = await queued();
 

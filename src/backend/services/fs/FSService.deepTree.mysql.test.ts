@@ -190,4 +190,81 @@ describe.skipIf(!MYSQL_PORT)('account teardown of a deep tree on MySQL', () => {
             ),
         ).toEqual([]);
     });
+    it('empties a Trash holding a path as long as the column allows', async () => {
+        const user = await deepUser();
+        const home = `/${user.username}`;
+        const folders = Array.from({ length: 28 }, () => 'a'.repeat(140));
+        const base = `${home}/Trash/${folders.join('/')}`;
+        const name = `${'f'.repeat(4096 - base.length - 1 - 4)}.txt`;
+        const written = await server.services.fs.write(user.id, {
+            fileMetadata: {
+                path: `${base}/${name}`,
+                size: 1,
+                contentType: 'text/plain',
+                createMissingParents: true,
+            },
+            fileContent: 'x',
+        });
+        const trash = (await server.stores.fsEntry.getEntryByPath(
+            `${home}/Trash`,
+        ))!;
+
+        // The rewritten path would not fit; the statement must not fail.
+        await server.services.fs.remove(user.id, {
+            entry: trash,
+            recursive: true,
+            descendantsOnly: true,
+        });
+        const [moved] = await server.clients.db.pread(
+            'SELECT path FROM fsentries WHERE uuid = ?',
+            [written.fsEntry.uuid],
+        );
+        expect(moved?.path).toBeNull();
+
+        await server.services.backgroundTasks.sweep('fs.purge');
+        expect(
+            await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE uuid = ?',
+                [written.fsEntry.uuid],
+            ),
+        ).toEqual([]);
+    });
+
+    it('does not cascade over a file linked to its folder only by parent_id', async () => {
+        const user = await deepUser();
+        const home = `/${user.username}`;
+        const written = await server.services.fs.write(user.id, {
+            fileMetadata: {
+                path: `${home}/Documents/old/legacy.txt`,
+                size: 1,
+                contentType: 'text/plain',
+                createMissingParents: true,
+            },
+            fileContent: 'l',
+        });
+        await server.clients.db.write(
+            'UPDATE fsentries SET parent_uid = NULL WHERE id = ?',
+            [written.fsEntry.id],
+        );
+        const folder = (await server.stores.fsEntry.getEntryByPath(
+            `${home}/Documents/old`,
+        ))!;
+
+        await expect(
+            server.services.fs.remove(user.id, {
+                entry: folder,
+                recursive: true,
+            }),
+        ).rejects.toMatchObject({ statusCode: 500 });
+        expect(
+            await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE id = ?',
+                [written.fsEntry.id],
+            ),
+        ).toHaveLength(1);
+
+        // Account teardown finds it by owner and leaves nothing.
+        await server.services.fs.removeAllForUser(user.id);
+        expect(await entriesOf(user.id)).toBe(0);
+    });
 });
