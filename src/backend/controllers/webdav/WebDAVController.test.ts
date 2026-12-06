@@ -921,7 +921,7 @@ describe('WebDAVController', () => {
             expect(captured.statusCode).toBe(429);
         });
 
-        it('spends the /login password budget on a wrong password', async () => {
+        it('keeps wrong passwords out of the /login budget', async () => {
             const { id, username } = await makeSignInUser();
             for (let i = 0; i < 10; i++) {
                 const captured = await propfindFrom(
@@ -932,7 +932,7 @@ describe('WebDAVController', () => {
                 expect(captured.statusCode).toBe(401);
             }
             const user = (await server.stores.user.getById(id))!;
-            // Ten more at /login make twenty.
+            // Ten more at /login would make twenty in a shared budget.
             for (let i = 0; i < 10; i++) {
                 await server.services.signIn.reservePasswordAttempt(
                     user,
@@ -948,7 +948,87 @@ describe('WebDAVController', () => {
                 Promise.resolve(null),
             );
             await attempt.release();
-            expect(attempt.locked).toBe(true);
+            expect(attempt.locked).toBe(false);
+        });
+
+        it('answers 429 whatever the password once its own budget is spent', async () => {
+            const { id, uuid, username } = await makeSignInUser();
+            const alarm = vi.spyOn(server.clients.alarm, 'create');
+            const email = vi
+                .spyOn(server.clients.email, 'send')
+                .mockResolvedValue(null);
+            try {
+                // An address that signed in before the budget was spent.
+                const known = '198.51.100.70';
+                expect(
+                    (await propfindFrom(username, 'correct-horse', known))
+                        .statusCode,
+                ).toBe(207);
+
+                const user = (await server.stores.user.getById(id))!;
+                // Twenty wrong passwords on `dav`, the way it charges them.
+                for (let i = 0; i < 20; i++) {
+                    await server.services.signIn.reservePasswordAttempt(
+                        user,
+                        Promise.resolve(null),
+                        'webdav',
+                    );
+                    await server.services.signIn.recordPasswordFailure(
+                        makeReq({ method: 'PROPFIND', ip: '198.51.100.71' }),
+                        user,
+                        'webdav',
+                    );
+                }
+
+                const right = await propfindFrom(
+                    username,
+                    'correct-horse',
+                    '198.51.100.72',
+                );
+                expect(right.statusCode).toBe(429);
+                const wrong = await propfindFrom(
+                    username,
+                    'wrong',
+                    '198.51.100.73',
+                );
+                expect(wrong.statusCode).toBe(429);
+                expect(wrong.body).toBe(right.body);
+
+                expect(
+                    (await propfindFrom(username, 'wrong', known)).statusCode,
+                ).toBe(401);
+                expect(
+                    (await propfindFrom(username, 'correct-horse', known))
+                        .statusCode,
+                ).toBe(207);
+
+                // /login is untouched, and its owner notice stays unsent.
+                const attempt =
+                    await server.services.signIn.reservePasswordAttempt(
+                        user,
+                        Promise.resolve(null),
+                    );
+                await attempt.release();
+                expect(attempt.locked).toBe(false);
+                const raised = alarm.mock.calls.filter(([alarmId]) =>
+                    alarmId.includes(uuid),
+                );
+                expect(raised).toHaveLength(1);
+                expect(raised[0]![0]).toBe(`auth:webdav-locked:${uuid}`);
+                expect(raised[0]![2]).toMatchObject({
+                    channel: 'webdav',
+                    ip: '198.51.100.71',
+                });
+                expect(
+                    email.mock.calls.filter(
+                        ([, template]) =>
+                            template === 'login_locked_notification',
+                    ),
+                ).toHaveLength(0);
+            } finally {
+                alarm.mockRestore();
+                email.mockRestore();
+            }
         });
     });
 

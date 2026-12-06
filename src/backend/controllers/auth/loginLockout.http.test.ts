@@ -156,6 +156,20 @@ describe('per-account wrong-password budget on /login', () => {
         });
     });
 
+    it('logs each wrong password with the account and the client', async () => {
+        const log = vi.spyOn(console, 'log');
+        const { username, user } = await account();
+        await missPassword(username, 1);
+        await login(username, password);
+        const lines = log.mock.calls
+            .map(([line]) => String(line))
+            .filter((line) => line.includes(`wrong-password user=${user.uuid}`));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(
+            /^\[auth\] wrong-password user=\S+ channel=login ip=10\.\S+ tls=- ua=".*"$/,
+        );
+    });
+
     it('never locks an account with no email, which has no reset path', async () => {
         const username = `lockout_${uuidv4().slice(0, 8)}`;
         await createTestUser(env.server, { username, password });
@@ -287,7 +301,10 @@ describe('per-account wrong-password budget on /login', () => {
         expect(raised[0]![2]).toEqual({
             username,
             user_uuid: user.uuid,
+            channel: 'login',
             ip: expect.any(String),
+            tls_fingerprint: null,
+            user_agent: expect.any(String),
         });
         expect(raised[0]![3]).toBe('warning');
         const notices = sent.filter(
