@@ -315,6 +315,20 @@ const daysSinceActivity = (
 const forLog = (value: string): string =>
     value.replace(/["\\\u0000-\u001f\u007f]/g, ' ').slice(0, LOG_UA_MAX);
 
+/** One `[auth]` line naming the account and the client behind a password. */
+const logPasswordEvent = (
+    req: Request,
+    user: UserRow,
+    channel: PasswordChannel,
+    event: string,
+): void => {
+    const { ip, userAgent, tlsFingerprint } = requestFacts(req);
+    console.log(
+        `[auth] ${event} user=${user.uuid} channel=${channel} ip=${ip ?? '-'} ` +
+            `tls=${tlsFingerprint ?? '-'} ua="${forLog(userAgent ?? '')}"`,
+    );
+};
+
 /** "Chrome 131 on Mac OS 10.15.7", else the trimmed header. */
 const describeDevice = (req: Request, userAgent: string | null): string => {
     const ua = req.ua;
@@ -533,15 +547,29 @@ export class SignInService extends PuterService {
         user: UserRow,
         channel: PasswordChannel = 'login',
     ): Promise<void> {
-        const { ip, userAgent, tlsFingerprint } = requestFacts(req);
-        console.log(
-            `[auth] wrong-password user=${user.uuid} channel=${channel} ip=${ip ?? '-'} ` +
-                `tls=${tlsFingerprint ?? '-'} ua="${forLog(userAgent ?? '')}"`,
-        );
+        logPasswordEvent(req, user, channel, 'wrong-password');
         const budget = passwordBudgetSubject(user, channel);
         await chargeFailure(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv');
         if (await this.#passwordBudgetOpen(budget)) return;
         await this.#notifyPasswordLock(req, user, budget, channel);
+    }
+
+    /**
+     * Log a password a spent budget refused, and whether it was right, so the
+     * client behind a lock can be traced.
+     */
+    logLockedPassword(
+        req: Request,
+        user: UserRow,
+        channel: PasswordChannel,
+        matched: boolean,
+    ): void {
+        logPasswordEvent(
+            req,
+            user,
+            channel,
+            `password-locked match=${matched ? 1 : 0}`,
+        );
     }
 
     /**

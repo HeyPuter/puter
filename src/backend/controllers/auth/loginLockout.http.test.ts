@@ -170,6 +170,24 @@ describe('per-account wrong-password budget on /login', () => {
         );
     });
 
+    it('logs a password refused by the lock, and whether it was right', async () => {
+        const log = vi.spyOn(console, 'log');
+        const { username, user } = await account();
+        await missPassword(username, 20);
+        expect((await login(username, 'wrong-while-locked')).status).toBe(429);
+        expect((await login(username, password)).status).toBe(429);
+        const lines = log.mock.calls
+            .map(([line]) => String(line))
+            .filter((line) =>
+                line.includes(`password-locked match=`) &&
+                line.includes(`user=${user.uuid}`),
+            );
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toContain('password-locked match=0 user=');
+        expect(lines[1]).toContain('password-locked match=1 user=');
+        expect(lines[1]).toContain('channel=login');
+    });
+
     it('never locks an account with no email, which has no reset path', async () => {
         const username = `lockout_${uuidv4().slice(0, 8)}`;
         await createTestUser(env.server, { username, password });

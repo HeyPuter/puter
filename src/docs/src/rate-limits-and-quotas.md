@@ -508,13 +508,13 @@ The last two apply to an `fs:` permission request for a path that doesn't exist 
 | Requests | 600/min | Per network |
 | Concurrent requests | 10 | Per network |
 | Failed sign-ins | 10 per 15 min | Per account being signed into |
-| Failed sign-ins | 50 per 15 min | Per network |
+| Failed sign-ins | 50 per 15 min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
 | Lock timeout | Up to 1 hour | Per lock |
 
 Successful sign-ins don't count. Over either sign-in limit, `dav` answers `429` until the window passes, even for the right password, so a client retrying a stale password keeps itself locked out: fix the password, then wait. This only affects `dav`; the desktop, the API and `puter.auth` keep working.
 
-Wrong passwords on `dav` have a per-account limit of their own. Once either window is spent, a password sign-in on `dav` answers `429` whatever the password, until the window passes or the password changes. An IP address that has already signed in to the account on `dav` with its current password can still sign in. Wrong passwords on `dav` don't count toward the account's [wrong-password limit](#sign-in) for signing in to Puter, but while that limit is spent, `dav` answers `429` the same way.
+Wrong passwords on `dav` have a per-account limit of their own. Once either window is spent, a password sign-in on `dav` answers `429` whatever the password, until the window passes or the password changes. An IP address that has already signed in to the account on `dav` with its current password can still sign in, and an account with no email address is never held by this limit. A sign-in refused this way counts toward the per-IP failed sign-in limit only. Wrong passwords on `dav` don't count toward the account's [wrong-password limit](#sign-in) for signing in to Puter, but while that limit is spent, `dav` answers `429` the same way.
 
 A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
 

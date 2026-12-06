@@ -462,20 +462,30 @@ export class WebDAVController extends PuterController {
         }
 
         // If 2FA is enabled the password MUST be suffixed with the 6-digit
-        // TOTP code — HTTP Basic has no channel for a second factor.
+        // TOTP code — HTTP Basic has no channel for a second factor. One too
+        // short to hold both leaves an empty password, which never matches.
         const otpEnabled = Boolean(user.otp_enabled);
-        if (otpEnabled && password.length <= 6) {
-            await this.#recordAuthFailure(req, failureAccount);
-            res.status(401)
-                .set('WWW-Authenticate', 'Basic realm="WebDAV"')
-                .send('Invalid credentials');
-            return null;
-        }
         const basePassword = otpEnabled ? password.slice(0, -6) : password;
         const [baseOk, client] = await Promise.all([
-            bcryptCompare(basePassword, user.password),
+            basePassword ? bcryptCompare(basePassword, user.password) : false,
             this.services.signIn.passwordClientState(req, user),
         ]);
+
+        // An address with no sign-in in the last day is held by the
+        // wrong-password budgets before anything the password decides, so a
+        // spent budget answers every password alike.
+        const attempt = client.recent
+            ? null
+            : await this.#reservePasswordAttempt(user, client.known);
+        if (attempt?.locked) {
+            void attempt.release();
+            this.services.signIn.logLockedPassword(req, user, 'webdav', baseOk);
+            // The address's bucket only: the account's would let refused
+            // sign-ins block the addresses the lock exempts.
+            await this.#recordAuthFailure(req, null);
+            throw passwordLockedError();
+        }
+
         const passwordOk =
             baseOk &&
             (!otpEnabled ||
@@ -487,17 +497,19 @@ export class WebDAVController extends PuterController {
                     )));
 
         if (!passwordOk) {
-            const [, locked] = await Promise.all([
+            await Promise.all([
                 this.#recordAuthFailure(req, failureAccount),
-                this.#failedPasswordLocked(req, user, client.known, !baseOk),
+                baseOk
+                    ? attempt?.release()
+                    : this.#chargeWrongPassword(req, user, attempt),
             ]);
-            // One answer whatever the password, so a spent budget ends guessing.
-            if (locked) throw passwordLockedError();
             res.status(401)
                 .set('WWW-Authenticate', 'Basic realm="WebDAV"')
                 .send('Invalid credentials');
             return null;
         }
+        // A right password spends nothing.
+        void attempt?.release();
 
         // An administrator-issued temporary password that was never replaced
         // dies here as it does at /login, rather than living on over DAV.
@@ -533,13 +545,6 @@ export class WebDAVController extends PuterController {
     ): Promise<UserRow> {
         this.#assertUsable(user);
         const device = Promise.resolve({ known, anyRecorded: true });
-        const attempt = await this.services.signIn.reservePasswordAttempt(
-            user,
-            device,
-            'webdav',
-        );
-        void attempt.release();
-        if (attempt.locked) throw passwordLockedError();
         const afterResponse = (task: () => Promise<void>) =>
             runAfterResponse(res, task);
         const credentialCheck = this.services.signIn.prepareCredentialCheck(
@@ -571,32 +576,27 @@ export class WebDAVController extends PuterController {
         return signedIn;
     }
 
-    /**
-     * Whether the account's WebDAV wrong-password budget refuses this address,
-     * for a sign-in that failed. A wrong password spends that budget: the kept
-     * reservation is its regional charge.
-     */
-    async #failedPasswordLocked(
-        req: Request,
-        user: UserRow,
-        known: boolean,
-        wrongPassword: boolean,
-    ): Promise<boolean> {
-        const attempt = await this.services.signIn.reservePasswordAttempt(
+    /** A slot in the account's WebDAV wrong-password budget for this address. */
+    #reservePasswordAttempt(user: UserRow, known: boolean) {
+        return this.services.signIn.reservePasswordAttempt(
             user,
             Promise.resolve({ known, anyRecorded: true }),
             'webdav',
         );
-        if (wrongPassword) {
-            await this.services.signIn.recordPasswordFailure(
-                req,
-                user,
-                'webdav',
-            );
-        } else {
-            void attempt.release();
-        }
-        return attempt.locked;
+    }
+
+    /**
+     * A wrong password spends the account's WebDAV budget. The kept reservation
+     * is that budget's regional charge; an address that signed in within the
+     * day reserves here, having skipped the lock check.
+     */
+    async #chargeWrongPassword(
+        req: Request,
+        user: UserRow,
+        attempt: { locked: boolean } | null,
+    ): Promise<void> {
+        if (!attempt) await this.#reservePasswordAttempt(user, true);
+        await this.services.signIn.recordPasswordFailure(req, user, 'webdav');
     }
 
     #assertUsable(user: UserRow): void {
