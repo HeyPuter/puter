@@ -322,7 +322,7 @@
  * default applies: `'gpt-image-2.6-flare'` (OpenAI, preferred when no provider is given),
  * `'gemini-3.1-flash-image'` (Gemini), `'@cf/black-forest-labs/flux-1-schnell'` (Cloudflare),
  * `'grok-imagine-image'` (xAI), `'black-forest-labs/flux-schnell'` (Replicate),
- * `'seedream-5-0-lite-260128'` (BytePlus).
+ * `'seedream-5-0-lite-260128'` (BytePlus), or `'minimax-h3-image'` (MiniMax).
  * @property {string} [quality] Image quality / output size tier. Interpretation is provider- and
  * model-specific: OpenAI GPT models take `'high'` | `'medium'` | `'low'` (default `'low'`),
  * `gpt-image-2` also accepts `'auto'`, and the `gpt-image-2.5-*` / `gpt-image-2.6-*` models also
@@ -335,12 +335,12 @@
  * Puter file path, or Blob or File. A Blob, File or data URI over 1 MiB is uploaded to a temporary
  * Puter file for the call and deleted afterwards.
  * @property {Array<string | Blob>} [input_images] Reference images, in any form `input_image` takes.
- * Model support varies. xAI accepts up to 5; Together and Cloudflare accept one.
+ * MiniMax accepts text only. xAI accepts up to 5; Together and Cloudflare accept one.
  * @property {string} [input_image_mime_type] MIME type of the input image(s), e.g. `'image/png'`. Used
  * as a fallback when the type cannot be auto-detected (Gemini).
  * @property {string} [driver] Legacy driver ID, e.g. `'xai-image-generation'`.
  * @property {string} [provider] Provider name: `'openai'`, `'gemini'`, `'together'`, `'cloudflare'`,
- * `'xai'`, `'replicate'`, or `'byteplus'`. Full `*-image-generation` IDs also work.
+ * `'xai'`, `'replicate'`, `'byteplus'`, or `'minimax'`. Full `*-image-generation` IDs also work.
  * Prefers this provider when it offers the model; otherwise a known model selects its provider.
  * Routes excluded by data policy reject with `bad_request`; Together image routes are currently excluded.
  * @property {string} [service] Ignored; retained for compatibility. Use `provider` or `driver` to select a provider.
