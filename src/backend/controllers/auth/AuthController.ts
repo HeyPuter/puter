@@ -680,6 +680,12 @@ export class AuthController extends PuterController {
         const attempt = reserved.value;
         if (attempt.locked) {
             void attempt.release();
+            this.services.signIn.logLockedPassword(
+                req,
+                user,
+                'login',
+                passwordMatch,
+            );
             throw new HttpError(
                 429,
                 'Too many incorrect passwords for this account. Reset your password, or try again later.',
