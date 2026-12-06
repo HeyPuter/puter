@@ -39,7 +39,9 @@ import {
     readPuterImageInputs,
 } from '../../shared/mediaInput.js';
 import { ModelCatalog } from '../../shared/modelCatalog.js';
+import { stopFollowingJobs } from '../../shared/polling.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
+import { finalFlush } from '../../../../util/gracefulShutdown.js';
 import { BytePlusVideoProvider } from '../../providers/byteplus/video/BytePlusVideoProvider.js';
 import { GeminiVideoProvider } from '../../providers/gemini/video/GeminiVideoProvider.js';
 import { KlingVideoProvider } from '../../providers/kling/video/KlingVideoProvider.js';
@@ -155,6 +157,11 @@ export class VideoGenerationDriver extends PuterDriver {
             Object.values(this.#modelIdMap).flat(),
             'aiVideo',
         );
+    }
+
+    /** Jobs still running are metered while the stores they write to are up. */
+    override async onServerShutdown() {
+        await finalFlush('video', stopFollowingJobs);
     }
 
     // -- Interface methods ---------------------------------------------------
