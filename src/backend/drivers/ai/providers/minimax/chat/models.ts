@@ -27,6 +27,28 @@ type MiniMaxChatModel = IChatModel & {
 // https://platform.minimax.io/docs/api-reference/text-openai-api
 // https://platform.minimax.io/docs/guides/pricing-paygo
 export const MINIMAX_MODELS: MiniMaxChatModel[] = [
+    {
+        puterId: 'minimax:minimax/minimax-m4',
+        id: 'minimax-m4',
+        apiModel: 'MiniMax-M4',
+        name: 'MiniMax M4',
+        aliases: ['minimax/minimax-m4', 'MiniMax-M4', 'minimax/MiniMax-M4'],
+        modalities: { input: ['text', 'image', 'video'], output: ['text'] },
+        open_weights: true,
+        tool_call: true,
+        context: 1_000_000,
+        max_tokens: 262_144,
+        costs_currency: 'usd-cents',
+        input_cost_key: 'prompt_tokens',
+        output_cost_key: 'completion_tokens',
+        costs: {
+            tokens: 1_000_000,
+            prompt_tokens: 80,
+            completion_tokens: 310,
+            cached_tokens: 5,
+        },
+    },
+
     // -- MiniMax M3 (Flagship) --------------------------------------
     // MiniMax Sparse Attention, 1M context, native multimodal input.
     {

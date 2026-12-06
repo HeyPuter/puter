@@ -148,6 +148,11 @@ describe('MiniMaxProvider model catalog', () => {
 
     it('uses MiniMax completion-token limits instead of the context window', () => {
         for (const model of MINIMAX_MODELS) {
+            if (model.id === 'minimax-m4') {
+                expect(model.context).toBe(1_000_000);
+                expect(model.max_tokens).toBe(262_144);
+                continue;
+            }
             if (['minimax-m3', 'minimax-m3.1-flash'].includes(model.id)) {
                 expect(model.context).toBe(1_048_576);
                 expect(model.max_tokens).toBe(512_000);
@@ -169,6 +174,96 @@ describe('MiniMaxProvider.complete request shape', () => {
         ],
         usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
+
+    it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+        'routes the M4 alias with %s reasoning effort',
+        async (effort) => {
+            const { provider } = makeProvider();
+            createMock.mockResolvedValueOnce(baseCompletion);
+            await withTestActor(() =>
+                provider.complete({
+                    model: 'minimax/MiniMax-M4',
+                    messages: [{ role: 'user', content: 'hello' }],
+                    reasoning: { effort },
+                    max_tokens: 300_000,
+                }),
+            );
+            expect(createMock.mock.calls[0]![0]).toMatchObject({
+                model: 'MiniMax-M4',
+                reasoning_effort: effort,
+                max_tokens: 262_144,
+            });
+        },
+    );
+
+    it('honors an explicit Flash effort and rejects disabled M4 reasoning', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+        const messages = [{ role: 'user', content: 'hello' }];
+        await withTestActor(() =>
+            provider.complete({
+                model: 'MiniMax-M3.1-Flash',
+                messages,
+                reasoning_effort: 'xhigh',
+            }),
+        );
+        expect(createMock.mock.calls[0]![0].reasoning_effort).toBe('xhigh');
+        await expect(
+            withTestActor(() =>
+                provider.complete({
+                    model: 'MiniMax-M4',
+                    messages,
+                    reasoning_effort: 'none',
+                }),
+            ),
+        ).rejects.toThrow('reasoning_effort');
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('replays M4 tool reasoning and includes it in the prompt estimate', async () => {
+        const { provider } = makeProvider();
+        const model = provider
+            .models()
+            .find((entry) => entry.id === 'minimax-m4')!;
+        const messages = [
+            {
+                role: 'assistant' as const,
+                reasoning: 'look up the price',
+                content: [
+                    {
+                        type: 'tool_use',
+                        id: 'call-one',
+                        name: 'price',
+                        input: {},
+                    },
+                ],
+            },
+            {
+                role: 'tool' as const,
+                content: [
+                    {
+                        type: 'tool_result',
+                        tool_use_id: 'call-one',
+                        content: '43',
+                    },
+                ],
+            },
+        ];
+        createMock.mockResolvedValueOnce(baseCompletion);
+        const args = { model: 'MiniMax-M4', messages };
+        await withTestActor(() => provider.complete(args));
+        const wire = createMock.mock.calls[0]![0];
+        expect(wire).not.toHaveProperty('reasoning_effort');
+        expect(wire.messages[0]).toMatchObject({
+            reasoning_content: 'look up the price',
+            tool_calls: [{ id: 'call-one' }],
+        });
+        expect(wire.messages[0]).not.toHaveProperty('reasoning');
+        expect(wire.messages[1].tool_call_id).toBe('call-one');
+        expect(
+            provider.requestPricing(args, model).additionalPromptTokens,
+        ).toBeGreaterThan(0);
+    });
 
     it('sends the case-sensitive upstream MiniMax model id', async () => {
         const { provider } = makeProvider();
