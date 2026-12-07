@@ -331,7 +331,11 @@ async function fetchModels(
         } else if (format === 'replicate' && body.next) {
             if (typeof body.next !== 'string')
                 throw new CatalogError('invalid page cursor');
-            next = new URL(body.next, url);
+            try {
+                next = new URL(body.next, url);
+            } catch {
+                throw new CatalogError('invalid page URL');
+            }
         }
         if (!next) return [...models].sort();
         if (
@@ -365,20 +369,22 @@ async function fetchPage(
             return data;
         } catch (error) {
             signal.throwIfAborted();
-            const response = axios.isAxiosError(error)
-                ? error.response
-                : undefined;
-            const retryable = response
-                ? response.status === 429 || response.status >= 500
-                : axios.isAxiosError(error) && !isTooLarge(error);
+            const status = httpErrorStatus(error);
+            const retryable =
+                status !== undefined
+                    ? status === 429 || status >= 500
+                    : axios.isAxiosError(error) && !isTooLarge(error);
             if (!retryable || attempt >= PAGE_ATTEMPTS)
                 throw new CatalogError(
                     `${describeRequestError(error)} on page ${page}`,
                 );
             const backoff = doublingBackoffMs(attempt, RETRY_BACKOFF);
-            const retryAfter = parseRetryAfterMs(
-                response?.headers?.['retry-after'],
-            );
+            const retryAfter =
+                status !== undefined && axios.isAxiosError(error)
+                    ? parseRetryAfterMs(
+                          error.response?.headers?.['retry-after'],
+                      )
+                    : null;
             await sleep(
                 Math.min(
                     RETRY_BACKOFF.maxMs,
@@ -397,11 +403,21 @@ async function fetchPage(
  */
 function describeRequestError(error: unknown): string {
     if (!axios.isAxiosError(error)) return 'request failed';
-    if (error.response) return `HTTP ${error.response.status}`;
+    const status = httpErrorStatus(error);
+    if (status !== undefined) return `HTTP ${status}`;
     if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
         return 'timeout';
     if (isTooLarge(error)) return 'response too large';
     return 'network error';
+}
+
+// A connection that drops mid-body carries its 2xx response, so only an error
+// status classifies the failure by status.
+function httpErrorStatus(error: unknown): number | undefined {
+    const status = axios.isAxiosError(error)
+        ? error.response?.status
+        : undefined;
+    return status !== undefined && status >= 400 ? status : undefined;
 }
 
 // Axios also tags 5xx responses ERR_BAD_RESPONSE; without a response it means maxContentLength.

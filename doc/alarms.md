@@ -239,7 +239,8 @@ or API key establishes a fresh baseline because account visibility can differ.
 
 Each added or removed model raises an `info` alarm on `ai_providers`, which can
 map to `#alerts-ai` through `pager.slack.channels`. Unchanged catalogs are quiet.
-Each page that answers 429, 5xx, or a network error is tried up to three times,
+Each page that answers 429, 5xx, or a network error, including a connection
+that drops partway through the body, is tried up to three times,
 waiting 1 s, then 2 s, or the `Retry-After` up to 10 s. A listing that still
 fails, or is invalid, oversized, or incomplete, raises a fetch-failure alarm
 and retains the last successful snapshot. Its summary names the reason, such as

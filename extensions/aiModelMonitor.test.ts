@@ -22,6 +22,8 @@ let requests: Array<{
     headers: Record<string, string | string[] | undefined>;
 }>;
 let responder: ((url: string) => unknown) | undefined;
+// Responses to cut off after the headers and part of the body.
+let truncate = 0;
 const alerts: AlertPayload[] = [];
 let seq = 0;
 const ctx = (): JobRunContext => ({
@@ -60,6 +62,11 @@ beforeAll(async () => {
             'Content-Type': 'application/json',
             ...responseHeaders,
         });
+        if (truncate > 0) {
+            truncate--;
+            res.write(payload.slice(0, 5), () => res.socket?.destroy());
+            return;
+        }
         res.end(payload);
     });
     await new Promise<void>((resolve) =>
@@ -78,6 +85,7 @@ beforeEach(() => {
     responseHeaders = {};
     body = { data: [{ id: 'old' }, { id: 'kept' }] };
     responder = undefined;
+    truncate = 0;
 });
 
 it('baselines quietly, persists across instances, and reports additions and removals once', async () => {
@@ -554,6 +562,59 @@ it.each([429, 503])(
         expect(alerts).toHaveLength(0);
     },
 );
+
+it('retries a page whose connection drops partway through the body', async () => {
+    truncate = 1;
+    await service().scan(ctx());
+    expect(requests).toHaveLength(2);
+    expect(alerts).toHaveLength(0);
+});
+
+it('names a connection that keeps dropping mid-page a network error', async () => {
+    const alarm = new AlarmClient({} as IConfig);
+    alarm.addAlertHandler(async (alert) => {
+        alerts.push(alert);
+    });
+    truncate = 3;
+    await new AIModelMonitorService(
+        {
+            providers: {
+                openai: { apiKey: `drop-${++seq}`, apiBaseUrl: origin },
+            },
+        } as IConfig,
+        { ...backend.clients, alarm },
+        backend.stores,
+        backend.services,
+    ).scan(ctx());
+    expect(requests).toHaveLength(3);
+    expect(alerts.at(-1)?.summary).toBe(
+        'OpenAI model catalog could not be fetched (network error on page 1)',
+    );
+});
+
+it('names a malformed Replicate next URL an invalid page URL', async () => {
+    const alarm = new AlarmClient({} as IConfig);
+    alarm.addAlertHandler(async (alert) => {
+        alerts.push(alert);
+    });
+    body = { results: [{ owner: 'vendor', name: 'model' }], next: 'http://[' };
+    await new AIModelMonitorService(
+        {
+            providers: {
+                'replicate-image-generation': {
+                    apiKey: `next-${++seq}`,
+                    apiBaseUrl: origin,
+                },
+            },
+        } as IConfig,
+        { ...backend.clients, alarm },
+        backend.stores,
+        backend.services,
+    ).scan(ctx());
+    expect(alerts.at(-1)?.summary).toBe(
+        'Replicate model catalog could not be fetched (invalid page URL)',
+    );
+});
 
 it.each([
     ['invalid response', null],
