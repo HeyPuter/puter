@@ -1000,6 +1000,42 @@ describe('ChatCompletionDriver qualified model names', () => {
         ]);
     });
 
+    it.each([
+        'nosuch:deepseek/deepseek-v4-pro',
+        // Meta is loaded but doesn't list the model, as when a catalog drops it.
+        'meta:deepseek/deepseek-v4-pro',
+    ])('serves %s from the routes for the name without its service', async (name) => {
+        const attempts = await attemptsFor(name);
+
+        expect(attempts[0]).toMatchObject({ provider: 'deepseek' });
+        expect(attempts).toHaveLength(3);
+    });
+
+    it('rejects a puterId whose service is unserved with fallback: false', async () => {
+        createMock.mockClear();
+        await expect(
+            withTestActor(() =>
+                driver.complete({
+                    model: 'nosuch:deepseek/deepseek-v4-pro',
+                    fallback: false,
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+        expect(createMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a colon after the first slash as part of the model name', async () => {
+        await expect(
+            withTestActor(() =>
+                driver.complete({
+                    model: 'deepseek/deepseek-v4-pro:nosuch',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+    });
+
     it.each(['deepseek-v4-pro', 'deepseek/deepseek-v4-pro'])(
         'lets Puter choose the provider for %s',
         async (name) => {
