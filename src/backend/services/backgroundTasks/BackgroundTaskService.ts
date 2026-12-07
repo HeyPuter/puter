@@ -483,7 +483,7 @@ export class BackgroundTaskService extends PuterService {
                 error: asError(error),
             },
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
     }
 }

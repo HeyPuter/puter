@@ -4380,9 +4380,14 @@ export class FSEntryStore extends PuterStore {
     /**
      * Which of `directories` something still points at, by either parent
      * column, read from the primary. The delete cascade follows `parent_id` and
-     * a listing follows `parent_uid`, and a row may carry only one.
+     * a listing follows `parent_uid`, and a row may carry only one. `except`
+     * does not count as a child: the directory being removed, which a parent
+     * loop can put under one of its own descendants.
      */
-    async withChildren(directories: FSEntry[]): Promise<Set<number>> {
+    async withChildren(
+        directories: FSEntry[],
+        except: FSEntry,
+    ): Promise<Set<number>> {
         const db = this.clients.db;
         const held = new Set<number>();
         await runWithConcurrencyLimit(
@@ -4396,12 +4401,12 @@ export class FSEntryStore extends PuterStore {
                 // Two lookups, not an OR, which MySQL may answer with a scan.
                 const [byUid, byId] = await Promise.all([
                     db.pread(
-                        `SELECT DISTINCT parent_uid AS parent FROM fsentries WHERE parent_uid IN (${marks})`,
-                        batch.map((entry) => entry.uuid),
+                        `SELECT DISTINCT parent_uid AS parent FROM fsentries WHERE parent_uid IN (${marks}) AND id <> ?`,
+                        [...batch.map((entry) => entry.uuid), except.id],
                     ),
                     db.pread(
-                        `SELECT DISTINCT parent_id AS parent FROM fsentries WHERE parent_id IN (${marks})`,
-                        batch.map((entry) => entry.id),
+                        `SELECT DISTINCT parent_id AS parent FROM fsentries WHERE parent_id IN (${marks}) AND id <> ?`,
+                        [...batch.map((entry) => entry.id), except.id],
                     ),
                 ]);
                 for (const row of byUid) {

@@ -5280,6 +5280,7 @@ export class FSService extends PuterService {
             // the other way, which deleting it would cascade over.
             const held = await this.stores.fsEntry.withChildren(
                 entries.filter((entry) => entry.isDir),
+                root,
             );
             const removable: FSEntry[] = [];
             for (const entry of entries) {
