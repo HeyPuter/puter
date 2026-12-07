@@ -273,14 +273,11 @@ const unreachableDestinationError = (): HttpError =>
         },
     );
 
-/** Request bodies supply upload ids; only a non-empty string names a session. */
 function assertUploadId(uploadId: unknown): asserts uploadId is string {
     if (typeof uploadId === 'string' && uploadId.length > 0) return;
-    const missing =
-        uploadId === undefined || uploadId === null || uploadId === '';
     throw new HttpError(
         400,
-        missing ? 'Missing uploadId' : 'Invalid uploadId',
+        uploadId ? 'Invalid uploadId' : 'Missing uploadId',
         {
             legacyCode: 'bad_request',
         },

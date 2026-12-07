@@ -1372,6 +1372,9 @@ describe('FSController.completeWrite', () => {
             statusCode: 400,
             message: 'Missing uploadId',
         });
+        await expect(
+            server.stores.fsEntry.getPendingEntryBySessionId(started.sessionId),
+        ).resolves.toMatchObject({ status: 'pending' });
     });
 
     // The access check reads the session before the status decision; another

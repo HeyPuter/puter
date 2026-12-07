@@ -534,35 +534,47 @@ describe('upload session ids over HTTP', () => {
         ['/fs/signMultipartParts', (id) => ({ ...id, partNumbers: [1] })],
     ];
 
+    const expectRefused = async (response: Response, message: string) => {
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+            code: 'bad_request',
+            message,
+        });
+    };
+
     it.each(routes)(
         '%s answers 400 when the id arrives under another key',
         async (path, body) => {
-            const response = await post(path, body({ sessionId: 'x' }));
-
-            expect(response.status).toBe(400);
-            const { code, message } = (await response.json()) as {
-                code?: string;
-                message?: string;
-            };
-            expect(code).toBe('bad_request');
-            expect(message).toBe('Missing uploadId');
+            await expectRefused(
+                await post(path, body({ sessionId: 'x' })),
+                'Missing uploadId',
+            );
         },
     );
 
     it.each(routes)(
-        '%s answers 400 for an id that is not a string',
+        '%s answers 400 for a null, empty, zero or false id',
+        async (path, body) => {
+            for (const uploadId of [null, '', 0, false]) {
+                await expectRefused(
+                    await post(path, body({ uploadId })),
+                    'Missing uploadId',
+                );
+            }
+        },
+    );
+
+    it.each(routes)(
+        '%s answers 400 for any other id that is not a string',
         async (path, body) => {
             const sessionId = await startSession();
 
-            const response = await post(path, body({ uploadId: [sessionId] }));
-
-            expect(response.status).toBe(400);
-            const { code, message } = (await response.json()) as {
-                code?: string;
-                message?: string;
-            };
-            expect(code).toBe('bad_request');
-            expect(message).toBe('Invalid uploadId');
+            for (const uploadId of [[sessionId], { sessionId }, 7, true]) {
+                await expectRefused(
+                    await post(path, body({ uploadId })),
+                    'Invalid uploadId',
+                );
+            }
         },
     );
 });
