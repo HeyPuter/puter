@@ -44,9 +44,11 @@ export const AGGREGATOR_PROVIDERS = new Set([
 const PREFERRED_PROVIDERS = new Set(['azure-openai', 'azure-openai-responses']);
 
 // Lower rank is served first: preferred direct providers, then the other
-// direct vendors, then the resellers with `openrouter` and `together-ai` at
-// the very bottom, in that order.
+// direct vendors, then the resellers with `openrouter`, `together-ai` and
+// `infron` at the very bottom, in that order. Infron's upstreams rate-limit
+// often enough that it serves only when every other route has failed.
 const providerRank = (provider?: string): number => {
+    if (provider === 'infron') return 5;
     if (provider === 'together-ai') return 4;
     if (provider === 'openrouter') return 3;
     if (provider && AGGREGATOR_PROVIDERS.has(provider)) return 2;

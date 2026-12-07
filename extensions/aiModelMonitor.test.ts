@@ -16,11 +16,14 @@ let upstream: Server;
 let origin: string;
 let body: unknown;
 let status = 200;
+let responseHeaders: Record<string, string> = {};
 let requests: Array<{
     url: string;
     headers: Record<string, string | string[] | undefined>;
 }>;
 let responder: ((url: string) => unknown) | undefined;
+// Responses to cut off after the headers and part of the body.
+let truncate = 0;
 const alerts: AlertPayload[] = [];
 let seq = 0;
 const ctx = (): JobRunContext => ({
@@ -54,8 +57,17 @@ beforeAll(async () => {
     );
     upstream = createServer((req, res) => {
         requests.push({ url: req.url!, headers: req.headers });
-        res.writeHead(status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(responder ? responder(req.url!) : body));
+        const payload = JSON.stringify(responder ? responder(req.url!) : body);
+        res.writeHead(status, {
+            'Content-Type': 'application/json',
+            ...responseHeaders,
+        });
+        if (truncate > 0) {
+            truncate--;
+            res.write(payload.slice(0, 5), () => res.socket?.destroy());
+            return;
+        }
+        res.end(payload);
     });
     await new Promise<void>((resolve) =>
         upstream.listen(0, '127.0.0.1', resolve),
@@ -70,8 +82,10 @@ beforeEach(() => {
     alerts.length = 0;
     requests = [];
     status = 200;
+    responseHeaders = {};
     body = { data: [{ id: 'old' }, { id: 'kept' }] };
     responder = undefined;
+    truncate = 0;
 });
 
 it('baselines quietly, persists across instances, and reports additions and removals once', async () => {
@@ -146,8 +160,12 @@ it('keeps failures isolated and never includes upstream error text or credential
     status = 401;
     body = { error: 'secret-response' };
     await monitor.scan(ctx());
+    expect(requests).toHaveLength(1);
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].summary).toBe('OpenAI model catalog could not be fetched');
+    expect(alerts[0].summary).toBe(
+        'OpenAI model catalog could not be fetched (HTTP 401 on page 1)',
+    );
+    expect(alerts[0].fields.reason).toBe("'HTTP 401 on page 1'");
     expect(JSON.stringify(alerts)).not.toContain('secret-response');
     expect(JSON.stringify(alerts)).not.toContain(`fixture-${seq}`);
 });
@@ -447,6 +465,9 @@ it('diffs bogus models across reordered, changed, failed, and recovered catalogs
     await monitor.scan(ctx());
     expect(alerts).toHaveLength(3);
     expect(alerts[2].message).toBe('AI provider model catalog fetch failed');
+    expect(alerts[2].summary).toBe(
+        'OpenAI model catalog could not be fetched (HTTP 503 on page 1)',
+    );
 
     status = 200;
     body = { data: [{ id: 'bogus-stays' }] };
@@ -454,7 +475,7 @@ it('diffs bogus models across reordered, changed, failed, and recovered catalogs
     expect(alerts).toHaveLength(4);
     expect(alerts[3].fields.change).toBe("'removed'");
     expect(alerts[3].fields.model).toBe("'bogus-new'");
-    expect(requests).toHaveLength(6);
+    expect(requests).toHaveLength(8);
 });
 
 it.each(['read', 'write'] as const)(
@@ -512,3 +533,124 @@ it.each(['read', 'write'] as const)(
         expect(alerts).toHaveLength(3);
     },
 );
+
+it.each([429, 503])(
+    'retries a Replicate page that answers %i and completes the catalog',
+    async (failure) => {
+        let failed = false;
+        responder = (url) => {
+            status = 200;
+            if (url.includes('cursor=two') && !failed) {
+                failed = true;
+                status = failure;
+                return { error: 'busy' };
+            }
+            return url.includes('cursor=two')
+                ? { results: [{ owner: 'vendor', name: 'two' }], next: null }
+                : {
+                      results: [{ owner: 'vendor', name: 'one' }],
+                      next: `${origin}/models?cursor=two`,
+                  };
+        };
+        responseHeaders = { 'Retry-After': '0' };
+        await service('replicate-image-generation').scan(ctx());
+        expect(requests.map((req) => req.url)).toEqual([
+            '/models',
+            '/models?cursor=two',
+            '/models?cursor=two',
+        ]);
+        expect(alerts).toHaveLength(0);
+    },
+);
+
+it('retries a page whose connection drops partway through the body', async () => {
+    truncate = 1;
+    await service().scan(ctx());
+    expect(requests).toHaveLength(2);
+    expect(alerts).toHaveLength(0);
+});
+
+it('names a connection that keeps dropping mid-page a network error', async () => {
+    const alarm = new AlarmClient({} as IConfig);
+    alarm.addAlertHandler(async (alert) => {
+        alerts.push(alert);
+    });
+    truncate = 3;
+    await new AIModelMonitorService(
+        {
+            providers: {
+                openai: { apiKey: `drop-${++seq}`, apiBaseUrl: origin },
+            },
+        } as IConfig,
+        { ...backend.clients, alarm },
+        backend.stores,
+        backend.services,
+    ).scan(ctx());
+    expect(requests).toHaveLength(3);
+    expect(alerts.at(-1)?.summary).toBe(
+        'OpenAI model catalog could not be fetched (network error on page 1)',
+    );
+});
+
+it('names a malformed Replicate next URL an invalid page URL', async () => {
+    const alarm = new AlarmClient({} as IConfig);
+    alarm.addAlertHandler(async (alert) => {
+        alerts.push(alert);
+    });
+    body = { results: [{ owner: 'vendor', name: 'model' }], next: 'http://[' };
+    await new AIModelMonitorService(
+        {
+            providers: {
+                'replicate-image-generation': {
+                    apiKey: `next-${++seq}`,
+                    apiBaseUrl: origin,
+                },
+            },
+        } as IConfig,
+        { ...backend.clients, alarm },
+        backend.stores,
+        backend.services,
+    ).scan(ctx());
+    expect(alerts.at(-1)?.summary).toBe(
+        'Replicate model catalog could not be fetched (invalid page URL)',
+    );
+});
+
+it.each([
+    ['invalid response', null],
+    ['missing page cursor', { data: [{ id: 'x' }], has_more: true }],
+    [
+        'more than 20000 models',
+        { data: Array.from({ length: 20_001 }, (_, i) => ({ id: `m-${i}` })) },
+    ],
+])('names the failure "%s" in the alarm summary', async (reason, invalid) => {
+    const alarm = new AlarmClient({} as IConfig);
+    alarm.addAlertHandler(async (alert) => {
+        alerts.push(alert);
+    });
+    body = invalid;
+    await new AIModelMonitorService(
+        {
+            providers: {
+                openai: { apiKey: `reason-${++seq}`, apiBaseUrl: origin },
+            },
+        } as IConfig,
+        { ...backend.clients, alarm },
+        backend.stores,
+        backend.services,
+    ).scan(ctx());
+    expect(alerts.at(-1)?.summary).toBe(
+        `OpenAI model catalog could not be fetched (${reason})`,
+    );
+});
+
+it('stops waiting to retry when the job loses its lease', async () => {
+    status = 503;
+    const controller = new AbortController();
+    const scan = service().scan({ ...ctx(), signal: controller.signal });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    controller.abort();
+    await expect(scan).rejects.toThrow();
+    expect(requests).toHaveLength(1);
+    expect(alerts).toHaveLength(0);
+});
