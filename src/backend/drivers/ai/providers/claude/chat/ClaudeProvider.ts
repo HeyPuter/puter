@@ -69,7 +69,6 @@ import {
     clampWebSearchMaxUses,
     combineBetas,
     deriveBetas,
-    hasExtendedCacheTtl,
     isRefusalBilled,
     mergeConsecutiveUserTurns,
     partitionSystemMessages,
@@ -409,9 +408,9 @@ export class ClaudeProvider implements IChatProvider {
     requestPricing(
         args: ICompleteArguments,
         model: IChatModel,
-        est: { promptTokenEstimate: number },
     ): {
         extraCost?: number;
+        extraCostPerPromptToken?: number;
         inputKey?: string;
         additionalPromptTokens?: number;
     } {
@@ -434,9 +433,9 @@ export class ClaudeProvider implements IChatProvider {
             examples.length > 0
                 ? estimateTextTokens(JSON.stringify(examples))
                 : 0;
-        // The advisor reads the prompt as sent, examples included.
-        const promptTokens = est.promptTokenEstimate + additionalPromptTokens;
         let extraCost = 0;
+        // The advisor reads the prompt as sent, examples included.
+        let extraCostPerPromptToken = 0;
         for (const tool of tools) {
             if (!tool) continue;
             const type = tool.type;
@@ -466,15 +465,14 @@ export class ClaudeProvider implements IChatProvider {
                 const advisorOutputCost = Number(
                     advisorModel.costs?.output_tokens ?? 0,
                 );
-                extraCost +=
-                    maxUses *
-                    (promptTokens * advisorInputCost +
-                        maxTokens * advisorOutputCost);
+                extraCostPerPromptToken += maxUses * advisorInputCost;
+                extraCost += maxUses * maxTokens * advisorOutputCost;
             }
         }
 
         return {
             ...(extraCost > 0 ? { extraCost } : {}),
+            ...(extraCostPerPromptToken > 0 ? { extraCostPerPromptToken } : {}),
             ...(inputKey ? { inputKey } : {}),
             ...(additionalPromptTokens > 0 ? { additionalPromptTokens } : {}),
         };
@@ -857,12 +855,20 @@ export class ClaudeProvider implements IChatProvider {
             )?.block_binding,
             usesClearAt: systemPartition.usesClearAt,
             usesDeferredTools: toolPolicy.usesDeferredTools,
-            uses1hTtl: hasExtendedCacheTtl({
-                system: systemBlocks,
-                tools,
-                messages,
-                cache_control: topCacheControl,
-            }),
+            // An advisor's `caching` is a breakpoint for its own prompt.
+            uses1hTtl:
+                cacheWriteTtl({
+                    system: systemBlocks,
+                    tools,
+                    messages,
+                    cacheControl: topCacheControl,
+                }) === '1h' ||
+                !!tools?.some(
+                    (tool) =>
+                        sanitizeCacheControl(
+                            (tool as { caching?: unknown } | null)?.caching,
+                        )?.ttl === '1h',
+                ),
             usesFilesApi: usesBetaFiles,
             usesThinking: !!thinkingConfig,
             usesTools: !!(tools && tools.length > 0),

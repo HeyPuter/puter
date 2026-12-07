@@ -45,8 +45,6 @@ export const GEMINI_STT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** Covers the upload, the transcription and reading the reply. */
 export const GEMINI_STT_TIMEOUT_MS = 10 * 60 * 1000;
 export const GEMINI_STT_MAX_OUTPUT_TOKENS = 8192;
-export const GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES = 64 * 1024;
-export const GEMINI_COUNT_TOKENS_TIMEOUT_MS = 30_000;
 /** Outlasts the upstream deadline so the hold stands until usage is recorded. */
 export const GEMINI_STT_HOLD_TTL_MS = 11 * 60 * 1000;
 
@@ -515,11 +513,7 @@ export class GeminiSpeechToTextProvider extends SpeechToTextProvider {
         const request: CountTokensRequest = {
             contents: [{ parts: [{ inlineData: { mimeType, data } }] }],
         };
-        return countGeminiTokens(this.#apiKey!, MODEL, request, {
-            maxBytes: GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
-            timeoutMs: GEMINI_COUNT_TOKENS_TIMEOUT_MS,
-            signal,
-        });
+        return countGeminiTokens(this.#apiKey!, MODEL, request, signal);
     }
 
     /**

@@ -54,17 +54,15 @@ export const sanitizeCacheControl = (cc: unknown): CacheControl | undefined => {
 };
 
 /**
- * Recursively rebuilds every `cache_control` field reachable from a message's
- * content array through `sanitizeCacheControl`, copy-on-write. Applies to every
- * block, every `tool_result.content[]` item, and nested arrays alike — one walk
- * covers the whole shape instead of each block type needing its own
- * cache_control handling.
+ * `value` with `fn` applied to each cache breakpoint in it, copy-on-write. A
+ * tool call's input, OpenAI-style `tool_calls` and vendor metadata are data, so
+ * a `cache_control` inside them isn't a breakpoint.
  */
-export const sanitizeCacheControlsIn = <T>(value: T): T => {
+const mapCacheControls = <T>(value: T, fn: (cc: unknown) => unknown): T => {
     if (Array.isArray(value)) {
         let changed = false;
         const mapped = value.map((v) => {
-            const next = sanitizeCacheControlsIn(v);
+            const next = mapCacheControls(v, fn);
             if (next !== v) changed = true;
             return next;
         });
@@ -72,29 +70,30 @@ export const sanitizeCacheControlsIn = <T>(value: T): T => {
     }
     if (!value || typeof value !== 'object') return value;
     const obj = value as Record<string, unknown>;
-    let changed = false;
-    const next: Record<string, unknown> = { ...obj };
-    if ('cache_control' in obj && obj.cache_control) {
-        next.cache_control = sanitizeCacheControl(obj.cache_control);
-        changed = true;
-    }
+    const isCall =
+        typeof obj.type === 'string' && obj.type.endsWith('tool_use');
+    let next: Record<string, unknown> | undefined;
     for (const [key, v] of Object.entries(obj)) {
-        if (key === 'cache_control') continue;
-        const mapped = sanitizeCacheControlsIn(v);
-        if (mapped !== v) {
-            next[key] = mapped;
-            changed = true;
-        }
+        if (key === 'tool_calls' || key === 'extra_content') continue;
+        if (isCall && key === 'input') continue;
+        const mapped =
+            key !== 'cache_control' ? mapCacheControls(v, fn) : v ? fn(v) : v;
+        if (mapped !== v) (next ??= { ...obj })[key] = mapped;
     }
-    return (changed ? next : value) as T;
+    return (next ?? value) as T;
 };
+
+/** Rebuilds every cache breakpoint in `value` through `sanitizeCacheControl`. */
+export const sanitizeCacheControlsIn = <T>(value: T): T =>
+    mapCacheControls(value, sanitizeCacheControl);
 
 /**
  * The longest TTL among a request's cache breakpoints, read where the request
  * builder sends them: the top-level `cacheControl`, each tool, and any block in
- * the messages. A tool call's input and metadata are data, not blocks.
+ * the system prompt or messages.
  */
 export const cacheWriteTtl = (request: {
+    system?: unknown;
     messages?: unknown;
     tools?: unknown;
     cacheControl?: unknown;
@@ -103,36 +102,14 @@ export const cacheWriteTtl = (request: {
     const read = (value: unknown) => {
         const cc = sanitizeCacheControl(value);
         if (cc) ttl = ttl === '1h' || cc.ttl === '1h' ? '1h' : '5m';
-    };
-    const readAll = (value: unknown): void => {
-        if (Array.isArray(value)) return value.forEach(readAll);
-        if (!value || typeof value !== 'object') return;
-        const isCall =
-            typeof (value as { type?: unknown }).type === 'string' &&
-            (value as { type: string }).type.endsWith('tool_use');
-        for (const [key, nested] of Object.entries(value)) {
-            if (key === 'cache_control') read(nested);
-            else if (key === 'tool_calls' || key === 'extra_content') continue;
-            else if (!(isCall && key === 'input')) readAll(nested);
-        }
+        return value;
     };
     read(request.cacheControl);
     for (const tool of Array.isArray(request.tools) ? request.tools : []) {
         read((tool as { cache_control?: unknown } | null)?.cache_control);
     }
-    readAll(request.messages);
+    mapCacheControls([request.system, request.messages], read);
     return ttl;
-};
-
-/** `true` when any `cache_control` reachable from `value` requests a 1h TTL. */
-export const hasExtendedCacheTtl = (value: unknown): boolean => {
-    if (!value || typeof value !== 'object') return false;
-    if (Array.isArray(value)) return value.some(hasExtendedCacheTtl);
-    const obj = value as Record<string, unknown>;
-    if (obj.type === 'ephemeral' && (obj as { ttl?: unknown }).ttl === '1h') {
-        return true;
-    }
-    return Object.values(obj).some(hasExtendedCacheTtl);
 };
 
 // -- tool policy ----------------------------------------------------------

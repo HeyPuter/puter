@@ -21,7 +21,7 @@ import { HttpError } from '../../../../core/http/HttpError.js';
 import { mimeFromName } from '../../../../util/fileSigning.js';
 import type { LoadedFile, ResolvedFileInput } from '../../../util/fileInput.js';
 import { OCR_MAX_PAGES, type OcrProviderId } from './models.js';
-import { countPdfPages } from './pdfPages.js';
+import { countPdfPages } from '../../shared/pdfPages.js';
 
 export const badRequest = (message: string) =>
     new HttpError(400, message, { legacyCode: 'bad_request' });
@@ -67,7 +67,7 @@ export const estimateOcrPages = async (
               ),
           ).size
         : 0;
-    const counted = await countPdfPages(loaded.buffer, maxPages);
+    const counted = await countPdfPages(loaded.buffer, { limit: maxPages });
     if (counted === null && !selected) return null;
     return Math.max(
         1,

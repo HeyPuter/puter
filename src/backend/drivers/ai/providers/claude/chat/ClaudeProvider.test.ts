@@ -413,6 +413,54 @@ describe('ClaudeProvider.complete request shape', () => {
         },
     );
 
+    it('sends the extended cache TTL beta for a 1h breakpoint, an advisor’s included', async () => {
+        const { provider } = makeProvider();
+        const ttl1h = { type: 'ephemeral', ttl: '1h' };
+        const betasFor = async (args: Record<string, unknown>) => {
+            messagesCreateMock.mockResolvedValueOnce(baseResponse);
+            await withTestActor(() =>
+                provider.complete({
+                    model: 'claude-haiku-4-5-20251001',
+                    messages: [{ role: 'user', content: 'hi' }],
+                    ...args,
+                } as never),
+            );
+            return messagesCreateMock.mock.calls.at(-1)![0].betas ?? [];
+        };
+
+        expect(await betasFor({ cacheControl: ttl1h })).toContain(
+            'extended-cache-ttl-2025-04-11',
+        );
+        expect(
+            await betasFor({
+                tools: [
+                    {
+                        type: 'advisor_20260301',
+                        model: 'claude-opus-4-8',
+                        caching: ttl1h,
+                    },
+                ],
+            }),
+        ).toContain('extended-cache-ttl-2025-04-11');
+        // A schema property named `cache_control` is not a breakpoint.
+        expect(
+            await betasFor({
+                tools: [
+                    {
+                        type: 'function',
+                        function: {
+                            name: 'lookup',
+                            parameters: {
+                                type: 'object',
+                                properties: { cache_control: ttl1h },
+                            },
+                        },
+                    },
+                ],
+            }),
+        ).not.toContain('extended-cache-ttl-2025-04-11');
+    });
+
     it('never forwards mcp_servers — sdkParams is an explicit field list', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce(baseResponse);
@@ -2922,14 +2970,10 @@ describe('ClaudeProvider.requestPricing', () => {
     it('leaves token reservation keys to the selected catalog rate card', () => {
         const { provider } = makeProvider();
         expect(
-            provider.requestPricing({ speed: 'fast', tools: [] } as never, opus55, {
-                promptTokenEstimate: 10,
-            }),
+            provider.requestPricing({ speed: 'fast', tools: [] } as never, opus55),
         ).toEqual({});
         expect(
-            provider.requestPricing({ speed: 'fast', tools: [] } as never, haiku, {
-                promptTokenEstimate: 10,
-            }),
+            provider.requestPricing({ speed: 'fast', tools: [] } as never, haiku),
         ).toEqual({});
     });
 
@@ -2938,7 +2982,6 @@ describe('ClaudeProvider.requestPricing', () => {
         const pricing = provider.requestPricing(
             { tools: [{ type: 'web_search_20250305', max_uses: 2 }] } as never,
             haiku,
-            { promptTokenEstimate: 10 },
         );
         const expected = 2 * (Number(haiku.costs.web_search_requests) + 10_000 * Number(haiku.costs.input_tokens));
         expect(pricing.extraCost).toBe(expected);
@@ -2949,13 +2992,12 @@ describe('ClaudeProvider.requestPricing', () => {
         const pricing = provider.requestPricing(
             { tools: [{ type: 'web_search_20260209', max_uses: 2 }] } as never,
             haiku,
-            { promptTokenEstimate: 10 },
         );
         const expected = 2 * (Number(haiku.costs.web_search_requests) + 10_000 * Number(haiku.costs.input_tokens));
         expect(pricing.extraCost).toBe(expected);
     });
 
-    it('prices an advisor tool\'s reservation from the prompt estimate and its max_tokens', () => {
+    it('prices an advisor tool\'s reservation per prompt token and from its max_tokens', () => {
         const { provider } = makeProvider();
         const opus48 = CLAUDE_MODELS.find((m) => m.id === 'claude-opus-4-8')!;
         const pricing = provider.requestPricing(
@@ -2965,11 +3007,9 @@ describe('ClaudeProvider.requestPricing', () => {
                 ],
             } as never,
             haiku,
-            { promptTokenEstimate: 500 },
         );
-        const expected =
-            2 * (500 * Number(opus48.costs.input_tokens) + 1000 * Number(opus48.costs.output_tokens));
-        expect(pricing.extraCost).toBe(expected);
+        expect(pricing.extraCostPerPromptToken).toBe(2 * Number(opus48.costs.input_tokens));
+        expect(pricing.extraCost).toBe(2 * 1000 * Number(opus48.costs.output_tokens));
     });
 
     it('adds the tool examples it sends to the prompt', () => {
@@ -2983,45 +3023,19 @@ describe('ClaudeProvider.requestPricing', () => {
             provider.requestPricing(
                 { tools: [{ ...tool, input_examples: examples }, tool] } as never,
                 haiku,
-                { promptTokenEstimate: 10 },
             ),
         ).toEqual({
             additionalPromptTokens: estimateTextTokens(JSON.stringify([examples])),
         });
     });
 
-    it('prices the advisor on the prompt with its tool examples', () => {
-        const { provider } = makeProvider();
-        const opus48 = CLAUDE_MODELS.find((m) => m.id === 'claude-opus-4-8')!;
-        const examples = [{ input: { query: 'word '.repeat(400) } }];
-        const pricing = provider.requestPricing(
-            {
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: { type: 'object' } },
-                        input_examples: examples,
-                    },
-                    { type: 'advisor_20260301', model: 'claude-opus-4-8', max_uses: 1, max_tokens: 1000 },
-                ],
-            } as never,
-            haiku,
-            { promptTokenEstimate: 500 },
-        );
-        expect(pricing.extraCost).toBe(
-            (500 + pricing.additionalPromptTokens!) * Number(opus48.costs.input_tokens) +
-                1000 * Number(opus48.costs.output_tokens),
-        );
-    });
-
     it('returns {} for a request with no tools and no fast mode', () => {
         const { provider } = makeProvider();
-        expect(provider.requestPricing({} as never, haiku, { promptTokenEstimate: 10 })).toEqual({});
+        expect(provider.requestPricing({} as never, haiku)).toEqual({});
     });
 
     it('prices the prompt as a cache write when any part asks for caching', () => {
         const { provider } = makeProvider();
-        const est = { promptTokenEstimate: 10 };
         const block = (cache_control: unknown) => [
             { role: 'user', content: [{ type: 'text', text: 'hi', cache_control }] },
         ];
@@ -3029,14 +3043,12 @@ describe('ClaudeProvider.requestPricing', () => {
             provider.requestPricing(
                 { messages: block({ type: 'ephemeral' }) } as never,
                 haiku,
-                est,
             ),
         ).toEqual({ inputKey: 'ephemeral_5m_input_tokens' });
         expect(
             provider.requestPricing(
                 { messages: block({ type: 'ephemeral', ttl: '1h' }) } as never,
                 haiku,
-                est,
             ),
         ).toEqual({ inputKey: 'ephemeral_1h_input_tokens' });
         expect(
@@ -3046,7 +3058,6 @@ describe('ClaudeProvider.requestPricing', () => {
                     cacheControl: { type: 'ephemeral' },
                 } as never,
                 haiku,
-                est,
             ),
         ).toEqual({ inputKey: 'ephemeral_5m_input_tokens' });
         expect(
@@ -3062,16 +3073,14 @@ describe('ClaudeProvider.requestPricing', () => {
                     ],
                 } as never,
                 haiku,
-                est,
             ),
         ).toEqual({ inputKey: 'ephemeral_1h_input_tokens' });
     });
 
     it('reads caching where the request builder places a breakpoint', () => {
         const { provider } = makeProvider();
-        const est = { promptTokenEstimate: 10 };
         const inputKey = (args: Record<string, unknown>) =>
-            provider.requestPricing(args as never, haiku, est).inputKey;
+            provider.requestPricing(args as never, haiku).inputKey;
         const cached = { type: 'text', text: 'hi', cache_control: {} };
 
         // A tool parameter that happens to be named `cache_control`.

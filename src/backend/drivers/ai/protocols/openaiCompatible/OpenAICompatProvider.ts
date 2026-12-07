@@ -199,14 +199,7 @@ export class OpenAICompatProvider implements IChatProvider {
                     options.stripAnthropicShape === 'keepCacheControl',
             });
         }
-        messages = this.prepareMessages(
-            await OpenAIUtil.process_input_messages(messages, {
-                preserveToolCallOrder: this.preservesToolCallOrder(model),
-                keepExtraContent: this.keepsToolCallExtraContent(model),
-                keepAssistantContent: this.preservesAssistantContent(model),
-            }),
-            model,
-        );
+        messages = await this.processMessages(messages, model);
 
         const tools = args.tools ? toolsToWire(args.tools, 'chat') : undefined;
         const maxTokens = args.max_tokens ?? options.defaultMaxTokens;
@@ -365,6 +358,24 @@ export class OpenAICompatProvider implements IChatProvider {
      */
     protected preservesAssistantContent(_model: IChatModel): boolean {
         return false;
+    }
+
+    /**
+     * `messages` as this provider sends them, past the steps every request
+     * takes; `process_input_messages` rewrites them in place.
+     */
+    protected async processMessages(
+        messages: PuterMessage[],
+        model: IChatModel,
+    ): Promise<PuterMessage[]> {
+        return this.prepareMessages(
+            await OpenAIUtil.process_input_messages(messages, {
+                preserveToolCallOrder: this.preservesToolCallOrder(model),
+                keepExtraContent: this.keepsToolCallExtraContent(model),
+                keepAssistantContent: this.preservesAssistantContent(model),
+            }),
+            model,
+        );
     }
 
     /** Last pass over the messages, after `process_input_messages`. */

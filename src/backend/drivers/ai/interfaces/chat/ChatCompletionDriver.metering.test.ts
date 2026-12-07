@@ -851,13 +851,14 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
         (spy.mock.calls[0]![0] as { max_tokens?: number }).max_tokens;
 
     /** A driver that also has the Claude provider, configured with `claude`. */
-    const driverWithClaude = async (claude: Record<string, unknown> = {}) => {
+    const driverWithClaude = async (config: Record<string, unknown> = {}) => {
         const d = new ChatCompletionDriver(
             {
                 providers: {
                     ollama: { enabled: false },
-                    claude: { apiKey: 'test-key', ...claude },
+                    claude: { apiKey: 'test-key' },
                 },
+                ...config,
             } as never,
             server.clients,
             server.stores,
@@ -1033,6 +1034,57 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
             expect(sentMaxTokens(completeSpy)).toBe(1000);
         });
 
+        it('asks again on the counted prompt after a top-up the estimate needed', async () => {
+            // Short of the estimate: the overdraft granted for it brings the
+            // balance close, and the count needs more than it covers.
+            const actor = await accountWith(500_000);
+            countTokens.mockResolvedValue(2900);
+            const relief = vi.fn(
+                (_key: string, refusal: { required: number; overdraft?: number }) => {
+                    refusal.overdraft = refusal.required;
+                },
+            );
+            server.clients.event.on('metering.out-of-credits', relief);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+            try {
+                await complete(actor);
+            } finally {
+                server.clients.event.off('metering.out-of-credits', relief);
+            }
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(relief).toHaveBeenCalledTimes(2);
+            const required = relief.mock.calls[1]![1].required;
+            expect(required).toBe(2_900_000 + 2000);
+            expect(sentMaxTokens(completeSpy)).toBe(
+                Math.floor((500_000 + required - 2_900_000) / 2000),
+            );
+        });
+
+        it('refuses a subscriber-only model to a free account before counting', async () => {
+            vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValue([
+                { ...PRICED_MODEL, subscriberOnly: true },
+            ] as never);
+            const gated = await makeDriver();
+            const actor = await accountWith(3_000_000);
+            const relief = vi.fn();
+            server.clients.event.on('metering.out-of-credits', relief);
+            const completeSpy = vi.spyOn(FakeChatProvider.prototype, 'complete');
+            try {
+                await expect(complete(actor, {}, gated)).rejects.toMatchObject({
+                    statusCode: 403,
+                });
+            } finally {
+                server.clients.event.off('metering.out-of-credits', relief);
+            }
+
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(relief).not.toHaveBeenCalled();
+            expect(completeSpy).not.toHaveBeenCalled();
+        });
+
         it('asks for a top-up on the estimate when the count fails', async () => {
             const actor = await accountWith(3_000_000);
             countTokens.mockRejectedValue(new Error('count unavailable'));
@@ -1057,9 +1109,7 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
             // the prompt's largest.
             const requestPricing = vi.fn<
                 NonNullable<IChatProvider['requestPricing']>
-            >((_args, _model, est) => ({
-                extraCost: est.promptTokenEstimate * 1000,
-            }));
+            >(() => ({ extraCostPerPromptToken: 1000 }));
             fakeProvider.requestPricing = requestPricing;
             try {
                 // Past the estimate's worst case (7,034,000) but short of
@@ -1220,7 +1270,7 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
         it('counts a model no route counts on the proxy model', async () => {
             const actor = await accountWith(3_000_000);
             const proxied = await driverWithClaude({
-                proxyTokenCountModel: PROXY_MODEL,
+                chatTokenCountProxy: { provider: 'claude', model: PROXY_MODEL },
             });
 
             await complete(actor, {}, proxied);
@@ -1237,7 +1287,7 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
             const actor = await accountWith(3_000_000);
             countTokens.mockResolvedValue(100);
             const proxied = await driverWithClaude({
-                proxyTokenCountModel: PROXY_MODEL,
+                chatTokenCountProxy: { provider: 'claude', model: PROXY_MODEL },
             });
 
             await complete(actor, {}, proxied);
@@ -1285,7 +1335,7 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
         ])('is not asked about a prompt with %s', async (_name, part) => {
             const actor = await accountWith(3_000_000);
             const proxied = await driverWithClaude({
-                proxyTokenCountModel: PROXY_MODEL,
+                chatTokenCountProxy: { provider: 'claude', model: PROXY_MODEL },
             });
 
             await complete(
@@ -1308,7 +1358,7 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
         it('is not asked with fallback off', async () => {
             const actor = await accountWith(3_000_000);
             const proxied = await driverWithClaude({
-                proxyTokenCountModel: PROXY_MODEL,
+                chatTokenCountProxy: { provider: 'claude', model: PROXY_MODEL },
             });
 
             await complete(actor, { fallback: false }, proxied);
@@ -1319,7 +1369,7 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
         it('is not asked for a model that is not this provider’s', async () => {
             const actor = await accountWith(3_000_000);
             const proxied = await driverWithClaude({
-                proxyTokenCountModel: 'priced',
+                chatTokenCountProxy: { provider: 'claude', model: 'priced' },
             });
 
             await complete(actor, {}, proxied);

@@ -47,7 +47,6 @@ import {
     toolChoiceToWire,
     toolsToWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
-import * as OpenAIUtil from '../../../protocols/openaiCompatible/OpenAIUtil.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import {
     type ChatCompletionsClient,
@@ -76,9 +75,6 @@ const nativeOutputCap = (
 
 const COMPAT_BASE_URL =
     'https://generativelanguage.googleapis.com/v1beta/openai/';
-
-export const GEMINI_CHAT_COUNT_TOKENS_MAX_RESPONSE_BYTES = 64 * 1024;
-export const GEMINI_CHAT_COUNT_TOKENS_TIMEOUT_MS = 30_000;
 
 /** A part Google would have to be handed the bytes of first. */
 const isUnfetchedMedia = (part: unknown): boolean => {
@@ -246,14 +242,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
                   }
                 : {}),
         }));
-        // The same steps `complete` takes before the request is converted.
-        const messages = this.prepareMessages(
-            await OpenAIUtil.process_input_messages(copies, {
-                preserveToolCallOrder: this.preservesToolCallOrder(model),
-                keepExtraContent: this.keepsToolCallExtraContent(),
-                keepAssistantContent: this.preservesAssistantContent(model),
-            }),
-        );
+        const messages = await this.processMessages(copies, model);
         const tokens = await countGeminiTokens(
             apiKey,
             model.id,
@@ -264,11 +253,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
                     ? (toolsToWire(args.tools, 'chat') as never)
                     : undefined,
             }),
-            {
-                maxBytes: GEMINI_CHAT_COUNT_TOKENS_MAX_RESPONSE_BYTES,
-                timeoutMs: GEMINI_CHAT_COUNT_TOKENS_TIMEOUT_MS,
-                signal,
-            },
+            signal,
         );
         return tokens + unfetched * UNMEASURED_ATTACHMENT_TOKENS;
     }

@@ -34,6 +34,7 @@ import {
     estimateTextTokens,
     type WordScanBudget,
 } from '../../../shared/tokenEstimate.js';
+import { countPdfPages } from '../../../shared/pdfPages.js';
 import { mediaUrlOf } from './mediaParts.js';
 
 // Re-exported so existing consumers keep one import site for all estimators.
@@ -61,10 +62,11 @@ const PDF_PAGE_TOKENS = 2500;
 /** PDF bytes scanned for page objects, across one prompt. */
 const PDF_SCAN_BYTES = 8 * 1024 * 1024;
 
+/** Object-stream bytes those scans may inflate, split between the PDFs. */
+const PDF_INFLATED_BYTES = 16 * 1024 * 1024;
+
 /** `%PDF-` in base64. */
 const PDF_BASE64_PREFIX = 'JVBERi0';
-
-const PDF_PAGE_NAME = Buffer.from('/Page');
 
 /** Base64 carries 3 bytes in every 4 characters. */
 const BASE64_BYTES_PER_CHAR = 3 / 4;
@@ -90,8 +92,8 @@ export interface PromptEstimate {
 
 interface Tally extends PromptEstimate {
     budget: WordScanBudget;
-    /** What is left of `PDF_SCAN_BYTES`. */
-    pdfScanBytes: number;
+    /** Inline PDFs, with the tokens their bytes were charged. */
+    pdfs: Array<{ base64: string; tokens: number }>;
 }
 
 const addText = (tally: Tally, text: string): void => {
@@ -113,81 +115,6 @@ const addUnmeasured = (tally: Tally): void => {
 
 const isDataUri = (value: string): boolean => /^data:/i.test(value);
 
-const isPdfSpace = (byte: number | undefined): boolean =>
-    byte === 0x20 ||
-    byte === 0x0a ||
-    byte === 0x0d ||
-    byte === 0x09 ||
-    byte === 0x0c ||
-    byte === 0x00;
-
-const isAlphanumeric = (byte: number | undefined): boolean =>
-    byte !== undefined &&
-    ((byte >= 0x30 && byte <= 0x39) ||
-        (byte >= 0x41 && byte <= 0x5a) ||
-        (byte >= 0x61 && byte <= 0x7a));
-
-/** The unsigned integer at `i`, or -1 without one. */
-const pdfInteger = (bytes: Buffer, i: number): number => {
-    let value = -1;
-    for (; bytes[i]! >= 0x30 && bytes[i]! <= 0x39; i++) {
-        value = Math.min(Math.max(value, 0) * 10 + bytes[i]! - 0x30, 1e9);
-    }
-    return value;
-};
-
-/**
- * Page objects in a base64 PDF, as far as the prompt's scan budget reaches. An
- * incremental save appends a new copy of every page it changes, so the largest
- * `/Count` of a `/Pages` object bounds them. Zero for a PDF that keeps its
- * pages in compressed object streams, which aren't inflated here.
- */
-const pdfPageCount = (base64: string, tally: Tally): number => {
-    const bytes = Buffer.from(
-        base64.slice(0, Math.ceil(tally.pdfScanBytes / 3) * 4),
-        'base64',
-    );
-    tally.pdfScanBytes -= Math.min(bytes.length, tally.pdfScanBytes);
-    // An object is told by the `endobj` that closes it; positions arrive in
-    // file order, so the search only moves forward.
-    let end = -1;
-    const objectAt = (at: number): number => {
-        if (end !== -1 && end < at) end = bytes.indexOf('endobj', at);
-        return end;
-    };
-    let pages = 0;
-    const trees = new Set<number>();
-    end = bytes.indexOf('endobj');
-    for (
-        let at = bytes.indexOf('/Type');
-        at !== -1;
-        at = bytes.indexOf('/Type', at + 5)
-    ) {
-        let i = at + 5;
-        while (isPdfSpace(bytes[i])) i++;
-        if (!bytes.subarray(i, i + 5).equals(PDF_PAGE_NAME)) continue;
-        if (!isAlphanumeric(bytes[i + 5])) pages++;
-        else if (bytes[i + 5] === 0x73 && !isAlphanumeric(bytes[i + 6])) {
-            trees.add(objectAt(at));
-        }
-    }
-    if (pages === 0 || trees.size === 0) return pages;
-    let treeCount = -1;
-    end = bytes.indexOf('endobj');
-    for (
-        let at = bytes.indexOf('/Count');
-        at !== -1;
-        at = bytes.indexOf('/Count', at + 6)
-    ) {
-        let i = at + 6;
-        if (isAlphanumeric(bytes[i])) continue;
-        while (isPdfSpace(bytes[i])) i++;
-        const count = pdfInteger(bytes, i);
-        if (count > treeCount && trees.has(objectAt(at))) treeCount = count;
-    }
-    return treeCount >= 0 ? Math.min(pages, treeCount) : pages;
-};
-
 /**
  * Adds an attachment from whatever we can see of it.
  *
@@ -207,16 +134,12 @@ const addAttachment = (tally: Tally, value: unknown, image: boolean): void => {
     const comma = dataUri ? value.indexOf(',') : -1;
     const payload = comma === -1 ? value : value.slice(comma + 1);
     const bytes = Math.floor(payload.length * BASE64_BYTES_PER_CHAR);
-    let tokens = Math.max(
+    const tokens = Math.max(
         Math.ceil(bytes / ATTACHMENT_BYTES_PER_TOKEN),
         dataUri ? 0 : UNMEASURED_ATTACHMENT_TOKENS,
     );
-    // A text PDF is a few kilobytes a page, far under what its pages cost.
     if (payload.startsWith(PDF_BASE64_PREFIX)) {
-        tokens = Math.max(
-            tokens,
-            pdfPageCount(payload, tally) * PDF_PAGE_TOKENS,
-        );
+        tally.pdfs.push({ base64: payload, tokens });
     }
     tally.tokens += tokens;
     tally.ceiling +=
@@ -386,20 +309,14 @@ const withoutInputExamples = (tool: unknown): unknown => {
     return rest;
 };
 
-/**
- * A prompt's estimate across every content part it carries and its tool list,
- * which is priced as the JSON it serializes to.
- */
-export const estimatePrompt = (
-    messages: unknown,
-    tools?: unknown,
-): PromptEstimate => {
+/** The prompt's parts and tool list, before PDFs are scanned for pages. */
+const tallyPrompt = (messages: unknown, tools?: unknown): Tally => {
     const tally: Tally = {
         tokens: 0,
         ceiling: 0,
         media: false,
         budget: createWordScanBudget(),
-        pdfScanBytes: PDF_SCAN_BYTES,
+        pdfs: [],
     };
     for (const message of Array.isArray(messages) ? messages : []) {
         if (typeof message === 'string') {
@@ -419,6 +336,37 @@ export const estimatePrompt = (
         );
         tally.ceiling += Buffer.byteLength(JSON.stringify(tools));
     }
+    return tally;
+};
+
+/**
+ * A prompt's estimate across every content part it carries and its tool list,
+ * which is priced as the JSON it serializes to. A PDF costs at least
+ * `PDF_PAGE_TOKENS` a page, since a text PDF is a few kilobytes a page.
+ */
+export const estimatePrompt = async (
+    messages: unknown,
+    tools?: unknown,
+): Promise<PromptEstimate> => {
+    const tally = tallyPrompt(messages, tools);
+    let scanBytes = PDF_SCAN_BYTES;
+    const maxInflatedBytes = Math.floor(
+        PDF_INFLATED_BYTES / Math.max(1, tally.pdfs.length),
+    );
+    // One at a time, so the prompt's scans hold one inflated stream at once.
+    for (const pdf of tally.pdfs) {
+        if (scanBytes === 0) break;
+        const bytes = Buffer.from(
+            pdf.base64.slice(0, Math.ceil(scanBytes / 3) * 4),
+            'base64',
+        );
+        scanBytes -= Math.min(bytes.length, scanBytes);
+        const pages = await countPdfPages(bytes, { maxInflatedBytes });
+        tally.tokens += Math.max(
+            0,
+            (pages ?? 0) * PDF_PAGE_TOKENS - pdf.tokens,
+        );
+    }
     return {
         tokens: tally.tokens,
         ceiling: tally.ceiling,
@@ -427,20 +375,11 @@ export const estimatePrompt = (
 };
 
 /**
- * Tokens a prompt is worth, across every content part it carries.
- *
- * Text-only prompts land on the same v1 number the gate has always used. What
- * changes for a multimodal prompt is that its attachments count for something:
- * reading only `text` fields made a request carrying twenty frames of video
- * look like an empty one, and an empty request is affordable to an account with
- * nothing left.
+ * Tokens a prompt is worth, across every content part it carries, without
+ * `estimatePrompt`'s PDF page floor.
  */
 export const estimatePromptTokens = (messages: unknown): number =>
-    estimatePrompt(messages).tokens;
-
-/** Tokens a tool list is worth, estimated from its serialized JSON. */
-export const estimateToolTokens = (tools: unknown): number =>
-    estimatePrompt([], tools).tokens;
+    tallyPrompt(messages).tokens;
 
 /**
  * Tokens a completion we only saw as streamed characters is worth. For a stream

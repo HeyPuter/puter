@@ -1716,6 +1716,59 @@ describe('ChatCompletionDriver.complete credit gate and max_tokens cap', () => {
         }
     });
 
+    it("charges the provider's per-prompt-token fee on the tokens it adds to the prompt", async () => {
+        vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValueOnce([
+            {
+                id: 'perprompt',
+                aliases: [],
+                costs_currency: 'usd-cents',
+                costs: { input_tokens: 0, output_tokens: 1000 },
+                max_tokens: 8192,
+            },
+        ]);
+        const d = await makeDriver();
+        (
+            FakeChatProvider.prototype as unknown as {
+                requestPricing: NonNullable<IChatProvider['requestPricing']>;
+            }
+        ).requestPricing = () => ({
+            extraCostPerPromptToken: 100,
+            additionalPromptTokens: 400,
+        });
+
+        try {
+            vi.spyOn(
+                server.services.metering,
+                'getUsageHeadroom',
+            ).mockResolvedValue({ balance: 100_000, held: 0 });
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValueOnce({
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'text', text: 'ok' }],
+                    },
+                    usage: { input_tokens: 1, output_tokens: 1 },
+                    finish_reason: 'stop',
+                } as never);
+            const messages = [{ role: 'user', content: 'hi' }];
+
+            await withTestActor(() =>
+                d.complete({ model: 'perprompt', messages, max_tokens: 10_000 }),
+            );
+
+            const passed = completeSpy.mock.calls[0]![0] as ICompleteArguments;
+            const inputCost = (estimatePromptTokens(messages) + 400) * 100;
+            expect(passed.max_tokens).toBe(
+                Math.floor((100_000 - inputCost) / 1000),
+            );
+        } finally {
+            delete (
+                FakeChatProvider.prototype as unknown as Record<string, unknown>
+            ).requestPricing;
+        }
+    });
+
     it("caps `max_tokens` and the hold at the provider's requestPricing maxTokens", async () => {
         vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValueOnce([
             {

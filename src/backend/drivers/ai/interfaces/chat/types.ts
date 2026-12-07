@@ -436,11 +436,12 @@ export interface IChatProvider {
     requestPricing?(
         args: ICompleteArguments,
         model: IChatModel,
-        est: { promptTokenEstimate: number },
     ): {
         inputKey?: string;
         outputKey?: string;
         extraCost?: number;
+        /** Charged on each prompt token, for a tool that reads the prompt. */
+        extraCostPerPromptToken?: number;
         /** Provider-specific prompt tokens outside message.content. */
         additionalPromptTokens?: number;
         maxTokens?: number;

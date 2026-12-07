@@ -455,13 +455,6 @@
     // Provider id == driver-side identifier. Leave empty / omit to disable.
     "providers": {
         // ─ Chat / completion ─
-        // `proxyTokenCountModel` (claude, gemini) names one of the provider's
-        // models, e.g. "claude-haiku-4-5-20251001". When a balance is close
-        // to a text-only chat prompt's estimated cost and no route to the
-        // requested model can count tokens, the prompt is sent to this
-        // provider to be counted on that model; the count can only raise the
-        // estimate. Leave unset to keep prompts with the providers that serve
-        // the requested model.
         "claude": { "apiKey": "" },
         "openai-completion": { "apiKey": "" },
         "azure-openai": {
@@ -557,6 +550,12 @@
         },
         "mistral-ocr": { "apiKey": "" }
     },
+    // A chat model on a provider with a token counter (claude, gemini). When a
+    // balance is close to a text-only prompt's estimated cost and no route to
+    // the requested model can count tokens, the prompt is counted on this
+    // model; the count can only raise the estimate. Unset keeps prompts with
+    // the providers that serve the requested model.
+    // "chatTokenCountProxy": { "provider": "claude", "model": "claude-haiku-4-5-20251001" },
 
     // ── GUI / static mounts ─────────────────────────────────────────────
     "gui_assets_root": "./src/gui",

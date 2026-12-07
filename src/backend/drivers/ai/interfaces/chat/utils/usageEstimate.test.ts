@@ -23,9 +23,9 @@ import {
     estimatePrompt,
     estimatePromptTokens,
     estimateTextTokens,
-    estimateToolTokens,
     UNMEASURED_ATTACHMENT_TOKENS,
 } from './usageEstimate.js';
+import { buildPdf } from '../../../../../testFixtures/pdf.js';
 
 // A ~150KB base64 payload — the shape a client sends video frames in.
 const base64Image = (bytes: number) =>
@@ -318,21 +318,7 @@ describe('estimatePromptTokens documents', () => {
     const withDocument = (document: Record<string, unknown>) => [
         { role: 'user', content: [{ type: 'document', ...document }] },
     ];
-    /** A PDF with `pages` uncompressed page objects, as base64. */
-    const pdf = (pages: number) =>
-        Buffer.from(
-            [
-                '%PDF-1.4',
-                '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
-                `2 0 obj << /Type /Pages /Count ${pages} >> endobj`,
-                ...Array.from(
-                    { length: pages },
-                    (_, i) =>
-                        `${i + 3} 0 obj << /Type${i % 2 ? '' : ' '}/Page /Parent 2 0 R >> endobj`,
-                ),
-                '%%EOF',
-            ].join('\n'),
-        ).toString('base64');
+    const pdf = (pages: number) => buildPdf(pages).toString('base64');
 
     it('counts a text source as the text it holds', () => {
         expect(
@@ -383,123 +369,37 @@ describe('estimatePromptTokens documents', () => {
         ).toBeGreaterThan(estimateTextTokens(prose));
     });
 
-    it('charges a PDF at least a page rate for each page it holds', () => {
-        const tokens = estimatePromptTokens(
+    it('charges a PDF at least a page rate for each page it holds', async () => {
+        const document = (data: string) =>
             withDocument({
-                source: {
-                    type: 'base64',
-                    media_type: 'application/pdf',
-                    data: pdf(40),
-                },
-            }),
+                source: { type: 'base64', media_type: 'application/pdf', data },
+            });
+        expect((await estimatePrompt(document(pdf(40)))).tokens).toBe(
+            40 * 2500,
         );
-        expect(tokens).toBe(40 * 2500);
+        const packed = buildPdf(12, { objectStream: true }).toString('base64');
+        expect((await estimatePrompt(document(packed))).tokens).toBe(12 * 2500);
         expect(
-            estimatePromptTokens([
-                {
-                    role: 'user',
-                    content: [
-                        {
-                            type: 'image_url',
-                            image_url: {
-                                url: `data:application/pdf;base64,${pdf(3)}`,
+            (
+                await estimatePrompt([
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'image_url',
+                                image_url: {
+                                    url: `data:application/pdf;base64,${pdf(3)}`,
+                                },
                             },
-                        },
-                    ],
-                },
-            ]),
+                        ],
+                    },
+                ])
+            ).tokens,
         ).toBe(3 * 2500);
+        expect(estimatePromptTokens(document(pdf(40)))).toBeLessThan(2500);
     });
 
-    it('counts page objects past the page tree’s count only up to it', () => {
-        const withCount = (count: number, pages: number) =>
-            Buffer.from(
-                [
-                    '%PDF-1.4',
-                    `2 0 obj << /Type /Pages /Count ${count} >> endobj`,
-                    ...Array.from(
-                        { length: pages },
-                        (_, i) => `${i + 3} 0 obj << /Type /Page >> endobj`,
-                    ),
-                    '%%EOF',
-                ].join('\n'),
-            ).toString('base64');
-        const tokensOf = (data: string) =>
-            estimatePromptTokens(
-                withDocument({
-                    source: {
-                        type: 'base64',
-                        media_type: 'application/pdf',
-                        data,
-                    },
-                }),
-            );
-        expect(tokensOf(withCount(10, 4))).toBe(4 * 2500);
-        expect(tokensOf(withCount(3, 4))).toBe(3 * 2500);
-    });
-
-    it('takes the page bound only from a page tree node', () => {
-        const tokensOf = (...objects: string[]) =>
-            estimatePromptTokens(
-                withDocument({
-                    source: {
-                        type: 'base64',
-                        media_type: 'application/pdf',
-                        data: Buffer.from(
-                            ['%PDF-1.5', ...objects, '%%EOF'].join('\n'),
-                        ).toString('base64'),
-                    },
-                }),
-            );
-        const pages = Array.from(
-            { length: 4 },
-            (_, i) => `${i + 3} 0 obj << /Type /Page >> endobj`,
-        );
-        // The tree is in a compressed object stream; the outline's count isn't a page count.
-        expect(
-            tokensOf('9 0 obj << /Type /Outlines /Count 1 >> endobj', ...pages),
-        ).toBe(4 * 2500);
-        expect(
-            tokensOf(
-                '2 0 obj << /Type /Pages /Count 1 >> endobj',
-                '9 0 obj << /Title (/Count 30) >> endobj',
-                ...pages,
-            ),
-        ).toBe(2500);
-        expect(
-            tokensOf('2 0 obj << /Count 0003 /Type/Pages >> endobj', ...pages),
-        ).toBe(3 * 2500);
-    });
-
-    it('counts a page an incremental save rewrote once', () => {
-        const revised = Buffer.from(
-            [
-                '%PDF-1.4',
-                '2 0 obj << /Type /Pages /Count 2 >> endobj',
-                '3 0 obj << /Type /Page /Parent 2 0 R >> endobj',
-                '4 0 obj << /Type /Page /Parent 2 0 R >> endobj',
-                '%%EOF',
-                // Two later saves, each with a new copy of page 3.
-                '3 0 obj\n<< /Type /Page /Rotate 90 >>\nendobj',
-                '%%EOF',
-                '3  0  obj << /Type /Page /Rotate 180 >> endobj',
-                '%%EOF',
-            ].join('\n'),
-        ).toString('base64');
-        expect(
-            estimatePromptTokens(
-                withDocument({
-                    source: {
-                        type: 'base64',
-                        media_type: 'application/pdf',
-                        data: revised,
-                    },
-                }),
-            ),
-        ).toBe(2 * 2500);
-    });
-
-    it('scans a bounded amount of PDF per prompt', () => {
+    it('scans a bounded amount of PDF per prompt', async () => {
         // 9 MiB of padding ahead of the pages puts them past the scan.
         const padded = Buffer.concat([
             Buffer.from('%PDF-1.4\n'),
@@ -510,33 +410,36 @@ describe('estimatePromptTokens documents', () => {
             type: 'document',
             source: { type: 'base64', media_type: 'application/pdf', data },
         });
-        const bytes = Math.floor(padded.length * (3 / 4));
-        expect(
-            estimatePromptTokens([{ role: 'user', content: [source(padded)] }]),
-        ).toBe(Math.ceil(bytes / 150));
+        const alone = [{ role: 'user', content: [source(padded)] }];
+        expect((await estimatePrompt(alone)).tokens).toBe(
+            estimatePromptTokens(alone),
+        );
         // A second PDF in the same prompt has no budget left to be scanned.
-        expect(
-            estimatePromptTokens([
-                { role: 'user', content: [source(padded), source(pdf(40))] },
-            ]),
-        ).toBeLessThan(Math.ceil(bytes / 150) + 40 * 2500);
+        const both = [
+            { role: 'user', content: [source(padded), source(pdf(40))] },
+        ];
+        expect((await estimatePrompt(both)).tokens).toBe(
+            estimatePromptTokens(both),
+        );
     });
 
-    it('keeps the byte rate for a PDF whose pages it cannot find', () => {
+    it('keeps the byte rate for a PDF whose pages it cannot find', async () => {
         const data = Buffer.concat([
             Buffer.from('%PDF-1.7\n'),
             Buffer.alloc(300_000, 0x41),
         ]).toString('base64');
         expect(
-            estimatePromptTokens(
-                withDocument({
-                    source: {
-                        type: 'base64',
-                        media_type: 'application/pdf',
-                        data,
-                    },
-                }),
-            ),
+            (
+                await estimatePrompt(
+                    withDocument({
+                        source: {
+                            type: 'base64',
+                            media_type: 'application/pdf',
+                            data,
+                        },
+                    }),
+                )
+            ).tokens,
         ).toBe(Math.ceil(300_009 / 150));
     });
 
@@ -557,21 +460,25 @@ describe('estimatePromptTokens documents', () => {
 });
 
 describe('estimatePrompt', () => {
-    it('adds the tool list to the message estimate', () => {
+    it('adds the tool list, as its JSON, to the message estimate', async () => {
         const messages = [{ role: 'user', content: 'hello there' }];
-        const tools = [{ name: 'lookup', input_schema: { type: 'object' } }];
-        expect(estimatePrompt(messages, tools).tokens).toBe(
-            estimatePromptTokens(messages) + estimateToolTokens(tools),
+        const tools = [
+            { name: 'lookup', input_schema: { type: 'object' } },
+            { name: 'search', input_schema: { type: 'object' } },
+        ];
+        expect((await estimatePrompt(messages, tools)).tokens).toBe(
+            estimatePromptTokens(messages) +
+                estimateTextTokens(JSON.stringify(tools)),
         );
-        expect(estimatePrompt(messages).tokens).toBe(
+        expect((await estimatePrompt(messages, [])).tokens).toBe(
             estimatePromptTokens(messages),
         );
     });
 
-    it('bounds text at a token a byte', () => {
+    it('bounds text at a token a byte', async () => {
         const text = '漢字'.repeat(1000);
         const tools = [{ name: 'lookup' }];
-        const { tokens, ceiling } = estimatePrompt(
+        const { tokens, ceiling } = await estimatePrompt(
             [
                 { role: 'user', content: text },
                 { role: 'user', content: [{ type: 'text', text: 'plain' }] },
@@ -586,17 +493,17 @@ describe('estimatePrompt', () => {
         expect(ceiling).toBeGreaterThan(tokens);
     });
 
-    it('bounds an image at the most a provider bills for one', () => {
+    it('bounds an image at the most a provider bills for one', async () => {
         const image = (url: string) => [
             { role: 'user', content: [{ type: 'image_url', image_url: { url } }] },
         ];
-        expect(estimatePrompt(image(base64Image(1500))).ceiling).toBe(5000);
-        const large = estimatePrompt(image(base64Image(3_000_000)));
+        expect((await estimatePrompt(image(base64Image(1500)))).ceiling).toBe(5000);
+        const large = await estimatePrompt(image(base64Image(3_000_000)));
         expect(large.ceiling).toBe(large.tokens);
     });
 
-    it('adds only the flat estimate for a part no counter can read', () => {
-        const { tokens, ceiling } = estimatePrompt([
+    it('adds only the flat estimate for a part no counter can read', async () => {
+        const { tokens, ceiling } = await estimatePrompt([
             {
                 role: 'user',
                 content: [
@@ -616,7 +523,7 @@ describe('estimatePrompt', () => {
         expect(ceiling).toBe(tokens);
     });
 
-    it('counts the IDs, names and arguments of tool calls kept beside an assistant message’s text', () => {
+    it('counts the IDs, names and arguments of tool calls kept beside an assistant message’s text', async () => {
         const args = 'word '.repeat(1600);
         const toolCalls = [
             {
@@ -628,8 +535,8 @@ describe('estimatePrompt', () => {
             },
         ];
         const text = [{ type: 'text', text: 'ok' }];
-        const alone = estimatePrompt([{ role: 'assistant', content: text }]);
-        const withCalls = estimatePrompt([
+        const alone = await estimatePrompt([{ role: 'assistant', content: text }]);
+        const withCalls = await estimatePrompt([
             { role: 'assistant', content: text, tool_calls: toolCalls },
         ]);
         expect(withCalls.tokens - alone.tokens).toBe(
@@ -642,17 +549,19 @@ describe('estimatePrompt', () => {
         );
     });
 
-    it('bounds tool examples it leaves out of the estimate', () => {
+    it('bounds tool examples it leaves out of the estimate', async () => {
         const tool = {
             type: 'function',
             function: { name: 'lookup', parameters: { type: 'object' } },
         };
         const examples = [{ input: { query: 'word '.repeat(400) } }];
-        const withExamples = estimatePrompt(
+        const withExamples = await estimatePrompt(
             [],
             [{ ...tool, input_examples: examples }],
         );
-        expect(withExamples.tokens).toBe(estimatePrompt([], [tool]).tokens);
+        expect(withExamples.tokens).toBe(
+            (await estimatePrompt([], [tool])).tokens,
+        );
         expect(withExamples.ceiling).toBe(
             Buffer.byteLength(
                 JSON.stringify([{ ...tool, input_examples: examples }]),
@@ -660,9 +569,9 @@ describe('estimatePrompt', () => {
         );
     });
 
-    it('counts an attachment that carries a caption', () => {
+    it('counts an attachment that carries a caption', async () => {
         const url = base64Image(1500);
-        const captioned = estimatePrompt([
+        const captioned = await estimatePrompt([
             {
                 role: 'user',
                 content: [
@@ -670,7 +579,7 @@ describe('estimatePrompt', () => {
                 ],
             },
         ]);
-        const apart = estimatePrompt([
+        const apart = await estimatePrompt([
             {
                 role: 'user',
                 content: [
@@ -681,7 +590,7 @@ describe('estimatePrompt', () => {
         ]);
         expect(captioned).toEqual(apart);
         expect(captioned.media).toBe(true);
-        const audio = estimatePrompt([
+        const audio = await estimatePrompt([
             {
                 role: 'user',
                 content: [
@@ -697,12 +606,12 @@ describe('estimatePrompt', () => {
         expect(audio.media).toBe(true);
     });
 
-    it('reads a text part as its text alone', () => {
-        const ok = estimatePrompt([
+    it('reads a text part as its text alone', async () => {
+        const ok = await estimatePrompt([
             { role: 'user', content: [{ type: 'text', text: 'ok' }] },
         ]);
         expect(
-            estimatePrompt([
+            await estimatePrompt([
                 {
                     role: 'user',
                     content: [{ type: 'text', text: 'ok', data: 'AAAA' }],
@@ -711,25 +620,27 @@ describe('estimatePrompt', () => {
         ).toEqual(ok);
     });
 
-    it('counts a tool call block’s ID and name with its input', () => {
-        const call = (id: string) =>
-            estimatePrompt([
+    it('counts a tool call block’s ID and name with its input', async () => {
+        const call = async (id: string) =>
+            (await estimatePrompt([
                 {
                     role: 'assistant',
                     content: [
                         { type: 'tool_use', id, name: 'write', input: { a: 1 } },
                     ],
                 },
-            ]).ceiling;
-        expect(call('call_' + 'x'.repeat(32)) - call('call_')).toBe(32);
+            ])).ceiling;
+        expect((await call('call_' + 'x'.repeat(32))) - (await call('call_'))).toBe(
+            32,
+        );
     });
 
-    it('tells a prompt with media from a text-only one', () => {
-        const mediaOf = (content: unknown) =>
-            estimatePrompt([{ role: 'user', content }]).media;
-        expect(mediaOf('hello')).toBe(false);
+    it('tells a prompt with media from a text-only one', async () => {
+        const mediaOf = async (content: unknown) =>
+            (await estimatePrompt([{ role: 'user', content }])).media;
+        expect(await mediaOf('hello')).toBe(false);
         expect(
-            mediaOf([
+            await mediaOf([
                 { type: 'text', text: 'hello' },
                 { type: 'tool_result', tool_use_id: 'call_1', content: 'found' },
                 {
@@ -771,19 +682,21 @@ describe('estimatePrompt', () => {
                 ],
             },
         ]) {
-            expect(mediaOf([part])).toBe(true);
+            expect(await mediaOf([part])).toBe(true);
         }
     });
 
-    it('reads a data URI scheme in any case', () => {
-        const ceilingOf = (url: string) =>
-            estimatePrompt([
-                { role: 'user', content: [{ type: 'video_url', video_url: { url } }] },
-            ]).ceiling;
-        expect(ceilingOf('DATA:video/mp4;base64,AAAA')).toBe(
+    it('reads a data URI scheme in any case', async () => {
+        const ceilingOf = async (url: string) =>
+            (
+                await estimatePrompt([
+                    { role: 'user', content: [{ type: 'video_url', video_url: { url } }] },
+                ])
+            ).ceiling;
+        expect(await ceilingOf('DATA:video/mp4;base64,AAAA')).toBe(
             Number.POSITIVE_INFINITY,
         );
-        const image = estimatePrompt([
+        const image = await estimatePrompt([
             {
                 role: 'user',
                 content: [
@@ -798,11 +711,11 @@ describe('estimatePrompt', () => {
         expect(image.ceiling).toBe(5000);
     });
 
-    it('has no bound for inline media that is not an image, or a part it does not know', () => {
-        const ceilingOf = (part: Record<string, unknown>) =>
-            estimatePrompt([{ role: 'user', content: [part] }]).ceiling;
+    it('has no bound for inline media that is not an image, or a part it does not know', async () => {
+        const ceilingOf = async (part: Record<string, unknown>) =>
+            (await estimatePrompt([{ role: 'user', content: [part] }])).ceiling;
         expect(
-            ceilingOf({
+            await ceilingOf({
                 type: 'document',
                 source: {
                     type: 'base64',
@@ -812,36 +725,19 @@ describe('estimatePrompt', () => {
             }),
         ).toBe(Number.POSITIVE_INFINITY);
         expect(
-            ceilingOf({
+            await ceilingOf({
                 type: 'image_url',
                 image_url: { url: 'data:video/mp4;base64,AAAA' },
             }),
         ).toBe(Number.POSITIVE_INFINITY);
         expect(
-            ceilingOf({
+            await ceilingOf({
                 type: 'video_url',
                 video_url: { url: 'data:video/mp4;base64,AAAA' },
             }),
         ).toBe(Number.POSITIVE_INFINITY);
-        expect(ceilingOf({ type: 'web_search_tool_result', content: [] })).toBe(
+        expect(await ceilingOf({ type: 'web_search_tool_result', content: [] })).toBe(
             Number.POSITIVE_INFINITY,
-        );
-    });
-});
-
-describe('estimateToolTokens', () => {
-    it('is zero for no tools', () => {
-        expect(estimateToolTokens(undefined)).toBe(0);
-        expect(estimateToolTokens([])).toBe(0);
-    });
-
-    it('estimates from the serialized JSON', () => {
-        const tools = [
-            { name: 'lookup', input_schema: { type: 'object' } },
-            { name: 'search', input_schema: { type: 'object' } },
-        ];
-        expect(estimateToolTokens(tools)).toBe(
-            estimateTextTokens(JSON.stringify(tools)),
         );
     });
 });

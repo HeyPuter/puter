@@ -100,18 +100,27 @@ export async function postGeminiJson<T extends object>(
     return parsed as T;
 }
 
+/** The most of a `countTokens` reply that is read. */
+export const GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES = 64 * 1024;
+const GEMINI_COUNT_TOKENS_TIMEOUT_MS = 30_000;
+
 /** Input tokens Gemini counts for `request`, a `models.countTokens` body. */
 export async function countGeminiTokens(
     apiKey: string,
     model: string,
     request: object,
-    limits: { maxBytes: number; timeoutMs: number; signal?: AbortSignal },
+    signal?: AbortSignal,
 ): Promise<number> {
     const reply = await postGeminiJson<{ totalTokens?: number }>(
         apiKey,
         `models/${model}:countTokens`,
         request,
-        { label: 'Gemini token count', ...limits },
+        {
+            label: 'Gemini token count',
+            maxBytes: GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
+            timeoutMs: GEMINI_COUNT_TOKENS_TIMEOUT_MS,
+            signal,
+        },
     );
     const tokens = catalogTokenCount(reply.totalTokens);
     if (!tokens) {

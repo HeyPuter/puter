@@ -135,11 +135,8 @@ export class AzureChatProvider implements IChatProvider {
     requestPricing(
         args: ICompleteArguments,
         model: IChatModel,
-        est: { promptTokenEstimate: number },
     ): { inputKey?: string; outputKey?: string; extraCost?: number } {
-        return (
-            this.#responsesProvider?.requestPricing?.(args, model, est) ?? {}
-        );
+        return this.#responsesProvider?.requestPricing?.(args, model) ?? {};
     }
 
     async complete(

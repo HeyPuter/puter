@@ -113,17 +113,22 @@ const readObjectStream = async (
  * Pages in a PDF, read from its page tree without a full parse: the larger of
  * the tree's `/Count` and the number of page objects, since a crafted file can
  * understate either. Null when the bytes show neither, including an encrypted
- * or undecodable object stream that could hide them. Stops at `limit`.
+ * or undecodable object stream that could hide them. Stops at `limit`, and
+ * inflates at most `maxInflatedBytes` of object streams.
  */
 export async function countPdfPages(
     pdf: Buffer,
-    limit = Infinity,
+    {
+        limit = Infinity,
+        maxInflatedBytes = MAX_INFLATED_BYTES,
+    }: { limit?: number; maxInflatedBytes?: number } = {},
 ): Promise<number | null> {
     if (!pdf.subarray(0, 1024).includes('%PDF-')) return null;
     const text = pdf.toString('latin1');
     // Zlib bombs are a fixed multiple of their compressed size; scale the
     // ceiling down for small files instead of always allowing the max.
     const inflateBudget = Math.min(
+        maxInflatedBytes,
         MAX_INFLATED_BYTES,
         pdf.length * MAX_INFLATE_RATIO,
     );
