@@ -74,7 +74,7 @@ Shared by chat, image generation, video, TTS, speech and OCR. Each interface and
 
 A chat completion counts as a concurrent request until the model finishes it, even if your app disconnects first, because the model keeps generating and the completion is still billed. That's at most 10 minutes after the disconnect.
 
-When every provider for a chat model turns a request away with a rate limit, Puter waits as long as the provider asks, up to 10 seconds (1 second when it doesn't say), and tries once more. A request that would wait longer fails with `429 upstream_rate_limited`. See [Providers](/AI/chat/#providers).
+When every provider for a chat model turns a request away with a rate limit, Puter waits as long as the provider asks, up to 10 seconds (1 to 1.5 seconds when it doesn't say), and tries once more. A request that would wait longer fails with `429 upstream_rate_limited`. See [Providers](/AI/chat/#providers).
 
 | Input                                          | Limit            |
 | ---------------------------------------------- | ---------------- |

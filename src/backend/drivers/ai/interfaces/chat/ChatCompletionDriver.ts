@@ -153,6 +153,9 @@ const MAX_ATTEMPTS = 3;
 // upstream's `Retry-After` (or the default when none was sent) and tries the
 // routes once more. A longer `Retry-After` goes back to the caller instead.
 const RATE_LIMIT_RETRY_DEFAULT_WAIT_MS = 1_000;
+// Added to the default wait at random, so requests throttled together don't
+// all retry at the same moment.
+const RATE_LIMIT_RETRY_JITTER_MS = 500;
 const RATE_LIMIT_RETRY_MAX_WAIT_MS = 10_000;
 
 /**
@@ -377,6 +380,8 @@ const isCreditExhaustion = (a: ProviderAttempt) =>
 
 const isRateLimit = (a: ProviderAttempt) =>
     a.status === 429 ||
+    a.upstreamType === 'rate_limit_error' ||
+    String(a.code) === '429' ||
     /rate[\s_-]?limit|too many requests|quota/i.test(a.error);
 
 /**
@@ -391,7 +396,7 @@ const countedAttempts = (attempts: ProviderAttempt[]) =>
 /**
  * How long to wait before trying rate-limited routes again: the longest
  * `Retry-After` among the attempts, in seconds or as an HTTP date, or the
- * default when none sent one. Undefined when that's past the cap.
+ * jittered default when none sent one. Undefined when that's past the cap.
  */
 const rateLimitRetryWaitMs = (
     attempts: ProviderAttempt[],
@@ -402,7 +407,8 @@ const rateLimitRetryWaitMs = (
     });
     const wait = waits.length
         ? Math.max(...waits)
-        : RATE_LIMIT_RETRY_DEFAULT_WAIT_MS;
+        : RATE_LIMIT_RETRY_DEFAULT_WAIT_MS +
+          Math.random() * RATE_LIMIT_RETRY_JITTER_MS;
     return wait <= RATE_LIMIT_RETRY_MAX_WAIT_MS ? wait : undefined;
 };
 
@@ -471,6 +477,22 @@ const isTransientFailure = (a: ProviderAttempt) =>
 const routeId = (provider: string, modelId: string) => `${provider}:${modelId}`;
 
 /**
+ * Splits `service:vendor/model` into its service and the rest. A colon after
+ * the first slash belongs to the model name, as in `vendor/model:free`.
+ */
+const splitServicePrefix = (
+    name: string,
+): { service?: string; modelPath: string } => {
+    const separator = name.split('/', 1)[0]!.indexOf(':');
+    return separator < 0
+        ? { modelPath: name }
+        : {
+              service: name.slice(0, separator),
+              modelPath: name.slice(separator + 1),
+          };
+};
+
+/**
  * The error surfaced for a request-level upstream failure (a 4xx that is the
  * caller's own fault, e.g. a malformed tool or an oversized prompt) — thrown
  * immediately, with no fallback attempt, since a different provider would only
@@ -494,7 +516,7 @@ const isOverloaded = (a: ProviderAttempt) =>
  */
 const streamErrorStatus = (a: ProviderAttempt): number => {
     if (isOverloaded(a)) return 529;
-    if (a.upstreamType === 'rate_limit_error' || isRateLimit(a)) return 429;
+    if (isRateLimit(a)) return 429;
     if (a.upstreamType === 'timeout_error' || a.timedOut) return 504;
     if (a.status !== undefined && a.status >= 400 && a.status < 500)
         return a.status;
@@ -529,7 +551,11 @@ const streamErrorStatus = (a: ProviderAttempt): number => {
  */
 const classifyAttempts = (
     attempts: ProviderAttempt[],
-    { allModelsFree = false } = {},
+    {
+        allModelsFree = false,
+        // The attempts whose `Retry-After` the caller is told to wait.
+        retryHints = attempts,
+    }: { allModelsFree?: boolean; retryHints?: ProviderAttempt[] } = {},
 ): HttpError => {
     const fields = { attempts };
     if (attempts.length === 0) {
@@ -546,10 +572,11 @@ const classifyAttempts = (
         });
     }
     if (attempts.every(isRateLimit)) {
-        const retryAfters = attempts.flatMap((a) => {
+        // Whole seconds, the unit of the `retry-after` header it becomes.
+        const retryAfters = retryHints.flatMap((a) => {
             const waitMs = parseRetryAfterMs(String(a.retryAfter ?? ''));
             return waitMs !== null && Number.isFinite(waitMs)
-                ? [waitMs / 1000]
+                ? [Math.ceil(waitMs / 1000)]
                 : [];
         });
         return new HttpError(429, 'AI provider rate limit exceeded', {
@@ -1187,6 +1214,10 @@ export class ChatCompletionDriver extends PuterDriver {
 
         // Routes this request has run on, so the chain never repeats one.
         const tried = new Set([routeId(model.provider!, model.id)]);
+        // Read before any attempt: an attempt that opens a stream reassigns
+        // `model` to the speed variant it ran on, whose bucket is its own.
+        const bucketKey = model.id;
+        const firstRoute = model;
 
         /**
          * Runs the request on the model's next routes, in the order
@@ -1195,13 +1226,15 @@ export class ChatCompletionDriver extends PuterDriver {
          */
         const runFallbacks = async (
             first: ProviderAttempt,
+            startRoute?: IChatModel,
         ): Promise<IChatCompleteResult | undefined> => {
             // With `fallback: false` the caller wants this route's answer or
             // its error, not a bill for another provider's attempt.
             if (args.fallback === false) return undefined;
-            const bucketKey = model.id;
+            let next = startRoute;
             while (countedAttempts(attempts) < MAX_ATTEMPTS) {
-                const fallback = this.#findFallback(bucketKey, tried);
+                const fallback = next ?? this.#findFallback(bucketKey, tried);
+                next = undefined;
                 if (!fallback) return undefined;
 
                 const fbProvider = this.#providers[fallback.provider!];
@@ -1253,8 +1286,8 @@ export class ChatCompletionDriver extends PuterDriver {
             return undefined;
         };
 
-        // Set once the routes have been tried again after a rate limit.
-        let retriedRateLimit = false;
+        // Where the routes started over after a rate limit, once they have.
+        let retryRoundStart: number | undefined;
         /**
          * Waits out the rate limit every route answered with, then walks the
          * routes once more. Undefined when the chain failed some other way, the
@@ -1264,7 +1297,7 @@ export class ChatCompletionDriver extends PuterDriver {
             IChatCompleteResult | undefined
         > => {
             if (
-                retriedRateLimit ||
+                retryRoundStart !== undefined ||
                 args.fallback === false ||
                 attempts.length === 0 ||
                 !attempts.every((a) => isRateLimit(a) && !isCreditExhaustion(a))
@@ -1273,11 +1306,13 @@ export class ChatCompletionDriver extends PuterDriver {
             }
             const waitMs = rateLimitRetryWaitMs(attempts);
             if (waitMs === undefined) return undefined;
-            retriedRateLimit = true;
+            retryRoundStart = attempts.length;
             await abortableDelay(waitMs, abortSignal);
             abortSignal?.throwIfAborted();
             tried.clear();
-            return runFallbacks(attempts.at(-1)!);
+            // The round starts where the first one did, so a named route
+            // goes first again.
+            return runFallbacks(attempts.at(-1)!, firstRoute);
         };
 
         try {
@@ -1327,10 +1362,13 @@ export class ChatCompletionDriver extends PuterDriver {
             if (attempts[0] && !isRouteLevelFailure(attempts[0])) {
                 throw requestLevelError(attempts[0]);
             }
-            const failure = classifyAttempts(
-                attempts.filter(isRouteLevelFailure),
-                { allModelsFree },
-            );
+            const routeFailures = attempts.filter(isRouteLevelFailure);
+            const failure = classifyAttempts(routeFailures, {
+                allModelsFree,
+                retryHints: attempts
+                    .slice(retryRoundStart ?? 0)
+                    .filter(isRouteLevelFailure),
+            });
             // A deduped alarm shows only its latest occurrence, so each
             // request's per-route failures are logged here, under its trace.
             if (!failure.noAlarm) {
@@ -1624,16 +1662,19 @@ export class ChatCompletionDriver extends PuterDriver {
             Context.get('keepConcurrencySlot')?.(upstreamRunning);
 
             /**
-             * A stream whose route failed before it wrote or reported anything
-             * moves to the model's next route, the way a request that failed
-             * before streaming does. Undefined when it can't, and then the
-             * failure is the stream's error.
+             * A stream whose route failed before it generated or reported
+             * anything moves to the model's next route, the way a request that
+             * failed before streaming does. Undefined when it can't, and then
+             * the failure is the stream's error.
              */
             const rerunFailedStream = async (
                 e: unknown,
             ): Promise<IChatCompleteResult | undefined> => {
+                // Output counted but not yet written, such as buffered
+                // tool-call arguments, was generated and is charged.
                 if (
                     chatStream.hasOutput ||
+                    chatStream.outputChars > 0 ||
                     chatStream.reportedUsage ||
                     chatStream.detached ||
                     abortSignal?.aborted ||
@@ -1961,7 +2002,8 @@ export class ChatCompletionDriver extends PuterDriver {
      * default provider's default model, which is written into `args.model`. A
      * `puterId` names its provider's route, which then serves first, as if
      * `provider` were set; with fallback on, a route marked by a recent failure
-     * is passed over like any other.
+     * is passed over like any other, and an unserved one resolves without its
+     * service prefix.
      */
     async #resolveRequestedModel(
         args: ICompleteArguments,
@@ -1978,10 +2020,25 @@ export class ChatCompletionDriver extends PuterDriver {
             args.model = this.#providers[intendedProvider].getDefaultModel();
         }
 
-        const model = await this.#resolveLoadedModel(
+        let model = await this.#resolveLoadedModel(
             args.model,
             intendedProvider,
         );
+        // A puterId whose service is down, unknown, or no longer lists the
+        // model falls back to the same model under its other routes.
+        if (
+            !model &&
+            typeof args.model === 'string' &&
+            args.fallback !== false
+        ) {
+            const { service, modelPath } = splitServicePrefix(args.model);
+            if (service !== undefined) {
+                model = await this.#resolveLoadedModel(
+                    modelPath,
+                    intendedProvider,
+                );
+            }
+        }
         if (!model) {
             throw new HttpError(400, `Model not found: ${args.model}`, {
                 legacyCode: 'bad_request',
@@ -2629,20 +2686,9 @@ export class ChatCompletionDriver extends PuterDriver {
                 // instantiations. The bucket gets its own copy instead.
                 // Keep upstream ids for provider calls and publish a qualified
                 // routing name even when a catalog omits its vendor namespace.
-                const publicId = entry.puterId || entry.id;
-                // A colon after the first slash belongs to the model name, as
-                // in `vendor/model:free`, and names no service.
-                const serviceSeparator = publicId
-                    .split('/', 1)[0]!
-                    .indexOf(':');
-                const service =
-                    serviceSeparator < 0
-                        ? providerName
-                        : publicId.slice(0, serviceSeparator);
-                const modelPath =
-                    serviceSeparator < 0
-                        ? publicId
-                        : publicId.slice(serviceSeparator + 1);
+                const split = splitServicePrefix(entry.puterId || entry.id);
+                const service = split.service ?? providerName;
+                const { modelPath } = split;
                 const puterId =
                     providerName === 'fake-chat'
                         ? entry.puterId

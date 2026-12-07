@@ -136,6 +136,21 @@ const GATEWAY_CATALOG = [
         max_output_tokens: 65_536,
         min_prompt_price: 0.1,
         min_completion_price: 0.5,
+        // A priority tier gives the route a `:priority` speed variant.
+        providers: [
+            {
+                provider_slug: 'deepseek',
+                service_tier: 'standard',
+                prompt_price: 0.1,
+                completion_price: 0.5,
+            },
+            {
+                provider_slug: 'deepseek/priority',
+                service_tier: 'priority',
+                prompt_price: 0.2,
+                completion_price: 1.0,
+            },
+        ],
     },
 ];
 
@@ -1001,6 +1016,42 @@ describe('ChatCompletionDriver qualified model names', () => {
         ]);
     });
 
+    it.each([
+        'nosuch:deepseek/deepseek-v4-pro',
+        // Meta is loaded but doesn't list the model, as when a catalog drops it.
+        'meta:deepseek/deepseek-v4-pro',
+    ])('serves %s from the routes for the name without its service', async (name) => {
+        const attempts = await attemptsFor(name);
+
+        expect(attempts[0]).toMatchObject({ provider: 'deepseek' });
+        expect(attempts).toHaveLength(3);
+    });
+
+    it('rejects a puterId whose service is unserved with fallback: false', async () => {
+        createMock.mockClear();
+        await expect(
+            withTestActor(() =>
+                driver.complete({
+                    model: 'nosuch:deepseek/deepseek-v4-pro',
+                    fallback: false,
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+        expect(createMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a colon after the first slash as part of the model name', async () => {
+        await expect(
+            withTestActor(() =>
+                driver.complete({
+                    model: 'deepseek/deepseek-v4-pro:nosuch',
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+    });
+
     it.each(['deepseek-v4-pro', 'deepseek/deepseek-v4-pro'])(
         'lets Puter choose the provider for %s',
         async (name) => {
@@ -1477,7 +1528,9 @@ describe('ChatCompletionDriver upstream rate limits', () => {
         },
     });
 
-    const streamFor = async (extra: { fallback?: boolean } = {}) => {
+    const streamFor = async (
+        extra: Partial<Parameters<typeof driver.complete>[0]> = {},
+    ) => {
         const result = (await withTestActor(() =>
             driver.complete({
                 model: 'deepseek-v4-pro',
@@ -1539,6 +1592,70 @@ describe('ChatCompletionDriver upstream rate limits', () => {
 
         expect(events.at(-1)).toMatchObject({ type: 'error', status: 429 });
         expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends a stream with an error once it has generated unwritten output', async () => {
+        // Tool-call arguments are buffered until the call is complete, so a
+        // failure mid-call leaves output that was generated but not written.
+        const toolCallChunk = {
+            choices: [
+                {
+                    delta: {
+                        tool_calls: [
+                            {
+                                index: 0,
+                                id: 'call_1',
+                                type: 'function',
+                                function: {
+                                    name: 'lookup',
+                                    arguments: `{"q":"${'x'.repeat(4000)}`,
+                                },
+                            },
+                        ],
+                    },
+                    finish_reason: null,
+                },
+            ],
+        };
+        createMock.mockResolvedValueOnce(
+            upstreamStream([toolCallChunk], rateLimited()),
+        );
+
+        const events = await streamFor({
+            tools: [
+                {
+                    type: 'function',
+                    function: {
+                        name: 'lookup',
+                        parameters: { type: 'object', properties: {} },
+                    },
+                },
+            ],
+        });
+
+        expect(events.at(-1)).toMatchObject({ type: 'error', status: 429 });
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('moves a failed fast stream to the routes of the model it named', async () => {
+        createMock
+            .mockResolvedValueOnce(upstreamStream([], rateLimited()))
+            .mockResolvedValueOnce(
+                upstreamStream([textChunk('hello'), lastChunk]),
+            );
+
+        const events = await streamFor({
+            model: 'infron:deepseek/deepseek-v4-pro',
+            serviceSpeed: 'fast',
+        });
+
+        expect(events).toContainEqual(
+            expect.objectContaining({ type: 'text', text: 'hello' }),
+        );
+        expect(createMock.mock.calls[0]![0].model).toBe(
+            'deepseek/deepseek-v4-pro',
+        );
+        expect(createMock.mock.calls[1]![0].model).toBe('deepseek-v4-pro');
     });
 
     it('does not count rate-limited attempts toward the three-attempt cap', async () => {
@@ -1604,18 +1721,85 @@ describe('ChatCompletionDriver retry after a rate limit', () => {
 
     afterEach(() => {
         vi.useRealTimers();
+        vi.restoreAllMocks();
     });
 
-    it('waits one second when the upstream gives no retry time', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-        createMock.mockRejectedValueOnce(limited()).mockResolvedValueOnce(reply);
-        const pending = complete();
-        await vi.waitFor(() => expect(isRouteUnhealthy('infron', 'infron:qwen/qwq-max')).toBe(true));
-        await vi.advanceTimersByTimeAsync(800);
-        expect(createMock).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(300);
-        await expect(pending).resolves.toMatchObject({ message: { content: 'hi' } });
+    it.each([
+        [0, 1000],
+        [1, 1500],
+    ])(
+        'waits one second plus jitter when the upstream gives no retry time (random %d)',
+        async (random, waitMs) => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+            vi.spyOn(Math, 'random').mockReturnValue(random);
+            createMock
+                .mockRejectedValueOnce(limited())
+                .mockResolvedValueOnce(reply);
+            const pending = complete();
+            await vi.waitFor(() =>
+                expect(
+                    isRouteUnhealthy('infron', 'infron:qwen/qwq-max'),
+                ).toBe(true),
+            );
+            await vi.advanceTimersByTimeAsync(waitMs - 100);
+            expect(createMock).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(200);
+            await expect(pending).resolves.toMatchObject({
+                message: { content: 'hi' },
+            });
+            expect(createMock).toHaveBeenCalledTimes(2);
+        },
+    );
+
+    it('starts the second round on the route the request named', async () => {
+        createMock.mockRejectedValue(limited('0'));
+
+        const err = (await withTestActor(() =>
+            driver.complete({
+                model: 'infron:deepseek/deepseek-v4-pro',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        ).catch((e: unknown) => e)) as {
+            fields: { attempts: { provider: string }[] };
+        };
+
+        const providers = err.fields.attempts.map((a) => a.provider);
+        expect(providers).toHaveLength(8);
+        expect(providers[0]).toBe('infron');
+        expect(providers[4]).toBe('infron');
+    });
+
+    it('retries a rate limit the upstream reports only by its error type', async () => {
+        createMock
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Slow down'), {
+                    error: { type: 'rate_limit_error', message: 'Slow down' },
+                }),
+            )
+            .mockResolvedValueOnce(reply);
+
+        await expect(complete()).resolves.toMatchObject({
+            message: { content: 'hi' },
+        });
         expect(createMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the retry time of the last round only', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        createMock
+            .mockRejectedValueOnce(limited('9'))
+            .mockRejectedValueOnce(limited('2'));
+        const rejected = expect(complete()).rejects.toMatchObject({
+            statusCode: 429,
+            fields: expect.objectContaining({ retryAfter: 2 }),
+        });
+        await vi.waitFor(() =>
+            expect(isRouteUnhealthy('infron', 'infron:qwen/qwq-max')).toBe(
+                true,
+            ),
+        );
+        await vi.advanceTimersByTimeAsync(9_100);
+        await rejected;
     });
 
     it('waits for the longest retry time across all routes', async () => {
@@ -1722,6 +1906,17 @@ describe('ChatCompletionDriver retry after a rate limit', () => {
             fields: expect.objectContaining({ retryAfter: 60 }),
         });
         expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rounds a fractional retry time up to whole seconds', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-03T12:00:00.600Z'));
+        createMock.mockRejectedValue(limited('Thu, 03 Dec 2026 12:01:00 GMT'));
+
+        await expect(complete()).rejects.toMatchObject({
+            statusCode: 429,
+            fields: expect.objectContaining({ retryAfter: 60 }),
+        });
     });
 
     it('returns the 429 at once with fallback: false', async () => {
