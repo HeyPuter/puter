@@ -55,7 +55,10 @@ import { PuterStore } from '../types.js';
  * max.
  */
 export function clampSignedUploadExpirySeconds(requested: unknown): number {
-    const seconds = Number(requested);
+    const seconds =
+        typeof requested === 'number' || typeof requested === 'string'
+            ? Number(requested)
+            : NaN;
     if (!Number.isFinite(seconds)) return 60 * 60;
     return Math.max(60, Math.min(60 * 60, seconds));
 }

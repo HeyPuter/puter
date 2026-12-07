@@ -143,6 +143,13 @@ describe('clampSignedUploadExpirySeconds', () => {
         expect(clampSignedUploadExpirySeconds(undefined)).toBe(3600);
         expect(clampSignedUploadExpirySeconds('nope')).toBe(3600);
     });
+
+    it('gives a value that is not a number or a string the max', () => {
+        expect(
+            clampSignedUploadExpirySeconds({ valueOf: 1, toString: 1 }),
+        ).toBe(3600);
+        expect(clampSignedUploadExpirySeconds([900])).toBe(3600);
+    });
 });
 
 describe('isRejectedPartsError', () => {
