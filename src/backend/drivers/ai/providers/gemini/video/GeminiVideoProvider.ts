@@ -34,6 +34,7 @@ import {
 } from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import {
+    countGeminiTokens,
     geminiUpstreamFailure,
     postGeminiJson,
     type StreamedBase64,
@@ -197,14 +198,11 @@ interface Interaction {
 }
 
 type CountTokensPart =
-    { text: string } | { inlineData: { mimeType: string; data: string } };
+    | { text: string }
+    | { inlineData: { mimeType: string; data: string } };
 
 interface CountTokensRequest {
     contents: { parts: CountTokensPart[] }[];
-}
-
-interface CountTokensReply {
-    totalTokens?: number;
 }
 
 const badRequest = (message: string): HttpError =>
@@ -662,24 +660,11 @@ export class GeminiVideoProvider extends VideoProvider {
             ? [{ inlineData: image }, { text: prompt }]
             : [{ text: prompt }];
         const request: CountTokensRequest = { contents: [{ parts }] };
-        const reply = await postGeminiJson<CountTokensReply>(
-            this.#apiKey,
-            `models/${model}:countTokens`,
-            request,
-            {
-                label: 'Gemini token count',
-                maxBytes: GEMINI_OMNI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
-                timeoutMs: GEMINI_OMNI_COUNT_TOKENS_TIMEOUT_MS,
-                signal,
-            },
-        );
-        const tokens = tokenCount(reply.totalTokens);
-        if (!tokens) {
-            throw geminiUpstreamFailure(
-                'Gemini token count returned an unusable count',
-            );
-        }
-        return tokens;
+        return countGeminiTokens(this.#apiKey, model, request, {
+            maxBytes: GEMINI_OMNI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
+            timeoutMs: GEMINI_OMNI_COUNT_TOKENS_TIMEOUT_MS,
+            signal,
+        });
     }
 
     #interactionRequest(

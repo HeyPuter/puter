@@ -43,7 +43,11 @@ import {
 } from '../../../../util/aiCostFactor.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
 import { parseRetryAfterMs } from '../../../../util/retryBackoff.js';
-import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
+import {
+    AI_CHAT_TOKEN_COUNT_TIMEOUT_MS,
+    AI_CONCURRENT,
+    AI_RATE_LIMIT,
+} from '../../shared/aiLimits.js';
 import {
     isCreditExhaustion as isUpstreamCreditExhaustion,
     isUpstreamConnectionError,
@@ -140,11 +144,7 @@ import { abortableDelay } from '../../shared/polling.js';
 import { SDK_TIMEOUT_MS } from './utils/sdkClient.js';
 import { fromFinishReason } from './utils/stopReason.js';
 import { AIChatStream, payloadChars } from './utils/Streaming.js';
-import {
-    estimateOutputTokens,
-    estimatePromptTokens,
-    estimateToolTokens,
-} from './utils/usageEstimate.js';
+import { estimateOutputTokens, estimatePrompt } from './utils/usageEstimate.js';
 
 // The first attempt plus two fallbacks, not counting rate-limited attempts.
 const MAX_ATTEMPTS = 3;
@@ -157,6 +157,12 @@ const RATE_LIMIT_RETRY_DEFAULT_WAIT_MS = 1_000;
 // all retry at the same moment.
 const RATE_LIMIT_RETRY_JITTER_MS = 500;
 const RATE_LIMIT_RETRY_MAX_WAIT_MS = 10_000;
+
+/**
+ * The reply the credit gate allows for when it decides whether a balance is
+ * close enough to a prompt's cost to ask the vendor for an exact token count.
+ */
+const PREFLIGHT_REPLY_TOKENS = 4096;
 
 /**
  * Providers built from `config.providers[configKey]` (default: `name`) when it
@@ -493,6 +499,12 @@ const splitServicePrefix = (
 };
 
 /**
+ * Prompt token counts vendors gave for one request, by the route that counted;
+ * null for a count that failed, which isn't tried again.
+ */
+type PromptTokenCounts = Map<string, number | null>;
+
+/**
  * The error surfaced for a request-level upstream failure (a 4xx that is the
  * caller's own fault, e.g. a malformed tool or an oversized prompt) — thrown
  * immediately, with no fallback attempt, since a different provider would only
@@ -769,6 +781,8 @@ export class ChatCompletionDriver extends PuterDriver {
     readonly concurrent = AI_CONCURRENT;
 
     #providers: Record<string, IChatProvider> = Object.create(null);
+    /** The `proxyTokenCountModel` route, when a provider's config sets one. */
+    #proxyTokenCounter: { provider: string; model: string } | undefined;
     #modelIdMap: Record<string, IChatModel[]> = Object.create(null);
     /** Each bucket entry's own catalog entry, which keeps the vendor's casing. */
     #catalogEntries = new WeakMap<IChatModel, IChatModel>();
@@ -923,7 +937,11 @@ export class ChatCompletionDriver extends PuterDriver {
         // prompt — and the gate writes each attempt's output cap into
         // `args.max_tokens`, so the user's requested value has to be kept
         // apart from what the previous attempt was capped to.
-        const promptTokenEstimate = estimatePromptTokens(args.messages ?? []);
+        const promptEstimate = estimatePrompt(args.messages ?? [], args.tools);
+        const promptTokenEstimate = promptEstimate.tokens;
+        // Vendor token counts the gate took for this request, shared by its
+        // attempts.
+        const tokenCounts: PromptTokenCounts = new Map();
         // Direct driver calls reach here without the controller's coercion, so
         // a non-finite max_tokens (e.g. NaN from the string "NaN") could still
         // arrive. Drop it to undefined — a poisoned value would disable the
@@ -1149,6 +1167,9 @@ export class ChatCompletionDriver extends PuterDriver {
                             requestArgs,
                             {
                                 promptTokenEstimate,
+                                promptTokenCeiling: promptEstimate.ceiling,
+                                promptHasMedia: promptEstimate.media,
+                                tokenCounts,
                                 requestedMaxTokens,
                                 pricingTime,
                             },
@@ -1999,9 +2020,10 @@ export class ChatCompletionDriver extends PuterDriver {
             return { input_tokens: await provider.countTokens(requestArgs) };
         }
         return {
-            input_tokens:
-                estimatePromptTokens(requestArgs.messages ?? []) +
-                estimateToolTokens(requestArgs.tools),
+            input_tokens: estimatePrompt(
+                requestArgs.messages ?? [],
+                requestArgs.tools,
+            ).tokens,
         };
     }
 
@@ -2102,7 +2124,9 @@ export class ChatCompletionDriver extends PuterDriver {
      * Rejects when the account can't afford the approximate input cost, keeps
      * subscriber-only models gated, and tightens `args.max_tokens` so the
      * output this attempt can produce is bounded by the remaining balance. A
-     * balance short of either is first offered to top-up listeners.
+     * balance short of either is first offered to top-up listeners. A balance
+     * the prompt could overrun if its estimate ran low is priced on the
+     * vendor's own token count instead, where a route to the model has one.
      *
      * Returns a hold on what the attempt can cost at worst, so requests this
      * account is running in parallel see the spend before it is recorded. The
@@ -2121,6 +2145,11 @@ export class ChatCompletionDriver extends PuterDriver {
              * rewriting a previous attempt's provider did.
              */
             promptTokenEstimate: number;
+            /** The most that prompt could count to; `PromptEstimate.ceiling`. */
+            promptTokenCeiling: number;
+            /** `PromptEstimate.media`. */
+            promptHasMedia: boolean;
+            tokenCounts: PromptTokenCounts;
             /**
              * What the user asked for, kept apart from `args.max_tokens`, which
              * carries the previous attempt's cap: a cheap fallback must not
@@ -2140,41 +2169,68 @@ export class ChatCompletionDriver extends PuterDriver {
         promptTokenEstimate: number;
     }> {
         const metering = this.services.metering;
-        const { requestedMaxTokens, pricingTime } = estimates;
-        let { promptTokenEstimate } = estimates;
+        const { requestedMaxTokens, pricingTime, tokenCounts } = estimates;
+        const counter = this.#tokenCounter(
+            model,
+            args,
+            estimates.promptHasMedia,
+        );
+        const counterKey =
+            counter && routeId(counter.route.provider!, counter.route.id);
+        const counted = counterKey ? tokenCounts.get(counterKey) : undefined;
+        // Another model's count only raises the estimate: its provider may
+        // drop or tokenize parts differently.
+        let promptTokenEstimate =
+            counted == null
+                ? estimates.promptTokenEstimate
+                : counter?.sameModel
+                  ? counted
+                  : Math.max(counted, estimates.promptTokenEstimate);
         // Providers reserve tool calls using the same caps they send upstream.
         const pricing =
             this.#providers[model.provider!]?.requestPricing?.(args, model, {
                 promptTokenEstimate,
             }) ?? {};
-        promptTokenEstimate += pricing.additionalPromptTokens ?? 0;
+        // The model's own count already covers what its provider adds to a
+        // prompt.
+        const additionalPromptTokens =
+            counted != null && counter?.sameModel
+                ? 0
+                : (pricing.additionalPromptTokens ?? 0);
+        promptTokenEstimate += additionalPromptTokens;
         const { inputKey: defaultInputKey, outputKey: defaultOutputKey } =
             costKeys(model);
         const inputKey = pricing.inputKey ?? defaultInputKey;
         const outputKey = pricing.outputKey ?? defaultOutputKey;
-        // A prompt estimated past a long-context threshold pays the raised
-        // rates on input and output alike.
-        const multipliers = longContextMultipliers(model, promptTokenEstimate);
         // Recorded costs pass through the AI cost factor; the gate prices at
         // the same rate or it under-reserves on every request.
         const costFactor = await this.#aiMetering.costFactor(
             actor,
             this.#meteringModelKey(model),
         );
-        const requestCosts = costsForRequest(
-            model,
-            promptTokenEstimate,
-            pricingTime,
-        );
-        // `|| 0` also catches NaN from a malformed cost table.
-        const inputTokenCost =
-            (Number(requestCosts[inputKey] ?? 0) || 0) *
-            multipliers.input *
-            costFactor;
-        const outputTokenCost =
-            (Number(requestCosts[outputKey] ?? 0) || 0) *
-            multipliers.output *
-            costFactor;
+        // Per-token rates for a prompt of `tokens`: one past a long-context
+        // threshold pays the raised rates on input and output alike.
+        const ratesAt = (tokens: number) => {
+            const costs = costsForRequest(model, tokens, pricingTime);
+            const multipliers = longContextMultipliers(model, tokens);
+            // `|| 0` also catches NaN from a malformed cost table.
+            return {
+                costs,
+                input:
+                    (Number(costs[inputKey] ?? 0) || 0) *
+                    multipliers.input *
+                    costFactor,
+                output:
+                    (Number(costs[outputKey] ?? 0) || 0) *
+                    multipliers.output *
+                    costFactor,
+            };
+        };
+        const {
+            costs: requestCosts,
+            input: inputTokenCost,
+            output: outputTokenCost,
+        } = ratesAt(promptTokenEstimate);
         const approximateInputCost = promptTokenEstimate * inputTokenCost;
         const requestFee = catalogPrice(requestCosts.request) ?? 0;
         const extras = ((pricing.extraCost ?? 0) + requestFee) * costFactor;
@@ -2201,6 +2257,40 @@ export class ChatCompletionDriver extends PuterDriver {
                   )
                 : runnable;
 
+        // Until a count replaces the estimate: the prompt at the most it could
+        // count to, at rates no lower than the estimate's. A count is weighed
+        // against it, and an uncounted reply is sized from it.
+        let worst: { inputCost: number; outputTokenCost: number } | undefined;
+        if (counter && counted === undefined) {
+            const worstTokens = Math.min(
+                estimates.promptTokenCeiling + additionalPromptTokens,
+                positiveOrInfinity(model.context),
+            );
+            const rates = ratesAt(worstTokens);
+            const worstPricing =
+                this.#providers[model.provider!]?.requestPricing?.(
+                    args,
+                    model,
+                    { promptTokenEstimate: worstTokens },
+                ) ?? {};
+            const worstExtras =
+                ((worstPricing.extraCost ?? 0) +
+                    (catalogPrice(rates.costs.request) ?? 0)) *
+                costFactor;
+            worst = {
+                inputCost: Math.max(
+                    (rates.input > 0 ? worstTokens * rates.input : 0) +
+                        worstExtras,
+                    approximateInputCost + extras,
+                ),
+                outputTokenCost: Math.max(rates.output, outputTokenCost),
+            };
+        }
+        const worstFullCost =
+            worst && outputTokenCost > 0 && Number.isFinite(limit)
+                ? worst.inputCost + limit * worst.outputTokenCost
+                : 0;
+
         // One read of the balance and its holds serves the whole gate: the
         // affordability check here and the output cap below, net of holds,
         // and the balance alone, which tells spent from committed to requests
@@ -2208,11 +2298,25 @@ export class ChatCompletionDriver extends PuterDriver {
         let headroom = await metering.getUsageHeadroom(actor, {
             versioned: true,
         });
+        // The estimate fits, but the worst prompt with a typical reply would
+        // not: the vendor's count settles the prompt before any top-up.
+        const countAt = worst
+            ? worst.inputCost +
+              Math.min(limit, PREFLIGHT_REPLY_TOKENS) * worst.outputTokenCost
+            : Number.NEGATIVE_INFINITY;
+        const available = Math.max(0, headroom.balance - headroom.held);
+        const countFirst =
+            !!counterKey && available >= needed && available < countAt;
+        // An uncounted reply is sized from the worst prompt.
+        const reliefCost =
+            available >= countAt && Number.isFinite(worstFullCost)
+                ? Math.max(fullCost, worstFullCost)
+                : fullCost;
         // Short of funds rather than of what running requests hold: a top-up
         // made at this moment is worth reading the balance once more, and an
         // overdraft widens what this request may spend. `held` tells the
         // listener how much of an overdraft running requests already hold.
-        if (headroom.balance < fullCost) {
+        if (!countFirst && headroom.balance < reliefCost) {
             const { refilled, overdraft } = await creditRelief(
                 this.clients.event,
                 actor,
@@ -2249,10 +2353,35 @@ export class ChatCompletionDriver extends PuterDriver {
             }
         }
 
+        // What the reply is sized from: the prompt as estimated or counted.
+        let replyBasis = {
+            inputCost: approximateInputCost + extras,
+            outputTokenCost,
+        };
+        // The count replaces the estimate (a failed one leaves it), and the
+        // gate runs again with the balance read anew.
+        if (counter && counterKey && worst) {
+            if (remainingCredits < countAt) {
+                tokenCounts.set(
+                    counterKey,
+                    await this.#countPromptTokens(counter.route, args),
+                );
+                return this.#applyCreditGate(
+                    actor,
+                    model,
+                    args,
+                    estimates,
+                    attempt,
+                    staleAttempt,
+                );
+            }
+            if (Number.isFinite(worst.inputCost)) replyBasis = worst;
+        }
+
         let fundsCap: number | undefined;
         if (outputTokenCost > 0) {
             const affordableOutputTokens = (credits: number): number =>
-                (credits - approximateInputCost - extras) / outputTokenCost;
+                (credits - replyBasis.inputCost) / replyBasis.outputTokenCost;
             const cap = Math.floor(
                 Math.min(limit, affordableOutputTokens(remainingCredits)),
             );
@@ -2344,6 +2473,80 @@ export class ChatCompletionDriver extends PuterDriver {
             );
         }
         return { hold, fundsCap, costFactor, promptTokenEstimate };
+    }
+
+    /**
+     * The route whose provider counts prompt tokens for `model`: its own, or
+     * another healthy route to the same model. Failing those, the configured
+     * `proxyTokenCountModel`, another model whose count stands in for a
+     * text-only prompt; vendors bill media in their own units. `fallback:
+     * false` keeps the prompt on the route the caller named.
+     */
+    #tokenCounter(
+        model: IChatModel,
+        args: ICompleteArguments,
+        promptHasMedia: boolean,
+    ): { route: IChatModel; sameModel: boolean } | undefined {
+        if (this.#providers[model.provider!]?.countTokens) {
+            return { route: model, sameModel: true };
+        }
+        if (args.fallback === false) return undefined;
+        const counts = (route: IChatModel) =>
+            !!this.#providers[route.provider!]?.countTokens &&
+            !isRouteUnhealthy(route.provider!, route.id);
+        const sibling =
+            this.#modelIdMap[normalizeModelKey(model.id)]?.find(counts);
+        if (sibling) return { route: sibling, sameModel: true };
+
+        const configured = this.#proxyTokenCounter;
+        const proxy =
+            configured &&
+            this.#resolveModel(configured.model, configured.provider);
+        if (
+            !proxy ||
+            proxy.provider !== configured.provider ||
+            !counts(proxy) ||
+            promptHasMedia
+        ) {
+            return undefined;
+        }
+        return { route: proxy, sameModel: false };
+    }
+
+    /**
+     * The prompt's tokens as `counter`'s provider counts them, or null when it
+     * can't say in time; the request itself reports a prompt it rejects.
+     */
+    async #countPromptTokens(
+        counter: IChatModel,
+        args: ICompleteArguments,
+    ): Promise<number | null> {
+        const abortSignal = Context.get('abortSignal');
+        const timeout = AbortSignal.timeout(AI_CHAT_TOKEN_COUNT_TIMEOUT_MS);
+        try {
+            const tokens = await this.#providers[counter.provider!]
+                .countTokens!(
+                { ...args, model: counter.id, provider: counter.provider },
+                {
+                    preflight: true,
+                    signal: abortSignal
+                        ? AbortSignal.any([abortSignal, timeout])
+                        : timeout,
+                },
+            );
+            return Number.isFinite(tokens) && tokens >= 0 ? tokens : null;
+        } catch (error) {
+            abortSignal?.throwIfAborted();
+            const { status, statusCode, name } = error as {
+                status?: number;
+                statusCode?: number;
+                name?: string;
+            };
+            console.warn(
+                `[ai-chat] token count failed (${counter.provider}:${counter.id}, ${status ?? statusCode ?? name ?? 'error'})`,
+            );
+            return null;
+        }
     }
 
     /** The key `model`'s usage is recorded and cost-factored under. */
@@ -2611,6 +2814,16 @@ export class ChatCompletionDriver extends PuterDriver {
 
         // Fake provider — always available for testing
         this.#providers['fake-chat'] = new FakeChatProvider();
+
+        for (const [provider, { countTokens }] of Object.entries(
+            this.#providers,
+        )) {
+            const model = providers[provider]?.proxyTokenCountModel;
+            if (countTokens && typeof model === 'string' && model) {
+                this.#proxyTokenCounter = { provider, model };
+                break;
+            }
+        }
     }
 
     // -- Model map ---------------------------------------------------

@@ -89,6 +89,41 @@ export const sanitizeCacheControlsIn = <T>(value: T): T => {
     return (changed ? next : value) as T;
 };
 
+/**
+ * The longest TTL among a request's cache breakpoints, read where the request
+ * builder sends them: the top-level `cacheControl`, each tool, and any block in
+ * the messages. A tool call's input and metadata are data, not blocks.
+ */
+export const cacheWriteTtl = (request: {
+    messages?: unknown;
+    tools?: unknown;
+    cacheControl?: unknown;
+}): '5m' | '1h' | undefined => {
+    let ttl: '5m' | '1h' | undefined;
+    const read = (value: unknown) => {
+        const cc = sanitizeCacheControl(value);
+        if (cc) ttl = ttl === '1h' || cc.ttl === '1h' ? '1h' : '5m';
+    };
+    const readAll = (value: unknown): void => {
+        if (Array.isArray(value)) return value.forEach(readAll);
+        if (!value || typeof value !== 'object') return;
+        const isCall =
+            typeof (value as { type?: unknown }).type === 'string' &&
+            (value as { type: string }).type.endsWith('tool_use');
+        for (const [key, nested] of Object.entries(value)) {
+            if (key === 'cache_control') read(nested);
+            else if (key === 'tool_calls' || key === 'extra_content') continue;
+            else if (!(isCall && key === 'input')) readAll(nested);
+        }
+    };
+    read(request.cacheControl);
+    for (const tool of Array.isArray(request.tools) ? request.tools : []) {
+        read((tool as { cache_control?: unknown } | null)?.cache_control);
+    }
+    readAll(request.messages);
+    return ttl;
+};
+
 /** `true` when any `cache_control` reachable from `value` requests a 1h TTL. */
 export const hasExtendedCacheTtl = (value: unknown): boolean => {
     if (!value || typeof value !== 'object') return false;

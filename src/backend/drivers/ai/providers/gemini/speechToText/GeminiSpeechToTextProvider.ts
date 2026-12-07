@@ -23,6 +23,7 @@ import type { UsageInput } from '../../../../../services/metering/types.js';
 import { withAiCreditHold } from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import {
+    countGeminiTokens,
     geminiUpstreamFailure,
     postGeminiJson,
     usesGoogleGeminiEndpoint,
@@ -196,10 +197,6 @@ interface Interaction {
 
 interface CountTokensRequest {
     contents: { parts: { inlineData: { mimeType: string; data: string } }[] }[];
-}
-
-interface CountTokensReply {
-    totalTokens?: number;
 }
 
 const badRequest = (message: string): HttpError =>
@@ -518,24 +515,11 @@ export class GeminiSpeechToTextProvider extends SpeechToTextProvider {
         const request: CountTokensRequest = {
             contents: [{ parts: [{ inlineData: { mimeType, data } }] }],
         };
-        const reply = await postGeminiJson<CountTokensReply>(
-            this.#apiKey!,
-            `models/${MODEL}:countTokens`,
-            request,
-            {
-                label: 'Gemini token count',
-                maxBytes: GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
-                timeoutMs: GEMINI_COUNT_TOKENS_TIMEOUT_MS,
-                signal,
-            },
-        );
-        const tokens = tokenCount(reply.totalTokens);
-        if (!tokens) {
-            throw geminiUpstreamFailure(
-                'Gemini token count returned an unusable count',
-            );
-        }
-        return tokens;
+        return countGeminiTokens(this.#apiKey!, MODEL, request, {
+            maxBytes: GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
+            timeoutMs: GEMINI_COUNT_TOKENS_TIMEOUT_MS,
+            signal,
+        });
     }
 
     /**

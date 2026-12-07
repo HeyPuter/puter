@@ -339,6 +339,14 @@ export interface IAIProviderConfig {
     speechToSpeechModelId?: string;
     /** Ollama toggle — defaults true; set `false` to disable. */
     enabled?: boolean;
+    /**
+     * Chat, on a provider with a token counter (claude, gemini): one of its
+     * models, whose counter the credit gate also asks about text-only prompts
+     * for models no configured route can count. Those prompts are sent to this
+     * provider to be counted, and the count can only raise the estimate. Unset
+     * by default.
+     */
+    proxyTokenCountModel?: string;
     /** AWS credentials for AWS-backed providers (Polly, Textract). */
     aws?: IAWSCredentials;
     /** Escape hatch — providers often expose additional tuning knobs. */

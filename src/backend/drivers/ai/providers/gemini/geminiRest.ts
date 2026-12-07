@@ -21,6 +21,7 @@ import { HttpError } from '../../../../core/http/HttpError.js';
 import { parseJsonInSlices } from '../../../../util/slicedJson.js';
 import { readBoundedBody } from '../../../util/fileInput.js';
 import { upstreamFetch } from '../../../util/upstreamErrors.js';
+import { catalogTokenCount } from '../../shared/catalogPrice.js';
 
 export const GEMINI_API_BASE =
     'https://generativelanguage.googleapis.com/v1beta';
@@ -97,6 +98,28 @@ export async function postGeminiJson<T extends object>(
         throw geminiUpstreamFailure(`${label} returned an unreadable response`);
     }
     return parsed as T;
+}
+
+/** Input tokens Gemini counts for `request`, a `models.countTokens` body. */
+export async function countGeminiTokens(
+    apiKey: string,
+    model: string,
+    request: object,
+    limits: { maxBytes: number; timeoutMs: number; signal?: AbortSignal },
+): Promise<number> {
+    const reply = await postGeminiJson<{ totalTokens?: number }>(
+        apiKey,
+        `models/${model}:countTokens`,
+        request,
+        { label: 'Gemini token count', ...limits },
+    );
+    const tokens = catalogTokenCount(reply.totalTokens);
+    if (!tokens) {
+        throw geminiUpstreamFailure(
+            'Gemini token count returned an unusable count',
+        );
+    }
+    return tokens;
 }
 
 /** Bytes sent as the base64 value of one string in a JSON request body. */

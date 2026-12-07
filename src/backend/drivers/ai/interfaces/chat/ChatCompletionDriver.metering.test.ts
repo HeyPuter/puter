@@ -45,8 +45,9 @@ import { setupTestServer } from '../../../../testUtil.js';
 import { withTestActor } from '../../shared/integrationTestUtil.js';
 import { ChatCompletionDriver } from './ChatCompletionDriver.js';
 import { clearUnhealthyRoutes, isRouteUnhealthy } from './utils/providerHealth.js';
+import { ClaudeProvider } from '../../providers/claude/chat/ClaudeProvider.js';
 import { FakeChatProvider } from '../../providers/fake/chat/FakeChatProvider.js';
-import type { IChatCompleteResult } from './types.js';
+import type { IChatCompleteResult, IChatProvider } from './types.js';
 import { SDK_TIMEOUT_MS } from './utils/sdkClient.js';
 import type { AIChatStream } from './utils/Streaming.js';
 
@@ -801,6 +802,530 @@ describe('ChatCompletionDriver credit gate on multimodal prompts', () => {
             legacyCode: 'insufficient_funds',
         });
         expect(completeSpy).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('ChatCompletionDriver credit gate with a vendor token count', () => {
+    const okCompletion = {
+        message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        usage: { input_tokens: 1, output_tokens: 1 },
+        finish_reason: 'stop',
+    };
+    // 4,000 bytes, which the gate estimates at 1,034 tokens: 1,034,000 ucents
+    // of prompt on the estimate, up to 4,000,000 at a token a byte.
+    const prompt = 'word '.repeat(800);
+    const ESTIMATED_PROMPT_COST = 1_034_000;
+
+    /** A free account with `credits` left. */
+    const accountWith = async (credits: number) => {
+        const actor = freeUser() as never;
+        const metering = server.services.metering;
+        const allowance = (await metering.getActorSubscription(actor))
+            .monthUsageAllowance;
+        await metering.incrementUsage(
+            actor,
+            'test:prior-spend',
+            1,
+            allowance - credits,
+        );
+        return actor;
+    };
+
+    const complete = (
+        actor: never,
+        overrides: Record<string, unknown> = {},
+        driverUnderTest = driver,
+    ) =>
+        withTestActor(
+            () =>
+                driverUnderTest.complete({
+                    model: 'priced',
+                    messages: [{ role: 'user', content: prompt }],
+                    max_tokens: 1000,
+                    ...overrides,
+                }),
+            actor,
+        );
+
+    const sentMaxTokens = (spy: { mock: { calls: unknown[][] } }) =>
+        (spy.mock.calls[0]![0] as { max_tokens?: number }).max_tokens;
+
+    /** A driver that also has the Claude provider, configured with `claude`. */
+    const driverWithClaude = async (claude: Record<string, unknown> = {}) => {
+        const d = new ChatCompletionDriver(
+            {
+                providers: {
+                    ollama: { enabled: false },
+                    claude: { apiKey: 'test-key', ...claude },
+                },
+            } as never,
+            server.clients,
+            server.stores,
+            server.services,
+        );
+        await d.onServerStart();
+        return d;
+    };
+
+    describe('from the route’s own provider', () => {
+        const countTokens = vi.fn<NonNullable<IChatProvider['countTokens']>>();
+        const fakeProvider = FakeChatProvider.prototype as IChatProvider;
+
+        beforeEach(() => {
+            fakeProvider.countTokens = countTokens;
+        });
+
+        afterEach(() => {
+            delete fakeProvider.countTokens;
+            countTokens.mockReset();
+        });
+
+        it('prices the prompt on the count when the balance is close to the estimate', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockResolvedValue(2900);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+
+            await complete(actor);
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            const [counted, opts] = countTokens.mock.calls[0]!;
+            expect(counted).toMatchObject({
+                model: 'priced',
+                provider: 'fake-chat',
+            });
+            expect(opts).toEqual({
+                preflight: true,
+                signal: expect.any(AbortSignal),
+            });
+            // 2,900 tokens of prompt leave 100,000 ucents: 50 output tokens.
+            expect(sentMaxTokens(completeSpy)).toBe(50);
+        });
+
+        it('refuses a prompt that counts past the balance', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockResolvedValue(3500);
+            const completeSpy = vi.spyOn(FakeChatProvider.prototype, 'complete');
+
+            await expect(complete(actor)).rejects.toMatchObject({
+                statusCode: 402,
+                legacyCode: 'insufficient_funds',
+            });
+            expect(completeSpy).not.toHaveBeenCalled();
+        });
+
+        it('does not count a prompt its estimate already refuses', async () => {
+            const actor = await accountWith(ESTIMATED_PROMPT_COST - 1);
+            const completeSpy = vi.spyOn(FakeChatProvider.prototype, 'complete');
+
+            await expect(complete(actor)).rejects.toMatchObject({
+                statusCode: 402,
+            });
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(completeSpy).not.toHaveBeenCalled();
+        });
+
+        it('does not count when the balance covers the prompt at its largest', async () => {
+            // 4,000,000 of prompt and 2,000,000 for the 1,000 tokens asked for.
+            const actor = await accountWith(6_000_000);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+
+            await complete(actor);
+
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(sentMaxTokens(completeSpy)).toBe(1000);
+        });
+
+        it('counts once the balance is a credit short of that', async () => {
+            const actor = await accountWith(6_000_000 - 1);
+            countTokens.mockResolvedValue(1200);
+            vi.spyOn(FakeChatProvider.prototype, 'complete').mockResolvedValue(
+                okCompletion as never,
+            );
+
+            await complete(actor);
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+        });
+
+        it('sizes an uncounted reply from the prompt at its largest', async () => {
+            // Covers 4,000,000 of prompt and a 4,096-token reply (8,192,000),
+            // short of the 8,000 tokens asked for.
+            const actor = await accountWith(13_000_000);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+
+            await complete(actor, { max_tokens: 8000 });
+
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(sentMaxTokens(completeSpy)).toBe(
+                (13_000_000 - 4_000_000) / 2000,
+            );
+        });
+
+        it('sizes an uncounted reply at no less than the estimate’s rates', async () => {
+            // Free output past 2,000 prompt tokens: the largest prompt's tier.
+            vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValue([
+                {
+                    ...PRICED_MODEL,
+                    pricingOverrides: [
+                        { minPromptTokens: 2000, costs: { output_tokens: 0 } },
+                    ],
+                },
+            ] as never);
+            const tiered = await makeDriver();
+            const actor = await accountWith(13_000_000);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+
+            await complete(actor, { max_tokens: 8000 }, tiered);
+
+            expect(sentMaxTokens(completeSpy)).toBe(
+                (13_000_000 - 4_000_000) / 2000,
+            );
+        });
+
+        it('asks for a top-up when the prompt at its largest would cut the reply short', async () => {
+            // The estimate with 8,000 tokens of reply fits (17,034,000); the
+            // largest prompt with them (20,000,000) does not.
+            const actor = await accountWith(18_000_000);
+            const refill = vi.fn();
+            server.clients.event.on('metering.out-of-credits', refill);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+            try {
+                await complete(actor, { max_tokens: 8000 });
+            } finally {
+                server.clients.event.off('metering.out-of-credits', refill);
+            }
+
+            expect(refill).toHaveBeenCalledTimes(1);
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(sentMaxTokens(completeSpy)).toBe(
+                (18_000_000 - 4_000_000) / 2000,
+            );
+        });
+
+        it('counts before asking for a top-up', async () => {
+            // Short of the largest prompt with the reply (6,000,000), past
+            // the counted one (3,200,000).
+            const actor = await accountWith(5_000_000);
+            countTokens.mockResolvedValue(1200);
+            const refill = vi.fn();
+            server.clients.event.on('metering.out-of-credits', refill);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+            try {
+                await complete(actor);
+            } finally {
+                server.clients.event.off('metering.out-of-credits', refill);
+            }
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(refill).not.toHaveBeenCalled();
+            expect(sentMaxTokens(completeSpy)).toBe(1000);
+        });
+
+        it('asks for a top-up on the estimate when the count fails', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockRejectedValue(new Error('count unavailable'));
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const refill = vi.fn();
+            server.clients.event.on('metering.out-of-credits', refill);
+            vi.spyOn(FakeChatProvider.prototype, 'complete').mockResolvedValue(
+                okCompletion as never,
+            );
+            try {
+                await complete(actor);
+            } finally {
+                server.clients.event.off('metering.out-of-credits', refill);
+            }
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(refill).toHaveBeenCalledTimes(1);
+        });
+
+        it('prices a fee that grows with the prompt at the prompt’s largest', async () => {
+            // 1,000 per prompt token: 1,034,000 on the estimate, 4,000,000 at
+            // the prompt's largest.
+            const requestPricing = vi.fn<
+                NonNullable<IChatProvider['requestPricing']>
+            >((_args, _model, est) => ({
+                extraCost: est.promptTokenEstimate * 1000,
+            }));
+            fakeProvider.requestPricing = requestPricing;
+            try {
+                // Past the estimate's worst case (7,034,000) but short of
+                // 4,000,000 + 4,000,000 + 2,000,000.
+                const actor = await accountWith(8_000_000);
+                countTokens.mockResolvedValue(1100);
+                const completeSpy = vi
+                    .spyOn(FakeChatProvider.prototype, 'complete')
+                    .mockResolvedValue(okCompletion as never);
+
+                await complete(actor);
+
+                expect(countTokens).toHaveBeenCalledTimes(1);
+                expect(sentMaxTokens(completeSpy)).toBe(1000);
+            } finally {
+                delete fakeProvider.requestPricing;
+            }
+        });
+
+        it('prices on its estimate when the count fails', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockRejectedValue(new Error('count unavailable'));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+
+            await complete(actor);
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining('token count failed'),
+            );
+            expect(sentMaxTokens(completeSpy)).toBe(
+                Math.floor((3_000_000 - ESTIMATED_PROMPT_COST) / 2000),
+            );
+        });
+
+        it('ignores a count that is not a number of tokens', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockResolvedValue(Number.NaN);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+
+            await complete(actor);
+
+            expect(sentMaxTokens(completeSpy)).toBe(
+                Math.floor((3_000_000 - ESTIMATED_PROMPT_COST) / 2000),
+            );
+        });
+
+        it('counts once for a gate that runs again', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockResolvedValue(2900);
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+            const reserve = vi.spyOn(server.stores.creditHold, 'reserve');
+            reserve.mockResolvedValueOnce({ outcome: 'stale' });
+
+            await complete(actor);
+
+            expect(reserve).toHaveBeenCalledTimes(2);
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(sentMaxTokens(completeSpy)).toBe(50);
+        });
+
+        it('adds the tool list to the estimate', async () => {
+            const tools = [
+                {
+                    type: 'function',
+                    function: {
+                        name: 'lookup',
+                        description: 'word '.repeat(800),
+                        parameters: { type: 'object', properties: {} },
+                    },
+                },
+            ];
+            // Covers the prompt's estimate, not the tool list on top of it.
+            const actor = await accountWith(ESTIMATED_PROMPT_COST + 500_000);
+            const completeSpy = vi.spyOn(FakeChatProvider.prototype, 'complete');
+
+            await expect(complete(actor, { tools })).rejects.toMatchObject({
+                statusCode: 402,
+            });
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(completeSpy).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('from another route to the model', () => {
+        const SHARED_MODEL = 'claude-haiku-4-5-20251001';
+        let countTokens: ReturnType<typeof vi.spyOn>;
+        let completeSpy: ReturnType<typeof vi.spyOn>;
+        let shared: ChatCompletionDriver;
+
+        beforeEach(async () => {
+            vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValue([
+                { ...PRICED_MODEL, id: SHARED_MODEL },
+            ] as never);
+            countTokens = vi
+                .spyOn(ClaudeProvider.prototype, 'countTokens')
+                .mockResolvedValue(2900);
+            completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+            shared = await driverWithClaude();
+        });
+
+        it('asks the route whose provider counts', async () => {
+            const actor = await accountWith(3_000_000);
+
+            await complete(
+                actor,
+                { model: SHARED_MODEL, provider: 'fake-chat' },
+                shared,
+            );
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(countTokens.mock.calls[0]![0]).toMatchObject({
+                model: SHARED_MODEL,
+                provider: 'claude',
+            });
+            expect(sentMaxTokens(completeSpy)).toBe(50);
+        });
+
+        it('keeps the prompt on the named route with fallback off', async () => {
+            const actor = await accountWith(3_000_000);
+
+            await complete(
+                actor,
+                { model: SHARED_MODEL, provider: 'fake-chat', fallback: false },
+                shared,
+            );
+
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(sentMaxTokens(completeSpy)).toBe(
+                Math.floor((3_000_000 - ESTIMATED_PROMPT_COST) / 2000),
+            );
+        });
+    });
+
+    describe('from a configured proxy model', () => {
+        const PROXY_MODEL = 'claude-haiku-4-5-20251001';
+        let countTokens: ReturnType<typeof vi.spyOn>;
+        let completeSpy: ReturnType<typeof vi.spyOn>;
+
+        beforeEach(() => {
+            countTokens = vi
+                .spyOn(ClaudeProvider.prototype, 'countTokens')
+                .mockResolvedValue(2900);
+            completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValue(okCompletion as never);
+        });
+
+        it('counts a model no route counts on the proxy model', async () => {
+            const actor = await accountWith(3_000_000);
+            const proxied = await driverWithClaude({
+                proxyTokenCountModel: PROXY_MODEL,
+            });
+
+            await complete(actor, {}, proxied);
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(countTokens.mock.calls[0]![0]).toMatchObject({
+                model: PROXY_MODEL,
+                provider: 'claude',
+            });
+            expect(sentMaxTokens(completeSpy)).toBe(50);
+        });
+
+        it('does not lower the estimate', async () => {
+            const actor = await accountWith(3_000_000);
+            countTokens.mockResolvedValue(100);
+            const proxied = await driverWithClaude({
+                proxyTokenCountModel: PROXY_MODEL,
+            });
+
+            await complete(actor, {}, proxied);
+
+            expect(countTokens).toHaveBeenCalledTimes(1);
+            expect(sentMaxTokens(completeSpy)).toBe(
+                Math.floor((3_000_000 - ESTIMATED_PROMPT_COST) / 2000),
+            );
+        });
+
+        it('is not asked without the setting', async () => {
+            const actor = await accountWith(3_000_000);
+
+            await complete(actor, {}, await driverWithClaude());
+
+            expect(countTokens).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            [
+                'an image',
+                {
+                    type: 'image_url',
+                    image_url: { url: 'data:image/png;base64,AAAA' },
+                },
+            ],
+            [
+                'audio',
+                {
+                    type: 'input_audio',
+                    input_audio: { data: 'AAAA', format: 'wav' },
+                },
+            ],
+            [
+                'a PDF',
+                {
+                    type: 'document',
+                    source: {
+                        type: 'base64',
+                        media_type: 'application/pdf',
+                        data: 'JVBERi0xLjQK',
+                    },
+                },
+            ],
+        ])('is not asked about a prompt with %s', async (_name, part) => {
+            const actor = await accountWith(3_000_000);
+            const proxied = await driverWithClaude({
+                proxyTokenCountModel: PROXY_MODEL,
+            });
+
+            await complete(
+                actor,
+                {
+                    messages: [
+                        {
+                            role: 'user',
+                            content: [{ type: 'text', text: prompt }, part],
+                        },
+                    ],
+                },
+                proxied,
+            );
+
+            expect(countTokens).not.toHaveBeenCalled();
+            expect(completeSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('is not asked with fallback off', async () => {
+            const actor = await accountWith(3_000_000);
+            const proxied = await driverWithClaude({
+                proxyTokenCountModel: PROXY_MODEL,
+            });
+
+            await complete(actor, { fallback: false }, proxied);
+
+            expect(countTokens).not.toHaveBeenCalled();
+        });
+
+        it('is not asked for a model that is not this provider’s', async () => {
+            const actor = await accountWith(3_000_000);
+            const proxied = await driverWithClaude({
+                proxyTokenCountModel: 'priced',
+            });
+
+            await complete(actor, {}, proxied);
+
+            expect(countTokens).not.toHaveBeenCalled();
+        });
     });
 });
 

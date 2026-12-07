@@ -20,9 +20,11 @@
 import { describe, expect, it } from 'vitest';
 import {
     estimateOutputTokens,
+    estimatePrompt,
     estimatePromptTokens,
     estimateTextTokens,
     estimateToolTokens,
+    UNMEASURED_ATTACHMENT_TOKENS,
 } from './usageEstimate.js';
 
 // A ~150KB base64 payload — the shape a client sends video frames in.
@@ -308,6 +310,522 @@ describe('estimatePromptTokens compaction blocks', () => {
         expect(
             estimatePromptTokens(withCompaction({ toString: null, blob: 'abcdefgh' })),
         ).toBe(estimateTextTokens('{"toString":null,"blob":"abcdefgh"}'));
+    });
+});
+
+describe('estimatePromptTokens documents', () => {
+    const prose = 'The quick brown fox jumps over the lazy dog. '.repeat(2000);
+    const withDocument = (document: Record<string, unknown>) => [
+        { role: 'user', content: [{ type: 'document', ...document }] },
+    ];
+    /** A PDF with `pages` uncompressed page objects, as base64. */
+    const pdf = (pages: number) =>
+        Buffer.from(
+            [
+                '%PDF-1.4',
+                '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+                `2 0 obj << /Type /Pages /Count ${pages} >> endobj`,
+                ...Array.from(
+                    { length: pages },
+                    (_, i) =>
+                        `${i + 3} 0 obj << /Type${i % 2 ? '' : ' '}/Page /Parent 2 0 R >> endobj`,
+                ),
+                '%%EOF',
+            ].join('\n'),
+        ).toString('base64');
+
+    it('counts a text source as the text it holds', () => {
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'text',
+                        media_type: 'text/plain',
+                        data: prose,
+                    },
+                }),
+            ),
+        ).toBe(estimateTextTokens(prose));
+    });
+
+    it('counts a content source by its parts', () => {
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'content',
+                        content: [
+                            { type: 'text', text: prose },
+                            { type: 'text', text: 'a second block' },
+                        ],
+                    },
+                }),
+            ),
+        ).toBe(
+            estimatePromptTokens([
+                { role: 'user', content: prose },
+                { role: 'user', content: 'a second block' },
+            ]),
+        );
+        expect(
+            estimatePromptTokens(
+                withDocument({ source: { type: 'content', content: prose } }),
+            ),
+        ).toBe(estimateTextTokens(prose));
+    });
+
+    it('counts a document title and context', () => {
+        const source = { type: 'text', media_type: 'text/plain', data: 'body' };
+        expect(
+            estimatePromptTokens(
+                withDocument({ source, title: 'Report', context: prose }),
+            ),
+        ).toBeGreaterThan(estimateTextTokens(prose));
+    });
+
+    it('charges a PDF at least a page rate for each page it holds', () => {
+        const tokens = estimatePromptTokens(
+            withDocument({
+                source: {
+                    type: 'base64',
+                    media_type: 'application/pdf',
+                    data: pdf(40),
+                },
+            }),
+        );
+        expect(tokens).toBe(40 * 2500);
+        expect(
+            estimatePromptTokens([
+                {
+                    role: 'user',
+                    content: [
+                        {
+                            type: 'image_url',
+                            image_url: {
+                                url: `data:application/pdf;base64,${pdf(3)}`,
+                            },
+                        },
+                    ],
+                },
+            ]),
+        ).toBe(3 * 2500);
+    });
+
+    it('counts page objects past the page tree’s count only up to it', () => {
+        const withCount = (count: number, pages: number) =>
+            Buffer.from(
+                [
+                    '%PDF-1.4',
+                    `2 0 obj << /Type /Pages /Count ${count} >> endobj`,
+                    ...Array.from(
+                        { length: pages },
+                        (_, i) => `${i + 3} 0 obj << /Type /Page >> endobj`,
+                    ),
+                    '%%EOF',
+                ].join('\n'),
+            ).toString('base64');
+        const tokensOf = (data: string) =>
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'base64',
+                        media_type: 'application/pdf',
+                        data,
+                    },
+                }),
+            );
+        expect(tokensOf(withCount(10, 4))).toBe(4 * 2500);
+        expect(tokensOf(withCount(3, 4))).toBe(3 * 2500);
+    });
+
+    it('takes the page bound only from a page tree node', () => {
+        const tokensOf = (...objects: string[]) =>
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'base64',
+                        media_type: 'application/pdf',
+                        data: Buffer.from(
+                            ['%PDF-1.5', ...objects, '%%EOF'].join('\n'),
+                        ).toString('base64'),
+                    },
+                }),
+            );
+        const pages = Array.from(
+            { length: 4 },
+            (_, i) => `${i + 3} 0 obj << /Type /Page >> endobj`,
+        );
+        // The tree is in a compressed object stream; the outline's count isn't a page count.
+        expect(
+            tokensOf('9 0 obj << /Type /Outlines /Count 1 >> endobj', ...pages),
+        ).toBe(4 * 2500);
+        expect(
+            tokensOf(
+                '2 0 obj << /Type /Pages /Count 1 >> endobj',
+                '9 0 obj << /Title (/Count 30) >> endobj',
+                ...pages,
+            ),
+        ).toBe(2500);
+        expect(
+            tokensOf('2 0 obj << /Count 0003 /Type/Pages >> endobj', ...pages),
+        ).toBe(3 * 2500);
+    });
+
+    it('counts a page an incremental save rewrote once', () => {
+        const revised = Buffer.from(
+            [
+                '%PDF-1.4',
+                '2 0 obj << /Type /Pages /Count 2 >> endobj',
+                '3 0 obj << /Type /Page /Parent 2 0 R >> endobj',
+                '4 0 obj << /Type /Page /Parent 2 0 R >> endobj',
+                '%%EOF',
+                // Two later saves, each with a new copy of page 3.
+                '3 0 obj\n<< /Type /Page /Rotate 90 >>\nendobj',
+                '%%EOF',
+                '3  0  obj << /Type /Page /Rotate 180 >> endobj',
+                '%%EOF',
+            ].join('\n'),
+        ).toString('base64');
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'base64',
+                        media_type: 'application/pdf',
+                        data: revised,
+                    },
+                }),
+            ),
+        ).toBe(2 * 2500);
+    });
+
+    it('scans a bounded amount of PDF per prompt', () => {
+        // 9 MiB of padding ahead of the pages puts them past the scan.
+        const padded = Buffer.concat([
+            Buffer.from('%PDF-1.4\n'),
+            Buffer.alloc(9 * 1024 * 1024, 0x20),
+            Buffer.from('1 0 obj << /Type /Page >> endobj\n'.repeat(5000)),
+        ]).toString('base64');
+        const source = (data: string) => ({
+            type: 'document',
+            source: { type: 'base64', media_type: 'application/pdf', data },
+        });
+        const bytes = Math.floor(padded.length * (3 / 4));
+        expect(
+            estimatePromptTokens([{ role: 'user', content: [source(padded)] }]),
+        ).toBe(Math.ceil(bytes / 150));
+        // A second PDF in the same prompt has no budget left to be scanned.
+        expect(
+            estimatePromptTokens([
+                { role: 'user', content: [source(padded), source(pdf(40))] },
+            ]),
+        ).toBeLessThan(Math.ceil(bytes / 150) + 40 * 2500);
+    });
+
+    it('keeps the byte rate for a PDF whose pages it cannot find', () => {
+        const data = Buffer.concat([
+            Buffer.from('%PDF-1.7\n'),
+            Buffer.alloc(300_000, 0x41),
+        ]).toString('base64');
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'base64',
+                        media_type: 'application/pdf',
+                        data,
+                    },
+                }),
+            ),
+        ).toBe(Math.ceil(300_009 / 150));
+    });
+
+    it('charges a document it cannot read the flat estimate', () => {
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: { type: 'url', url: 'https://example.com/a.pdf' },
+                }),
+            ),
+        ).toBe(UNMEASURED_ATTACHMENT_TOKENS);
+        expect(
+            estimatePromptTokens(
+                withDocument({ source: { type: 'file', file_id: 'file_1' } }),
+            ),
+        ).toBe(UNMEASURED_ATTACHMENT_TOKENS);
+    });
+});
+
+describe('estimatePrompt', () => {
+    it('adds the tool list to the message estimate', () => {
+        const messages = [{ role: 'user', content: 'hello there' }];
+        const tools = [{ name: 'lookup', input_schema: { type: 'object' } }];
+        expect(estimatePrompt(messages, tools).tokens).toBe(
+            estimatePromptTokens(messages) + estimateToolTokens(tools),
+        );
+        expect(estimatePrompt(messages).tokens).toBe(
+            estimatePromptTokens(messages),
+        );
+    });
+
+    it('bounds text at a token a byte', () => {
+        const text = '漢字'.repeat(1000);
+        const tools = [{ name: 'lookup' }];
+        const { tokens, ceiling } = estimatePrompt(
+            [
+                { role: 'user', content: text },
+                { role: 'user', content: [{ type: 'text', text: 'plain' }] },
+            ],
+            tools,
+        );
+        expect(ceiling).toBe(
+            Buffer.byteLength(text) +
+                Buffer.byteLength('plain') +
+                Buffer.byteLength(JSON.stringify(tools)),
+        );
+        expect(ceiling).toBeGreaterThan(tokens);
+    });
+
+    it('bounds an image at the most a provider bills for one', () => {
+        const image = (url: string) => [
+            { role: 'user', content: [{ type: 'image_url', image_url: { url } }] },
+        ];
+        expect(estimatePrompt(image(base64Image(1500))).ceiling).toBe(5000);
+        const large = estimatePrompt(image(base64Image(3_000_000)));
+        expect(large.ceiling).toBe(large.tokens);
+    });
+
+    it('adds only the flat estimate for a part no counter can read', () => {
+        const { tokens, ceiling } = estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'https://example.com/cat.png' },
+                    },
+                    { puter_path: '/user/Desktop/scan.pdf' },
+                    {
+                        type: 'video_url',
+                        video_url: { url: 'https://example.com/clip.mp4' },
+                    },
+                ],
+            },
+        ]);
+        expect(tokens).toBe(3 * UNMEASURED_ATTACHMENT_TOKENS);
+        expect(ceiling).toBe(tokens);
+    });
+
+    it('counts the IDs, names and arguments of tool calls kept beside an assistant message’s text', () => {
+        const args = 'word '.repeat(1600);
+        const toolCalls = [
+            {
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'write', arguments: args },
+                // Vendor metadata a provider may drop is not counted.
+                extra_content: { google: { thought_signature: 'x'.repeat(16_000) } },
+            },
+        ];
+        const text = [{ type: 'text', text: 'ok' }];
+        const alone = estimatePrompt([{ role: 'assistant', content: text }]);
+        const withCalls = estimatePrompt([
+            { role: 'assistant', content: text, tool_calls: toolCalls },
+        ]);
+        expect(withCalls.tokens - alone.tokens).toBe(
+            estimateTextTokens('call_1') +
+                estimateTextTokens('write') +
+                estimateTextTokens(args),
+        );
+        expect(withCalls.ceiling - alone.ceiling).toBe(
+            Buffer.byteLength('call_1write') + Buffer.byteLength(args),
+        );
+    });
+
+    it('bounds tool examples it leaves out of the estimate', () => {
+        const tool = {
+            type: 'function',
+            function: { name: 'lookup', parameters: { type: 'object' } },
+        };
+        const examples = [{ input: { query: 'word '.repeat(400) } }];
+        const withExamples = estimatePrompt(
+            [],
+            [{ ...tool, input_examples: examples }],
+        );
+        expect(withExamples.tokens).toBe(estimatePrompt([], [tool]).tokens);
+        expect(withExamples.ceiling).toBe(
+            Buffer.byteLength(
+                JSON.stringify([{ ...tool, input_examples: examples }]),
+            ),
+        );
+    });
+
+    it('counts an attachment that carries a caption', () => {
+        const url = base64Image(1500);
+        const captioned = estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    { type: 'image_url', image_url: { url }, text: 'a cat' },
+                ],
+            },
+        ]);
+        const apart = estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    { type: 'text', text: 'a cat' },
+                    { type: 'image_url', image_url: { url } },
+                ],
+            },
+        ]);
+        expect(captioned).toEqual(apart);
+        expect(captioned.media).toBe(true);
+        const audio = estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'input_audio',
+                        input_audio: { data: 'AAAA', format: 'wav' },
+                        text: 'a cat',
+                    },
+                ],
+            },
+        ]);
+        expect(audio.ceiling).toBe(Number.POSITIVE_INFINITY);
+        expect(audio.media).toBe(true);
+    });
+
+    it('reads a text part as its text alone', () => {
+        const ok = estimatePrompt([
+            { role: 'user', content: [{ type: 'text', text: 'ok' }] },
+        ]);
+        expect(
+            estimatePrompt([
+                {
+                    role: 'user',
+                    content: [{ type: 'text', text: 'ok', data: 'AAAA' }],
+                },
+            ]),
+        ).toEqual(ok);
+    });
+
+    it('counts a tool call block’s ID and name with its input', () => {
+        const call = (id: string) =>
+            estimatePrompt([
+                {
+                    role: 'assistant',
+                    content: [
+                        { type: 'tool_use', id, name: 'write', input: { a: 1 } },
+                    ],
+                },
+            ]).ceiling;
+        expect(call('call_' + 'x'.repeat(32)) - call('call_')).toBe(32);
+    });
+
+    it('tells a prompt with media from a text-only one', () => {
+        const mediaOf = (content: unknown) =>
+            estimatePrompt([{ role: 'user', content }]).media;
+        expect(mediaOf('hello')).toBe(false);
+        expect(
+            mediaOf([
+                { type: 'text', text: 'hello' },
+                { type: 'tool_result', tool_use_id: 'call_1', content: 'found' },
+                {
+                    type: 'tool_result',
+                    tool_use_id: 'call_2',
+                    content: [{ type: 'text', text: 'found' }],
+                },
+            ]),
+        ).toBe(false);
+        for (const part of [
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+            {
+                type: 'document',
+                source: { type: 'text', media_type: 'text/plain', data: 'hi' },
+            },
+            {
+                type: 'tool_result',
+                tool_use_id: 'call_1',
+                content: [{ type: 'search_result', source: 'https://example.com' }],
+            },
+            {
+                type: 'document',
+                source: {
+                    type: 'base64',
+                    media_type: 'application/pdf',
+                    data: 'JVBERi0xLjQK',
+                },
+            },
+            { puter_path: '/user/Desktop/notes.txt' },
+            { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } },
+            {
+                type: 'tool_result',
+                tool_use_id: 'call_1',
+                content: [
+                    {
+                        type: 'image',
+                        source: { type: 'url', url: 'https://example.com/a.png' },
+                    },
+                ],
+            },
+        ]) {
+            expect(mediaOf([part])).toBe(true);
+        }
+    });
+
+    it('reads a data URI scheme in any case', () => {
+        const ceilingOf = (url: string) =>
+            estimatePrompt([
+                { role: 'user', content: [{ type: 'video_url', video_url: { url } }] },
+            ]).ceiling;
+        expect(ceilingOf('DATA:video/mp4;base64,AAAA')).toBe(
+            Number.POSITIVE_INFINITY,
+        );
+        const image = estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'DATA:image/png;base64,AAAA' },
+                    },
+                ],
+            },
+        ]);
+        expect(image.tokens).toBe(1);
+        expect(image.ceiling).toBe(5000);
+    });
+
+    it('has no bound for inline media that is not an image, or a part it does not know', () => {
+        const ceilingOf = (part: Record<string, unknown>) =>
+            estimatePrompt([{ role: 'user', content: [part] }]).ceiling;
+        expect(
+            ceilingOf({
+                type: 'document',
+                source: {
+                    type: 'base64',
+                    media_type: 'application/pdf',
+                    data: 'JVBERi0xLjQK',
+                },
+            }),
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(
+            ceilingOf({
+                type: 'image_url',
+                image_url: { url: 'data:video/mp4;base64,AAAA' },
+            }),
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(
+            ceilingOf({
+                type: 'video_url',
+                video_url: { url: 'data:video/mp4;base64,AAAA' },
+            }),
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(ceilingOf({ type: 'web_search_tool_result', content: [] })).toBe(
+            Number.POSITIVE_INFINITY,
+        );
     });
 });
 
