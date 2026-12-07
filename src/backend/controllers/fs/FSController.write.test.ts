@@ -1368,7 +1368,10 @@ describe('FSController.completeWrite', () => {
                     makeRes().res,
                 ),
             ),
-        ).rejects.toMatchObject({ statusCode: 404 });
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            message: 'Missing uploadId',
+        });
     });
 
     // The access check reads the session before the status decision; another

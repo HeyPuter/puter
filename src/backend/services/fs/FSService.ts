@@ -273,6 +273,20 @@ const unreachableDestinationError = (): HttpError =>
         },
     );
 
+/** Request bodies supply upload ids; only a non-empty string names a session. */
+function assertUploadId(uploadId: unknown): asserts uploadId is string {
+    if (typeof uploadId === 'string' && uploadId.length > 0) return;
+    const missing =
+        uploadId === undefined || uploadId === null || uploadId === '';
+    throw new HttpError(
+        400,
+        missing ? 'Missing uploadId' : 'Invalid uploadId',
+        {
+            legacyCode: 'bad_request',
+        },
+    );
+}
+
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
     if (session.status === 'pending') return;
@@ -2959,6 +2973,7 @@ export class FSService extends PuterService {
         if (uploadIds.length === 0) {
             return [];
         }
+        for (const uploadId of uploadIds) assertUploadId(uploadId);
         const sessions =
             await this.stores.fsEntry.getPendingEntriesBySessionIds(uploadIds);
         return sessions.map((session) => {
@@ -2982,11 +2997,7 @@ export class FSService extends PuterService {
         request: SignMultipartPartsRequest,
         preloadedSession?: PendingUploadSession,
     ): Promise<SignMultipartPartsResponse> {
-        if (!request?.uploadId) {
-            throw new HttpError(400, 'Missing uploadId', {
-                legacyCode: 'bad_request',
-            });
-        }
+        assertUploadId(request?.uploadId);
         if (
             !Array.isArray(request.partNumbers) ||
             request.partNumbers.length === 0
@@ -3495,6 +3506,7 @@ export class FSService extends PuterService {
         userId: number,
         completeWriteRequest: CompleteWriteRequest,
     ): Promise<CompleteWriteResponse> {
+        assertUploadId(completeWriteRequest.uploadId);
         // Read here, not taken from the caller's access check: an abort or a
         // second completion landing during that check must still get a 409.
         const session = await this.stores.fsEntry.getPendingEntryBySessionId(
@@ -3664,6 +3676,7 @@ export class FSService extends PuterService {
         const uploadIds = completeWriteRequests.map(
             (request) => request.uploadId,
         );
+        for (const uploadId of uploadIds) assertUploadId(uploadId);
         const uniqueUploadIds = new Set(uploadIds);
         if (uniqueUploadIds.size !== uploadIds.length) {
             throw new HttpError(
@@ -3963,6 +3976,7 @@ export class FSService extends PuterService {
     }
 
     async abortUrlWrite(userId: number, uploadId: string): Promise<void> {
+        assertUploadId(uploadId);
         const session =
             await this.stores.fsEntry.getPendingEntryBySessionId(uploadId);
         if (!session) {
