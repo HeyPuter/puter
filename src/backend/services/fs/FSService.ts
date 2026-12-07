@@ -274,6 +274,15 @@ const unreachableDestinationError = (): HttpError =>
         },
     );
 
+/** Only a number or a string converts without throwing; the rest is NaN. */
+const toPartNumber = (value: unknown): number =>
+    typeof value === 'number' || typeof value === 'string'
+        ? Number(value)
+        : NaN;
+
+/** An ETag as an object store issues one: printable ASCII, quotes included. */
+const PART_ETAG = /^[\x20-\x7e]{1,256}$/;
+
 function assertUploadId(uploadId: unknown): asserts uploadId is string {
     if (typeof uploadId === 'string' && uploadId.length > 0) return;
     throw new HttpError(
@@ -1493,18 +1502,21 @@ export class FSService extends PuterService {
         if (!Array.isArray(parts)) {
             throw invalid();
         }
+        const seen = new Set<number>();
         return parts.map((part: Partial<MultipartCompletePart> | null) => {
-            const partNumber = Number(part?.partNumber);
+            const partNumber = toPartNumber(part?.partNumber);
             const etag = part?.etag;
             if (
                 !Number.isInteger(partNumber) ||
                 partNumber <= 0 ||
                 (partCount !== null && partNumber > partCount) ||
+                seen.has(partNumber) ||
                 typeof etag !== 'string' ||
-                etag.length === 0
+                !PART_ETAG.test(etag)
             ) {
                 throw invalid();
             }
+            seen.add(partNumber);
             return { partNumber, etag };
         });
     }
@@ -3074,7 +3086,7 @@ export class FSService extends PuterService {
         }
 
         const uniquePartNumbers = Array.from(
-            new Set(request.partNumbers.map((value) => Number(value))),
+            new Set(request.partNumbers.map((value) => toPartNumber(value))),
         );
         if (
             uniquePartNumbers.some(

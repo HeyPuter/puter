@@ -31,6 +31,7 @@ import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
     isMissingObjectError,
+    isRejectedPartsError,
     S3ObjectStore,
 } from './S3ObjectStore.js';
 
@@ -141,6 +142,23 @@ describe('clampSignedUploadExpirySeconds', () => {
         );
         expect(clampSignedUploadExpirySeconds(undefined)).toBe(3600);
         expect(clampSignedUploadExpirySeconds('nope')).toBe(3600);
+    });
+});
+
+describe('isRejectedPartsError', () => {
+    it.each(['InvalidPart', 'InvalidPartOrder', 'EntityTooSmall'])(
+        'reads %s off name or Code',
+        (code) => {
+            expect(isRejectedPartsError({ name: code })).toBe(true);
+            expect(isRejectedPartsError({ Code: code })).toBe(true);
+        },
+    );
+
+    it('is false for any other failure', () => {
+        expect(isRejectedPartsError({ name: 'NoSuchUpload' })).toBe(false);
+        expect(isRejectedPartsError({ name: 'InternalError' })).toBe(false);
+        expect(isRejectedPartsError(new Error('InvalidPart'))).toBe(false);
+        expect(isRejectedPartsError(null)).toBe(false);
     });
 });
 

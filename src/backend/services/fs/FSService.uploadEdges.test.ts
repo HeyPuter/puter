@@ -176,6 +176,7 @@ describe('FSService multipart completion', () => {
             ]),
         );
 
+        expect(error).toBeInstanceOf(HttpError);
         expect(error).toMatchObject({
             statusCode: 400,
             legacyCode: 'bad_request',
@@ -198,6 +199,7 @@ describe('FSService multipart completion', () => {
             }),
         );
 
+        expect(error).toBeInstanceOf(HttpError);
         expect(error).toMatchObject({
             statusCode: 400,
             legacyCode: 'bad_request',
@@ -221,7 +223,25 @@ describe('FSService multipart completion', () => {
             'part-count',
             [{ partNumber: 2, etag: 'e' }],
         ],
+        [
+            'numbers a part with an object that cannot be converted',
+            'unconvertible',
+            [{ partNumber: { valueOf: 1, toString: 1 }, etag: 'e' }],
+        ],
+        [
+            'names a part twice',
+            'repeated',
+            [
+                { partNumber: 1, etag: 'e' },
+                { partNumber: 1, etag: 'e' },
+            ],
+        ],
         ['names a part without an etag', 'no-etag', [{ partNumber: 1 }]],
+        [
+            'carries an etag with a control character',
+            'control-etag',
+            [{ partNumber: 1, etag: 'a\u0001b' }],
+        ],
     ])(
         'answers 400 and fails the session when parts %s',
         async (_case, slug, parts) => {
@@ -257,6 +277,7 @@ describe('FSService multipart completion', () => {
             ];
 
             for (const error of errors) {
+                expect(error).toBeInstanceOf(HttpError);
                 expect(error).toMatchObject({
                     statusCode: 400,
                     legacyCode: 'bad_request',
@@ -267,6 +288,56 @@ describe('FSService multipart completion', () => {
             expect(await sessionStatus(batched!.sessionId)).toBe('failed');
         },
     );
+
+    it('rethrows any other object store failure as it is', async () => {
+        const started = await fs.startUrlWrite(userId, {
+            fileMetadata: {
+                path: `${home}/Documents/mp-store-fault.txt`,
+                size: 4,
+            },
+            uploadMode: 'multipart',
+        });
+        const fault = Object.assign(new Error('store fault'), {
+            name: 'InternalError',
+        });
+        const completeMultipartUpload = vi
+            .spyOn(server.stores.s3Object, 'completeMultipartUpload')
+            .mockRejectedValue(fault);
+
+        const error = await caught(() =>
+            fs.completeUrlWrite(userId, {
+                uploadId: started.sessionId,
+                parts: [{ partNumber: 1, etag: '"any"' }],
+            }),
+        );
+        completeMultipartUpload.mockRestore();
+
+        expect(error).toBe(fault);
+    });
+
+    it('answers 400 when asked to sign a part number that cannot be converted', async () => {
+        const started = await fs.startUrlWrite(userId, {
+            fileMetadata: {
+                path: `${home}/Documents/mp-sign-unconvertible.txt`,
+                size: 4,
+            },
+            uploadMode: 'multipart',
+        });
+
+        const error = await caught(() =>
+            fs.signMultipartParts(userId, {
+                uploadId: started.sessionId,
+                partNumbers: [{ valueOf: 1, toString: 1 }] as never,
+            }),
+        );
+
+        expect(error).toBeInstanceOf(HttpError);
+        expect(error).toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            message: 'Invalid partNumbers',
+        });
+    });
 });
 
 describe('FSService batch-signed overwrite', () => {
