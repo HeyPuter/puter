@@ -33,6 +33,7 @@ import {
 } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import { asNumber } from '../../core/http/requestBody.js';
 import {
     AncestorChain,
     FSEntry,
@@ -273,12 +274,6 @@ const unreachableDestinationError = (): HttpError =>
             legacyCode: 'conflict',
         },
     );
-
-/** Only a number or a string converts without throwing; the rest is NaN. */
-const toPartNumber = (value: unknown): number =>
-    typeof value === 'number' || typeof value === 'string'
-        ? Number(value)
-        : NaN;
 
 /** An ETag as an object store issues one: printable ASCII, quotes included. */
 const PART_ETAG = /^[\x20-\x7e]{1,256}$/;
@@ -763,7 +758,7 @@ export class FSService extends PuterService {
             });
         }
 
-        const size = Number(metadata.size);
+        const size = asNumber(metadata.size);
         if (!Number.isFinite(size) || size < 0) {
             throw new HttpError(400, 'Invalid file size', {
                 legacyCode: 'bad_request',
@@ -1504,7 +1499,7 @@ export class FSService extends PuterService {
         }
         const seen = new Set<number>();
         return parts.map((part: Partial<MultipartCompletePart> | null) => {
-            const partNumber = toPartNumber(part?.partNumber);
+            const partNumber = asNumber(part?.partNumber);
             const etag = part?.etag;
             if (
                 !Number.isInteger(partNumber) ||
@@ -3086,7 +3081,7 @@ export class FSService extends PuterService {
         }
 
         const uniquePartNumbers = Array.from(
-            new Set(request.partNumbers.map((value) => toPartNumber(value))),
+            new Set(request.partNumbers.map((value) => asNumber(value))),
         );
         if (
             uniquePartNumbers.some(

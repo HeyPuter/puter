@@ -46,6 +46,7 @@ import type {
     SignedUploadPart,
     SignedUploadResult,
 } from './s3Types.js';
+import { asNumber } from '../../core/http/requestBody.js';
 import { recordStorageOps } from '../../core/storageOps.js';
 import { Span } from '../../util/span.js';
 import { PuterStore } from '../types.js';
@@ -55,10 +56,7 @@ import { PuterStore } from '../types.js';
  * max.
  */
 export function clampSignedUploadExpirySeconds(requested: unknown): number {
-    const seconds =
-        typeof requested === 'number' || typeof requested === 'string'
-            ? Number(requested)
-            : NaN;
+    const seconds = asNumber(requested);
     if (!Number.isFinite(seconds)) return 60 * 60;
     return Math.max(60, Math.min(60 * 60, seconds));
 }
