@@ -1174,6 +1174,9 @@ export class ChatCompletionDriver extends PuterDriver {
 
         // Routes this request has run on, so the chain never repeats one.
         const tried = new Set([routeId(model.provider!, model.id)]);
+        // Read before any attempt: an attempt that opens a stream reassigns
+        // `model` to the speed variant it ran on, whose bucket is its own.
+        const bucketKey = model.id;
 
         /**
          * Runs the request on the model's next routes, in the order
@@ -1186,7 +1189,6 @@ export class ChatCompletionDriver extends PuterDriver {
             // With `fallback: false` the caller wants this route's answer or
             // its error, not a bill for another provider's attempt.
             if (args.fallback === false) return undefined;
-            const bucketKey = model.id;
             while (countedAttempts(attempts) < MAX_ATTEMPTS) {
                 const fallback = this.#findFallback(bucketKey, tried);
                 if (!fallback) return undefined;
@@ -1584,16 +1586,19 @@ export class ChatCompletionDriver extends PuterDriver {
             Context.get('keepConcurrencySlot')?.(upstreamRunning);
 
             /**
-             * A stream whose route failed before it wrote or reported anything
-             * moves to the model's next route, the way a request that failed
-             * before streaming does. Undefined when it can't, and then the
-             * failure is the stream's error.
+             * A stream whose route failed before it generated or reported
+             * anything moves to the model's next route, the way a request that
+             * failed before streaming does. Undefined when it can't, and then
+             * the failure is the stream's error.
              */
             const rerunFailedStream = async (
                 e: unknown,
             ): Promise<IChatCompleteResult | undefined> => {
+                // Output counted but not yet written, such as buffered
+                // tool-call arguments, was generated and is charged.
                 if (
                     chatStream.hasOutput ||
+                    chatStream.outputChars > 0 ||
                     chatStream.reportedUsage ||
                     chatStream.detached ||
                     abortSignal?.aborted ||

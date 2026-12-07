@@ -136,6 +136,21 @@ const GATEWAY_CATALOG = [
         max_output_tokens: 65_536,
         min_prompt_price: 0.1,
         min_completion_price: 0.5,
+        // A priority tier gives the route a `:priority` speed variant.
+        providers: [
+            {
+                provider_slug: 'deepseek',
+                service_tier: 'standard',
+                prompt_price: 0.1,
+                completion_price: 0.5,
+            },
+            {
+                provider_slug: 'deepseek/priority',
+                service_tier: 'priority',
+                prompt_price: 0.2,
+                completion_price: 1.0,
+            },
+        ],
     },
 ];
 
@@ -1513,7 +1528,9 @@ describe('ChatCompletionDriver upstream rate limits', () => {
         },
     });
 
-    const streamFor = async (extra: { fallback?: boolean } = {}) => {
+    const streamFor = async (
+        extra: Partial<Parameters<typeof driver.complete>[0]> = {},
+    ) => {
         const result = (await withTestActor(() =>
             driver.complete({
                 model: 'deepseek-v4-pro',
@@ -1573,6 +1590,70 @@ describe('ChatCompletionDriver upstream rate limits', () => {
 
         expect(events.at(-1)).toMatchObject({ type: 'error', status: 429 });
         expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends a stream with an error once it has generated unwritten output', async () => {
+        // Tool-call arguments are buffered until the call is complete, so a
+        // failure mid-call leaves output that was generated but not written.
+        const toolCallChunk = {
+            choices: [
+                {
+                    delta: {
+                        tool_calls: [
+                            {
+                                index: 0,
+                                id: 'call_1',
+                                type: 'function',
+                                function: {
+                                    name: 'lookup',
+                                    arguments: `{"q":"${'x'.repeat(4000)}`,
+                                },
+                            },
+                        ],
+                    },
+                    finish_reason: null,
+                },
+            ],
+        };
+        createMock.mockResolvedValueOnce(
+            upstreamStream([toolCallChunk], rateLimited()),
+        );
+
+        const events = await streamFor({
+            tools: [
+                {
+                    type: 'function',
+                    function: {
+                        name: 'lookup',
+                        parameters: { type: 'object', properties: {} },
+                    },
+                },
+            ],
+        });
+
+        expect(events.at(-1)).toMatchObject({ type: 'error', status: 429 });
+        expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('moves a failed fast stream to the routes of the model it named', async () => {
+        createMock
+            .mockResolvedValueOnce(upstreamStream([], rateLimited()))
+            .mockResolvedValueOnce(
+                upstreamStream([textChunk('hello'), lastChunk]),
+            );
+
+        const events = await streamFor({
+            model: 'infron:deepseek/deepseek-v4-pro',
+            serviceSpeed: 'fast',
+        });
+
+        expect(events).toContainEqual(
+            expect.objectContaining({ type: 'text', text: 'hello' }),
+        );
+        expect(createMock.mock.calls[0]![0].model).toBe(
+            'deepseek/deepseek-v4-pro',
+        );
+        expect(createMock.mock.calls[1]![0].model).toBe('deepseek-v4-pro');
     });
 
     it('does not count rate-limited attempts toward the three-attempt cap', async () => {
