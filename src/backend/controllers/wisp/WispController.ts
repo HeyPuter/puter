@@ -36,7 +36,6 @@ import {
 } from '../../services/metering/consts.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
-import { WISP_COSTS } from './costs.js';
 
 // A relay resends an unacknowledged batch until it gets through, so its id
 // has to be remembered for longer than any outage it would wait out.
@@ -119,15 +118,6 @@ export const WISP_VERIFY_LIMIT: RouteRateLimit = {
  * usage and check quotas.
  */
 export class WispController extends PuterController {
-    override getReportedCosts(): Record<string, unknown>[] {
-        return Object.entries(WISP_COSTS).map(([usageType, ucentsPerUnit]) => ({
-            usageType,
-            ucentsPerUnit,
-            unit: 'byte',
-            source: 'controller:wisp',
-        }));
-    }
-
     registerRoutes(router: PuterRouter): void {
         router.post(
             '/wisp/relay-token/create',
@@ -331,9 +321,10 @@ export class WispController extends PuterController {
     /** Charges each usage to its account; returns the uuids left without credit. */
     async #charge(usages: ChargeableUsage[]): Promise<string[]> {
         if (usages.length === 0) return [];
-        const users = await this.stores.user.getByUuids(
-            usages.map((x) => x.uuid),
-        );
+        const [users, price] = await Promise.all([
+            this.stores.user.getByUuids(usages.map((x) => x.uuid)),
+            this.#pricePerByte(),
+        ]);
 
         const results = await runWithConcurrencyLimitSettled(
             usages,
@@ -346,12 +337,12 @@ export class WispController extends PuterController {
                     {
                         usageType: 'wisp:upload-bytes',
                         usageAmount: up,
-                        costOverride: up * WISP_COSTS['wisp:upload-bytes'],
+                        costOverride: up * price.up,
                     },
                     {
                         usageType: 'wisp:download-bytes',
                         usageAmount: down,
-                        costOverride: down * WISP_COSTS['wisp:download-bytes'],
+                        costOverride: down * price.down,
                     },
                 ]);
                 return (await this.services.metering.hasAnyUsageCached(actor))
@@ -372,6 +363,23 @@ export class WispController extends PuterController {
         return results.flatMap((x) =>
             x.status === 'fulfilled' && x.value ? [x.value] : [],
         );
+    }
+
+    /**
+     * Microcents per relayed byte in each direction, as the `wisp.get-price`
+     * hook sets it. Unpriced traffic is still recorded, at no cost.
+     */
+    async #pricePerByte(): Promise<{ up: number; down: number }> {
+        const event = { uploadPerByte: 0, downloadPerByte: 0 };
+        await this.clients.event.emitAndWait('wisp.get-price', event, {});
+        const rate = (value: unknown): number =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0
+                ? value
+                : 0;
+        return {
+            up: rate(event.uploadPerByte),
+            down: rate(event.downloadPerByte),
+        };
     }
 
     /**

@@ -7,7 +7,6 @@ import { makeActor, type Actor } from '../../core/actor.js';
 import { PuterRouter } from '../../core/http/PuterRouter.js';
 import { PuterServer } from '../../server.js';
 import { createTestUser, setupTestServer } from '../../testUtil.js';
-import { WISP_COSTS } from './costs.js';
 import { WISP_VERIFY_LIMIT, type WispController } from './WispController.js';
 
 let server: PuterServer;
@@ -284,7 +283,9 @@ describe('WispController', () => {
             const spy = vi
                 .spyOn(db, 'read')
                 .mockImplementation(async (sql: string, params?: unknown[]) =>
-                    sql.includes("FROM `sessions` WHERE `kind` = 'access_token'")
+                    sql.includes(
+                        "FROM `sessions` WHERE `kind` = 'access_token'",
+                    )
                         ? []
                         : original(sql, params),
                 );
@@ -488,19 +489,76 @@ describe('WispController relay usage', () => {
         return captured;
     };
 
-    it('charges each account for both directions', async () => {
-        const user = await makeUser();
-        const reply = await push(batch([entry(user.uuid, 1_000, 3_000)]));
+    /** Runs `fn` with `wisp.get-price` answering as `price` does. */
+    const withPrice = async (
+        price: (event: {
+            uploadPerByte: unknown;
+            downloadPerByte: unknown;
+        }) => void,
+        fn: () => Promise<void>,
+    ) => {
+        const handler = (_key: unknown, event: unknown) =>
+            price(
+                event as { uploadPerByte: unknown; downloadPerByte: unknown },
+            );
+        server.clients.event.on('wisp.get-price', handler as never);
+        try {
+            await fn();
+        } finally {
+            server.clients.event.off('wisp.get-price', handler as never);
+        }
+    };
 
-        expect(reply.statusCode).toBe(200);
-        expect(reply.body).toEqual({ disconnect: [] });
+    it('charges each account for both directions at the hooked price', async () => {
+        const user = await makeUser();
+        await withPrice(
+            (event) => {
+                event.uploadPerByte = 2;
+                event.downloadPerByte = 3;
+            },
+            async () => {
+                const reply = await push(
+                    batch([entry(user.uuid, 1_000, 3_000)]),
+                );
+                expect(reply.statusCode).toBe(200);
+                expect(reply.body).toEqual({ disconnect: [] });
+            },
+        );
+
         const { up, down } = await wispUsage(user);
         expect(up?.units).toBe(1_000);
-        expect(up?.cost).toBeCloseTo(1_000 * WISP_COSTS['wisp:upload-bytes']);
+        expect(up?.cost).toBe(2_000);
         expect(down?.units).toBe(3_000);
-        expect(down?.cost).toBeCloseTo(
-            3_000 * WISP_COSTS['wisp:download-bytes'],
+        expect(down?.cost).toBe(9_000);
+    });
+
+    it('records unpriced traffic at no cost', async () => {
+        const user = await makeUser();
+        expect(
+            (await push(batch([entry(user.uuid, 100, 200)]))).statusCode,
+        ).toBe(200);
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(100);
+        expect(up?.cost ?? 0).toBe(0);
+        expect(down?.units).toBe(200);
+        expect(down?.cost ?? 0).toBe(0);
+    });
+
+    it('ignores an unusable hooked price', async () => {
+        const user = await makeUser();
+        await withPrice(
+            (event) => {
+                event.uploadPerByte = -1;
+                event.downloadPerByte = 'a lot';
+            },
+            async () => {
+                await push(batch([entry(user.uuid, 100, 200)]));
+            },
         );
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(100);
+        expect(up?.cost ?? 0).toBe(0);
+        expect(down?.cost ?? 0).toBe(0);
     });
 
     it('charges a resent batch once and acknowledges the resend', async () => {
