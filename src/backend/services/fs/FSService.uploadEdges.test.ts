@@ -176,10 +176,97 @@ describe('FSService multipart completion', () => {
             ]),
         );
 
-        expect(error).not.toBeInstanceOf(HttpError);
+        expect(error).toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            message: 'Multipart upload parts were not accepted',
+        });
         expect(await sessionStatus(started!.sessionId)).toBe('failed');
         expect(await server.stores.fsEntry.getEntryByPath(path)).toBeNull();
     });
+
+    it('fails a single completion the same way when the object store refuses the parts', async () => {
+        const path = `${home}/Documents/mp-refused-single.txt`;
+        const started = await fs.startUrlWrite(userId, {
+            fileMetadata: { path, size: 4 },
+            uploadMode: 'multipart',
+        });
+        const error = await caught(() =>
+            fs.completeUrlWrite(userId, {
+                uploadId: started.sessionId,
+                parts: [{ partNumber: 1, etag: '"missing"' }],
+            }),
+        );
+
+        expect(error).toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            message: 'Multipart upload parts were not accepted',
+        });
+        expect(await sessionStatus(started.sessionId)).toBe('failed');
+        expect(await server.stores.fsEntry.getEntryByPath(path)).toBeNull();
+    });
+
+    // Each session here has one part.
+    it.each<[string, string, unknown]>([
+        ['is not a list', 'text', 'x'],
+        ['holds an entry that is not a part', 'null-entry', [null]],
+        [
+            'numbers a part with something other than a positive integer',
+            'part-number',
+            [{ partNumber: 'a', etag: 'e' }],
+        ],
+        [
+            'numbers a part past the session part count',
+            'part-count',
+            [{ partNumber: 2, etag: 'e' }],
+        ],
+        ['names a part without an etag', 'no-etag', [{ partNumber: 1 }]],
+    ])(
+        'answers 400 and fails the session when parts %s',
+        async (_case, slug, parts) => {
+            const single = await fs.startUrlWrite(userId, {
+                fileMetadata: {
+                    path: `${home}/Documents/mp-parts-${slug}.txt`,
+                    size: 4,
+                },
+                uploadMode: 'multipart',
+            });
+            const [batched] = await fs.batchStartUrlWrites(userId, [
+                {
+                    fileMetadata: {
+                        path: `${home}/Documents/mp-parts-${slug}-batch.txt`,
+                        size: 4,
+                    },
+                    uploadMode: 'multipart',
+                },
+            ]);
+
+            const errors = [
+                await caught(() =>
+                    fs.completeUrlWrite(userId, {
+                        uploadId: single.sessionId,
+                        parts: parts as never,
+                    }),
+                ),
+                await caught(() =>
+                    fs.batchCompleteUrlWrite(userId, [
+                        { uploadId: batched!.sessionId, parts: parts as never },
+                    ]),
+                ),
+            ];
+
+            for (const error of errors) {
+                expect(error).toMatchObject({
+                    statusCode: 400,
+                    legacyCode: 'bad_request',
+                    message: 'Invalid parts',
+                });
+            }
+            expect(await sessionStatus(single.sessionId)).toBe('failed');
+            expect(await sessionStatus(batched!.sessionId)).toBe('failed');
+        },
+    );
 });
 
 describe('FSService batch-signed overwrite', () => {

@@ -85,6 +85,22 @@ export function isIncompleteBodyError(err: unknown): boolean {
     return e.name === 'IncompleteBody' || e.Code === 'IncompleteBody';
 }
 
+const REJECTED_PARTS_CODES = new Set<unknown>([
+    'InvalidPart',
+    'InvalidPartOrder',
+    'EntityTooSmall',
+]);
+
+/**
+ * True when the store refused to complete a multipart upload over the parts it
+ * was given: an unknown part or ETag, a repeated part, or a part too small.
+ */
+export function isRejectedPartsError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: unknown; Code?: unknown };
+    return REJECTED_PARTS_CODES.has(e.name) || REJECTED_PARTS_CODES.has(e.Code);
+}
+
 /**
  * Store that owns S3 object I/O for fsentries: signed-URL minting, multipart
  * lifecycle, server-driven uploads, and object reads/copies/deletes. Wraps the
