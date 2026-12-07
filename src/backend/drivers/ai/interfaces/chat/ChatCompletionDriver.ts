@@ -153,6 +153,9 @@ const MAX_ATTEMPTS = 3;
 // upstream's `Retry-After` (or the default when none was sent) and tries the
 // routes once more. A longer `Retry-After` goes back to the caller instead.
 const RATE_LIMIT_RETRY_DEFAULT_WAIT_MS = 1_000;
+// Added to the default wait at random, so requests throttled together don't
+// all retry at the same moment.
+const RATE_LIMIT_RETRY_JITTER_MS = 500;
 const RATE_LIMIT_RETRY_MAX_WAIT_MS = 10_000;
 
 /**
@@ -377,6 +380,8 @@ const isCreditExhaustion = (a: ProviderAttempt) =>
 
 const isRateLimit = (a: ProviderAttempt) =>
     a.status === 429 ||
+    a.upstreamType === 'rate_limit_error' ||
+    String(a.code) === '429' ||
     /rate[\s_-]?limit|too many requests|quota/i.test(a.error);
 
 /**
@@ -391,7 +396,7 @@ const countedAttempts = (attempts: ProviderAttempt[]) =>
 /**
  * How long to wait before trying rate-limited routes again: the longest
  * `Retry-After` among the attempts, in seconds or as an HTTP date, or the
- * default when none sent one. Undefined when that's past the cap.
+ * jittered default when none sent one. Undefined when that's past the cap.
  */
 const rateLimitRetryWaitMs = (
     attempts: ProviderAttempt[],
@@ -402,7 +407,8 @@ const rateLimitRetryWaitMs = (
     });
     const wait = waits.length
         ? Math.max(...waits)
-        : RATE_LIMIT_RETRY_DEFAULT_WAIT_MS;
+        : RATE_LIMIT_RETRY_DEFAULT_WAIT_MS +
+          Math.random() * RATE_LIMIT_RETRY_JITTER_MS;
     return wait <= RATE_LIMIT_RETRY_MAX_WAIT_MS ? wait : undefined;
 };
 
@@ -510,7 +516,7 @@ const isOverloaded = (a: ProviderAttempt) =>
  */
 const streamErrorStatus = (a: ProviderAttempt): number => {
     if (isOverloaded(a)) return 529;
-    if (a.upstreamType === 'rate_limit_error' || isRateLimit(a)) return 429;
+    if (isRateLimit(a)) return 429;
     if (a.upstreamType === 'timeout_error' || a.timedOut) return 504;
     if (a.status !== undefined && a.status >= 400 && a.status < 500)
         return a.status;
@@ -545,7 +551,11 @@ const streamErrorStatus = (a: ProviderAttempt): number => {
  */
 const classifyAttempts = (
     attempts: ProviderAttempt[],
-    { allModelsFree = false } = {},
+    {
+        allModelsFree = false,
+        // The attempts whose `Retry-After` the caller is told to wait.
+        retryHints = attempts,
+    }: { allModelsFree?: boolean; retryHints?: ProviderAttempt[] } = {},
 ): HttpError => {
     const fields = { attempts };
     if (attempts.length === 0) {
@@ -562,10 +572,11 @@ const classifyAttempts = (
         });
     }
     if (attempts.every(isRateLimit)) {
-        const retryAfters = attempts.flatMap((a) => {
+        // Whole seconds, the unit of the `retry-after` header it becomes.
+        const retryAfters = retryHints.flatMap((a) => {
             const waitMs = parseRetryAfterMs(String(a.retryAfter ?? ''));
             return waitMs !== null && Number.isFinite(waitMs)
-                ? [waitMs / 1000]
+                ? [Math.ceil(waitMs / 1000)]
                 : [];
         });
         return new HttpError(429, 'AI provider rate limit exceeded', {
@@ -1206,6 +1217,7 @@ export class ChatCompletionDriver extends PuterDriver {
         // Read before any attempt: an attempt that opens a stream reassigns
         // `model` to the speed variant it ran on, whose bucket is its own.
         const bucketKey = model.id;
+        const firstRoute = model;
 
         /**
          * Runs the request on the model's next routes, in the order
@@ -1214,12 +1226,15 @@ export class ChatCompletionDriver extends PuterDriver {
          */
         const runFallbacks = async (
             first: ProviderAttempt,
+            startRoute?: IChatModel,
         ): Promise<IChatCompleteResult | undefined> => {
             // With `fallback: false` the caller wants this route's answer or
             // its error, not a bill for another provider's attempt.
             if (args.fallback === false) return undefined;
+            let next = startRoute;
             while (countedAttempts(attempts) < MAX_ATTEMPTS) {
-                const fallback = this.#findFallback(bucketKey, tried);
+                const fallback = next ?? this.#findFallback(bucketKey, tried);
+                next = undefined;
                 if (!fallback) return undefined;
 
                 const fbProvider = this.#providers[fallback.provider!];
@@ -1271,8 +1286,8 @@ export class ChatCompletionDriver extends PuterDriver {
             return undefined;
         };
 
-        // Set once the routes have been tried again after a rate limit.
-        let retriedRateLimit = false;
+        // Where the routes started over after a rate limit, once they have.
+        let retryRoundStart: number | undefined;
         /**
          * Waits out the rate limit every route answered with, then walks the
          * routes once more. Undefined when the chain failed some other way, the
@@ -1282,7 +1297,7 @@ export class ChatCompletionDriver extends PuterDriver {
             IChatCompleteResult | undefined
         > => {
             if (
-                retriedRateLimit ||
+                retryRoundStart !== undefined ||
                 args.fallback === false ||
                 attempts.length === 0 ||
                 !attempts.every((a) => isRateLimit(a) && !isCreditExhaustion(a))
@@ -1291,11 +1306,13 @@ export class ChatCompletionDriver extends PuterDriver {
             }
             const waitMs = rateLimitRetryWaitMs(attempts);
             if (waitMs === undefined) return undefined;
-            retriedRateLimit = true;
+            retryRoundStart = attempts.length;
             await abortableDelay(waitMs, abortSignal);
             abortSignal?.throwIfAborted();
             tried.clear();
-            return runFallbacks(attempts.at(-1)!);
+            // The round starts where the first one did, so a named route
+            // goes first again.
+            return runFallbacks(attempts.at(-1)!, firstRoute);
         };
 
         try {
@@ -1345,10 +1362,13 @@ export class ChatCompletionDriver extends PuterDriver {
             if (attempts[0] && !isRouteLevelFailure(attempts[0])) {
                 throw requestLevelError(attempts[0]);
             }
-            const failure = classifyAttempts(
-                attempts.filter(isRouteLevelFailure),
-                { allModelsFree },
-            );
+            const routeFailures = attempts.filter(isRouteLevelFailure);
+            const failure = classifyAttempts(routeFailures, {
+                allModelsFree,
+                retryHints: attempts
+                    .slice(retryRoundStart ?? 0)
+                    .filter(isRouteLevelFailure),
+            });
             // A deduped alarm shows only its latest occurrence, so each
             // request's per-route failures are logged here, under its trace.
             if (!failure.noAlarm) {

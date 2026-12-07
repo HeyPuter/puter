@@ -1721,18 +1721,85 @@ describe('ChatCompletionDriver retry after a rate limit', () => {
 
     afterEach(() => {
         vi.useRealTimers();
+        vi.restoreAllMocks();
     });
 
-    it('waits one second when the upstream gives no retry time', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-        createMock.mockRejectedValueOnce(limited()).mockResolvedValueOnce(reply);
-        const pending = complete();
-        await vi.waitFor(() => expect(isRouteUnhealthy('infron', 'infron:qwen/qwq-max')).toBe(true));
-        await vi.advanceTimersByTimeAsync(800);
-        expect(createMock).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(300);
-        await expect(pending).resolves.toMatchObject({ message: { content: 'hi' } });
+    it.each([
+        [0, 1000],
+        [1, 1500],
+    ])(
+        'waits one second plus jitter when the upstream gives no retry time (random %d)',
+        async (random, waitMs) => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+            vi.spyOn(Math, 'random').mockReturnValue(random);
+            createMock
+                .mockRejectedValueOnce(limited())
+                .mockResolvedValueOnce(reply);
+            const pending = complete();
+            await vi.waitFor(() =>
+                expect(
+                    isRouteUnhealthy('infron', 'infron:qwen/qwq-max'),
+                ).toBe(true),
+            );
+            await vi.advanceTimersByTimeAsync(waitMs - 100);
+            expect(createMock).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(200);
+            await expect(pending).resolves.toMatchObject({
+                message: { content: 'hi' },
+            });
+            expect(createMock).toHaveBeenCalledTimes(2);
+        },
+    );
+
+    it('starts the second round on the route the request named', async () => {
+        createMock.mockRejectedValue(limited('0'));
+
+        const err = (await withTestActor(() =>
+            driver.complete({
+                model: 'infron:deepseek/deepseek-v4-pro',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        ).catch((e: unknown) => e)) as {
+            fields: { attempts: { provider: string }[] };
+        };
+
+        const providers = err.fields.attempts.map((a) => a.provider);
+        expect(providers).toHaveLength(8);
+        expect(providers[0]).toBe('infron');
+        expect(providers[4]).toBe('infron');
+    });
+
+    it('retries a rate limit the upstream reports only by its error type', async () => {
+        createMock
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Slow down'), {
+                    error: { type: 'rate_limit_error', message: 'Slow down' },
+                }),
+            )
+            .mockResolvedValueOnce(reply);
+
+        await expect(complete()).resolves.toMatchObject({
+            message: { content: 'hi' },
+        });
         expect(createMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the retry time of the last round only', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        createMock
+            .mockRejectedValueOnce(limited('9'))
+            .mockRejectedValueOnce(limited('2'));
+        const rejected = expect(complete()).rejects.toMatchObject({
+            statusCode: 429,
+            fields: expect.objectContaining({ retryAfter: 2 }),
+        });
+        await vi.waitFor(() =>
+            expect(isRouteUnhealthy('infron', 'infron:qwen/qwq-max')).toBe(
+                true,
+            ),
+        );
+        await vi.advanceTimersByTimeAsync(9_100);
+        await rejected;
     });
 
     it('waits for the longest retry time across all routes', async () => {
@@ -1839,6 +1906,17 @@ describe('ChatCompletionDriver retry after a rate limit', () => {
             fields: expect.objectContaining({ retryAfter: 60 }),
         });
         expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rounds a fractional retry time up to whole seconds', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-03T12:00:00.600Z'));
+        createMock.mockRejectedValue(limited('Thu, 03 Dec 2026 12:01:00 GMT'));
+
+        await expect(complete()).rejects.toMatchObject({
+            statusCode: 429,
+            fields: expect.objectContaining({ retryAfter: 60 }),
+        });
     });
 
     it('returns the 429 at once with fallback: false', async () => {
