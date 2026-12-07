@@ -24,7 +24,7 @@ import type { Actor } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import { Controller, Get, Post } from '../../core/http/decorators.js';
-import { asRecord } from '../../core/http/requestBody.js';
+import { asNumber, asRecord } from '../../core/http/requestBody.js';
 import {
     FS_ROUTE_REFUSAL,
     type ResourceDescriptor,
@@ -557,7 +557,7 @@ export class FSController extends PuterController {
             userId,
             normalizedPath,
             normalizedPath,
-            Number(requestBody.fileMetadata.size ?? 0),
+            asNumber(requestBody.fileMetadata.size ?? 0),
             requestBody.guiMetadata,
         );
         const response = await this.services.fs.write(
@@ -1991,7 +1991,7 @@ export class FSController extends PuterController {
         if (value === undefined || value === null || value === '') {
             return undefined;
         }
-        const candidate = Number(value);
+        const candidate = asNumber(value);
         if (!Number.isFinite(candidate)) {
             return undefined;
         }
@@ -2699,7 +2699,7 @@ export class FSController extends PuterController {
             return null;
         }
 
-        const size = Number(thumbnailMetadata.size);
+        const size = asNumber(thumbnailMetadata.size);
         if (!Number.isFinite(size) || size < 0) {
             throw new HttpError(
                 400,

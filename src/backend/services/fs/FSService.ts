@@ -33,6 +33,7 @@ import {
 } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import { asNumber } from '../../core/http/requestBody.js';
 import {
     AncestorChain,
     FSEntry,
@@ -46,6 +47,7 @@ import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
     isMissingObjectError,
+    isRejectedPartsError,
 } from '../../stores/fs/S3ObjectStore.js';
 import { toUploadReservationBytes } from '../../stores/fs/UploadReservationStore.js';
 import type {
@@ -272,6 +274,20 @@ const unreachableDestinationError = (): HttpError =>
             legacyCode: 'conflict',
         },
     );
+
+/** An ETag as an object store issues one: printable ASCII, quotes included. */
+const PART_ETAG = /^[\x20-\x7e]{1,256}$/;
+
+function assertUploadId(uploadId: unknown): asserts uploadId is string {
+    if (typeof uploadId === 'string' && uploadId.length > 0) return;
+    throw new HttpError(
+        400,
+        uploadId ? 'Invalid uploadId' : 'Missing uploadId',
+        {
+            legacyCode: 'bad_request',
+        },
+    );
+}
 
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
@@ -742,7 +758,7 @@ export class FSService extends PuterService {
             });
         }
 
-        const size = Number(metadata.size);
+        const size = asNumber(metadata.size);
         if (!Number.isFinite(size) || size < 0) {
             throw new HttpError(400, 'Invalid file size', {
                 legacyCode: 'bad_request',
@@ -1470,15 +1486,86 @@ export class FSService extends PuterService {
     }
 
     #toMultipartParts(
-        parts: CompleteWriteRequest['parts'],
+        parts: unknown,
+        partCount: number | null,
     ): MultipartCompletePart[] {
-        if (!parts || parts.length === 0) {
+        if (!parts) {
             return [];
         }
-        return parts.map((part) => ({
-            partNumber: Number(part.partNumber),
-            etag: part.etag,
-        }));
+        const invalid = () =>
+            new HttpError(400, 'Invalid parts', { legacyCode: 'bad_request' });
+        if (!Array.isArray(parts)) {
+            throw invalid();
+        }
+        const seen = new Set<number>();
+        return parts.map((part: Partial<MultipartCompletePart> | null) => {
+            const partNumber = asNumber(part?.partNumber);
+            const etag = part?.etag;
+            if (
+                !Number.isInteger(partNumber) ||
+                partNumber <= 0 ||
+                (partCount !== null && partNumber > partCount) ||
+                seen.has(partNumber) ||
+                typeof etag !== 'string' ||
+                !PART_ETAG.test(etag)
+            ) {
+                throw invalid();
+            }
+            seen.add(partNumber);
+            return { partNumber, etag };
+        });
+    }
+
+    async #completeMultipartObject(
+        session: PendingUploadSession,
+        createInput: FSEntryCreateInput,
+        parts: unknown,
+    ): Promise<void> {
+        if (!session.multipartUploadId) {
+            throw new HttpError(
+                400,
+                'Multipart upload id missing from session',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
+        const completeParts = this.#toMultipartParts(
+            parts,
+            session.multipartPartCount,
+        );
+        if (completeParts.length === 0) {
+            throw new HttpError(
+                400,
+                'Multipart upload completion requires parts',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
+        try {
+            await this.stores.s3Object.completeMultipartUpload(
+                {
+                    bucket:
+                        session.bucket ??
+                        createInput.bucket ??
+                        this.#resolveBucket(),
+                    objectKey: session.objectKey,
+                    multipartUploadId: session.multipartUploadId,
+                    parts: completeParts,
+                },
+                session.bucketRegion ??
+                    createInput.bucketRegion ??
+                    this.#resolveBucketRegion(),
+            );
+        } catch (error) {
+            if (!isRejectedPartsError(error)) {
+                throw error;
+            }
+            throw new HttpError(
+                400,
+                'Multipart upload parts were not accepted',
+                { legacyCode: 'bad_request' },
+            );
+        }
     }
 
     #parseSessionMetadata(session: PendingUploadSession): FSEntryCreateInput {
@@ -2959,6 +3046,7 @@ export class FSService extends PuterService {
         if (uploadIds.length === 0) {
             return [];
         }
+        for (const uploadId of uploadIds) assertUploadId(uploadId);
         const sessions =
             await this.stores.fsEntry.getPendingEntriesBySessionIds(uploadIds);
         return sessions.map((session) => {
@@ -2982,11 +3070,7 @@ export class FSService extends PuterService {
         request: SignMultipartPartsRequest,
         preloadedSession?: PendingUploadSession,
     ): Promise<SignMultipartPartsResponse> {
-        if (!request?.uploadId) {
-            throw new HttpError(400, 'Missing uploadId', {
-                legacyCode: 'bad_request',
-            });
-        }
+        assertUploadId(request?.uploadId);
         if (
             !Array.isArray(request.partNumbers) ||
             request.partNumbers.length === 0
@@ -2997,7 +3081,7 @@ export class FSService extends PuterService {
         }
 
         const uniquePartNumbers = Array.from(
-            new Set(request.partNumbers.map((value) => Number(value))),
+            new Set(request.partNumbers.map((value) => asNumber(value))),
         );
         if (
             uniquePartNumbers.some(
@@ -3495,6 +3579,7 @@ export class FSService extends PuterService {
         userId: number,
         completeWriteRequest: CompleteWriteRequest,
     ): Promise<CompleteWriteResponse> {
+        assertUploadId(completeWriteRequest.uploadId);
         // Read here, not taken from the caller's access check: an abort or a
         // second completion landing during that check must still get a 409.
         const session = await this.stores.fsEntry.getPendingEntryBySessionId(
@@ -3532,38 +3617,10 @@ export class FSService extends PuterService {
 
         try {
             if (session.uploadMode === 'multipart') {
-                if (!session.multipartUploadId) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload id missing from session',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                const completeParts = this.#toMultipartParts(
+                await this.#completeMultipartObject(
+                    session,
+                    createInput,
                     completeWriteRequest.parts,
-                );
-                if (completeParts.length === 0) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload completion requires parts',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                await this.stores.s3Object.completeMultipartUpload(
-                    {
-                        bucket:
-                            session.bucket ??
-                            createInput.bucket ??
-                            this.#resolveBucket(),
-                        objectKey: session.objectKey,
-                        multipartUploadId: session.multipartUploadId,
-                        parts: completeParts,
-                    },
-                    session.bucketRegion ??
-                        createInput.bucketRegion ??
-                        this.#resolveBucketRegion(),
                 );
             }
 
@@ -3664,6 +3721,7 @@ export class FSService extends PuterService {
         const uploadIds = completeWriteRequests.map(
             (request) => request.uploadId,
         );
+        for (const uploadId of uploadIds) assertUploadId(uploadId);
         const uniqueUploadIds = new Set(uploadIds);
         if (uniqueUploadIds.size !== uploadIds.length) {
             throw new HttpError(
@@ -3743,41 +3801,13 @@ export class FSService extends PuterService {
             (item) => item.session.uploadMode === 'multipart',
         );
         const multipartCompletions = await Promise.allSettled(
-            multipartItems.map(async (item) => {
-                if (!item.session.multipartUploadId) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload id missing from session',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                const completeParts = this.#toMultipartParts(
+            multipartItems.map((item) =>
+                this.#completeMultipartObject(
+                    item.session,
+                    item.finalData,
                     item.request.parts,
-                );
-                if (completeParts.length === 0) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload completion requires parts',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                await this.stores.s3Object.completeMultipartUpload(
-                    {
-                        bucket:
-                            item.session.bucket ??
-                            item.finalData.bucket ??
-                            this.#resolveBucket(),
-                        objectKey: item.session.objectKey,
-                        multipartUploadId: item.session.multipartUploadId,
-                        parts: completeParts,
-                    },
-                    item.session.bucketRegion ??
-                        item.finalData.bucketRegion ??
-                        this.#resolveBucketRegion(),
-                );
-            }),
+                ),
+            ),
         );
 
         const failedMultipartItems: Array<{
@@ -3963,6 +3993,7 @@ export class FSService extends PuterService {
     }
 
     async abortUrlWrite(userId: number, uploadId: string): Promise<void> {
+        assertUploadId(uploadId);
         const session =
             await this.stores.fsEntry.getPendingEntryBySessionId(uploadId);
         if (!session) {
