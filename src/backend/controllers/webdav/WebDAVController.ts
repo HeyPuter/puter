@@ -87,7 +87,10 @@ import {
     peekRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
 import { assertActorHasCredits } from '../../services/metering/enforcement.js';
-import { SignInRefusedError } from '../../services/auth/SignInService.js';
+import {
+    secondFactorLimitError,
+    SignInRefusedError,
+} from '../../services/auth/SignInService.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { runAfterResponse } from '../auth/webSession.js';
 import { isCharsetMismatch } from '../../util/dbError.js';
@@ -473,17 +476,28 @@ export class WebDAVController extends PuterController {
 
         // An address with no sign-in in the last day is held by the
         // wrong-password budgets before anything the password decides, so a
-        // spent budget answers every password alike.
-        const attempt = client.recent
-            ? null
-            : await this.#reservePasswordAttempt(user, client.known);
+        // spent budget answers every password alike. A right password then
+        // reserves its code check in the account's wrong-code budget.
+        const [attempt, codeAttempt] = await Promise.all([
+            client.recent
+                ? null
+                : this.#reservePasswordAttempt(user, client.known),
+            otpEnabled && baseOk
+                ? this.services.signIn.reserveSecondFactorAttempt(user)
+                : null,
+        ]);
         if (attempt?.locked) {
             void attempt.release();
+            void codeAttempt?.release();
             this.services.signIn.logLockedPassword(req, user, 'webdav', baseOk);
             // The address's bucket only: the account's would let refused
             // sign-ins block the addresses the lock exempts.
             await this.#recordAuthFailure(req, null);
             throw passwordLockedError();
+        }
+        if (codeAttempt && !codeAttempt.ok) {
+            void attempt?.release();
+            throw secondFactorLimitError();
         }
 
         const passwordOk =
@@ -497,6 +511,7 @@ export class WebDAVController extends PuterController {
                     )));
 
         if (!passwordOk) {
+            // A wrong code keeps its reservation as the charge.
             await Promise.all([
                 this.#recordAuthFailure(req, failureAccount),
                 baseOk
@@ -508,8 +523,9 @@ export class WebDAVController extends PuterController {
                 .send('Invalid credentials');
             return null;
         }
-        // A right password spends nothing.
+        // A right password and code spend nothing.
         void attempt?.release();
+        void codeAttempt?.release();
 
         // An administrator-issued temporary password that was never replaced
         // dies here as it does at /login, rather than living on over DAV.

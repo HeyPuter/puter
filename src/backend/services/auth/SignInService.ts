@@ -138,6 +138,22 @@ const regionalPasswordBackend = (): 'redis' | undefined =>
         : undefined;
 
 /**
+ * Wrong second-factor codes per account, shared by every place a TOTP or
+ * recovery code is checked. Reserved before each check, kept on a wrong code.
+ */
+const SECOND_FACTOR_FAILURE_LIMIT: FailureLimit = {
+    scope: 'login-2fa-failure',
+    limit: 10,
+    window: 30 * 60_000,
+};
+
+/** The refusal while the account's wrong-code budget is spent. */
+export const secondFactorLimitError = (): HttpError =>
+    new HttpError(429, 'Too many incorrect codes. Try again later.', {
+        legacyCode: 'too_many_requests',
+    });
+
+/**
  * One lockout alarm and owner email a day per account and password, in every
  * region.
  */
@@ -535,6 +551,19 @@ export class SignInService extends PuterService {
                 await Promise.all(reservations.map((r) => r.release()));
             },
         };
+    }
+
+    /**
+     * Reserve one check of a TOTP or recovery code in the account's wrong-code
+     * budget. `ok` is false once it's spent. A wrong code keeps the reservation
+     * as its charge; `release` gives it back after a right one and never
+     * rejects.
+     */
+    async reserveSecondFactorAttempt(
+        user: Pick<UserRow, 'uuid'>,
+    ): Promise<{ ok: boolean; release: () => Promise<void> }> {
+        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
+        return reserveRateLimit(`${scope}:${user.uuid}`, limit, window);
     }
 
     /**

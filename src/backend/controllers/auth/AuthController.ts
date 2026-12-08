@@ -38,7 +38,6 @@ import { isAppActor, isPlainUserActor, makeActor } from '../../core/actor.js';
 import {
     checkRateLimit,
     consumeRouteRateLimit,
-    peekRateLimit,
     peekRouteRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
 import {
@@ -144,7 +143,10 @@ import {
     type PreludeRefusal,
 } from '../../clients/prelude/PreludeClient.js';
 import { PuterController } from '../types.js';
-import type { SignInInput } from '../../services/auth/SignInService.js';
+import {
+    secondFactorLimitError,
+    type SignInInput,
+} from '../../services/auth/SignInService.js';
 import { claimOnce } from '../../util/kvClaim.js';
 import {
     chargeFailure,
@@ -294,16 +296,6 @@ const CHANGE_USERNAME_ATTEMPT_LIMIT = {
     limit: 10,
     window: 60 * 60_000,
     key: 'user',
-} as const;
-
-/**
- * Wrong second-factor codes per account, shared by `/login/otp` and
- * `/login/recovery-code`. Charged only on a wrong code.
- */
-const SECOND_FACTOR_FAILURE_LIMIT = {
-    scope: 'login-2fa-failure',
-    limit: 10,
-    window: 30 * 60_000,
 } as const;
 
 /** Wrong email confirmation codes per account. Charged only on a wrong code. */
@@ -772,11 +764,12 @@ export class AuthController extends PuterController {
     async handleLoginOtp(req: Request, res: Response): Promise<void> {
         const { token, code, decoded, user } =
             await this.#beginSecondFactor(req);
+        const release = await this.#reserveSecondFactorAttempt(user);
         if (!verifyOtp(user.username, user.otp_secret, code)) {
-            await this.#recordSecondFactorFailure(user.uuid);
             res.json({ proceed: false });
             return;
         }
+        await release();
         await this.#consumeOtpLoginToken(token);
         dropUsedCredentials(req, 'token', 'code');
 
@@ -892,23 +885,28 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
+        const release = await this.#reserveSecondFactorAttempt(user);
         const hashed = hashRecoveryCode(code);
         const codes = ((user.otp_recovery_codes as string) || '')
             .split(',')
             .filter(Boolean);
-        const idx = codes.indexOf(hashed);
-        if (idx === -1) {
-            await this.#recordSecondFactorFailure(user.uuid);
+        if (!codes.includes(hashed)) {
             res.json({ proceed: false });
             return;
         }
-        await this.#consumeOtpLoginToken(token);
+        try {
+            await this.#consumeOtpLoginToken(token);
+        } catch (e) {
+            await release();
+            throw e;
+        }
 
+        // A code another request redeemed first counts as a wrong one.
         if (!(await this.stores.user.consumeOtpRecoveryCode(user.id, hashed))) {
-            await this.#recordSecondFactorFailure(user.uuid);
             res.json({ proceed: false });
             return;
         }
+        await release();
         dropUsedCredentials(req, 'token', 'code');
 
         await this.#enforceAuthIdMatch(req, user, decoded.auth_id ?? null);
@@ -924,8 +922,7 @@ if (window.opener) {
 
     /**
      * The checks both second-factor legs open with: the `otp-login` token from
-     * `/login` is valid, its account exists, isn't suspended, and has
-     * wrong-code budget left.
+     * `/login` is valid, and its account exists and isn't suspended.
      */
     async #beginSecondFactor(req: Request): Promise<{
         token: string;
@@ -978,7 +975,6 @@ if (window.opener) {
             });
         }
 
-        await this.#assertSecondFactorAttemptsRemain(user.uuid);
         return { token, code, decoded, user };
     }
 
@@ -4805,18 +4801,18 @@ if (window.opener) {
             typeof code === 'string' &&
             /^[A-Z0-9]{8}$/.test(code)
         ) {
-            await this.#assertSecondFactorAttemptsRemain(user.uuid);
+            const release = await this.#reserveSecondFactorAttempt(user);
             const consumed = await this.stores.user.consumeOtpRecoveryCode(
                 user.id,
                 hashRecoveryCode(code),
             );
             if (!consumed) {
-                await this.#recordSecondFactorFailure(user.uuid);
                 throw new HttpError(401, 'Incorrect code.', {
                     legacyCode: 'code_mismatch',
                     fields: { factor: 'otp' },
                 });
             }
+            await release();
         } else {
             this.#requireAccountTwoFactor(user, code);
         }
@@ -5183,20 +5179,17 @@ if (window.opener) {
     }
 
     /**
-     * Refuse once an account's wrong-code budget is spent, before checking the
-     * code.
+     * Reserve a code check in the account's wrong-code budget, refusing once
+     * it's spent. A wrong code keeps the reservation; call the returned
+     * function after a right one.
      */
-    async #assertSecondFactorAttemptsRemain(userUid: string): Promise<void> {
-        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
-        if (await peekRateLimit(`${scope}:${userUid}`, limit, window)) return;
-        throw new HttpError(429, 'Too many incorrect codes. Try again later.', {
-            legacyCode: 'too_many_requests',
-        });
-    }
-
-    async #recordSecondFactorFailure(userUid: string): Promise<void> {
-        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
-        await checkRateLimit(`${scope}:${userUid}`, limit, window);
+    async #reserveSecondFactorAttempt(
+        user: UserRow,
+    ): Promise<() => Promise<void>> {
+        const { ok, release } =
+            await this.services.signIn.reserveSecondFactorAttempt(user);
+        if (!ok) throw secondFactorLimitError();
+        return release;
     }
 
     async #sendPasswordChangeNotification(user: {
