@@ -313,12 +313,6 @@ export class AppStore extends PuterStore {
         return rows.length > 0;
     }
 
-    /** `getById` from the primary, skipping the cache. */
-    async getByIdOnPrimary(appId) {
-        if (typeof appId !== 'number') return null;
-        return this.#readFromDb('id', appId, { primary: true });
-    }
-
     /** Cache-free existence check against the primary. */
     async existsOnPrimary(appId) {
         if (appId === undefined || appId === null) return false;

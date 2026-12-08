@@ -1162,7 +1162,7 @@ describe('WorkerDriver.destroy with a configured deploy backend', () => {
             messages: [],
             result: { id: name },
         });
-        expect(deleteCalls()).toHaveLength(3);
+        expect(deleteCalls()).toHaveLength(2);
         expect(
             await server.stores.subdomain.getBySubdomain(
                 `workers.puter.${name}`,
@@ -1289,10 +1289,9 @@ describe('WorkerDriver operator teardown (INTERNAL_ADMIN_DESTROY)', () => {
             },
         ]);
 
-        // Both deletes are the teardown's own (the second catches a redeploy
-        // that raced it); the driver's listener leaves the script alone.
+        // The driver's own listener hears this and leaves the script alone.
         await new Promise((r) => setTimeout(r, 50));
-        expect(deleteCalls()).toHaveLength(2);
+        expect(deleteCalls()).toHaveLength(1);
     });
 
     it('reports a refused edge delete as 502 and keeps the row and session', async () => {
@@ -1465,7 +1464,7 @@ describe('WorkerDriver operator teardown (INTERNAL_ADMIN_DESTROY)', () => {
         expect(seen).toEqual([]);
 
         await target[INTERNAL_ADMIN_DESTROY]({ uuid: row.uuid });
-        expect(deleteCalls()).toHaveLength(3);
+        expect(deleteCalls()).toHaveLength(2);
         expect(await rowOf(name)).toBeNull();
     });
 
@@ -1474,7 +1473,7 @@ describe('WorkerDriver operator teardown (INTERNAL_ADMIN_DESTROY)', () => {
         const first = (await rowOf(name))!;
         await target[INTERNAL_ADMIN_DESTROY]({ uuid: first.uuid });
         await new Promise((r) => setTimeout(r, 50));
-        expect(deleteCalls()).toHaveLength(2);
+        expect(deleteCalls()).toHaveLength(1);
 
         // Same name, new row: a delete announced for it is not the one above.
         await inCtx(actor, () =>
@@ -1498,7 +1497,7 @@ describe('WorkerDriver operator teardown (INTERNAL_ADMIN_DESTROY)', () => {
         );
 
         await waitFor(
-            async () => deleteCalls().length === 3,
+            async () => deleteCalls().length === 2,
             'edge delete for the re-created worker',
         );
     });
@@ -2475,7 +2474,6 @@ describe('WorkerDriver when a folder holding worker sources is trashed', () => {
             'trashed folder worker removal',
         );
         expect(deleteCalls().map((call) => call[0])).toEqual([
-            `${SCRIPTS_BASE}/${inside}/`,
             `${SCRIPTS_BASE}/${inside}/`,
         ]);
         expect(

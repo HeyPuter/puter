@@ -108,7 +108,7 @@ describe('WorkerDriver on an app delete cascade', () => {
         );
     });
 
-    it('refuses to redeploy a row whose app is gone instead of minting an account token', async () => {
+    const deployedForApp = async () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
             ok: true,
             status: 200,
@@ -161,6 +161,16 @@ describe('WorkerDriver on an app delete cascade', () => {
             } as never);
             await driver.create({ appId: app.uid, workerName, filePath });
         });
+        const redeployWithNoApp = () =>
+            runWithContext({ actor }, () =>
+                driver.create({ appId: '', workerName, filePath }),
+            );
+        return { fetchSpy, created, app, workerName, redeployWithNoApp };
+    };
+
+    it('refuses to redeploy a row whose app is gone instead of minting an account token', async () => {
+        const { fetchSpy, created, app, workerName, redeployWithNoApp } =
+            await deployedForApp();
         const stale = await server.stores.subdomain.getBySubdomain(
             `${WORKER_SUBDOMAIN_PREFIX}${workerName}`,
         );
@@ -172,11 +182,9 @@ describe('WorkerDriver on an app delete cascade', () => {
             stale,
         );
         fetchSpy.mockClear();
-        await expect(
-            runWithContext({ actor }, () =>
-                driver.create({ appId: '', workerName, filePath }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 404 });
+        await expect(redeployWithNoApp()).rejects.toMatchObject({
+            statusCode: 404,
+        });
         expect(fetchSpy).not.toHaveBeenCalled();
         expect(
             await server.stores.session.getWorker(created.id, {
@@ -184,5 +192,17 @@ describe('WorkerDriver on an app delete cascade', () => {
                 workerName,
             }),
         ).toBeNull();
+    });
+
+    it('redeploys a row whose app the cache and replica have not caught up on', async () => {
+        const { fetchSpy, app, redeployWithNoApp } = await deployedForApp();
+        vi.spyOn(server.stores.app, 'getById').mockResolvedValue(null);
+        const primary = vi.spyOn(server.stores.app, 'existsOnPrimary');
+        fetchSpy.mockClear();
+
+        await expect(redeployWithNoApp()).resolves.toMatchObject({
+            success: true,
+        });
+        expect(primary).toHaveBeenCalledWith(app.id);
     });
 });
