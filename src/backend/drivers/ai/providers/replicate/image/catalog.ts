@@ -9426,13 +9426,57 @@ export const ADDITIONAL_REPLICATE_IMAGE_MODELS: ReplicateImageModel[] = [
         costs_currency: 'usd-cents',
         index_cost_key: 'output',
         costs: {
-            output: 4,
+            output: 8,
+            input_mp: 1,
+            'output:low:1k': 4,
+            'input_mp:low:1k': 1,
+            'output:low:2k': 6,
+            'input_mp:low:2k': 1,
+            'output:medium:1k': 6,
+            'input_mp:medium:1k': 1,
+            'output:medium:2k': 8,
+            'input_mp:medium:2k': 1,
         },
         billingScheme: 'metered',
         billingRates: [
             {
+                when: {
+                    quality: 'low',
+                    resolution: '1k',
+                },
                 costs: {
                     output: 4,
+                    input_mp: 1,
+                },
+            },
+            {
+                when: {
+                    quality: 'low',
+                    resolution: '2k',
+                },
+                costs: {
+                    output: 6,
+                    input_mp: 1,
+                },
+            },
+            {
+                when: {
+                    quality: 'medium',
+                    resolution: '1k',
+                },
+                costs: {
+                    output: 6,
+                    input_mp: 1,
+                },
+            },
+            {
+                when: {
+                    quality: 'medium',
+                    resolution: '2k',
+                },
+                costs: {
+                    output: 8,
+                    input_mp: 1,
                 },
             },
         ],
