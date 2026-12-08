@@ -19,6 +19,7 @@
 
 import type {
     IChatModel,
+    ModelCost,
     ModelPricingOverride,
 } from '../../../interfaces/chat/types.js';
 
@@ -42,7 +43,7 @@ const longPromptRates = (
 });
 
 // Hardcoded from https://models.dev/api.json
-export const ALIBABA_MODELS: IChatModel[] = [
+const CURATED_MODELS: IChatModel[] = [
     {
         puterId: 'alibaba:mindlab/macaron-v1.1-venti-pro',
         id: 'mindlab/macaron-v1.1-venti-pro',
@@ -1255,3 +1256,39 @@ export const ALIBABA_MODELS: IChatModel[] = [
         },
     },
 ];
+
+/**
+ * Models whose explicit cache writes Alibaba does not bill at 125% of the input
+ * rate. https://www.alibabacloud.com/help/en/model-studio/context-cache
+ */
+const OWN_CACHE_WRITE_PRICE = new Set([
+    'qwen4-max',
+    'qwen4-35b-a3b',
+    'qwen3.8-flash',
+    'kimi-k3',
+    'kimi-k3.1-pro',
+    'mindlab/macaron-v1-tall',
+    'mindlab/macaron-v1.1-venti',
+    'mindlab/macaron-v1.1-coding-venti',
+    'mindlab/macaron-v1.1-venti-pro',
+]);
+
+const withCacheWriteRate = (costs: ModelCost): ModelCost =>
+    costs.prompt_tokens === undefined
+        ? costs
+        : { ...costs, cache_write_tokens: costs.prompt_tokens * 1.25 };
+
+export const ALIBABA_MODELS: IChatModel[] = CURATED_MODELS.map((model) =>
+    OWN_CACHE_WRITE_PRICE.has(model.id)
+        ? model
+        : {
+              ...model,
+              costs: withCacheWriteRate(model.costs),
+              ...(model.pricingOverrides && {
+                  pricingOverrides: model.pricingOverrides.map((override) => ({
+                      ...override,
+                      costs: withCacheWriteRate(override.costs),
+                  })),
+              }),
+          },
+);

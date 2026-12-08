@@ -736,6 +736,68 @@ describe('AlibabaProvider.complete non-stream output', () => {
     });
 
     it.each([
+        ['qwen-plus', 10_000, 0, 9_000, 1_000 * 40 + 9_000 * 50 + 100 * 120],
+        [
+            'qwen-plus',
+            300_000,
+            0,
+            290_000,
+            10_000 * 120 + 290_000 * 150 + 100 * 360,
+        ],
+        [
+            'qwen3.6-plus',
+            300_000,
+            100_000,
+            150_000,
+            50_000 * 200 + 150_000 * 250 + 100_000 * 20 + 100 * 600,
+        ],
+        ['qwen3.8-flash', 10_000, 0, 9_000, 10_000 * 15 + 100 * 47],
+        [
+            'mindlab/macaron-v1.1-venti-pro',
+            10_000,
+            0,
+            9_000,
+            10_000 * 200 + 100 * 1000,
+        ],
+    ])(
+        'bills an explicit cache write on %s (prompt %i, read %i, written %i) at %i µ¢',
+        async (model, promptTokens, cachedTokens, writtenTokens, total) => {
+            const { provider } = makeProvider();
+            createMock.mockResolvedValueOnce({
+                choices: [
+                    {
+                        message: { content: 'ok', role: 'assistant' },
+                        finish_reason: 'stop',
+                    },
+                ],
+                usage: {
+                    prompt_tokens: promptTokens,
+                    completion_tokens: 100,
+                    total_tokens: promptTokens + 100,
+                    prompt_tokens_details: {
+                        cached_tokens: cachedTokens,
+                        cache_creation_input_tokens: writtenTokens,
+                    },
+                },
+            });
+
+            await withTestActor(() =>
+                provider.complete({
+                    model,
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            );
+
+            const [, , , overrides] = recordSpy.mock.calls[0]!;
+            const charged = Object.values(overrides ?? {}).reduce(
+                (sum, cost) => sum + cost,
+                0,
+            );
+            expect(charged).toBeCloseTo(total, 6);
+        },
+    );
+
+    it.each([
         [{ image_tokens: 27, text_tokens: 11 }, { image_tokens: 27 }],
         [
             { video_tokens: 130, audio_tokens: 27, text_tokens: 7 },

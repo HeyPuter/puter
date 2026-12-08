@@ -42,6 +42,28 @@ const MEDIA_USAGE_KEYS = [
     'video_tokens',
 ] as const;
 
+const withCacheWriteTokens = (
+    source: UsageSource,
+    model: IChatModel,
+): UsageSource => {
+    const details = source.usage?.prompt_tokens_details as
+        Record<string, unknown> | undefined;
+    const written = details?.cache_creation_input_tokens;
+    if (
+        model.costs.cache_write_tokens === undefined ||
+        typeof written !== 'number' ||
+        !(written > 0)
+    )
+        return source;
+    return {
+        ...source,
+        usage: {
+            ...source.usage,
+            prompt_tokens_details: { ...details, cache_write_tokens: written },
+        },
+    };
+};
+
 export class AlibabaProvider extends OpenAICompatProvider {
     #apiBaseUrl: string;
     #apiKey: string;
@@ -67,6 +89,7 @@ export class AlibabaProvider extends OpenAICompatProvider {
                 // The prompt tokens other than media, billed as the prompt.
                 'prompt_tokens_details.text_tokens',
                 'completion_tokens_details.text_tokens',
+                'prompt_tokens_details.cache_creation_input_tokens',
             ]),
         });
         this.#apiBaseUrl = (
@@ -87,7 +110,10 @@ export class AlibabaProvider extends OpenAICompatProvider {
      * where it has one, and so is the output of a prompt that carries any.
      */
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
-        const metered = super.meteredUsage(source, model);
+        const metered = super.meteredUsage(
+            withCacheWriteTokens(source, model),
+            model,
+        );
         if (!metered) return undefined;
         const base = metered.usage;
         const usage = { ...base };
