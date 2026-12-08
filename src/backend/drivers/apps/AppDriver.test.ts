@@ -2633,6 +2633,43 @@ describe('AppDriver hosted-subdomain ownership check', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
+    it("rejects another user's subdomain written with a trailing dot", async () => {
+        const owner = await makeUser();
+        const intruder = await makeUser();
+        const sub = uniqueName('dotted');
+        await server.stores.subdomain.create({
+            userId: owner.userId,
+            subdomain: sub,
+        });
+        const dotted = `https://${sub}.site.puter.localhost./`;
+
+        await expect(
+            withActor(intruder.actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('app'),
+                        title: 'x',
+                        index_url: dotted,
+                    },
+                }),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'subdomain_not_owned',
+        });
+
+        const created = await withActor(owner.actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('app'),
+                    title: 'x',
+                    index_url: dotted,
+                },
+            }),
+        );
+        expect(created.uid).toEqual(expect.any(String));
+    });
+
     // -- Launch guard: the backing subdomain can disappear AFTER the app
     // was created (deleted by its owner, then reclaimable by anyone). The
     // read path must refuse to launch so the GUI never appends the launch

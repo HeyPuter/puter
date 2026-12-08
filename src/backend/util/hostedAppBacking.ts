@@ -127,7 +127,8 @@ export function extractPuterHostedSubdomain(
 
     let hostname: string;
     try {
-        hostname = new URL(indexUrl).hostname.toLowerCase();
+        // A trailing dot names the same host.
+        hostname = new URL(indexUrl).hostname.toLowerCase().replace(/\.+$/, '');
     } catch {
         return null;
     }
