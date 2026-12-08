@@ -1568,6 +1568,53 @@ describe('sign-in pipeline', () => {
                     ).toEqual([true]);
                 });
 
+                it.each([
+                    ['/card-verification/setup', 'puter.card-verification.setup'],
+                    [
+                        '/card-verification/confirm',
+                        'puter.card-verification.confirm',
+                    ],
+                ] as const)('remembers one that signs in while %s switches the card gate off', async (route, hook) => {
+                    const { username, user } = await cardGatedAccount();
+                    const owner = await login(username);
+                    listen(hook, (event) => {
+                        event.enabled = false;
+                    });
+                    let late: Awaited<ReturnType<typeof login>> | undefined;
+                    const update = env.server.stores.user.update.bind(
+                        env.server.stores.user,
+                    );
+                    vi.spyOn(env.server.stores.user, 'update').mockImplementation(
+                        async (...args: Parameters<typeof update>) => {
+                            if (
+                                !late &&
+                                args[0] === user.id &&
+                                args[1].requires_card_verification === 0
+                            )
+                                late = await login(username);
+                            return update(...args);
+                        },
+                    );
+                    const response = await fetch(new URL(route, env.apiOrigin), {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            authorization: `Bearer ${String(owner.body.token)}`,
+                        },
+                        body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                    });
+                    expect(await response.json()).toMatchObject({
+                        disabled: true,
+                    });
+                    vi.mocked(env.server.stores.user.update).mockRestore();
+                    await loadDesktop(late!);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            late!.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
                 it('remembers it once a phone-verified listener waives the card', async () => {
                     stubSms();
                     const { username, user } = await cardGatedAccount();
