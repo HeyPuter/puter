@@ -5169,8 +5169,9 @@ export class FSService extends PuterService {
 
             if (!input.descendantsOnly) {
                 // Checked above when not recursive.
-                if (input.recursive) await this.#deleteEmptied(entry);
-                else await this.stores.fsEntry.deleteEntry(entry);
+                if (input.recursive) {
+                    await this.#deleteEmptied(entry, { survivors });
+                } else await this.stores.fsEntry.deleteEntry(entry);
                 this.#emitRemoveEvents([entry], survivors);
             }
             return;
@@ -5220,17 +5221,13 @@ export class FSService extends PuterService {
             delayMs: PURGE_HOLD_MS,
         });
         await fsEntry.moveChildrenToPurgeRoot(trash, root);
-        await tasks.invoke(PURGE_TASK, root.uuid, purge);
         // An entry linked the old way, or one trashed during the move, stayed
-        // behind.
+        // behind. It moves before the purge starts, which deletes an empty root.
         if (await fsEntry.hasChildren(trash)) {
-            if ((await fsEntry.adoptUnlinkedChildren([trash])) > 0) {
-                await fsEntry.moveChildrenToPurgeRoot(trash, root);
-            }
-            await this.#removeDescendants(trash, {
-                survivors: this.#memoizedChain(trash.path),
-            });
+            await fsEntry.adoptUnlinkedChildren([trash]);
+            await fsEntry.moveChildrenToPurgeRoot(trash, root);
         }
+        await tasks.invoke(PURGE_TASK, root.uuid, purge);
     }
 
     /** Delete a purge root and everything in it. Done if it is already gone. */
@@ -5238,33 +5235,47 @@ export class FSService extends PuterService {
         const root =
             await this.stores.fsEntry.getEntryByUuidFromPrimary(rootUid);
         if (!root || !isPurgeRoot(root)) return;
-        const emptied = await this.#removeDescendants(root, {
+        const options = {
             survivors: this.#memoizedChain(root.path),
             proceed: async () => !signal.aborted,
-            fromPrimary: true,
-        });
+        };
+        const emptied =
+            (await this.#removeDescendants(root, {
+                ...options,
+                fromPrimary: true,
+            })) && (await this.#deleteEmptied(root, options));
         if (!emptied) signal.throwIfAborted();
-        await this.#deleteEmptied(root);
     }
 
     /**
      * Delete a directory whose contents were just removed. Refuses while it
      * holds anything: the row delete would cascade over entries whose objects
-     * are still stored.
+     * are still stored. False if `proceed` stopped it.
      */
-    async #deleteEmptied(directory: FSEntry): Promise<void> {
+    async #deleteEmptied(
+        directory: FSEntry,
+        options: {
+            survivors?: () => Promise<AncestorChain>;
+            proceed?: () => Promise<boolean>;
+        } = {},
+    ): Promise<boolean> {
         const { fsEntry } = this.stores;
         if (await fsEntry.hasChildren(directory)) {
             // Rows linked to it by `parent_id` alone, which no walk saw.
             if ((await fsEntry.adoptUnlinkedChildren([directory])) === 0) {
                 throw storageRemovalFailed(1);
             }
-            await this.#removeDescendants(directory, { fromPrimary: true });
+            const emptied = await this.#removeDescendants(directory, {
+                ...options,
+                fromPrimary: true,
+            });
+            if (!emptied) return false;
             if (await fsEntry.hasChildren(directory)) {
                 throw storageRemovalFailed(1);
             }
         }
         await fsEntry.deleteEntry(directory);
+        return true;
     }
 
     /**
@@ -5286,6 +5297,7 @@ export class FSService extends PuterService {
         } = {},
     ): Promise<boolean> {
         const { survivors, proceed } = options;
+        let { fromPrimary } = options;
         // Directories that still hold something, by uuid.
         const occupied = new Set<string>();
         let kept = 0;
@@ -5317,7 +5329,10 @@ export class FSService extends PuterService {
                     occupied.has(entry.uuid) ||
                     held.has(entry.id)
                 ) {
-                    if (!undeleted.has(entry.uuid) && !occupied.has(entry.uuid)) {
+                    if (
+                        !undeleted.has(entry.uuid) &&
+                        !occupied.has(entry.uuid)
+                    ) {
                         unlinkedHolders.push(entry);
                     }
                     kept += 1;
@@ -5340,7 +5355,7 @@ export class FSService extends PuterService {
                         return page.filter((entry) => entry.isDir);
                     },
                     removeEntries,
-                    options.fromPrimary,
+                    fromPrimary,
                 );
             } catch (err) {
                 if (err instanceof RemovalStopped) return false;
@@ -5355,6 +5370,8 @@ export class FSService extends PuterService {
                 kept = 0;
                 occupied.clear();
                 unlinkedHolders = [];
+                // A replica may not have the links yet.
+                fromPrimary = true;
                 continue;
             }
             if (kept > 0) throw storageRemovalFailed(kept);
@@ -5408,7 +5425,11 @@ export class FSService extends PuterService {
                 proceed: stillUninstalled,
             });
             if (!emptied || !(await stillUninstalled())) return;
-            await this.#deleteEmptied(root);
+            const deleted = await this.#deleteEmptied(root, {
+                survivors,
+                proceed: stillUninstalled,
+            });
+            if (!deleted) return;
             this.#emitRemoveEvents([root], survivors);
         } catch (err) {
             console.warn('[fs] uninstalled app data removal failed', err);
@@ -5521,12 +5542,16 @@ export class FSService extends PuterService {
         let removed = 0;
         const removeTree = async (directory: FSEntry) => {
             try {
-                const emptied = await this.#removeDescendants(directory, {
-                    proceed: async () => !signal?.aborted,
-                    fromPrimary: true,
-                });
-                if (!emptied) signal?.throwIfAborted();
-                await this.#deleteEmptied(directory);
+                const proceed = async () => !signal?.aborted;
+                const emptied =
+                    (await this.#removeDescendants(directory, {
+                        proceed,
+                        fromPrimary: true,
+                    })) && (await this.#deleteEmptied(directory, { proceed }));
+                if (!emptied) {
+                    signal?.throwIfAborted();
+                    return;
+                }
                 removed += 1;
             } catch (err) {
                 if (!(err instanceof HttpError)) throw err;

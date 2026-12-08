@@ -1353,6 +1353,49 @@ describe('UserAccountService', () => {
             }
         });
 
+        it('closes a seat it could not read before the files on a later run', async () => {
+            const user = await withFiles();
+            installSeatStub(server as never, [user.id]);
+            const seat = {
+                team_uid: `team-${uuidv4()}`,
+                owner_user_id: 1,
+                user_id: user.id,
+                user_uuid: user.uuid,
+                username: user.username,
+            };
+            const capture = vi
+                .spyOn(server.services.team as never, 'captureSeatForBilling')
+                .mockResolvedValueOnce(null as never)
+                .mockResolvedValue(seat as never);
+            const seatDeleted = vi.spyOn(
+                server.services.team as never,
+                'emitSeatDeleted',
+            );
+            const deleteObjects = vi
+                .spyOn(server.stores.s3Object, 'deleteObjects')
+                .mockImplementation(async (input) => input.objectKeys);
+            const restore = quiet();
+            try {
+                await server.services.userAccount.requestDelete(user.id);
+                await server.services.backgroundTasks.sweep();
+                expect(await fresh(user.id)).not.toBeNull();
+
+                deleteObjects.mockRestore();
+                await retryNow(user.id);
+                await server.services.backgroundTasks.sweep();
+
+                expect(await fresh(user.id)).toBeNull();
+                expect(
+                    seatDeleted.mock.calls.filter(([arg]) => arg !== null),
+                ).toEqual([[seat]]);
+            } finally {
+                deleteObjects.mockRestore();
+                capture.mockRestore();
+                seatDeleted.mockRestore();
+                restore();
+            }
+        });
+
         it('retries a failed billing stop before touching the files', async () => {
             const user = await withFiles();
             let calls = 0;

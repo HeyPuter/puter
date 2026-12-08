@@ -8742,12 +8742,23 @@ describe('FSService Empty Trash', () => {
         const trash = (await entryAt(user, '/Trash'))!;
         const batch = FSEntryStore.PURGE_MOVE_BATCH;
         FSEntryStore.PURGE_MOVE_BATCH = 2;
+        const write = vi.spyOn(server.clients.db, 'write');
+        let rowsPerUpdate: number[];
         try {
             await emptyTrash(user);
+            rowsPerUpdate = write.mock.calls.flatMap(([sql]) => {
+                const ids = /^\s*UPDATE fsentries[\s\S]*WHERE id IN \(([?, ]+)\)/.exec(
+                    String(sql),
+                );
+                return ids ? [ids[1]!.split('?').length - 1] : [];
+            });
         } finally {
+            write.mockRestore();
             FSEntryStore.PURGE_MOVE_BATCH = batch;
         }
 
+        // Six children of Trash moved, then five paths below `dir` rewritten.
+        expect(rowsPerUpdate).toEqual([2, 2, 2, 2, 2, 1]);
         expect(await server.stores.fsEntry.hasChildren(trash)).toBe(false);
         const [root] = await purgeRoots(user.userId);
         for (const file of files) {
@@ -9019,14 +9030,56 @@ describe('FSService entries linked only by parent_id', () => {
         );
         await unlinkUid(file);
         const folder = (await entryAt(user, '/Documents/old'))!;
+        const removed: string[] = [];
+        const listener = (_key: string, data: { node?: FSEntry }) => {
+            if (data.node?.uuid) removed.push(data.node.uuid);
+        };
+        server.clients.event.on('fs.remove.node', listener as never);
+        try {
+            await fs.remove(user.userId, { entry: folder, recursive: true });
+        } finally {
+            server.clients.event.off('fs.remove.node', listener as never);
+        }
 
-        await fs.remove(user.userId, { entry: folder, recursive: true });
-
+        expect(removed).toEqual(
+            expect.arrayContaining([file.uuid, folder.uuid]),
+        );
         expect(await rowOf(folder)).toBeNull();
         expect(await rowOf(file)).toBeNull();
         await expect(objectOf(file)).rejects.toMatchObject({
             name: 'NoSuchKey',
         });
+    });
+
+    it('reads the rows it linked from the primary, ahead of a replica', async () => {
+        const user = await makeUser();
+        const file = await writeFile(
+            user,
+            `${user.home}/Documents/old/sub/legacy.txt`,
+            'l',
+            { createMissingParents: true },
+        );
+        await unlinkUid(file);
+        const folder = (await entryAt(user, '/Documents/old'))!;
+        const store = server.stores.fsEntry;
+        const list = store.listChildrenOfParents.bind(store);
+        // A replica that hasn't seen the row linked yet.
+        const lagging = vi
+            .spyOn(store, 'listChildrenOfParents')
+            .mockImplementation(async (parents, options) => {
+                const page = await list(parents, options);
+                return options.fromPrimary
+                    ? page
+                    : page.filter((entry) => entry.uuid !== file.uuid);
+            });
+        try {
+            await fs.remove(user.userId, { entry: folder, recursive: true });
+        } finally {
+            lagging.mockRestore();
+        }
+
+        expect(await rowOf(folder)).toBeNull();
+        expect(await rowOf(file)).toBeNull();
     });
 
     it('purges such a file from a folder emptied out of Trash', async () => {
@@ -9055,9 +9108,26 @@ describe('FSService entries linked only by parent_id', () => {
         });
         await unlinkUid(file);
         const trash = (await entryAt(user, '/Trash'))!;
+        const tasks = server.services.backgroundTasks;
+        const invoke = tasks.invoke.bind(tasks);
+        const leftWhenPurgeStarted: boolean[] = [];
+        const spy = vi
+            .spyOn(tasks, 'invoke')
+            .mockImplementation(async (kind, subject, payload, options) => {
+                if (!options?.delayMs) {
+                    leftWhenPurgeStarted.push(
+                        await server.stores.fsEntry.hasChildren(trash),
+                    );
+                }
+                return invoke(kind, subject, payload, options);
+            });
+        try {
+            await emptyTrash(user);
+        } finally {
+            spy.mockRestore();
+        }
 
-        await emptyTrash(user);
-
+        expect(leftWhenPurgeStarted).toEqual([false]);
         expect(await server.stores.fsEntry.hasChildren(trash)).toBe(false);
         await server.services.backgroundTasks.sweep();
         expect(await rowOf(file)).toBeNull();

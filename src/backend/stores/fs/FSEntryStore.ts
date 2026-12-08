@@ -229,7 +229,8 @@ const storedChildPath = (parent: FSEntry, name: string): string =>
 export class FSEntryStore extends PuterStore {
     /**
      * Rows one statement of an Empty Trash move rewrites, so a large Trash
-     * doesn't hold the primary in one statement. Static so tests can shrink it.
+     * doesn't hold the primary in one statement. Static so tests can shrink
+     * it.
      */
     static PURGE_MOVE_BATCH = 1000;
 
@@ -4239,8 +4240,10 @@ export class FSEntryStore extends PuterStore {
     }
 
     /**
-     * Apply `setClause` to the rows matching `where`, `rows` at a time by id.
-     * Each statement re-checks `where`, so a row changed in between is left.
+     * Apply `setClause` to the rows matching `where`, `rows` at a time, by
+     * parent and then id: `where` must limit `parent_uid`, whose index ends in
+     * the id. Each statement re-checks `where`, so a row changed in between is
+     * left.
      */
     async #rewriteInBatches(
         where: string,
@@ -4250,14 +4253,25 @@ export class FSEntryStore extends PuterStore {
         rows: number,
     ): Promise<number> {
         let affected = 0;
-        let afterId = 0;
+        let after: { parentUid: string; id: number } | null = null;
         for (;;) {
+            const seek = after
+                ? ' AND (parent_uid > ? OR (parent_uid = ? AND id > ?))'
+                : '';
             const page = (await this.clients.db.pread(
-                `SELECT id FROM fsentries WHERE ${where} AND id > ? ORDER BY id LIMIT ?`,
-                [...whereParams, afterId, rows],
-            )) as Array<{ id: number }>;
+                `SELECT id, parent_uid FROM fsentries WHERE ${where}${seek}
+                 ORDER BY parent_uid, id LIMIT ?`,
+                [
+                    ...whereParams,
+                    ...(after
+                        ? [after.parentUid, after.parentUid, after.id]
+                        : []),
+                    rows,
+                ],
+            )) as Array<{ id: number; parent_uid: string }>;
             if (page.length === 0) return affected;
-            afterId = Number(page[page.length - 1]!.id);
+            const last = page[page.length - 1]!;
+            after = { parentUid: last.parent_uid, id: Number(last.id) };
             const result = await this.clients.db.write(
                 `UPDATE fsentries SET ${setClause}
                  WHERE id IN (${page.map(() => '?').join(', ')}) AND ${where}`,
@@ -4430,8 +4444,8 @@ export class FSEntryStore extends PuterStore {
 
     /**
      * Link the rows that point at one of `directories` only by `parent_id` to
-     * it by `parent_uid` too, so a listing, and a walk, finds them. Returns
-     * how many were linked.
+     * it by `parent_uid` too, so a listing, and a walk, finds them. Returns how
+     * many were linked.
      */
     async adoptUnlinkedChildren(directories: FSEntry[]): Promise<number> {
         let linked = 0;
