@@ -5828,9 +5828,9 @@ export class FSService extends PuterService {
         const collision = await this.stores.fsEntry.getEntryByPath(targetPath, {
             foldedNames: true,
         });
+        let replaced: FSEntry | null = null;
         if (collision && collision.uuid !== source.uuid) {
-            name = await this.#resolveMoveCollision(
-                userId,
+            const plan = await this.#planMoveCollision(
                 source,
                 collision,
                 destinationParent,
@@ -5838,6 +5838,29 @@ export class FSService extends PuterService {
                 input,
                 { intoRestrictedTrash },
             );
+            name = plan.name;
+            if (plan.replace) replaced = collision;
+        }
+
+        // Moving your entry into another tree hands it over, bytes included,
+        // so they have to fit the new owner's allowance. Checked before an
+        // overwrite removes anything, crediting what that removal frees.
+        const newOwnerId = destinationParent.userId;
+        if (newOwnerId !== source.userId) {
+            const [incomingSize, freedSize] = await Promise.all([
+                this.#entryStorageSize(source),
+                replaced?.userId === newOwnerId
+                    ? this.#entryStorageSize(replaced)
+                    : 0,
+            ]);
+            await this.#assertStorageAllowance(
+                newOwnerId,
+                incomingSize,
+                freedSize,
+            );
+        }
+        if (replaced) {
+            await this.remove(userId, { entry: replaced, recursive: true });
         }
 
         let metadataPatch: string | null | undefined;
@@ -5846,16 +5869,6 @@ export class FSService extends PuterService {
             metadataPatch = JSON.stringify(
                 this.#stripReservedMetadataKeys(newMetadata),
             );
-
-        // Moving your entry into another tree hands it over, bytes included,
-        // so they have to fit the new owner's allowance.
-        const newOwnerId = destinationParent.userId;
-        if (newOwnerId !== source.userId) {
-            await this.#assertStorageAllowance(
-                newOwnerId,
-                await this.#entryStorageSize(source),
-            );
-        }
 
         const applyMove = (entryName: string) =>
             this.stores.fsEntry.updateEntry(source.uuid, {
@@ -5882,8 +5895,7 @@ export class FSService extends PuterService {
                 { useTryHardRead: true, foldedNames: true },
             );
             if (raced && raced.uuid !== source.uuid) {
-                name = await this.#resolveMoveCollision(
-                    userId,
+                const plan = await this.#planMoveCollision(
                     source,
                     raced,
                     destinationParent,
@@ -5891,6 +5903,13 @@ export class FSService extends PuterService {
                     input,
                     { intoRestrictedTrash },
                 );
+                if (plan.replace) {
+                    await this.remove(userId, {
+                        entry: raced,
+                        recursive: true,
+                    });
+                }
+                name = plan.name;
             }
             updated = await applyMove(name);
         }
@@ -5950,21 +5969,24 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Clear the way for a move whose name is held by `occupant`: replace it,
-     * pick a deduped name, or refuse. Returns the name to move to.
+     * Decide a move whose name is held by `occupant`: replace it, pick a
+     * deduped name, or refuse. Writes nothing; with `replace`, the caller
+     * removes `occupant` before moving to `name`.
      */
-    async #resolveMoveCollision(
-        userId: number,
+    async #planMoveCollision(
         source: FSEntry,
         occupant: FSEntry,
         destinationParent: FSEntry,
         name: string,
         input: { overwrite?: boolean; dedupeName?: boolean },
         opts: { intoRestrictedTrash?: boolean } = {},
-    ): Promise<string> {
-        // Ahead of `overwrite`: no write here, so a collision destroys nothing.
+    ): Promise<{ name: string; replace: boolean }> {
+        // Ahead of `overwrite`, so a collision there destroys nothing.
         if (opts.intoRestrictedTrash) {
-            return this.#findDedupedName(destinationParent, name);
+            return {
+                name: await this.#findDedupedName(destinationParent, name),
+                replace: false,
+            };
         }
         const folded = holdsFoldedName(
             occupant,
@@ -5972,11 +5994,13 @@ export class FSService extends PuterService {
         );
         if (input.overwrite && !folded) {
             this.#assertNotReplacingAncestor(source, occupant);
-            await this.remove(userId, { entry: occupant, recursive: true });
-            return name;
+            return { name, replace: true };
         }
         if (input.dedupeName) {
-            return this.#findDedupedName(destinationParent, name);
+            return {
+                name: await this.#findDedupedName(destinationParent, name),
+                replace: false,
+            };
         }
         if (folded && input.overwrite) throw foldedNameConflict(name);
         // v1 wire contract: clients (the GUI's move/paste flows among them)

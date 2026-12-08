@@ -903,7 +903,9 @@ export class UIModule extends EventListener {
             return;
         }
 
-        if ( this.parentInstanceID ) {
+        // Only a Puter window has a desktop to relay to its parent; a website's
+        // URL can carry the param too.
+        if ( this.parentInstanceID && this.messageTarget ) {
             this.#parentAppConnection = new AppConnection(this.puter, {
                 target: this.parentInstanceID,
                 usesSDK: true,
@@ -1504,8 +1506,8 @@ export class UIModule extends EventListener {
     };
 
     /**
-     * Shows a dialog for sharing a link to social platforms. `callback` is
-     * vestigial and never invoked.
+     * Shows a dialog for sharing a link to social platforms, resolving once it
+     * is open. `callback` is vestigial and never invoked.
      *
      * @param {string} url
      * @param {string} [message] prefilled post text, where the platform supports it
