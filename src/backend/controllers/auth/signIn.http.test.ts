@@ -39,6 +39,7 @@ import {
     type PuterTestEnv,
 } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
+import { PROOF_ON_FILE_OWED_META_KEY } from '../../util/verificationOrder.js';
 import {
     KNOWN_DEVICE_COOKIE_NAME,
     knownDeviceKey,
@@ -1440,6 +1441,24 @@ describe('sign-in pipeline', () => {
                         other.deviceCookie,
                     ]),
                 ).toEqual([true, false]);
+            });
+
+            it('does not remember it from a session opened before sessions were marked', async () => {
+                const { username, user } = await gatedAccount();
+                const other = await login(username);
+                for (const row of await env.server.stores.session.getByUserId(
+                    user.id,
+                ))
+                    await env.server.stores.session.deleteMetaKey(
+                        row.uuid,
+                        PROOF_ON_FILE_OWED_META_KEY,
+                    );
+                await loadDesktop(other);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        other.deviceCookie,
+                    ]),
+                ).toEqual([false]);
             });
 
             it('keeps renewing the device of the browser that proved it', async () => {

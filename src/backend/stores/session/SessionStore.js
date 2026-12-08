@@ -470,6 +470,22 @@ export class SessionStore extends PuterStore {
         return result.anyRowsAffected;
     }
 
+    async deleteMetaKey(uuid, key) {
+        const rows = await this.clients.db.pread(
+            'SELECT `uuid`, `user_id`, `kind`, `app_uid`, `parent_session_id`, `legacy_token_uid`, `meta`, `created_via`, `last_ip`, `last_user_agent` FROM `sessions` WHERE `uuid` = ? LIMIT 1',
+            [uuid],
+        );
+        const row = this.#normalizeRow(rows[0]);
+        if (!row?.meta || !Object.hasOwn(row.meta, key)) return;
+        const meta = { ...row.meta };
+        delete meta[key];
+        await this.clients.db.write(
+            'UPDATE `sessions` SET `meta` = ? WHERE `uuid` = ?',
+            [JSON.stringify(meta), uuid],
+        );
+        await this.#dropChangedRowKeys([row]);
+    }
+
     /**
      * Soft-revoke a session by uuid. The row remains in the table with
      * `revoked_at` set; subsequent `getByUuid` calls treat it as not found.

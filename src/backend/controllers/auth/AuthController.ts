@@ -3018,7 +3018,10 @@ if (window.opener) {
             await this.stores.user.update(user.id, gates);
             throw e;
         }
-        await rememberProvenDevice(req, user.uuid, { kv: this.stores.kv });
+        await rememberProvenDevice(req, user.uuid, {
+            kv: this.stores.kv,
+            session: this.stores.session,
+        });
     }
 
     /** Best effort: a failed write only means the number is asked for again. */

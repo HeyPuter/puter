@@ -2009,6 +2009,63 @@ describe('SessionStore', () => {
         });
     });
 
+    describe('deleteMetaKey', () => {
+        it('drops one key and keeps the rest of meta', async () => {
+            const user = await makeUser();
+            const session = await target.create(user.id, {
+                meta: { ip: '10.0.0.1', mark: true },
+            });
+            expect((await target.getByUuid(session.uuid))?.meta).toMatchObject(
+                { mark: true },
+            );
+
+            await target.deleteMetaKey(session.uuid, 'mark');
+
+            const meta = (await target.getByUuid(session.uuid))?.meta as Record<
+                string,
+                unknown
+            >;
+            expect(meta.ip).toBe('10.0.0.1');
+            expect(meta).not.toHaveProperty('mark');
+            const stored = (await rawRow(session.uuid)).meta;
+            expect(
+                typeof stored === 'string' ? JSON.parse(stored) : stored,
+            ).not.toHaveProperty('mark');
+        });
+
+        it('serves the change while a replica still has the key', async () => {
+            const user = await makeUser();
+            const session = await target.create(user.id, {
+                meta: { mark: true },
+            });
+            const stale = await rawRow(session.uuid);
+            await target.getByUuid(session.uuid);
+
+            await target.deleteMetaKey(session.uuid, 'mark');
+            const restore = lagReplica({ [session.uuid]: stale });
+            try {
+                expect(
+                    (await target.getByUuid(session.uuid))?.meta,
+                ).not.toHaveProperty('mark');
+            } finally {
+                restore();
+            }
+        });
+
+        it('writes nothing when the key is absent', async () => {
+            const user = await makeUser();
+            const session = await target.create(user.id, { meta: {} });
+            const write = vi.spyOn(server.clients.db, 'write');
+            try {
+                await target.deleteMetaKey(session.uuid, 'mark');
+                await target.deleteMetaKey(uuidv4(), 'mark');
+                expect(write).not.toHaveBeenCalled();
+            } finally {
+                write.mockRestore();
+            }
+        });
+    });
+
     describe('rows that predate expires_at or went idle', () => {
         const nowS = () => Math.floor(Date.now() / 1000);
 

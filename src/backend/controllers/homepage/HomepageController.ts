@@ -376,6 +376,7 @@ export class HomepageController extends PuterController {
         if (req.headers['sec-fetch-dest'] !== 'document') return;
         if (!actor || !isPlainUserActor(actor)) return;
         if (actor.session?.kind !== 'web' || actor.session.parentUid) return;
+        if (actor.session.openedOwingProofOnFile) return;
         if (owesProofOnFile(actor.user)) return;
         const { uuid, hasPassword, email } = actor.user;
         if (!uuid || (!hasPassword && !email)) return;

@@ -49,6 +49,7 @@ import { normalizeHost, type HostedDomainConfig } from '../../util/hosts.js';
 import { Span } from '../../util/span.js';
 import { nowSeconds } from '../../util/time.js';
 import { isTemporaryAccount } from '../../util/userDetails.js';
+import { PROOF_ON_FILE_OWED_META_KEY } from '../../util/verificationOrder.js';
 import type { puterServices } from '../index';
 import { EVENTS_WORKER_SESSION_NAME } from '../events/workerRuntime.js';
 import { FULL_API_ACCESS, PERMISSION_MAX_LEN } from '../permission/consts';
@@ -3240,6 +3241,11 @@ export class AuthService extends PuterService {
                       kind: session.kind ?? null,
                       ...(session.kind === 'web' && session.parent_session_id
                           ? { parentUid: session.parent_session_id }
+                          : {}),
+                      ...(session.kind === 'web' &&
+                      typeof session.meta === 'object' &&
+                      session.meta?.[PROOF_ON_FILE_OWED_META_KEY] === true
+                          ? { openedOwingProofOnFile: true }
                           : {}),
                   }
                 : null,

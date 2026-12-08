@@ -90,6 +90,8 @@ export const hasPhoneFromBeforeDormancy = (
     user.phone !== '' &&
     user.metadata?.[PHONE_AT_DORMANT_SIGN_IN] === user.phone;
 
+export const PROOF_ON_FILE_OWED_META_KEY = 'proof_on_file_owed';
+
 /** KV key set for an hour once the number on file is proven again. */
 export const phoneOnFileProvenKey = (userId: number): string =>
     `phone-on-file-proven:${userId}`;

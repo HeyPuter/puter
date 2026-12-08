@@ -27,12 +27,14 @@ import type {
     SignInService,
 } from '../../services/auth/SignInService.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import type { SessionStore } from '../../stores/session/SessionStore.js';
 import type { UserRow, UserStore } from '../../stores/user/UserStore.js';
 import type { IConfig } from '../../types.js';
 import { sessionCookieFlags } from '../../util/cookieFlags.js';
 import {
     isCardOnFileStep,
     isPhoneOnFileStep,
+    PROOF_ON_FILE_OWED_META_KEY,
 } from '../../util/verificationOrder.js';
 import {
     issueDeviceCookie,
@@ -94,14 +96,15 @@ export async function startWebSession(
         method,
         device,
         openSession: async (sessionUser) => {
+            const owesProof = owesProofOnFile(sessionUser);
             const { session, token, gui_token } =
                 await deps.auth.createSessionToken(sessionUser, {
                     ip: req.ip || req.socket?.remoteAddress,
                     user_agent: req.headers?.['user-agent'],
                     origin: req.headers?.origin,
                     host: req.headers?.host,
+                    ...(owesProof ? { [PROOF_ON_FILE_OWED_META_KEY]: true } : {}),
                 });
-            const owesProof = owesProofOnFile(sessionUser);
             // A sign-in that still owes proof of the phone or card on file
             // hasn't shown it is the owner's, so its device isn't remembered
             // yet; the id is kept for the request that proves it.
@@ -166,9 +169,22 @@ const UNPROVEN_DEVICE_TTL_SECONDS = 180 * 24 * 60 * 60;
 export async function rememberProvenDevice(
     req: Request,
     userUuid: string,
-    deps: Pick<KnownDeviceDeps, 'kv'>,
+    deps: Pick<KnownDeviceDeps, 'kv'> & {
+        session: Pick<SessionStore, 'deleteMetaKey'>;
+    },
 ): Promise<void> {
     const session = req.actor?.session;
+    const webSessionUuid = session?.parentUid ?? session?.uid;
+    if (webSessionUuid) {
+        try {
+            await deps.session.deleteMetaKey(
+                webSessionUuid,
+                PROOF_ON_FILE_OWED_META_KEY,
+            );
+        } catch (e) {
+            console.warn('[known-device] proven session not marked:', e);
+        }
+    }
     for (const sessionUuid of [session?.uid, session?.parentUid]) {
         if (!sessionUuid) continue;
         try {
