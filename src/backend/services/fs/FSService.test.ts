@@ -2607,6 +2607,50 @@ describe('FSService batch writes', () => {
         });
     });
 
+    it('keeps the file a refused signed batch landed when the upload aborts it without completing it', async () => {
+        const landedPath = `${user.home}/Documents/signed-abort-landed.txt`;
+        const lostPath = `${user.home}/Documents/signed-abort-lost.txt`;
+        const started = await fs.batchStartUrlWrites(user.userId, [
+            { fileMetadata: { path: landedPath, size: 6 } },
+            { fileMetadata: { path: lostPath, size: 4 } },
+        ]);
+        await fetch(started[0]!.url!, { method: 'PUT', body: 'landed' });
+        await fetch(started[1]!.url!, { method: 'PUT', body: 'lost' });
+        const lost = started[1]!.objectKey;
+        aroundInsertOf(lost, async (insert) => {
+            await writeFile(user, lostPath, 'theirs');
+            const written = await insert();
+            await server.clients.db.write(
+                'DELETE FROM fsentries WHERE uuid = ?',
+                [lost],
+            );
+            return written;
+        });
+        const error = await caught(() =>
+            fs.batchCompleteUrlWrite(
+                user.userId,
+                started.map((item) => ({ uploadId: item!.sessionId })),
+            ),
+        );
+        vi.restoreAllMocks();
+        expect(error.statusCode).toBe(409);
+
+        for (const item of started) {
+            await fs.abortUrlWrite(user.userId, item!.sessionId);
+        }
+
+        const landed = (await entryAt(
+            user,
+            '/Documents/signed-abort-landed.txt',
+        ))!;
+        expect(await readBack(landed)).toBe('landed');
+        expect(
+            await readBack(
+                (await entryAt(user, '/Documents/signed-abort-lost.txt'))!,
+            ),
+        ).toBe('theirs');
+    });
+
     it('refuses to take over a file another writer created in another bucket', async () => {
         const path = `${user.home}/Documents/remote-winner.txt`;
         const { prepared, uploaded } = await prepareAndUpload([
