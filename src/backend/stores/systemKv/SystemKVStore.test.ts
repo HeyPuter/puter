@@ -4229,8 +4229,22 @@ describe('SystemKVStore', () => {
             expect(narrowed.res).toEqual([' room:b']);
         });
 
-        it('keeps a prefix that starts with whitespace, where a pattern is trimmed', async () => {
-            // Trimmed as a pattern, ` room:` would widen to `room:`.
+        it('matches a pattern with leading or trailing whitespace as given', async () => {
+            const keysFor = async (pattern: string) =>
+                (await target.list({ as: 'keys', pattern }, opts)).res;
+
+            expect(await keysFor(' room:')).toEqual([' room:a', ' room:b']);
+            expect(await keysFor(' room:*')).toEqual([' room:a', ' room:b']);
+            expect(await keysFor('room:c ')).toEqual([]);
+            expect(await keysFor('   ')).toEqual([
+                ' room:a',
+                ' room:b',
+                ' roomy',
+                'room:c',
+            ]);
+        });
+
+        it('keeps a prefix that starts with whitespace under a blank pattern', async () => {
             const res = await target.list(
                 {
                     as: 'keys',

@@ -867,6 +867,18 @@ describe('kv.list driver payloads', () => {
         expect(lastBody().args).toEqual({ as: 'keys', ...SDK_PAGING_ARGS });
     });
 
+    it('list(pattern) keeps leading and trailing whitespace in the prefix', async () => {
+        await kv.list(' lead*');
+        expect(lastBody().args).toEqual({ as: 'keys', pattern: ' lead', ...SDK_PAGING_ARGS });
+        await kv.list('todo ');
+        expect(lastBody().args).toEqual({ as: 'keys', pattern: 'todo ', ...SDK_PAGING_ARGS });
+    });
+
+    it('list(pattern) sends no pattern for a blank one', async () => {
+        await kv.list('   ');
+        expect(lastBody().args).toEqual({ as: 'keys', ...SDK_PAGING_ARGS });
+    });
+
     it('list(pattern) keeps an inner literal * in the prefix', async () => {
         await kv.list('k**');
         expect(lastBody().args).toEqual({ as: 'keys', pattern: 'k*', ...SDK_PAGING_ARGS });

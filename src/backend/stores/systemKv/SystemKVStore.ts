@@ -946,13 +946,13 @@ const normalizePattern = (pattern?: string): string | undefined => {
         throw new HttpError(400, 'kv: pattern must be a string', {
             legacyCode: 'bad_request',
         });
-    const trimmed = pattern.trim();
-    if (trimmed === '') return undefined;
-    if (trimmed.endsWith('*')) {
-        const prefix = trimmed.slice(0, -1);
+    // Whitespace counts toward the prefix; only a blank pattern matches all.
+    if (pattern.trim() === '') return undefined;
+    if (pattern.endsWith('*')) {
+        const prefix = pattern.slice(0, -1);
         return prefix === '' ? undefined : prefix;
     }
-    return trimmed;
+    return pattern;
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>

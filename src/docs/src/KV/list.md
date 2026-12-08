@@ -25,7 +25,7 @@ puter.kv.list(options)
 
 #### `pattern` (String) (optional)
 
-Returns only the keys that start with this prefix. A `*` is a wildcard only at the end, so `abc` and `abc*` both match keys that start with `abc` (such as `abc`, `abc123`, and `abc123xyz`). To match a literal `*`, add one more at the end. For example, `key**` matches keys that start with `key*`, and `k*y*` matches keys that start with `k*y`. Defaults to `*`, which matches every key.
+Returns only the keys that start with this prefix. A `*` is a wildcard only at the end, so `abc` and `abc*` both match keys that start with `abc` (such as `abc`, `abc123`, and `abc123xyz`). To match a literal `*`, add one more at the end. For example, `key**` matches keys that start with `key*`, and `k*y*` matches keys that start with `k*y`. Spaces are part of the prefix, so `todo ` matches `todo item` but not `todos`. Defaults to `*`, which matches every key, as does a pattern made only of spaces.
 
 > Patterns here are **always** prefix matches, with or without a trailing `*`. [Events](/Events/) subjects are the other way round. The subject `kv:cart` watches that one key, and you add `*` to widen it to a prefix.
 
