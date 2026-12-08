@@ -471,19 +471,39 @@ export class SessionStore extends PuterStore {
     }
 
     async deleteMetaKey(uuid, key) {
-        const rows = await this.clients.db.pread(
-            'SELECT `uuid`, `user_id`, `kind`, `app_uid`, `parent_session_id`, `legacy_token_uid`, `meta`, `created_via`, `last_ip`, `last_user_agent` FROM `sessions` WHERE `uuid` = ? LIMIT 1',
-            [uuid],
+        await this.#deleteMetaKeyWhere('`uuid` = ?', [uuid], key);
+    }
+
+    async deleteMetaKeyFromWebSessions(userId, key) {
+        await this.#deleteMetaKeyWhere(
+            "`user_id` = ? AND `kind` = 'web' AND `revoked_at` IS NULL",
+            [userId],
+            key,
         );
-        const row = this.#normalizeRow(rows[0]);
-        if (!row?.meta || !Object.hasOwn(row.meta, key)) return;
-        const meta = { ...row.meta };
-        delete meta[key];
-        await this.clients.db.write(
-            'UPDATE `sessions` SET `meta` = ? WHERE `uuid` = ?',
-            [JSON.stringify(meta), uuid],
+    }
+
+    async #deleteMetaKeyWhere(where, params, key) {
+        const rows = (
+            await this.clients.db.pread(
+                'SELECT `uuid`, `user_id`, `kind`, `app_uid`, `parent_session_id`, `legacy_token_uid`, `meta`, `created_via`, `last_ip`, `last_user_agent` FROM `sessions` WHERE ' +
+                    where,
+                params,
+            )
+        )
+            .map((row) => this.#normalizeRow(row))
+            .filter((row) => row?.meta && Object.hasOwn(row.meta, key));
+        if (rows.length === 0) return;
+        await Promise.all(
+            rows.map((row) => {
+                const meta = { ...row.meta };
+                delete meta[key];
+                return this.clients.db.write(
+                    'UPDATE `sessions` SET `meta` = ? WHERE `uuid` = ?',
+                    [JSON.stringify(meta), row.uuid],
+                );
+            }),
         );
-        await this.#dropChangedRowKeys([row]);
+        await this.#dropChangedRowKeys(rows);
     }
 
     /**

@@ -936,7 +936,7 @@ export class AuthService extends PuterService {
         );
 
         const enriched = visible.map((row) => {
-            const meta =
+            const { [PROOF_ON_FILE_OWED_META_KEY]: _proofOwed, ...meta } =
                 (typeof row.meta === 'string'
                     ? JSON.parse(row.meta)
                     : row.meta) ?? {};

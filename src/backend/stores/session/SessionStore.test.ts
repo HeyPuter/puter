@@ -2052,6 +2052,38 @@ describe('SessionStore', () => {
             }
         });
 
+        it("drops it from the user's live web sessions only", async () => {
+            const user = await makeUser();
+            const other = await makeUser();
+            const live = await target.create(user.id, { meta: { mark: true } });
+            const revoked = await target.create(user.id, {
+                meta: { mark: true },
+            });
+            await target.removeByUuid(revoked.uuid);
+            const app = await target.create(user.id, {
+                kind: 'app',
+                app_uid: `app-${uuidv4()}`,
+                meta: { mark: true },
+            });
+            const elsewhere = await target.create(other.id, {
+                meta: { mark: true },
+            });
+            await target.getByUuid(live.uuid);
+
+            await target.deleteMetaKeyFromWebSessions(user.id, 'mark');
+
+            expect(
+                (await target.getByUuid(live.uuid))?.meta,
+            ).not.toHaveProperty('mark');
+            const stored = async (uuid: string) => {
+                const meta = (await rawRow(uuid)).meta;
+                return typeof meta === 'string' ? JSON.parse(meta) : meta;
+            };
+            expect(await stored(revoked.uuid)).toHaveProperty('mark', true);
+            expect(await stored(app.uuid)).toHaveProperty('mark', true);
+            expect(await stored(elsewhere.uuid)).toHaveProperty('mark', true);
+        });
+
         it('writes nothing when the key is absent', async () => {
             const user = await makeUser();
             const session = await target.create(user.id, { meta: {} });
