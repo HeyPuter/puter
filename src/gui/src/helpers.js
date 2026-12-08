@@ -847,12 +847,11 @@ window.sendWindowWillCloseMsg = function (iframe_element) {
     });
 };
 
-window.logout = () => {
-    if ( frameSessionIsBorrowed() ) {
-        window.close();
-        return;
-    }
-    // clear cache
+/** Whether logging out would erase a temporary account the user hasn't saved. */
+window.isUnsavedTempUser = () => !!(window.user?.is_temp && !window.user.deleted);
+
+/** Clears the cache and stored token. Peer tabs see the token go and sign out. */
+window.clearLocalSession = () => {
     puter._cache.flushall();
     // Clear both old and new token keys. Cookie clear is handled by
     // the backend logout endpoint.
@@ -860,8 +859,17 @@ window.logout = () => {
         localStorage.removeItem(window.AUTH_TOKEN_KEY_V2);
         localStorage.removeItem(window.AUTH_TOKEN_KEY_RETIRED);
     } catch ( e ) { /* ignore */ }
+};
+
+window.logout = () => {
+    if ( frameSessionIsBorrowed() ) {
+        window.close();
+        return;
+    }
+    // The logout listener asks a temporary account first, and clears the
+    // session only once the user goes ahead.
+    if ( ! window.isUnsavedTempUser() ) window.clearLocalSession();
     $(document).trigger('logout');
-    // document.dispatchEvent(new Event("logout", { bubbles: true}));
 };
 
 // Global jQuery ajax error interceptor. Catches any `401 { code:

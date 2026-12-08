@@ -599,6 +599,34 @@ describe('logging out of a temporary account', () => {
         expect(window.user?.uuid).toBe(USER.uuid);
     });
 
+    it.each([
+        ['closes the save window', 'save_account'],
+        ['picks Cancel', undefined],
+    ])('leaves the stored token and cache alone when the user %s', async (_, choice) => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
+        await bootAsTempUser();
+        const stored = localStorage.getItem('auth_token_v2');
+        UIAlert.mockClear().mockResolvedValueOnce(choice);
+        UIWindowSaveAccount.mockReset().mockResolvedValueOnce(false);
+        const flushes = vi.spyOn(puter._cache, 'flushall');
+        const removals = vi.spyOn(Storage.prototype, 'removeItem');
+        let removed;
+        try {
+            window.logout();
+            await settle();
+            removed = removals.mock.calls.map(([key]) => key);
+        } finally {
+            removals.mockRestore();
+            flushes.mockRestore();
+        }
+
+        expect(stored).toBeTruthy();
+        expect(localStorage.getItem('auth_token_v2')).toBe(stored);
+        expect(removed).toEqual([]);
+        expect(flushes).not.toHaveBeenCalled();
+    });
+
     it('logs the saved account out once', async () => {
         const { default: UIAlert } = await import('./UI/UIAlert.js');
         const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
@@ -625,5 +653,6 @@ describe('logging out of a temporary account', () => {
 
         expect(UIAlert).toHaveBeenCalledTimes(1);
         expect(count('POST gui/logout')).toBe(1);
+        expect(localStorage.getItem('auth_token_v2')).toBeNull();
     });
 });

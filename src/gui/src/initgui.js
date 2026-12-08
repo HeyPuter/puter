@@ -2405,8 +2405,7 @@ window.initgui = async function (options) {
      * @returns {Promise<void>} - This function does not return anything meaningful, but it performs an asynchronous operation.
      */
     $(document).on('logout', async function (event) {
-        // is temp user?
-        if (window.user && window.user.is_temp && !window.user.deleted) {
+        if (window.isUnsavedTempUser()) {
             const alert_resp = await UIAlert({
                 message:
                     '<strong>Save account before logging out!</strong><p>You are using a temporary account and logging out will erase all your data.</p>',
@@ -2440,6 +2439,7 @@ window.initgui = async function (options) {
             } else if (alert_resp !== 'log_out') {
                 return;
             }
+            window.clearLocalSession();
         }
 
         // The next account to sign in here confirms this browser for pushes itself.
