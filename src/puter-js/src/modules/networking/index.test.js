@@ -388,15 +388,6 @@ describe('discardOnRelayFailure', () => {
     });
 });
 
-describe('netAPI surface', () => {
-    it('exposes the socket constructors and fetch the docs promise', () => {
-        expect(typeof netAPI.Socket).toBe('function');
-        expect(typeof netAPI.tls.TLSSocket).toBe('function');
-        expect(typeof netAPI.fetch).toBe('function');
-        expect(typeof netAPI.generateWispV1URL).toBe('function');
-    });
-});
-
 // The PSocket unit tests stub this module out, so nothing there would notice if
 // the two drifted apart. These drive the real socket against the real client
 // cache -- only the wasm bundle and the token endpoint are stubbed -- and pin

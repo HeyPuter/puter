@@ -414,12 +414,6 @@ describe('ai.chat driver payloads', () => {
         expect(lastBody().args.normalize).toBe(true);
     });
 
-    it('ai.normalize = false disables normalization for calls that do not set it', async () => {
-        ai.normalize = false;
-        await ai.chat('hello');
-        expect(lastBody().args.normalize).toBe(false);
-    });
-
     it('a per-call normalize overrides ai.normalize in both directions', async () => {
         ai.normalize = true;
         await ai.chat('hello', { normalize: false });

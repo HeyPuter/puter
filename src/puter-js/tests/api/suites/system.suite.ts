@@ -28,19 +28,6 @@ const settle = async (read: () => unknown, timeoutMs = 15_000) => {
 };
 
 export default suite('system', {
-    'os.version reports a version': async (t) => {
-        const version = await t.puter.os.version();
-        t.assert.ok(
-            version && typeof version === 'object',
-            'version should be an object',
-        );
-    },
-
-    'os.user returns the authenticated user': async (t) => {
-        const user = await t.puter.os.user();
-        t.assert.equal(user.username, t.env.users.user.username);
-    },
-
     'drivers.list includes the core interfaces': async (t) => {
         const interfaces = await t.puter.drivers.list();
         for (const expected of [

@@ -43,7 +43,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
-import { mapNeuralwattApiModel, NEURALWATT_DEFAULT_MODEL } from './models.js';
+import { mapNeuralwattApiModel } from './models.js';
 import { NeuralwattProvider } from './NeuralwattProvider.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
 
@@ -310,11 +310,6 @@ describe('NeuralwattProvider construction', () => {
 // ── Model catalog + quota ───────────────────────────────────────────
 
 describe('NeuralwattProvider model catalog', () => {
-    it('returns the neuralwatt-prefixed default model id', () => {
-        const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe(NEURALWATT_DEFAULT_MODEL);
-    });
-
     it('sends the API key as a bearer token on the catalog fetch', async () => {
         const { provider } = makeProvider();
         await provider.models();

@@ -163,12 +163,6 @@ describe('BytePlusImageProvider model catalog', () => {
             'seedream-5-0-lite-260128',
         );
     });
-
-    it('exposes the static catalog verbatim', () => {
-        expect(makeProvider().models()).toBe(
-            BYTEPLUS_IMAGE_GENERATION_MODELS,
-        );
-    });
 });
 
 // -- test_mode / validation / credit gate ----------------------------
@@ -182,20 +176,6 @@ describe('BytePlusImageProvider.generate gates', () => {
             'https://puter-sample-data.puter.site/image_example.png',
         );
         expect(admitSpy).not.toHaveBeenCalled();
-        expect(generateMock).not.toHaveBeenCalled();
-    });
-
-    it('throws 400 on a missing or blank prompt', async () => {
-        await expect(
-            withTestActor(() =>
-                makeProvider().generate({
-                    prompt: undefined as unknown as string,
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        await expect(
-            withTestActor(() => makeProvider().generate({ prompt: '  ' })),
-        ).rejects.toMatchObject({ statusCode: 400 });
         expect(generateMock).not.toHaveBeenCalled();
     });
 

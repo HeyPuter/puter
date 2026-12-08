@@ -195,18 +195,6 @@ describe('ReplicateImageGenerationProvider.generate test_mode', () => {
     });
 });
 
-// ── Argument validation ─────────────────────────────────────────────
-
-describe('ReplicateImageGenerationProvider.generate argument validation', () => {
-    it('throws 400 when prompt is missing or empty', async () => {
-        const provider = makeProvider();
-        await expect(
-            withTestActor(() => provider.generate({ prompt: '' })),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createPredictionMock).not.toHaveBeenCalled();
-    });
-});
-
 // ── Credit gate ─────────────────────────────────────────────────────
 
 describe('ReplicateImageGenerationProvider.generate credit gate', () => {

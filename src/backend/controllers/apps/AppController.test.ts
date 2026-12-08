@@ -1029,22 +1029,24 @@ describe('AppController GET /app-icon/:app_uid', () => {
         expect(captured.headers['content-type']).toContain('image/svg+xml');
     });
 
-    it('prepends the `app-` prefix when omitted from the param', async () => {
+    it('finds the app when the uid comes without its `app-` prefix', async () => {
         const owner = await makeUser();
-        const app = await createApp(owner.actor);
+        const png = Buffer.from(MINIMAL_PNG_BASE64, 'base64');
+        const app = await createApp(owner.actor, {
+            icon: `data:image/png;base64,${MINIMAL_PNG_BASE64}`,
+        });
 
-        // Strip the prefix; controller should re-add it before lookup.
-        const stripped = String(app.uid).replace(/^app-/, '');
         const { res, captured } = makeRes();
         await callRoute(
             'get',
             '/app-icon/:app_uid',
-            makeReq({ params: { app_uid: stripped } }),
+            makeReq({
+                params: { app_uid: String(app.uid).replace(/^app-/, '') },
+            }),
             res,
         );
-        // Either the default icon (no `icon` column on the row) or a
-        // configured one — both come back as 200, not 404.
-        expect(captured.statusCode).toBe(200);
+        // An unknown uid gets the default SVG, so these bytes mean a match.
+        expect((captured.body as Buffer).equals(png)).toBe(true);
     });
 });
 

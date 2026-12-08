@@ -164,12 +164,6 @@ describe('OllamaChatProvider construction', () => {
     it('exposes gpt-oss:20b as the default model', () => {
         expect(makeProvider().getDefaultModel()).toBe('gpt-oss:20b');
     });
-
-    it('does not implement moderation', () => {
-        expect(() => makeProvider().checkModeration('x')).toThrow(
-            'Method not implemented.',
-        );
-    });
 });
 
 // -- Model discovery -------------------------------------------------

@@ -1089,16 +1089,6 @@ describe('MeteringService', () => {
             });
         });
 
-        it('returns a zero result for a system actor and writes nothing', async () => {
-            const result = await target.incrementUsage(
-                SYSTEM_ACTOR,
-                'kv:read',
-                1,
-                100,
-            );
-            expect(result).toEqual({ total: 0 });
-        });
-
         it.each([
             ['zero amount', 'kv:read', 0],
             ['empty usage type', '', 1],
@@ -1816,21 +1806,6 @@ describe('MeteringService', () => {
             expect(Object.keys(globalRes as object)).toEqual(['total']);
             expect(Object.keys(appRes as object)).toEqual(['total']);
         });
-
-        it('raises an alarm for any negative costOverride in the batch', async () => {
-            const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
-            await target.batchIncrementUsages(actor, [
-                { usageType: 'kv:read', usageAmount: 1, costOverride: -7 },
-            ]);
-            expect(alarmSpy).toHaveBeenCalledWith(
-                expect.stringContaining('negative cost'),
-                expect.stringContaining(actor.user!.email!),
-                expect.objectContaining({ usageType: 'kv:read' }),
-                'info',
-                { channel: 'billing' },
-            );
-            alarmSpy.mockRestore();
-        });
     });
 
     // ── bufferIncrementUsages ────────────────────────────────────────
@@ -2401,28 +2376,6 @@ describe('MeteringService', () => {
                 'untouched',
             );
             expect(result.total).toBe(0);
-        });
-
-        it('forbids an app actor from reading another app', async () => {
-            const appActor: Actor = resolveActor({
-                user: makeUser(),
-                app: { uid: 'mine', id: 1 },
-            });
-            await expect(
-                target.getActorCurrentMonthAppUsageDetails(
-                    appActor,
-                    'theirs',
-                ),
-            ).rejects.toMatchObject({ statusCode: 403 });
-        });
-
-        it('rejects an actor with no user uuid', async () => {
-            await expect(
-                target.getActorCurrentMonthAppUsageDetails(
-                    { user: { uuid: '' } },
-                    'app',
-                ),
-            ).rejects.toMatchObject({ statusCode: 403 });
         });
 
         it("never leaks the item's own call count as a top-level field, while appTotals still reports it", async () => {

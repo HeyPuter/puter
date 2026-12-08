@@ -584,7 +584,8 @@ export const splitCachedPrompt = (usage) => {
  * @param {{ writeTtl?: '5m' | '30m' }} [opts] The lifetime `cache_write_tokens`
  *   were written with: 5m unless the provider says otherwise (OpenAI's default
  *   entries live 30m).
- * @returns {import('../../interfaces/chat/types.js').UsageDetails | undefined}
+ * @returns {import('../../interfaces/chat/types.js').UsageDetails
+ *     | undefined}
  */
 export const usageDetailsFromTrackedUsage = (
     trackedUsage,
@@ -623,8 +624,8 @@ const renameReasoningContent = (obj) => {
     }
     // Dropped even when `reasoning` already won: a provider sending both
     // means the same thing twice, and the vendor key is the one Puter does not
-    // expose. Pinned by BytePlusProvider.test.ts / ZAIProvider.test.ts, whose
-    // fixtures name the value 'should-be-dropped'.
+    // expose. Pinned by OpenAIUtil.test.ts, whose fixture names the value
+    // 'should-be-dropped'.
     delete obj.reasoning_content;
 };
 

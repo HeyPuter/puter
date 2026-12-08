@@ -420,15 +420,6 @@ describe('PuterHomepageService — gui() parameters', () => {
         ).toMatchObject({ disable_temp_users: true, extra: 1 });
     });
 
-    it('leaves pushEnabled to whatever set it, absent by default', async () => {
-        expect(guiParamsOf(await render(makeService()))).not.toHaveProperty(
-            'pushEnabled',
-        );
-        const service = makeService();
-        service.setGuiParam('pushEnabled', true);
-        expect(guiParamsOf(await render(service)).pushEnabled).toBe(true);
-    });
-
     it('escapes `<` so the params payload cannot break out of the script tag', async () => {
         const service = makeService();
         service.setGuiParam('injected', '</script><img src=x>');

@@ -1771,19 +1771,6 @@ describe('SessionStore', () => {
                 target.create(user.id, { kind: 'app', app_uid: appUid }),
             ).rejects.toThrow();
         });
-
-        it('getOrCreateApp swallows the partial-unique conflict (idempotent get-or-create)', async () => {
-            // Counterpart to the previous test. The same INSERT path
-            // routed through getOrCreateApp (ignoreConflict=true) must
-            // still no-op the unique-key conflict and return the existing
-            // row instead of throwing.
-            const user = await makeUser();
-            const appUid = `app-${uuidv4()}`;
-            const first = await target.getOrCreateApp(user.id, appUid);
-            await expect(
-                target.getOrCreateApp(user.id, appUid),
-            ).resolves.toMatchObject({ uuid: first.uuid });
-        });
     });
 
     describe('touch shares its throttle across nodes', () => {

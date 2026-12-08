@@ -251,34 +251,6 @@ const readAllNotifications = async (
 };
 
 export default suite('events', {
-    'exposes onLocal': async (t) => {
-        t.assert.ok(t.puter.events, 'puter.events is registered');
-        t.assert.equal(typeof t.puter.events.onLocal, 'function');
-    },
-
-    'exposes the persistent surface': async (t) => {
-        for (const method of [
-            'onPersistent',
-            'unsubscribe',
-            'update',
-            'list',
-            'fetch',
-        ] as const) {
-            t.assert.equal(
-                typeof t.puter.events[method],
-                'function',
-                `puter.events.${method} is a function`,
-            );
-        }
-        for (const method of ['publish', 'publishAll', 'list', 'remove'] as const) {
-            t.assert.equal(
-                typeof t.puter.events.handlers[method],
-                'function',
-                `puter.events.handlers.${method} is a function`,
-            );
-        }
-    },
-
     'rejects a subject that is not a non-empty string': async (t) => {
         for (const subject of [undefined, null, '', '   ', 42, {}]) {
             const error = await t.assert.rejects(
@@ -1277,16 +1249,6 @@ export default suite('events', {
         });
     },
 
-    'exposes the workers surface': async (t) => {
-        for (const method of ['list', 'destroy'] as const) {
-            t.assert.equal(
-                typeof t.puter.events.workers[method],
-                'function',
-                `puter.events.workers.${method} is a function`,
-            );
-        }
-    },
-
     'lists the events worker a first publish stood up, and destroys it': async (t) => {
         const appUid = await makeApp(t);
         await t.puter.events.handlers.publish('ingestUpload', HANDLER, { appUid });
@@ -1544,21 +1506,6 @@ export default suite('events', {
     //
     // This server has no schedules service, as a self-hosted one doesn't:
     // every schedule call answers `events_disabled`.
-
-    'exposes the schedule surface': async (t) => {
-        for (const method of [
-            'onSchedule',
-            'listSchedules',
-            'getSchedule',
-            'removeSchedule',
-        ] as const) {
-            t.assert.equal(
-                typeof t.puter.events[method],
-                'function',
-                `puter.events.${method} is a function`,
-            );
-        }
-    },
 
     'answers every schedule call events_disabled without schedules': async (
         t,

@@ -128,6 +128,14 @@ describe('OpenAICompatProvider', () => {
         expect(sent[0]!.model).toBe('Org/Model-X');
     });
 
+    it('rejects an unknown id instead of substituting the default', async () => {
+        const { provider, sent } = makeProvider({});
+        await expect(
+            complete(provider, { model: 'totally-not-a-real-model' }),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(sent).toHaveLength(0);
+    });
+
     it('builds the shared request from the vendor options', async () => {
         const { provider, sent } = makeProvider({
             defaultMaxTokens: 1000,

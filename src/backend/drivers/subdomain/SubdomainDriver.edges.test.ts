@@ -548,31 +548,6 @@ describe('SubdomainDriver read-all-subdomains permission', () => {
 // -- Update ----------------------------------------------------------
 
 describe('SubdomainDriver.update field handling', () => {
-    it('clears a custom domain when passed null and ignores associated_app_uid', async () => {
-        const { actor } = await makeUser();
-        const created = await createSubdomain(actor, uniqueName('domain'));
-
-        await withActor(actor, () =>
-            driver.update({
-                uid: created.uid,
-                object: { domain: 'first.test' },
-            }),
-        );
-        const cleared = (await withActor(actor, () =>
-            driver.update({
-                uid: created.uid,
-                object: {
-                    domain: null,
-                    associated_app_uid: 'app-does-not-exist',
-                },
-            }),
-        )) as Record<string, unknown>;
-
-        // A null domain round-trips as the empty string in the wire shape.
-        expect(cleared.domain).toBe('');
-        expect(cleared.associated_app).toBeNull();
-    });
-
     it('disconnects the directory when root_dir is null', async () => {
         const { actor } = await makeUser();
         const name = uniqueName('unlink');

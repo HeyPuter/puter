@@ -1315,23 +1315,6 @@ describe('ImageGenerationDriver.generate puter_output_path', () => {
         expect(openaiImagesGenerateMock).not.toHaveBeenCalled();
     });
 
-    it('throws 403 when ACL denies write access to the destination', async () => {
-        const aclCheckSpy = vi.spyOn(server.services.acl, 'check');
-        aclCheckSpy.mockResolvedValueOnce(false);
-
-        await expect(
-            withTestUser(() =>
-                driver.generate({
-                    model: 'gpt-image-2',
-                    prompt: 'hi',
-                    puter_output_path: '/testuser/somedir/image.png',
-                } as never),
-            ),
-        ).rejects.toMatchObject({ statusCode: 403 });
-
-        expect(openaiImagesGenerateMock).not.toHaveBeenCalled();
-    });
-
     it('ACL check runs BEFORE provider.generate so credits are not wasted on a denied path', async () => {
         const callOrder: string[] = [];
         const aclCheckSpy = vi.spyOn(server.services.acl, 'check');

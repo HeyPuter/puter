@@ -206,38 +206,6 @@ describe('PeerController', () => {
             expect(captured.body).toEqual({ ok: true });
         });
 
-        it('skips records with non-positive egressBytes', async () => {
-            const { res, captured } = makeRes();
-            const req = makeReq({
-                body: {
-                    records: [
-                        { egressBytes: 0, userId: 'AAAAAAAAAAAAAAAAAAAAAA' },
-                        { egressBytes: -5, userId: 'AAAAAAAAAAAAAAAAAAAAAA' },
-                        { userId: 'AAAAAAAAAAAAAAAAAAAAAA' },
-                    ],
-                },
-                headers: { 'x-puter-internal-auth': 'test-secret' },
-            });
-            await ingestHandler(req, res);
-            expect(captured.body).toEqual({ ok: true });
-        });
-
-        it('skips records with missing or invalid userId', async () => {
-            const { res, captured } = makeRes();
-            const req = makeReq({
-                body: {
-                    records: [
-                        { egressBytes: 100 },
-                        { egressBytes: 100, userId: '' },
-                        { egressBytes: 100, userId: 'not-valid-b64' },
-                    ],
-                },
-                headers: { 'x-puter-internal-auth': 'test-secret' },
-            });
-            await ingestHandler(req, res);
-            expect(captured.body).toEqual({ ok: true });
-        });
-
         it('skips null and non-object records gracefully', async () => {
             const { res, captured } = makeRes();
             const req = makeReq({
@@ -262,18 +230,6 @@ describe('PeerController', () => {
     });
 
     describe('route registration', () => {
-        it('registers every expected route', () => {
-            const router = new PuterRouter();
-            controller.registerRoutes(router);
-
-            const paths = router.routes.map((r) => r.path);
-            expect(paths).toContain('/peer/signaller-info');
-            expect(paths).toContain('/peer/generate-turn');
-            expect(paths).toContain('/peer/turn-grant');
-            expect(paths).toContain('/peer/guest-turn');
-            expect(paths).toContain('/turn/ingest-usage');
-        });
-
         it('keeps minting credentials behind auth and redeeming open', () => {
             const router = new PuterRouter();
             controller.registerRoutes(router);
@@ -507,6 +463,38 @@ describe('PeerController TURN', () => {
                                     'hex',
                                 ).toString('base64url'),
                             },
+                        ],
+                    },
+                    headers: { 'x-puter-internal-auth': 'turn-secret' },
+                }),
+                res,
+            );
+            expect(captured.body).toEqual({ ok: true });
+            expect(meterSpy).not.toHaveBeenCalled();
+        } finally {
+            meterSpy.mockRestore();
+        }
+    });
+
+    it('charges nothing for a record with no bytes or no usable user id', async () => {
+        const created = await makeTurnUser();
+        const encodedUserId = encodeUserId(created.uuid);
+        const meterSpy = vi.spyOn(
+            turnServer.services.metering,
+            'batchIncrementUsages',
+        );
+        try {
+            const { res, captured } = makeRes();
+            await ingestUsage(
+                makeReq({
+                    body: {
+                        records: [
+                            { egressBytes: 0, userId: encodedUserId },
+                            { egressBytes: -5, userId: encodedUserId },
+                            { userId: encodedUserId },
+                            { egressBytes: 100 },
+                            { egressBytes: 100, userId: '' },
+                            { egressBytes: 100, userId: 'not-valid-b64' },
                         ],
                     },
                     headers: { 'x-puter-internal-auth': 'turn-secret' },

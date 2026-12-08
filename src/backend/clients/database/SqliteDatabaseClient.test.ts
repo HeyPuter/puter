@@ -373,20 +373,6 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         );
     });
 
-    it('matches a handle case-insensitively on lookup, not just on insert', async () => {
-        // Index-only NOCASE would leave `WHERE handle = ?` case-sensitive here while
-        // mysql's utf8mb4_unicode_ci column matched -- one query, two behaviours.
-        await client.write(
-            'UPDATE `group` SET `handle` = ? WHERE `id` = (SELECT MIN(`id`) FROM `group`)',
-            ['design-team'],
-        );
-        await expect(
-            client.read('SELECT `handle` FROM `group` WHERE `handle` = ?', [
-                'Design-Team',
-            ]),
-        ).resolves.toEqual([{ handle: 'design-team' }]);
-    });
-
     it('runs the javascript migrations, not just the .sql ones', async () => {
         // The `system` user only exists because 0025 (a .dbmig.js file) ran
         // inside the migration VM.

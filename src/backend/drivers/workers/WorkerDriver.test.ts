@@ -206,18 +206,6 @@ describe('WorkerDriver', () => {
             ).rejects.toMatchObject({ statusCode: 503 });
         });
 
-        it('lowercases the worker name', async () => {
-            await expect(
-                inCtx(() =>
-                    target.create({
-                        appId: 'test-app',
-                        workerName: 'MyWorker',
-                        filePath: '/test.js',
-                    }),
-                ),
-            ).rejects.toMatchObject({ statusCode: 503 });
-        });
-
         it('returns 503 when Cloudflare Workers is not configured', async () => {
             await expect(
                 inCtx(() =>

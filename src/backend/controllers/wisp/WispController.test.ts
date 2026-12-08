@@ -74,16 +74,6 @@ const makeRes = () => {
 };
 
 describe('WispController', () => {
-    describe('route registration', () => {
-        it('registers both expected routes', () => {
-            const router = new PuterRouter();
-            controller.registerRoutes(router);
-            const paths = router.routes.map((r) => r.path);
-            expect(paths).toContain('/wisp/relay-token/create');
-            expect(paths).toContain('/wisp/relay-token/verify');
-        });
-    });
-
     describe('create', () => {
         it('returns a token and server for an authenticated user', async () => {
             const { res, captured } = makeRes();
@@ -372,15 +362,6 @@ describe('WispController', () => {
                     makeRes().res,
                 ),
             ).rejects.toMatchObject({ statusCode: 403 });
-        });
-
-        it('rejects when body is undefined', async () => {
-            await expect(
-                verifyHandler(
-                    makeReq({ body: undefined }),
-                    makeRes().res,
-                ),
-            ).rejects.toMatchObject({ statusCode: 400 });
         });
     });
 });

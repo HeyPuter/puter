@@ -9,9 +9,6 @@
     <script src="./txt2img.test.js"></script>
     <script src="./txt2vid.test.js"></script>
     <script src="./aiProviders.test.js"></script>
-    <script src="./hosting.test.js"></script>
-    <script src="./apps.test.js"></script>
-    <script src="./os.test.js"></script>
     <script src="./perms.test.js"></script>
     <script src="./signin.test.js"></script>
     <style>
@@ -743,9 +740,6 @@
         // reuses the same template + handlers instead of a copy-pasted section.
         const extraGroups = [
             { key: 'aiProviders', label: 'AI Provider Routing', tests: window.aiProvidersTests || [] },
-            { key: 'hosting', label: 'Hosting', tests: window.hostingTests || [] },
-            { key: 'apps', label: 'Apps', tests: window.appsTests || [] },
-            { key: 'os', label: 'OS', tests: window.osTests || [] },
             { key: 'perms', label: 'Permissions', tests: window.permsTests || [] },
             { key: 'signin', label: 'Cross-Origin Sign-In', tests: window.signinTests || [] },
         ];

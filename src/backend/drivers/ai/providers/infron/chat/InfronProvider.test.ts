@@ -730,18 +730,6 @@ describe('InfronProvider.complete streaming', () => {
     });
 });
 
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('InfronProvider.checkModeration', () => {
-    it('throws — Infron provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
-    });
-});
-
-
 describe('Infron catalog price validation', () => {
     it('keeps missing tier prices unknown and preserves fractional microcents', async () => {
         axiosRequestMock.mockResolvedValueOnce({ data: { data: [{ id: 'fixture/model', category_type: 'LLM',

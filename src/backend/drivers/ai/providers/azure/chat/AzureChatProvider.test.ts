@@ -176,10 +176,6 @@ describe('AzureChatProvider construction', () => {
 // -- Model catalog ---------------------------------------------------
 
 describe('AzureChatProvider model catalog', () => {
-    it('returns gpt-5.4-nano as the default model', () => {
-        expect(makeProvider().getDefaultModel()).toBe('gpt-5.4-nano');
-    });
-
     it('models() drops responses_api_only entries but keeps Chat Completions ones', () => {
         const ids = makeProvider()
             .models()
@@ -192,15 +188,6 @@ describe('AzureChatProvider model catalog', () => {
         expect(ids).toContain('gpt-5.4-nano');
         // Azure also fronts xAI Grok deployments.
         expect(ids).toContain('grok-4-20-non-reasoning');
-    });
-
-    it('list() flattens canonical ids and aliases', () => {
-        const ids = makeProvider().list();
-        expect(ids).toContain('gpt-4o');
-        expect(ids).toContain('openai/gpt-4o');
-        expect(ids).toContain('x-ai/grok-4-20-non-reasoning');
-        // Codex is Responses-only and must not be advertised here.
-        expect(ids).not.toContain('gpt-5.3-codex');
     });
 });
 

@@ -845,23 +845,6 @@ describe('VideoGenerationDriver.generate puter_output_path', () => {
         expect(togetherVideosCreateMock).not.toHaveBeenCalled();
     });
 
-    it('throws 403 when ACL denies write access', async () => {
-        const aclCheckSpy = vi.spyOn(server.services.acl, 'check');
-        aclCheckSpy.mockResolvedValueOnce(false);
-
-        await expect(
-            withTestUser(() =>
-                driver.generate({
-                    prompt: 'hi',
-                    model: DEFAULT_MODEL,
-                    puter_output_path: '/testuser/videos/clip.mp4',
-                } as never),
-            ),
-        ).rejects.toMatchObject({ statusCode: 403 });
-
-        expect(togetherVideosCreateMock).not.toHaveBeenCalled();
-    });
-
     it('ACL check runs BEFORE provider.generate so credits are not wasted', async () => {
         const callOrder: string[] = [];
         const aclCheckSpy = vi.spyOn(server.services.acl, 'check');

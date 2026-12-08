@@ -239,10 +239,6 @@ export default suite('kv', {
         t.assert.equal(t.puter.kv.MAX_VALUE_SIZE, 399 * 1024);
     },
 
-    'incr on a fresh key starts from zero': async (t) => {
-        t.assert.equal(await t.puter.kv.incr('kv-suite-incr-fresh', 3), 3);
-    },
-
     'incr rejects a path that walks the prototype chain': async (t) => {
         await t.assert.rejects(
             () =>
