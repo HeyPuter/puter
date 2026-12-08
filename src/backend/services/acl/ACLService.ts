@@ -693,11 +693,17 @@ export class ACLService extends PuterService {
         } else {
             // The grant is an upsert, so it doesn't wait on the read: the read
             // only decides what else to revoke, and the new row is filtered
-            // out below whether or not it sees it.
-            [existing] = await Promise.all([
+            // out below whether or not it sees it. Both settle before the
+            // lock is released.
+            const [read, granted] = await Promise.allSettled([
                 holder.query(prefixes),
                 holder.grant(perm),
             ]);
+            if (granted.status === 'rejected') throw granted.reason;
+            existing =
+                read.status === 'fulfilled'
+                    ? read.value
+                    : await holder.query(prefixes);
         }
 
         // One mode per node per issuer/holder — higher modes supersede lower.

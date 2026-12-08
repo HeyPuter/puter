@@ -109,7 +109,9 @@ function makeService() {
             scan: vi.fn().mockResolvedValue([]),
         },
         metering: {
-            getActorSubscription: vi.fn().mockResolvedValue({ id: 'user_free' }),
+            getActorSubscription: vi
+                .fn()
+                .mockResolvedValue({ id: 'user_free' }),
         },
     };
     const config = { enable_public_folders: false };
@@ -1024,6 +1026,22 @@ describe('ACLService.setUserGroup', () => {
         expect(permission.revokeUserGroupPermissions).not.toHaveBeenCalled();
     });
 
+    it("throws the grant's error and revokes nothing when the grant fails", async () => {
+        const { service, permission } = withGroupGrants([`${node}:read`]);
+        const failure = new Error('grant failed');
+        permission.grantUserGroupPermission.mockRejectedValueOnce(failure);
+
+        await expect(
+            service.setUserGroup(
+                issuerActor,
+                'g-1',
+                resource('/issuer/projects'),
+                'write',
+            ),
+        ).rejects.toBe(failure);
+        expect(permission.revokeUserGroupPermissions).not.toHaveBeenCalled();
+    });
+
     it('refuses a non-user issuer', async () => {
         const { service } = withGroupGrants([`${node}:read`]);
 
@@ -1237,7 +1255,9 @@ describe('ACLService.setUserUser (integration)', () => {
         ).toBe(true);
 
         // One mode per node per issuer/holder — the read grant is gone.
-        expect(await grantsOn(issuer, holder, res)).toEqual([`fs:${uid}:write`]);
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `fs:${uid}:write`,
+        ]);
         expect(await acl.check(holder, res, 'read')).toBe(true);
     });
 
@@ -1281,7 +1301,9 @@ describe('ACLService.setUserUser (integration)', () => {
         const holder = await makeUser();
         const res = await ownedResource(issuer);
 
-        await setAs(issuer, () => acl.setUserUser(issuer, holder, res, 'write'));
+        await setAs(issuer, () =>
+            acl.setUserUser(issuer, holder, res, 'write'),
+        );
         const replica = await lagReadReplica(server, USER_GRANT_READS);
         try {
             await setAs(issuer, () =>
@@ -1302,7 +1324,9 @@ describe('ACLService.setUserUser (integration)', () => {
         const holder = await makeUser();
         const res = await ownedResource(issuer);
 
-        await setAs(issuer, () => acl.setUserUser(issuer, holder, res, 'write'));
+        await setAs(issuer, () =>
+            acl.setUserUser(issuer, holder, res, 'write'),
+        );
         const replica = await lagReadReplica(server, USER_GRANT_READS, {
             mode: 'frozen',
         });
@@ -1354,6 +1378,111 @@ describe('ACLService.setUserUser (integration)', () => {
         }
 
         expect(await teamGrants()).toEqual([`fs:${res.uid}:read`]);
+    });
+
+    // -- A failed read of the holder's grants --
+
+    const HOLDER_GRANT_READ =
+        /^SELECT permission FROM `user_to_user_permissions` WHERE issuer_user_id = \? AND holder_user_id = \?/;
+    const HOLDER_GRANT_WRITE = /^INSERT INTO `user_to_user_permissions`/;
+
+    /** Fails the next primary read of a holder's grants, once. */
+    const failNextGrantRead = () => {
+        const db = server.clients.db;
+        const pread = db.pread.bind(db);
+        let failed = false;
+        return vi
+            .spyOn(db, 'pread')
+            .mockImplementation(async (sql: string, params?: unknown[]) => {
+                if (!failed && HOLDER_GRANT_READ.test(sql)) {
+                    failed = true;
+                    throw new Error('primary read failed');
+                }
+                return pread(sql, params);
+            });
+    };
+
+    it('revokes the superseded mode when the first read of grants fails', async () => {
+        const issuer = await makeUser();
+        const holder = await makeUser();
+        const res = await ownedResource(issuer);
+
+        await setAs(issuer, () =>
+            acl.setUserUser(issuer, holder, res, 'write'),
+        );
+        const reads = failNextGrantRead();
+        try {
+            await setAs(issuer, () =>
+                acl.setUserUser(issuer, holder, res, 'read'),
+            );
+        } finally {
+            reads.mockRestore();
+        }
+
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `fs:${res.uid}:read`,
+        ]);
+        expect(await acl.check(holder, res, 'write')).toBe(false);
+    });
+
+    it('does not settle before a paused grant does when the read fails', async () => {
+        const issuer = await makeUser();
+        const holder = await makeUser();
+        const res = await ownedResource(issuer);
+
+        const db = server.clients.db;
+        const write = db.write.bind(db);
+        let reachedGrant!: () => void;
+        const atGrant = new Promise<void>((resolve) => {
+            reachedGrant = resolve;
+        });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        let grantSettled = false;
+        const writes = vi
+            .spyOn(db, 'write')
+            .mockImplementation(async (sql: string, params?: unknown[]) => {
+                if (!HOLDER_GRANT_WRITE.test(sql)) return write(sql, params);
+                reachedGrant();
+                await gate;
+                try {
+                    return await write(sql, params);
+                } finally {
+                    grantSettled = true;
+                }
+            });
+        const reads = failNextGrantRead();
+        let setSettled = false;
+        let settledBeforeGrant = false;
+        try {
+            const setting = setAs(issuer, () =>
+                acl.setUserUser(issuer, holder, res, 'read'),
+            );
+            const watched = (async () => {
+                try {
+                    await setting;
+                } finally {
+                    setSettled = true;
+                    settledBeforeGrant = !grantSettled;
+                }
+            })();
+            await atGrant;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(setSettled).toBe(false);
+            release();
+            await watched;
+        } finally {
+            release();
+            writes.mockRestore();
+            reads.mockRestore();
+        }
+
+        expect(settledBeforeGrant).toBe(false);
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `fs:${res.uid}:read`,
+        ]);
     });
 
     it("does not release the next holder's lock when its own TTL lapses mid-release", async () => {
@@ -1424,7 +1553,9 @@ describe('ACLService.setUserUser (integration)', () => {
                 }),
             ),
         ).toBe(false);
-        expect(await grantsOn(issuer, holder, res)).toEqual([`fs:${uid}:write`]);
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `fs:${uid}:write`,
+        ]);
     });
 
     it('onlyIfHigher treats an existing manage grant as covering every mode', async () => {
@@ -1436,7 +1567,9 @@ describe('ACLService.setUserUser (integration)', () => {
         await runWithContext({ actor: issuer }, () =>
             acl.setUserUser(issuer, holder, res, MANAGE_PERM_PREFIX),
         );
-        expect(await grantsOn(issuer, holder, res)).toEqual([`manage:fs:${uid}`]);
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `manage:fs:${uid}`,
+        ]);
         expect(
             await runWithContext({ actor: issuer }, () =>
                 acl.setUserUser(issuer, holder, res, 'write', {
@@ -1516,7 +1649,9 @@ describe('ACLService.setUserUser (integration)', () => {
             );
 
             expect(await acl.check(holder, res, 'read')).toBe(true);
-            expect(await acl.check(asApp(holder, app), res, 'read')).toBe(false);
+            expect(await acl.check(asApp(holder, app), res, 'read')).toBe(
+                false,
+            );
         });
 
         it('bounds an app by its user even with its own grant', async () => {
@@ -1580,13 +1715,15 @@ describe('ACLService.setUserUser (integration)', () => {
             const mine = await makeApp(holder.user.id!);
             const theirs = await makeApp(holder.user.id!);
             const home = `/${issuer.user.username}`;
-            const homeEntry =
-                await server.stores.fsEntry.getEntryByPath(home);
+            const homeEntry = await server.stores.fsEntry.getEntryByPath(home);
 
             const appDataOf = (appUid: string): ResourceDescriptor => ({
                 path: `${home}/AppData/${appUid}`,
                 resolveAncestors: async () => [
-                    { uid: `virtual-${appUid}`, path: `${home}/AppData/${appUid}` },
+                    {
+                        uid: `virtual-${appUid}`,
+                        path: `${home}/AppData/${appUid}`,
+                    },
                     { uid: String(homeEntry!.uuid), path: home },
                 ],
             });
@@ -1595,18 +1732,29 @@ describe('ACLService.setUserUser (integration)', () => {
                 acl.setUserUser(
                     issuer,
                     holder,
-                    { path: home, resolveAncestors: async () => [
-                        { uid: String(homeEntry!.uuid), path: home },
-                    ] },
+                    {
+                        path: home,
+                        resolveAncestors: async () => [
+                            { uid: String(homeEntry!.uuid), path: home },
+                        ],
+                    },
                     'write',
                 ),
             );
 
             expect(
-                await acl.check(asApp(holder, mine), appDataOf(mine.uid), 'write'),
+                await acl.check(
+                    asApp(holder, mine),
+                    appDataOf(mine.uid),
+                    'write',
+                ),
             ).toBe(true);
             expect(
-                await acl.check(asApp(holder, mine), appDataOf(theirs.uid), 'write'),
+                await acl.check(
+                    asApp(holder, mine),
+                    appDataOf(theirs.uid),
+                    'write',
+                ),
             ).toBe(false);
         });
 
@@ -2036,7 +2184,9 @@ describe('ACLService.setUserUser (integration)', () => {
 // -- Anyone with the link ---------------------------------------------
 
 describe('ACLService.check — anyone with the link', () => {
-    const stranger: Actor = { user: { id: 77, uuid: 'u-stranger', username: 'stranger' } } as Actor;
+    const stranger: Actor = {
+        user: { id: 77, uuid: 'u-stranger', username: 'stranger' },
+    } as Actor;
     const owner = { id: 5, uuid: 'u-owner', username: 'owner' };
 
     /** A link share of `mode` on `path`'s node, owned by `owner`. */
@@ -2046,10 +2196,17 @@ describe('ACLService.check — anyone with the link', () => {
         mode: string,
         plan = 'business',
     ) => {
-        stores.share.listAnyoneReaching.mockImplementation(async (uuids: string[]) =>
-            uuids.includes(`uid:${path}`)
-                ? [{ mode, entryUuid: `uid:${path}`, ownerUserId: owner.id }]
-                : [],
+        stores.share.listAnyoneReaching.mockImplementation(
+            async (uuids: string[]) =>
+                uuids.includes(`uid:${path}`)
+                    ? [
+                          {
+                              mode,
+                              entryUuid: `uid:${path}`,
+                              ownerUserId: owner.id,
+                          },
+                      ]
+                    : [],
         );
         stores.user.getById.mockResolvedValue(owner);
         services.metering.getActorSubscription.mockResolvedValue({ id: plan });
@@ -2059,44 +2216,73 @@ describe('ACLService.check — anyone with the link', () => {
     it('opens the node, and what is beneath it, to a signed-in stranger', async () => {
         const made = makeService();
         const service = linked(made, '/owner/docs', 'read');
-        expect(await service.check(stranger, resource('/owner/docs'), 'read')).toBe(true);
-        expect(await service.check(stranger, resource('/owner/docs/a/b.txt'), 'see')).toBe(true);
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'read'),
+        ).toBe(true);
+        expect(
+            await service.check(
+                stranger,
+                resource('/owner/docs/a/b.txt'),
+                'see',
+            ),
+        ).toBe(true);
         // The owner's plan was asked about, not the stranger's.
-        expect(made.services.metering.getActorSubscription).toHaveBeenCalledWith(
-            expect.objectContaining({ user: owner }),
-        );
+        expect(
+            made.services.metering.getActorSubscription,
+        ).toHaveBeenCalledWith(expect.objectContaining({ user: owner }));
     });
 
     it('grants no more than the mode the link carries', async () => {
         const service = linked(makeService(), '/owner/docs', 'read');
-        expect(await service.check(stranger, resource('/owner/docs'), 'write')).toBe(false);
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'write'),
+        ).toBe(false);
     });
 
     it('never hands out manage', async () => {
         const service = linked(makeService(), '/owner/docs', 'write');
         expect(
-            await service.check(stranger, resource('/owner/docs'), MANAGE_PERM_PREFIX),
+            await service.check(
+                stranger,
+                resource('/owner/docs'),
+                MANAGE_PERM_PREFIX,
+            ),
         ).toBe(false);
     });
 
     it('is silent while the owner is on a free plan', async () => {
-        const service = linked(makeService(), '/owner/docs', 'read', 'user_free');
-        expect(await service.check(stranger, resource('/owner/docs'), 'read')).toBe(false);
+        const service = linked(
+            makeService(),
+            '/owner/docs',
+            'read',
+            'user_free',
+        );
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'read'),
+        ).toBe(false);
     });
 
     it('needs no plan where plan gates are switched off', async () => {
         const made = makeService();
-        (made.service as unknown as { config: Record<string, unknown> }).config.meteringEnforcement = {
+        (
+            made.service as unknown as { config: Record<string, unknown> }
+        ).config.meteringEnforcement = {
             subscriptions: false,
         };
         const service = linked(made, '/owner/docs', 'read', 'user_free');
-        expect(await service.check(stranger, resource('/owner/docs'), 'read')).toBe(true);
-        expect(made.services.metering.getActorSubscription).not.toHaveBeenCalled();
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'read'),
+        ).toBe(true);
+        expect(
+            made.services.metering.getActorSubscription,
+        ).not.toHaveBeenCalled();
     });
 
     it('does not reach a sibling of the linked node', async () => {
         const service = linked(makeService(), '/owner/docs', 'write');
-        expect(await service.check(stranger, resource('/owner/other'), 'read')).toBe(false);
+        expect(
+            await service.check(stranger, resource('/owner/other'), 'read'),
+        ).toBe(false);
     });
 
     it('is not consulted before the cheaper answers', async () => {
