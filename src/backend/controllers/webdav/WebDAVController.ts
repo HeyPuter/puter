@@ -29,6 +29,7 @@ import {
     assertNotSuspended,
     assertTeam2fa,
     assertVerifiedAccount,
+    isBuiltInAdmin,
 } from '../../core/http/middleware/gates.js';
 import {
     All,
@@ -459,6 +460,17 @@ export class WebDAVController extends PuterController {
                 .set('WWW-Authenticate', 'Basic realm="WebDAV"')
                 .send('Invalid credentials');
             return null;
+        }
+
+        // Ahead of the compare, so the answer is the same for every password.
+        if (this.config.davAdminTokenOnly && isBuiltInAdmin(user.username)) {
+            this.services.signIn.logRefusedPassword(req, user, 'webdav');
+            await this.#recordAuthFailure(req, null);
+            throw new HttpError(
+                403,
+                'Password sign-in is turned off for this account on WebDAV. Sign in with an access token.',
+                { legacyCode: 'forbidden' },
+            );
         }
 
         // If 2FA is enabled the password MUST be suffixed with the 6-digit

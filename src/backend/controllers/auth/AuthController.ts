@@ -29,9 +29,9 @@ import { antiCsrf } from '../../core/http/middleware/antiCsrf.js';
 import { generateCaptcha } from '../../core/http/middleware/captcha.js';
 import {
     assertVerifiedAccount,
-    DEFAULT_ADMIN_USERNAMES,
     hasVerifiedCard,
     hasVerifiedPhone,
+    isBuiltInAdmin,
 } from '../../core/http/middleware/gates.js';
 import type { Actor } from '../../core/actor.js';
 import { isAppActor, isPlainUserActor, makeActor } from '../../core/actor.js';
@@ -336,15 +336,6 @@ const PASS_RECOVERY_EMAIL_TARGET_LIMIT = {
 
 /** Session-management writes accept web-session actors only. */
 const WEB_SESSION_GATE = createWebSessionActorGate();
-
-const BUILT_IN_ADMIN_USERNAMES: ReadonlySet<string> = new Set(
-    DEFAULT_ADMIN_USERNAMES,
-);
-
-/** Built-in admin accounts have no email password recovery. */
-const isBuiltInAdmin = (username: unknown): boolean =>
-    typeof username === 'string' &&
-    BUILT_IN_ADMIN_USERNAMES.has(username.toLowerCase());
 
 /** Lifetime of the `otp-login` JWT `/login` hands back. */
 const OTP_LOGIN_TOKEN_TTL = '5m';
