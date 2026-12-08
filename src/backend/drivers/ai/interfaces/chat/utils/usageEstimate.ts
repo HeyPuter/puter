@@ -34,11 +34,13 @@ import {
     estimateTextTokens,
     type WordScanBudget,
 } from '../../../shared/tokenEstimate.js';
+import { countPdfPages } from '../../../shared/pdfPages.js';
+import { mediaUrlOf } from './mediaParts.js';
 
 // Re-exported so existing consumers keep one import site for all estimators.
 export { estimateTextTokens } from '../../../shared/tokenEstimate.js';
 
-/** Tokens per byte of an inline (base64) attachment; see `attachmentTokens`. */
+/** Bytes of an inline (base64) attachment per token; see `addAttachment`. */
 const ATTACHMENT_BYTES_PER_TOKEN = 150;
 
 /**
@@ -46,7 +48,25 @@ const ATTACHMENT_BYTES_PER_TOKEN = 150;
  * `puter_path` we haven't read yet. Roughly a full-frame image at Anthropic's
  * `(w*h)/750`, which is the largest an image gets before providers downscale.
  */
-const UNMEASURED_ATTACHMENT_TOKENS = 1500;
+export const UNMEASURED_ATTACHMENT_TOKENS = 1500;
+
+/** The most an image costs once its provider has downscaled it. */
+const IMAGE_TOKEN_CEILING = 5000;
+
+/**
+ * What a PDF page is assumed to cost: Anthropic bills 1,500 to 3,000 tokens of
+ * text a page plus the page as an image.
+ */
+const PDF_PAGE_TOKENS = 2500;
+
+/** PDF bytes scanned for page objects, across one prompt. */
+const PDF_SCAN_BYTES = 8 * 1024 * 1024;
+
+/** Object-stream bytes those scans may inflate, split between the PDFs. */
+const PDF_INFLATED_BYTES = 16 * 1024 * 1024;
+
+/** `%PDF-` in base64. */
+const PDF_BASE64_PREFIX = 'JVBERi0';
 
 /** Base64 carries 3 bytes in every 4 characters. */
 const BASE64_BYTES_PER_CHAR = 3 / 4;
@@ -56,183 +76,310 @@ const OUTPUT_CHARS_PER_TOKEN = 4;
 
 type ContentPart = Record<string, unknown>;
 
-/** Bytes an inline data URI or bare base64 payload decodes to. */
-const inlineBytes = (value: string): number => {
-    const comma = value.startsWith('data:') ? value.indexOf(',') : -1;
-    const payload = comma === -1 ? value : value.slice(comma + 1);
-    return Math.floor(payload.length * BASE64_BYTES_PER_CHAR);
+/** A prompt's estimated tokens, and the most they could come to. */
+export interface PromptEstimate {
+    tokens: number;
+    /**
+     * Text at a token a byte, images at the most Claude or Gemini bills.
+     * `Infinity` with an inline part no bound is known for. Parts a provider's
+     * counter can't read either (remote URLs, Puter files) add only their
+     * estimate.
+     */
+    ceiling: number;
+    /** Whether any part is an attachment, or a part this doesn't know. */
+    media: boolean;
+}
+
+interface Tally extends PromptEstimate {
+    budget: WordScanBudget;
+    /** Inline PDFs, with the tokens their bytes were charged. */
+    pdfs: Array<{ base64: string; tokens: number }>;
+}
+
+const addText = (tally: Tally, text: string): void => {
+    tally.tokens += estimateTextTokens(text, tally.budget);
+    tally.ceiling += Buffer.byteLength(text);
 };
 
+const addSerialized = (tally: Tally, value: unknown): void =>
+    addText(
+        tally,
+        typeof value === 'string' ? value : JSON.stringify(value ?? ''),
+    );
+
+const addUnmeasured = (tally: Tally): void => {
+    tally.tokens += UNMEASURED_ATTACHMENT_TOKENS;
+    tally.ceiling += UNMEASURED_ATTACHMENT_TOKENS;
+    tally.media = true;
+};
+
+const isDataUri = (value: string): boolean => /^data:/i.test(value);
+
 /**
- * Tokens an attachment is worth, from whatever we can see of it.
+ * Adds an attachment from whatever we can see of it.
  *
  * Inline payloads are measured; anything referenced by URL or FS path is
  * charged the flat unmeasured estimate rather than nothing, because "we can't
  * see it" and "it's free" are not the same answer.
  */
-const attachmentTokens = (value: unknown): number => {
-    if (typeof value !== 'string' || value === '') {
-        return UNMEASURED_ATTACHMENT_TOKENS;
+const addAttachment = (tally: Tally, value: unknown, image: boolean): void => {
+    if (typeof value !== 'string' || value === '') return addUnmeasured(tally);
+    const dataUri = isDataUri(value);
+    if (!dataUri && /^[a-z][a-z0-9+.-]*:/i.test(value)) {
+        return addUnmeasured(tally);
     }
-    if (value.startsWith('data:') || !/^[a-z][a-z0-9+.-]*:/i.test(value)) {
-        // A data URI, or something that isn't a URI at all — a bare base64
-        // payload or an FS path. Only the first is measurable; a short string
-        // measures short, which the floor below covers.
-        const bytes = inlineBytes(value);
-        return Math.max(
-            Math.ceil(bytes / ATTACHMENT_BYTES_PER_TOKEN),
-            value.startsWith('data:') ? 0 : UNMEASURED_ATTACHMENT_TOKENS,
-        );
+    // A data URI, or something that isn't a URI at all — a bare base64
+    // payload or an FS path. Only the first is measurable; a short string
+    // measures short, which the floor below covers.
+    const comma = dataUri ? value.indexOf(',') : -1;
+    const payload = comma === -1 ? value : value.slice(comma + 1);
+    const bytes = Math.floor(payload.length * BASE64_BYTES_PER_CHAR);
+    const tokens = Math.max(
+        Math.ceil(bytes / ATTACHMENT_BYTES_PER_TOKEN),
+        dataUri ? 0 : UNMEASURED_ATTACHMENT_TOKENS,
+    );
+    if (payload.startsWith(PDF_BASE64_PREFIX)) {
+        tally.pdfs.push({ base64: payload, tokens });
     }
-    return UNMEASURED_ATTACHMENT_TOKENS;
+    tally.tokens += tokens;
+    tally.ceiling +=
+        image && (!dataUri || /^data:image\//i.test(value))
+            ? Math.max(tokens, IMAGE_TOKEN_CEILING)
+            : Number.POSITIVE_INFINITY;
+    tally.media = true;
 };
 
-/** Tokens an attachment part is worth; undefined for a part that isn't one. */
-const attachmentPartTokens = (p: ContentPart): number | undefined => {
+/** Adds `p` if it is an attachment; false for a part that isn't one. */
+const addAttachmentPart = (tally: Tally, p: ContentPart): boolean => {
     // OpenAI-style `{ image_url: { url } }` (or the flattened string form).
     if (p.image_url) {
         const url =
             typeof p.image_url === 'string'
                 ? p.image_url
                 : (p.image_url as ContentPart).url;
-        return attachmentTokens(url);
+        addAttachment(tally, url, true);
+        return true;
     }
 
-    // Anthropic-style `{ source: { data | url } }`.
+    // Anthropic-style `{ source: { data | url } }`. A document's text or
+    // content source is prompt text, as are its title and context.
     if (p.source && typeof p.source === 'object') {
         const source = p.source as ContentPart;
-        return attachmentTokens(source.data ?? source.url ?? source.file_id);
+        tally.media = true;
+        if (typeof p.title === 'string') addText(tally, p.title);
+        if (typeof p.context === 'string') addText(tally, p.context);
+        if (source.type === 'text' && typeof source.data === 'string') {
+            addText(tally, source.data);
+        } else if (source.type === 'content') {
+            addContent(tally, source.content);
+        } else if (typeof source.data === 'string') {
+            addAttachment(tally, source.data, p.type === 'image');
+        } else {
+            addUnmeasured(tally);
+        }
+        return true;
     }
 
     // Puter's own reference — resolved to an upload by the provider, so its
     // size isn't knowable here.
-    if (p.puter_path) return UNMEASURED_ATTACHMENT_TOKENS;
+    if (p.puter_path) {
+        addUnmeasured(tally);
+        return true;
+    }
 
     if (typeof p.data === 'string' || typeof p.b64_json === 'string') {
-        return attachmentTokens(p.data ?? p.b64_json);
+        addAttachment(tally, p.data ?? p.b64_json, false);
+        return true;
     }
 
-    return undefined;
+    return false;
 };
 
 /**
- * Tokens a tool result's content is worth. An image or document among its
- * blocks counts as an attachment: as text, the base64 of a screenshot reads as
- * many times the tokens the image costs.
+ * Adds a tool result's content. An image or document among its blocks counts as
+ * an attachment: as text, the base64 of a screenshot reads as many times the
+ * tokens the image costs.
  */
-const toolResultTokens = (content: unknown, budget: WordScanBudget): number => {
-    const asText = (value: unknown): number =>
-        estimateTextTokens(
-            typeof value === 'string' ? value : JSON.stringify(value ?? ''),
-            budget,
-        );
-    if (!Array.isArray(content)) return asText(content);
-    let tokens = 0;
+const addToolResult = (tally: Tally, content: unknown): void => {
+    if (!Array.isArray(content)) return addSerialized(tally, content);
     for (const item of content) {
-        const attachment =
-            item && typeof item === 'object'
-                ? attachmentPartTokens(item as ContentPart)
-                : undefined;
-        tokens += attachment ?? asText(item);
+        if (!item || typeof item !== 'object') {
+            addSerialized(tally, item);
+            continue;
+        }
+        const block = item as ContentPart;
+        if (addAttachmentPart(tally, block)) continue;
+        addSerialized(tally, block);
+        // Priced as its JSON, but not text another model can count for it.
+        if (typeof block.text !== 'string') tally.media = true;
     }
-    return tokens;
 };
 
 /**
- * Tokens one normalized content part is worth.
+ * Adds one normalized content part.
  *
  * Every part shape any provider accepts has to land somewhere here: the text
- * ones on the text estimator, the rest on `attachmentTokens`. A part nobody
+ * ones on the text estimator, the rest on `addAttachment`. A part nobody
  * recognises is charged the unmeasured estimate — the alternative is a content
  * type nobody has taught the gate about arriving for free.
  */
-const partTokens = (part: unknown, budget: WordScanBudget): number => {
-    if (typeof part === 'string') return estimateTextTokens(part, budget);
-    if (!part || typeof part !== 'object') return 0;
+const addPart = (tally: Tally, part: unknown): void => {
+    if (typeof part === 'string') return addText(tally, part);
+    if (!part || typeof part !== 'object') return;
 
     const p = part as ContentPart;
 
-    if (typeof p.text === 'string') return estimateTextTokens(p.text, budget);
+    if (typeof p.text === 'string') {
+        addText(tally, p.text);
+        // A text part is only its text; a media part's caption leaves the
+        // media to count below.
+        if (
+            typeof p.type !== 'string' ||
+            p.type === 'text' ||
+            p.type.endsWith('_text')
+        ) {
+            return;
+        }
+    }
 
     // A replayed model-handoff marker; the upstream never renders it.
-    if (p.type === 'fallback') return 0;
+    if (p.type === 'fallback') return;
 
     // Model-output shapes replayed as history: Anthropic thinking blocks,
     // our own streamed `reasoning` chunks, OpenAI refusals. All text — they
     // must not fall through to the attachment default below, which would
     // price a few sentences of reasoning like a full-frame image.
-    if (typeof p.thinking === 'string')
-        return estimateTextTokens(p.thinking, budget);
-    if (typeof p.reasoning === 'string') {
-        return estimateTextTokens(p.reasoning, budget);
-    }
-    if (typeof p.refusal === 'string')
-        return estimateTextTokens(p.refusal, budget);
+    if (typeof p.thinking === 'string') return addText(tally, p.thinking);
+    if (typeof p.reasoning === 'string') return addText(tally, p.reasoning);
+    if (typeof p.refusal === 'string') return addText(tally, p.refusal);
 
-    const attachment = attachmentPartTokens(p);
-    if (attachment !== undefined) return attachment;
+    if (addAttachmentPart(tally, p)) return;
 
     // Tool traffic: arguments and results are text once serialized.
     if (p.type === 'tool_use' && p.input !== undefined) {
-        return estimateTextTokens(
-            typeof p.input === 'string' ? p.input : JSON.stringify(p.input),
-            budget,
-        );
+        if (typeof p.id === 'string') addText(tally, p.id);
+        if (typeof p.name === 'string') addText(tally, p.name);
+        return addSerialized(tally, p.input);
     }
-    if (p.type === 'tool_result') return toolResultTokens(p.content, budget);
+    if (p.type === 'tool_result') return addToolResult(tally, p.content);
     if (p.type === 'compaction') {
-        return estimateTextTokens(
-            typeof p.encrypted_content === 'string'
-                ? p.encrypted_content
-                : JSON.stringify(p.encrypted_content ?? ''),
-            budget,
+        return addSerialized(tally, p.encrypted_content);
+    }
+
+    // A remote video is fetched only for the completion, never for a count.
+    const videoUrl = mediaUrlOf(p.video_url);
+    if (videoUrl !== undefined && !isDataUri(videoUrl)) {
+        return addUnmeasured(tally);
+    }
+
+    tally.tokens += UNMEASURED_ATTACHMENT_TOKENS;
+    tally.ceiling = Number.POSITIVE_INFINITY;
+    tally.media = true;
+};
+
+const addContent = (tally: Tally, content: unknown): void => {
+    if (typeof content === 'string') {
+        addText(tally, content);
+    } else if (Array.isArray(content)) {
+        for (const part of content) addPart(tally, part);
+    } else if (content) {
+        addPart(tally, content);
+    }
+};
+
+/** What a provider replays of OpenAI-style tool calls: IDs, names, arguments. */
+const addToolCalls = (tally: Tally, calls: unknown[]): void => {
+    for (const call of calls) {
+        const id = (call as ContentPart | null)?.id;
+        const fn = (call as ContentPart | null)?.function as
+            | ContentPart
+            | undefined;
+        if (typeof id === 'string') addText(tally, id);
+        if (typeof fn?.name === 'string') addText(tally, fn.name);
+        if (fn?.arguments !== undefined) addSerialized(tally, fn.arguments);
+    }
+};
+
+/** A tool without its `input_examples`, which only Claude is sent. */
+const withoutInputExamples = (tool: unknown): unknown => {
+    if (!tool || typeof tool !== 'object' || !('input_examples' in tool)) {
+        return tool;
+    }
+    const { input_examples: _examples, ...rest } = tool as ContentPart;
+    return rest;
+};
+
+/** The prompt's parts and tool list, before PDFs are scanned for pages. */
+const tallyPrompt = (messages: unknown, tools?: unknown): Tally => {
+    const tally: Tally = {
+        tokens: 0,
+        ceiling: 0,
+        media: false,
+        budget: createWordScanBudget(),
+        pdfs: [],
+    };
+    for (const message of Array.isArray(messages) ? messages : []) {
+        if (typeof message === 'string') {
+            addText(tally, message);
+        } else if (message && typeof message === 'object') {
+            const { content, tool_calls } = message as ContentPart;
+            addContent(tally, content);
+            // Calls kept beside text; without text they became `tool_use` parts.
+            if (Array.isArray(tool_calls)) addToolCalls(tally, tool_calls);
+        }
+    }
+    if (Array.isArray(tools) && tools.length > 0) {
+        // Claude's `requestPricing` adds the examples it sends.
+        tally.tokens += estimateTextTokens(
+            JSON.stringify(tools.map(withoutInputExamples)),
+            tally.budget,
+        );
+        tally.ceiling += Buffer.byteLength(JSON.stringify(tools));
+    }
+    return tally;
+};
+
+/**
+ * A prompt's estimate across every content part it carries and its tool list,
+ * which is priced as the JSON it serializes to. A PDF costs at least
+ * `PDF_PAGE_TOKENS` a page, since a text PDF is a few kilobytes a page.
+ */
+export const estimatePrompt = async (
+    messages: unknown,
+    tools?: unknown,
+): Promise<PromptEstimate> => {
+    const tally = tallyPrompt(messages, tools);
+    let scanBytes = PDF_SCAN_BYTES;
+    const maxInflatedBytes = Math.floor(
+        PDF_INFLATED_BYTES / Math.max(1, tally.pdfs.length),
+    );
+    // One at a time, so the prompt's scans hold one inflated stream at once.
+    for (const pdf of tally.pdfs) {
+        if (scanBytes === 0) break;
+        const bytes = Buffer.from(
+            pdf.base64.slice(0, Math.ceil(scanBytes / 3) * 4),
+            'base64',
+        );
+        scanBytes -= Math.min(bytes.length, scanBytes);
+        const pages = await countPdfPages(bytes, { maxInflatedBytes });
+        tally.tokens += Math.max(
+            0,
+            (pages ?? 0) * PDF_PAGE_TOKENS - pdf.tokens,
         );
     }
-
-    return UNMEASURED_ATTACHMENT_TOKENS;
+    return {
+        tokens: tally.tokens,
+        ceiling: tally.ceiling,
+        media: tally.media,
+    };
 };
 
 /**
- * Tokens a prompt is worth, across every content part it carries.
- *
- * Text-only prompts land on the same v1 number the gate has always used. What
- * changes for a multimodal prompt is that its attachments count for something:
- * reading only `text` fields made a request carrying twenty frames of video
- * look like an empty one, and an empty request is affordable to an account with
- * nothing left.
+ * Tokens a prompt is worth, across every content part it carries, without
+ * `estimatePrompt`'s PDF page floor.
  */
-export const estimatePromptTokens = (messages: unknown): number => {
-    if (!Array.isArray(messages)) return 0;
-
-    const budget = createWordScanBudget();
-    let tokens = 0;
-    for (const message of messages) {
-        if (typeof message === 'string') {
-            tokens += estimateTextTokens(message, budget);
-            continue;
-        }
-        if (!message || typeof message !== 'object') continue;
-
-        const content = (message as ContentPart).content;
-        if (typeof content === 'string') {
-            tokens += estimateTextTokens(content, budget);
-        } else if (Array.isArray(content)) {
-            for (const part of content) tokens += partTokens(part, budget);
-        } else if (content) {
-            tokens += partTokens(content, budget);
-        }
-    }
-    return tokens;
-};
-
-/**
- * Tokens a tool list is worth, estimated from its serialized JSON. Used only by
- * `countTokens` when a provider offers no exact count of its own.
- */
-export const estimateToolTokens = (tools: unknown): number => {
-    if (!Array.isArray(tools) || tools.length === 0) return 0;
-    return estimateTextTokens(JSON.stringify(tools));
-};
+export const estimatePromptTokens = (messages: unknown): number =>
+    tallyPrompt(messages).tokens;
 
 /**
  * Tokens a completion we only saw as streamed characters is worth. For a stream

@@ -702,7 +702,6 @@ describe('AzureResponsesProvider usage accounting', () => {
                     tools: [{ type: 'web_search' }],
                 } as never,
                 model,
-                { promptTokenEstimate: 0 },
             ).extraCost,
         ).toBe(1_400_000);
 

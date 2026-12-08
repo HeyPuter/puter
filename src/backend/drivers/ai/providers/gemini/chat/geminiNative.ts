@@ -278,6 +278,48 @@ const toolConfigOf = (
     };
 };
 
+/** Only caller-defined functions; Google's built-in tools aren't offered. */
+const functionDeclarationsOf = (tools: ChatParams['tools']) =>
+    (tools ?? []).flatMap((tool) =>
+        tool.type === 'function' && tool.function
+            ? [
+                  {
+                      name: tool.function.name,
+                      ...(tool.function.description
+                          ? { description: tool.function.description }
+                          : {}),
+                      ...(tool.function.parameters
+                          ? { parametersJsonSchema: tool.function.parameters }
+                          : {}),
+                  },
+              ]
+            : [],
+    );
+
+/**
+ * A chat request as a `models.countTokens` body, with the system instruction
+ * and function declarations `generateContent` would be sent.
+ */
+export const toCountTokensRequest = (
+    params: Pick<ChatParams, 'model' | 'messages' | 'tools'>,
+) => {
+    const { contents, systemInstruction } = toGeminiContents(
+        params.messages,
+        true,
+    );
+    const functionDeclarations = functionDeclarationsOf(params.tools);
+    return {
+        generateContentRequest: {
+            model: `models/${params.model}`,
+            contents,
+            ...(systemInstruction ? { systemInstruction } : {}),
+            ...(functionDeclarations.length
+                ? { tools: [{ functionDeclarations }] }
+                : {}),
+        },
+    };
+};
+
 const toGenerateContentRequest = (
     params: ChatParams,
     signal: AbortSignal | undefined,
@@ -293,11 +335,8 @@ const toGenerateContentRequest = (
             { legacyCode: 'bad_request' },
         );
     }
-    // Only caller-defined functions; Google's built-in tools aren't offered.
-    const functions = (params.tools ?? []).flatMap((tool) =>
-        tool.type === 'function' && tool.function ? [tool.function] : [],
-    );
-    const toolConfig = functions.length
+    const functionDeclarations = functionDeclarationsOf(params.tools);
+    const toolConfig = functionDeclarations.length
         ? toolConfigOf(params.tool_choice)
         : undefined;
     const config: GenerateContentConfig = {
@@ -316,22 +355,8 @@ const toGenerateContentRequest = (
         ...(params.temperature !== undefined
             ? { temperature: params.temperature }
             : {}),
-        ...(functions.length
-            ? {
-                  tools: [
-                      {
-                          functionDeclarations: functions.map((fn) => ({
-                              name: fn.name,
-                              ...(fn.description
-                                  ? { description: fn.description }
-                                  : {}),
-                              ...(fn.parameters
-                                  ? { parametersJsonSchema: fn.parameters }
-                                  : {}),
-                          })),
-                      },
-                  ],
-              }
+        ...(functionDeclarations.length
+            ? { tools: [{ functionDeclarations }] }
             : {}),
         ...(toolConfig ? { toolConfig } : {}),
         ...(params.reasoning_effort

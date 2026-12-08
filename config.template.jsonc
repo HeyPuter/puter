@@ -550,6 +550,12 @@
         },
         "mistral-ocr": { "apiKey": "" }
     },
+    // A chat model on a provider with a token counter (claude, gemini). When a
+    // balance is close to a text-only prompt's estimated cost and no route to
+    // the requested model can count tokens, the prompt is counted on this
+    // model; the count can only raise the estimate. Unset keeps prompts with
+    // the providers that serve the requested model.
+    // "chatTokenCountProxy": { "provider": "claude", "model": "claude-haiku-4-5-20251001" },
 
     // ── GUI / static mounts ─────────────────────────────────────────────
     "gui_assets_root": "./src/gui",

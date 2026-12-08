@@ -1141,6 +1141,13 @@ interface IConfigOptional {
     // bag and no top-level `openai`/`gemini`/`mistral`/`elevenlabs`/`aws`
     // shortcut.
     providers: Record<string, IAIProviderConfig | undefined>;
+    /**
+     * A chat model on a provider with a token counter (claude, gemini) that the
+     * credit gate asks about text-only prompts for models no configured route
+     * can count. Those prompts are sent to this provider to be counted, and the
+     * count can only raise the estimate. Unset by default.
+     */
+    chatTokenCountProxy?: { provider: string; model: string };
 
     // -- Cross-node / external integrations --------------------------
 

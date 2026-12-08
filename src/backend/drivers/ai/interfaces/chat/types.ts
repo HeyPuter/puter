@@ -436,18 +436,24 @@ export interface IChatProvider {
     requestPricing?(
         args: ICompleteArguments,
         model: IChatModel,
-        est: { promptTokenEstimate: number },
     ): {
         inputKey?: string;
         outputKey?: string;
         extraCost?: number;
+        /** Charged on each prompt token, for a tool that reads the prompt. */
+        extraCostPerPromptToken?: number;
         /** Provider-specific prompt tokens outside message.content. */
         additionalPromptTokens?: number;
         maxTokens?: number;
     };
     /**
-     * Exact prompt token count, when the vendor offers one (e.g. Claude's
-     * `count_tokens`).
+     * Prompt tokens as the vendor counts them (e.g. Claude's `count_tokens`).
+     * `preflight` is the credit gate asking ahead of a request: `args` is left
+     * as it is, the call isn't retried, and a part the counter can't read (a
+     * remote URL, a Puter file) counts as `UNMEASURED_ATTACHMENT_TOKENS`.
      */
-    countTokens?(args: ICompleteArguments): Promise<number>;
+    countTokens?(
+        args: ICompleteArguments,
+        opts?: { preflight?: boolean; signal?: AbortSignal },
+    ): Promise<number>;
 }
