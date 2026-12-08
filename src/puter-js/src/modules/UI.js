@@ -903,7 +903,9 @@ export class UIModule extends EventListener {
             return;
         }
 
-        if ( this.parentInstanceID ) {
+        // Only a Puter window has a desktop to relay to its parent; a website's
+        // URL can carry the param too.
+        if ( this.parentInstanceID && this.messageTarget ) {
             this.#parentAppConnection = new AppConnection(this.puter, {
                 target: this.parentInstanceID,
                 usesSDK: true,
