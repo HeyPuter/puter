@@ -154,9 +154,9 @@ const hostnameOf = (value) => {
  * that app), and the API and WebDAV hosts serve users' files inline, so a
  * grant delivered to any of them reaches content the dialog doesn't name.
  * Hosts are compared by name, ignoring scheme, port and a trailing dot, and
- * every host under the deployment's domain counts. The configured relays are
- * the exception, and a loopback destination other than the GUI itself is the
- * user's own machine.
+ * every host under the deployment's domain counts. A configured relay is judged
+ * by the host it forwards the grant to, under either scheme, and a loopback
+ * destination other than the GUI itself is the user's own machine.
  *
  * @param {string} redirectURL
  * @param {object} deployment
@@ -170,7 +170,11 @@ export const isDeploymentRedirect = (
     { domain, guiOrigins = [], relayOrigins = [] } = {},
 ) => {
     if ( isListedOrigin(redirectURL, guiOrigins) ) return true;
-    if ( isListedOrigin(redirectURL, relayOrigins) ) return false;
+    if ( isListedOrigin(redirectURL, relayOrigins) ) {
+        const forwardsTo = forwardedDestination(redirectURL, relayOrigins);
+        return !!forwardsTo && ['http:', 'https:'].some(scheme =>
+            isDeploymentRedirect(`${scheme}//${forwardsTo}/`, { domain, guiOrigins }));
+    }
     if ( isLoopbackTarget(redirectURL) ) return false;
 
     const host = hostnameOf(redirectURL);
