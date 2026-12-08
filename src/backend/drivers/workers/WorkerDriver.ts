@@ -521,6 +521,19 @@ export class WorkerDriver extends PuterDriver {
                 'conflict',
             );
         }
+        // A row whose app is gone is going with it. Deployed with no app, the
+        // app's code would get a token with the whole account's reach.
+        if (
+            existingSub &&
+            !boundApp &&
+            existingSub.app_owner !== null &&
+            existingSub.app_owner !== undefined &&
+            !(await this.stores.app.getById(Number(existingSub.app_owner)))
+        ) {
+            throw new HttpError(404, 'Worker not found', {
+                legacyCode: 'not_found',
+            });
+        }
 
         this.#requireCfConfig();
 
