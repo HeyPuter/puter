@@ -2115,6 +2115,7 @@ if (window.opener) {
             await this.stores.user.update(user.id, {
                 requires_card_verification: 0,
             });
+            await this.#unmarkSessionsOnceNothingIsOwed(user);
             await this.sendDeferredConfirmation(user.id);
             res.json({ card_verified: true, disabled: true });
             return;
@@ -2238,6 +2239,7 @@ if (window.opener) {
             await this.stores.user.update(user.id, {
                 requires_card_verification: 0,
             });
+            await this.#unmarkSessionsOnceNothingIsOwed(user);
             await this.sendDeferredConfirmation(user.id);
             res.json({ card_verified: true, disabled: true });
             return;
