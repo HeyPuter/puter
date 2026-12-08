@@ -143,10 +143,7 @@ import {
     type PreludeRefusal,
 } from '../../clients/prelude/PreludeClient.js';
 import { PuterController } from '../types.js';
-import {
-    secondFactorLimitError,
-    type SignInInput,
-} from '../../services/auth/SignInService.js';
+import type { SignInInput } from '../../services/auth/SignInService.js';
 import { claimOnce } from '../../util/kvClaim.js';
 import {
     chargeFailure,
@@ -764,12 +761,13 @@ export class AuthController extends PuterController {
     async handleLoginOtp(req: Request, res: Response): Promise<void> {
         const { token, code, decoded, user } =
             await this.#beginSecondFactor(req);
-        const release = await this.#reserveSecondFactorAttempt(user);
-        if (!verifyOtp(user.username, user.otp_secret, code)) {
+        const right = await this.services.signIn.checkSecondFactor(user, () =>
+            verifyOtp(user.username, user.otp_secret, code),
+        );
+        if (!right) {
             res.json({ proceed: false });
             return;
         }
-        await release();
         await this.#consumeOtpLoginToken(token);
         dropUsedCredentials(req, 'token', 'code');
 
@@ -885,28 +883,23 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        const release = await this.#reserveSecondFactorAttempt(user);
         const hashed = hashRecoveryCode(code);
         const codes = ((user.otp_recovery_codes as string) || '')
             .split(',')
             .filter(Boolean);
-        if (!codes.includes(hashed)) {
+        const right = await this.services.signIn.checkSecondFactor(
+            user,
+            async () => {
+                if (!codes.includes(hashed)) return false;
+                await this.#consumeOtpLoginToken(token);
+                // A code another request redeemed first counts as a wrong one.
+                return this.stores.user.consumeOtpRecoveryCode(user.id, hashed);
+            },
+        );
+        if (!right) {
             res.json({ proceed: false });
             return;
         }
-        try {
-            await this.#consumeOtpLoginToken(token);
-        } catch (e) {
-            await release();
-            throw e;
-        }
-
-        // A code another request redeemed first counts as a wrong one.
-        if (!(await this.stores.user.consumeOtpRecoveryCode(user.id, hashed))) {
-            res.json({ proceed: false });
-            return;
-        }
-        await release();
         dropUsedCredentials(req, 'token', 'code');
 
         await this.#enforceAuthIdMatch(req, user, decoded.auth_id ?? null);
@@ -2795,7 +2788,10 @@ if (window.opener) {
         res.json({ username: new_username });
     }
 
-    #requireAccountTwoFactor(user: UserRow, code: unknown): void {
+    async #requireAccountTwoFactor(
+        user: UserRow,
+        code: unknown,
+    ): Promise<void> {
         if (user.otp_enabled) {
             if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
                 throw new HttpError(
@@ -2809,10 +2805,14 @@ if (window.opener) {
             }
             let verified = false;
             try {
-                verified =
-                    typeof user.otp_secret === 'string' &&
-                    verifyOtp(user.username, user.otp_secret, code);
-            } catch {
+                verified = await this.services.signIn.checkSecondFactor(
+                    user,
+                    () =>
+                        typeof user.otp_secret === 'string' &&
+                        verifyOtp(user.username, user.otp_secret, code),
+                );
+            } catch (e) {
+                if (e instanceof HttpError) throw e;
                 // Invalid or unavailable secrets cannot authorize a change.
             }
             if (!verified)
@@ -2856,7 +2856,7 @@ if (window.opener) {
                 legacyCode: 'not_found',
             });
         await this.#assertEmailChangeAllowed(req, user);
-        this.#requireAccountTwoFactor(user, req.body?.code);
+        await this.#requireAccountTwoFactor(user, req.body?.code);
 
         const { new_email } = req.body ?? {};
         if (!new_email || typeof new_email !== 'string') {
@@ -4702,7 +4702,12 @@ if (window.opener) {
                 throw new HttpError(400, 'Missing `code`', {
                     legacyCode: 'bad_request',
                 });
-            const ok = verifyOtp(user.username, user.otp_secret, code);
+            const verify = () =>
+                verifyOtp(user.username, user.otp_secret, code);
+            // Before 2FA is on, this only checks the secret setup just issued.
+            const ok = user.otp_enabled
+                ? await this.services.signIn.checkSecondFactor(user, verify)
+                : verify();
             res.json({ ok });
             return;
         }
@@ -4801,10 +4806,13 @@ if (window.opener) {
             typeof code === 'string' &&
             /^[A-Z0-9]{8}$/.test(code)
         ) {
-            const release = await this.#reserveSecondFactorAttempt(user);
-            const consumed = await this.stores.user.consumeOtpRecoveryCode(
-                user.id,
-                hashRecoveryCode(code),
+            const consumed = await this.services.signIn.checkSecondFactor(
+                user,
+                () =>
+                    this.stores.user.consumeOtpRecoveryCode(
+                        user.id,
+                        hashRecoveryCode(code),
+                    ),
             );
             if (!consumed) {
                 throw new HttpError(401, 'Incorrect code.', {
@@ -4812,9 +4820,8 @@ if (window.opener) {
                     fields: { factor: 'otp' },
                 });
             }
-            await release();
         } else {
-            this.#requireAccountTwoFactor(user, code);
+            await this.#requireAccountTwoFactor(user, code);
         }
 
         await this.stores.user.update(user.id, {
@@ -5026,13 +5033,16 @@ if (window.opener) {
                     legacyCode: 'bad_request',
                     fields: { factor: 'otp' },
                 });
-            if (
-                !verifyOtp(
-                    user.username,
-                    user.otp_secret as string,
-                    String(code),
-                )
-            )
+            const right = await this.services.signIn.checkSecondFactor(
+                user,
+                () =>
+                    verifyOtp(
+                        user.username,
+                        user.otp_secret as string,
+                        String(code),
+                    ),
+            );
+            if (!right)
                 throw new HttpError(401, 'Incorrect code.', {
                     legacyCode: 'code_mismatch' as never,
                     fields: { factor: 'otp' },
@@ -5176,20 +5186,6 @@ if (window.opener) {
                 fields: { 'retry-after': 900 },
             });
         }
-    }
-
-    /**
-     * Reserve a code check in the account's wrong-code budget, refusing once
-     * it's spent. A wrong code keeps the reservation; call the returned
-     * function after a right one.
-     */
-    async #reserveSecondFactorAttempt(
-        user: UserRow,
-    ): Promise<() => Promise<void>> {
-        const { ok, release } =
-            await this.services.signIn.reserveSecondFactorAttempt(user);
-        if (!ok) throw secondFactorLimitError();
-        return release;
     }
 
     async #sendPasswordChangeNotification(user: {

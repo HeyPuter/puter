@@ -2,6 +2,7 @@ import { TOTP } from 'otpauth';
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { instrumentClientIo } from '../../benchUtil.js';
+import { checkRateLimit } from '../../core/http/middleware/rateLimit.js';
 import { hashRecoveryCode } from '../../services/auth/OTPUtil.js';
 import {
     createTestUser,
@@ -9,8 +10,9 @@ import {
     type PuterTestEnv,
 } from '../../testUtil.js';
 
-// Every TOTP and recovery code check reserves a slot in one per-account budget
-// of 10 wrong codes per 30 minutes before the code is checked.
+// Every TOTP and recovery code check on an account with 2FA on reserves a slot
+// in one per-account budget of 10 wrong codes per 30 minutes before the code is
+// checked.
 describe('the wrong-code budget for a second factor', () => {
     let env: PuterTestEnv;
     const password = 'second-factor-budget-password';
@@ -31,14 +33,19 @@ describe('the wrong-code budget for a second factor', () => {
     const post = async (
         path: string,
         body: Record<string, unknown>,
-        { userAgent = 'budget-agent', cookie }: { userAgent?: string; cookie?: string } = {},
+        {
+            userAgent = 'budget-agent',
+            cookie,
+            bearer,
+        }: { userAgent?: string; cookie?: string; bearer?: string } = {},
     ) => {
-        const response = await fetch(new URL(path, env.origin), {
+        const response = await fetch(new URL(path, bearer ? env.apiOrigin : env.origin), {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
                 'user-agent': userAgent,
                 ...(cookie ? { cookie } : {}),
+                ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
             },
             body: JSON.stringify(body),
         });
@@ -81,15 +88,15 @@ describe('the wrong-code budget for a second factor', () => {
         return codes;
     };
 
-    const account = async (recoveryCodes: string[] = []) => {
+    const account = async (recoveryCodes: string[] = [], { enabled = true } = {}) => {
         const username = `sfb_${uuidv4().slice(0, 8)}`;
-        await createTestUser(env.server, { username, password });
+        const { token: sessionToken } = await createTestUser(env.server, { username, password });
         const user = (await env.server.stores.user.getByUsername(username))!;
         await env.server.stores.user.update(user.id, {
             email: `${username}@example.com`,
             email_confirmed: true,
-            otp_enabled: true,
-            otp_secret: secret,
+            otp_enabled: enabled,
+            otp_secret: enabled ? secret : null,
             otp_recovery_codes: recoveryCodes.map(hashRecoveryCode).join(','),
         });
         const challenge = async () => {
@@ -99,7 +106,15 @@ describe('the wrong-code budget for a second factor', () => {
         };
         const charged = () =>
             env.server.clients.redis.zcard(`rate:login-2fa-failure:${user.uuid}`);
-        return { username, user, challenge, charged };
+        const cookie = `puter_auth_token=${sessionToken}`;
+        return { username, user, challenge, charged, cookie, sessionToken };
+    };
+
+    const spend = async (challenge: () => Promise<string>, count = 10) => {
+        const token = await challenge();
+        for (const code of wrongCodes(count)) {
+            expect((await post('/login/otp', { token, code })).body?.proceed).toBe(false);
+        }
     };
 
     it('checks no more than 10 of a burst of wrong codes at /login/otp', async () => {
@@ -227,5 +242,100 @@ describe('the wrong-code budget for a second factor', () => {
         const after = await env.server.stores.user.getById(user.id, { force: true });
         expect(after!.otp_enabled).toBeTruthy();
         expect(after!.otp_recovery_codes).toBe(hashRecoveryCode('RECOVER2'));
+    });
+
+    it('lets 20 overlapping checks of a repeated right code through, as WebDAV clients send them', async () => {
+        const { user, charged } = await account();
+        const code = totp.generate();
+        // Each check holds its slot for a moment, so all 20 overlap.
+        const slowCheck = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            return true;
+        };
+        const check = (repeatable?: string) =>
+            Promise.allSettled(
+                Array.from({ length: 20 }, () =>
+                    env.server.services.signIn.checkSecondFactor(user, slowCheck, { repeatable }),
+                ),
+            );
+
+        const once = await check();
+        expect(once.filter((r) => r.status === 'rejected').length).toBeGreaterThan(0);
+        await vi.waitFor(async () => expect(await charged()).toBe(0));
+
+        const repeated = await check(code);
+        expect(repeated.every((r) => r.status === 'fulfilled' && r.value === true)).toBe(true);
+        expect(await charged()).toBe(0);
+    });
+
+    it('checks codes at elevation, email change, 2FA disable and the authenticator test against the same budget', async () => {
+        const { challenge, charged, cookie, sessionToken } = await account();
+        const wrong = await post('/auth/elevate', { code: wrongCodes(1)[0] }, { cookie });
+        expect(wrong.status).toBe(401);
+        expect(await charged()).toBe(1);
+
+        await spend(challenge, 9);
+        const right = () => totp.generate();
+        expect((await post('/auth/elevate', { code: right() }, { cookie })).status).toBe(429);
+        expect(
+            (
+                await post(
+                    '/user-protected/change-email',
+                    { password, new_email: 'elsewhere@example.com', code: right() },
+                    { cookie },
+                )
+            ).status,
+        ).toBe(429);
+        expect(
+            (await post('/user-protected/disable-2fa', { password, code: right() }, { cookie })).status,
+        ).toBe(429);
+        expect(
+            (await post('/auth/configure-2fa/test', { code: right() }, { bearer: sessionToken })).status,
+        ).toBe(429);
+        expect(await charged()).toBe(10);
+    });
+
+    it('leaves setting 2FA up out of the budget', async () => {
+        const { user, cookie, sessionToken } = await account([], { enabled: false });
+        await env.server.clients.redis.zadd(
+            `rate:login-2fa-failure:${user.uuid}`,
+            ...Array.from({ length: 10 }, (_, i) => [Date.now(), `spent-${i}`]).flat(),
+        );
+        const setup = await post('/user-protected/setup-2fa', { password }, { cookie });
+        expect(setup.status).toBe(200);
+        const enrolled = new TOTP({ secret: setup.body!.secret as string, digits: 6, algorithm: 'SHA1' });
+        const tested = await post(
+            '/auth/configure-2fa/test',
+            { code: enrolled.generate() },
+            { bearer: sessionToken },
+        );
+        expect(tested.body).toEqual({ ok: true });
+        const enabled = await post(
+            '/auth/configure-2fa/enable',
+            { code: enrolled.generate() },
+            { bearer: sessionToken },
+        );
+        expect(enabled.status).toBe(200);
+    });
+
+    it('gives the slot back when checking a code fails', async () => {
+        const { challenge, charged } = await account(['RECOVER1']);
+        const token = await challenge();
+        vi.spyOn(env.server.stores.user, 'consumeOtpRecoveryCode').mockRejectedValueOnce(
+            new Error('database unavailable'),
+        );
+        const failed = await post('/login/recovery-code', { token, code: 'RECOVER1' });
+        expect(failed.status).toBe(500);
+        expect(await charged()).toBe(0);
+    });
+
+    it('refuses once wrong codes from other regions spend the shared window', async () => {
+        const { user, challenge, charged } = await account();
+        for (let i = 0; i < 10; i++) {
+            await checkRateLimit(`login-2fa-failure-global:${user.uuid}`, 10, 30 * 60_000, 'kv');
+        }
+        const token = await challenge();
+        expect((await post('/login/otp', { token, code: totp.generate() })).status).toBe(429);
+        await vi.waitFor(async () => expect(await charged()).toBe(0));
     });
 });
