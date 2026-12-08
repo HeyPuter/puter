@@ -725,12 +725,10 @@ export class SubdomainStore extends PuterStore {
             [...values, ...whereParams],
         );
 
-        // Not `{ ...before, ...allowed }`: `before` is the replica's, and a
-        // column it has stale would go into the cache.
+        // The primary's row as it stands, not this patch over it: a write
+        // committed since this one must not be overwritten in the cache.
         const after = await this.getByUuid(uuid, { userId, primary: true });
-        await this.#publishChanged(after ? [{ ...after, ...allowed }] : [], [
-            before?.subdomain,
-        ]);
+        await this.#publishChanged(after ? [after] : [], [before?.subdomain]);
         // FSEntry rows embed a `subdomains_agg` JSON of associated subdomains,
         // so any rename / root_dir reassignment must drop the stale entry
         // caches on both the old and new root_dir_id.

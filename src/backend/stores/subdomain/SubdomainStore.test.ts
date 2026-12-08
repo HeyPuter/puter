@@ -157,6 +157,37 @@ describe('SubdomainStore cache coherency', () => {
         expect((await store.getBySubdomain(subdomain))?.root_dir_id).toBe(2);
     });
 
+    it('update caches a value another writer committed after it, not its own patch', async () => {
+        const userId = await makeUser();
+        const subdomain = `sds-race-${Math.random().toString(36).slice(2, 8)}`;
+        const row = await store.create({ userId, subdomain, rootDirId: 1 });
+
+        // Another writer's update commits between this update and its readback.
+        const db = server.clients.db;
+        const realWrite = db.write.bind(db);
+        const write = vi
+            .spyOn(db, 'write')
+            .mockImplementationOnce(async (q, p) => {
+                const result = await realWrite(q, p);
+                await realWrite(
+                    'UPDATE `subdomains` SET `root_dir_id` = ? WHERE `uuid` = ?',
+                    [3, row.uuid],
+                );
+                return result;
+            });
+        try {
+            await store.update(row.uuid, { root_dir_id: 2 }, { userId });
+        } finally {
+            write.mockRestore();
+        }
+
+        expect(
+            JSON.parse((await server.clients.redis.get(cacheKey(subdomain)))!)
+                .root_dir_id,
+        ).toBe(3);
+        expect((await store.getBySubdomain(subdomain))?.root_dir_id).toBe(3);
+    });
+
     it('delete leaves a negative marker rather than a stale row', async () => {
         const userId = await makeUser();
         const subdomain = `sds-delete-${Math.random().toString(36).slice(2, 8)}`;
