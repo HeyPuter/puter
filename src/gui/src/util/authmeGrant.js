@@ -147,6 +147,17 @@ const hostnameOf = (value) => {
     }
 };
 
+/** The URL with its host's trailing dot dropped, or the value as given. */
+const withoutTrailingDot = (value) => {
+    try {
+        const url = new URL(value);
+        url.hostname = url.hostname.replace(/\.+$/, '');
+        return url.href;
+    } catch {
+        return value;
+    }
+};
+
 /**
  * Does the redirect land on a host this deployment serves?
  *
@@ -169,13 +180,14 @@ export const isDeploymentRedirect = (
     redirectURL,
     { domain, guiOrigins = [], relayOrigins = [] } = {},
 ) => {
-    if ( isListedOrigin(redirectURL, guiOrigins) ) return true;
+    const undotted = withoutTrailingDot(redirectURL);
+    if ( isListedOrigin(undotted, guiOrigins.map(withoutTrailingDot)) ) return true;
     if ( isListedOrigin(redirectURL, relayOrigins) ) {
         const forwardsTo = forwardedDestination(redirectURL, relayOrigins);
         return !!forwardsTo && ['http:', 'https:'].some(scheme =>
             isDeploymentRedirect(`${scheme}//${forwardsTo}/`, { domain, guiOrigins }));
     }
-    if ( isLoopbackTarget(redirectURL) ) return false;
+    if ( isLoopbackTarget(undotted) ) return false;
 
     const host = hostnameOf(redirectURL);
     if ( ! host ) return false;
