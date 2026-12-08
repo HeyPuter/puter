@@ -270,9 +270,10 @@ const PURGE_TASK = 'fs.purge';
 /**
  * How long a purge waits for the request that queued it to finish moving
  * entries in. The request brings it forward when done; if it died, the purge
- * still runs and removes what did move.
+ * still runs and removes what did move. Longer than any move takes: a purge
+ * that deletes the root mid-move cascades over what moves in after.
  */
-const PURGE_HOLD_MS = 5 * 60_000;
+const PURGE_HOLD_MS = 60 * 60_000;
 /** Thumbnail deletes in flight at once for a removal that emits no events. */
 const THUMBNAIL_DISCARD_CONCURRENCY = 16;
 
@@ -5339,14 +5340,17 @@ export class FSService extends PuterService {
         options: {
             survivors?: () => Promise<AncestorChain>;
             proceed?: () => Promise<boolean>;
+            relink?: boolean;
         } = {},
     ): Promise<boolean> {
         const { fsEntry } = this.stores;
         if (await fsEntry.hasChildren(directory)) {
             // Rows linked to it by `parent_id` alone, which no walk saw.
-            if ((await fsEntry.adoptUnlinkedChildren([directory])) === 0) {
-                throw storageRemovalFailed(1);
-            }
+            const linked =
+                options.relink === false
+                    ? 0
+                    : await fsEntry.adoptUnlinkedChildren([directory]);
+            if (linked === 0) throw storageRemovalFailed(1);
             const emptied = await this.#removeDescendants(directory, {
                 ...options,
                 fromPrimary: true,
@@ -5368,7 +5372,8 @@ export class FSService extends PuterService {
      * Without `survivors`, no `fs.remove.node` is emitted.
      *
      * An entry whose object could not be deleted is kept, as is every directory
-     * above it, and the call throws once the walk is done.
+     * above it, and the call throws once the walk is done. Rows linked only by
+     * `parent_id` are linked and walked too, unless `relink` is false.
      */
     async #removeDescendants(
         root: FSEntry,
@@ -5376,6 +5381,7 @@ export class FSService extends PuterService {
             survivors?: () => Promise<AncestorChain>;
             proceed?: () => Promise<boolean>;
             fromPrimary?: boolean;
+            relink?: boolean;
         } = {},
     ): Promise<boolean> {
         const { survivors, proceed } = options;
@@ -5446,6 +5452,7 @@ export class FSService extends PuterService {
             // Rows a walk can't see: link them, then walk again for them.
             const holders = unlinkedHolders;
             if (
+                options.relink !== false &&
                 holders.length > 0 &&
                 (await this.stores.fsEntry.adoptUnlinkedChildren(holders)) > 0
             ) {
@@ -5502,15 +5509,15 @@ export class FSService extends PuterService {
             if (!(await stillUninstalled())) return;
 
             const survivors = this.#memoizedChain(pathPosix.dirname(path));
-            const emptied = await this.#removeDescendants(root, {
+            // A row linked only by `parent_id` escaped the hosting check.
+            const options = {
                 survivors,
                 proceed: stillUninstalled,
-            });
+                relink: false,
+            };
+            const emptied = await this.#removeDescendants(root, options);
             if (!emptied || !(await stillUninstalled())) return;
-            const deleted = await this.#deleteEmptied(root, {
-                survivors,
-                proceed: stillUninstalled,
-            });
+            const deleted = await this.#deleteEmptied(root, options);
             if (!deleted) return;
             this.#emitRemoveEvents([root], survivors);
         } catch (err) {

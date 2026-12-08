@@ -1284,7 +1284,9 @@ describe('UserAccountService', () => {
             expect(await taskOf(user.id)).toBeUndefined();
         });
 
-        const listen = (key: 'user.deleting' | 'thumbnail.discarded') => {
+        const listen = (
+            key: 'user.deleting' | 'user.delete' | 'thumbnail.discarded',
+        ) => {
             const seen: Array<Record<string, unknown>> = [];
             const listener = (_key: string, data: Record<string, unknown>) => {
                 seen.push(data);
@@ -1396,38 +1398,36 @@ describe('UserAccountService', () => {
             }
         });
 
-        it('retries a failed billing stop before touching the files', async () => {
+        it('deletes the files while billing cannot be stopped first', async () => {
             const user = await withFiles();
             let calls = 0;
             const listener = (_key: string, data: { user_id: number }) => {
                 if (data.user_id !== user.id) return;
                 calls += 1;
-                if (calls === 1) throw new Error('billing provider down');
+                throw new Error('billing provider down');
             };
             server.clients.event.on('user.deleting', listener);
+            const deleted = listen('user.delete');
             const restore = quiet();
-            const files = () =>
-                server.clients.db.pread(
-                    'SELECT id FROM fsentries WHERE user_id = ?',
-                    [user.id],
-                );
             try {
-                const before = (await files()).length;
                 await server.services.userAccount.requestDelete(user.id);
                 await server.services.backgroundTasks.sweep();
 
-                expect(await taskOf(user.id)).toMatchObject({
-                    attempts: 1,
-                    last_error: 'a user.deleting listener failed',
-                });
-                expect(await files()).toHaveLength(before);
-
-                await retryNow(user.id);
-                await server.services.backgroundTasks.sweep();
-                expect(calls).toBe(2);
+                expect(calls).toBe(1);
                 expect(await fresh(user.id)).toBeNull();
+                expect(
+                    await server.clients.db.pread(
+                        'SELECT id FROM fsentries WHERE user_id = ?',
+                        [user.id],
+                    ),
+                ).toEqual([]);
+                // Which cancels again, and is retried until it succeeds.
+                expect(
+                    deleted.seen.filter((data) => data.user_id === user.id),
+                ).toHaveLength(1);
             } finally {
                 server.clients.event.off('user.deleting', listener);
+                deleted.off();
                 restore();
             }
         });

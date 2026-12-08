@@ -169,14 +169,14 @@ export class UserAccountService extends PuterService {
         // Before the files: a file that can't be deleted holds the account back,
         // and it must not keep being charged meanwhile.
         if (task && cachedIdentity) {
-            if (!billingStopped) {
-                await this.#stopBilling(userId, userUuid, stripeCustomerId);
-            }
+            const stopping =
+                !billingStopped &&
+                (await this.#stopBilling(userId, userUuid, stripeCustomerId));
             // A seat that couldn't be read here is closed after the row.
             const closing = seat !== null && !seatClosed;
             if (closing) this.services.team?.emitSeatDeleted(seat);
-            if (!billingStopped || closing) {
-                billingStopped = true;
+            if (stopping || closing) {
+                billingStopped ||= stopping;
                 seatClosed ||= closing;
                 await task.saveState({ billingStopped, seatClosed });
             }
@@ -283,14 +283,14 @@ export class UserAccountService extends PuterService {
     }
 
     /**
-     * Cancel the account's subscriptions. Throws if a `user.deleting` listener
-     * failed, so the task retries.
+     * Cancel the account's subscriptions. False if a `user.deleting` listener
+     * failed: the files still go, and `user.delete` retries once the row has.
      */
     async #stopBilling(
         userId: number,
         userUuid: string | undefined,
         stripeCustomerId: string | null,
-    ): Promise<void> {
+    ): Promise<boolean> {
         const meta: EventMetadata = {};
         await this.clients.event.emitAndWaitConcurrently(
             'user.deleting',
@@ -302,8 +302,13 @@ export class UserAccountService extends PuterService {
             meta,
         );
         if (meta.listener_failed) {
-            throw new Error('a user.deleting listener failed');
+            console.warn(
+                '[cascade-delete-user] a user.deleting listener failed:',
+                userId,
+            );
+            return false;
         }
+        return true;
     }
 
     /** Falls back to the identifiers alone if the lists are too large to save. */

@@ -8857,8 +8857,8 @@ describe('FSService Empty Trash', () => {
             );
         }
         const trash = (await entryAt(user, '/Trash'))!;
-        const batch = FSEntryStore.PURGE_MOVE_BATCH;
-        FSEntryStore.PURGE_MOVE_BATCH = 2;
+        const batch = FSEntryStore.ROWS_PER_UPDATE;
+        FSEntryStore.ROWS_PER_UPDATE = 2;
         const write = vi.spyOn(server.clients.db, 'write');
         let rowsPerUpdate: number[];
         try {
@@ -8871,7 +8871,7 @@ describe('FSService Empty Trash', () => {
             });
         } finally {
             write.mockRestore();
-            FSEntryStore.PURGE_MOVE_BATCH = batch;
+            FSEntryStore.ROWS_PER_UPDATE = batch;
         }
 
         // Six children of Trash moved, then five paths below `dir` rewritten.
@@ -9251,6 +9251,39 @@ describe('FSService entries linked only by parent_id', () => {
         await expect(objectOf(file)).rejects.toMatchObject({
             name: 'NoSuchKey',
         });
+    });
+
+    it('links such rows a batch of rows per statement', async () => {
+        const user = await makeUser();
+        const files = [];
+        for (let i = 0; i < 3; i++) {
+            const file = await writeFile(user, `${user.home}/Trash/l${i}.txt`, 'l', {
+                createMissingParents: true,
+            });
+            await unlinkUid(file);
+            files.push(file);
+        }
+        const batch = FSEntryStore.ROWS_PER_UPDATE;
+        FSEntryStore.ROWS_PER_UPDATE = 2;
+        const write = vi.spyOn(server.clients.db, 'write');
+        let rowsPerLink: number[];
+        try {
+            await emptyTrash(user);
+            rowsPerLink = write.mock.calls.flatMap(([sql]) => {
+                const ids =
+                    /SET parent_uid = CASE parent_id[\s\S]*WHERE id IN \(([?, ]+)\)/.exec(
+                        String(sql),
+                    );
+                return ids ? [ids[1]!.split('?').length - 1] : [];
+            });
+        } finally {
+            write.mockRestore();
+            FSEntryStore.ROWS_PER_UPDATE = batch;
+        }
+
+        expect(rowsPerLink).toEqual([2, 1]);
+        await server.services.backgroundTasks.sweep();
+        for (const file of files) expect(await rowOf(file)).toBeNull();
     });
 
     it('wipes an account whose files and folders are linked that way', async () => {

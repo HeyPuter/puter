@@ -182,6 +182,36 @@ describe('uninstalling an app with its data', () => {
         for (const file of files) expect(await exists(file)).toBe(true);
     });
 
+    it('keeps a site in a folder linked to AppData only by parent_id', async () => {
+        const { app, root } = await installWithFiles(1);
+        const siteDir = `${root}/www/public`;
+        const made = await post('/fs/mkdir', app.token, {
+            path: siteDir,
+            create_missing_parents: true,
+        });
+        expect(made.status).toBe(200);
+        const serve = await hostSite(app.token, siteDir);
+        // Out of sight of the hosting check, which follows parent_uid.
+        await env.server.clients.db.write(
+            'UPDATE fsentries SET parent_uid = NULL WHERE path = ?',
+            [`${root}/www`],
+        );
+        const warn = vi.spyOn(console, 'warn');
+
+        expect((await uninstall(app.app_uid, true)).status).toBe(200);
+
+        await vi.waitFor(() =>
+            expect(warn).toHaveBeenCalledWith(
+                '[fs] uninstalled app data removal failed',
+                expect.anything(),
+            ),
+        );
+        const served = await serve();
+        expect(served.status).toBe(200);
+        expect(await served.text()).toBe('hosted');
+        expect(await exists(root)).toBe(true);
+    });
+
     it('keeps the folder without deleteData', async () => {
         const { app, root, files } = await installWithFiles(1);
         const checks = vi.spyOn(

@@ -228,11 +228,11 @@ const storedChildPath = (parent: FSEntry, name: string): string =>
  */
 export class FSEntryStore extends PuterStore {
     /**
-     * Rows one statement of an Empty Trash move rewrites, so a large Trash
-     * doesn't hold the primary in one statement. Static so tests can shrink
-     * it.
+     * Rows one statement of a batched rewrite (an Empty Trash move, relinking
+     * rows) updates, so a large tree doesn't hold the primary in one statement.
+     * Static so tests can shrink it.
      */
-    static PURGE_MOVE_BATCH = 1000;
+    static ROWS_PER_UPDATE = 1000;
 
     declare protected stores: LayerInstances<typeof puterStores>;
 
@@ -4400,7 +4400,7 @@ export class FSEntryStore extends PuterStore {
             `parent_id = ?, parent_uid = ?,
              path = CASE WHEN path LIKE ? ESCAPE '!' THEN ${fitted} ELSE NULL END`,
             [root.id, root.uuid, under, ...pathParams],
-            FSEntryStore.PURGE_MOVE_BATCH,
+            FSEntryStore.ROWS_PER_UPDATE,
         );
         if (moved === 0) return;
         await this.#rebaseByParentLinks(
@@ -4408,7 +4408,7 @@ export class FSEntryStore extends PuterStore {
             under,
             `path = ${fitted}`,
             pathParams,
-            FSEntryStore.PURGE_MOVE_BATCH,
+            FSEntryStore.ROWS_PER_UPDATE,
         );
         await this.#invalidateRebasedSubtree(from, root.path, [[under]]);
     }
@@ -4446,18 +4446,33 @@ export class FSEntryStore extends PuterStore {
      * many were linked.
      */
     async adoptUnlinkedChildren(directories: FSEntry[]): Promise<number> {
+        const db = this.clients.db;
+        const rows = FSEntryStore.ROWS_PER_UPDATE;
         let linked = 0;
         for (const batch of chunk(directories, BULK_QUERY_CHUNK_SIZE)) {
-            const result = await this.clients.db.write(
-                `UPDATE fsentries
-                 SET parent_uid = CASE parent_id ${batch.map(() => 'WHEN ? THEN ?').join(' ')} END
-                 WHERE parent_id IN (${batch.map(() => '?').join(', ')}) AND parent_uid IS NULL`,
-                [
-                    ...batch.flatMap((entry) => [entry.id, entry.uuid]),
-                    ...batch.map((entry) => entry.id),
-                ],
-            );
-            linked += this.#affectedRows(result);
+            const parentIds = batch.map((entry) => entry.id);
+            const marks = batch.map(() => '?').join(', ');
+            const uuidOf = `CASE parent_id ${batch.map(() => 'WHEN ? THEN ?').join(' ')} END`;
+            const cases = batch.flatMap((entry) => [entry.id, entry.uuid]);
+            for (;;) {
+                // Linked rows drop out of the next page.
+                const page = (await db.pread(
+                    `SELECT id FROM fsentries
+                     WHERE parent_id IN (${marks}) AND parent_uid IS NULL
+                     LIMIT ?`,
+                    [...parentIds, rows],
+                )) as Array<{ id: number }>;
+                if (page.length === 0) break;
+                const result = await db.write(
+                    `UPDATE fsentries SET parent_uid = ${uuidOf}
+                     WHERE id IN (${page.map(() => '?').join(', ')})
+                       AND parent_id IN (${marks}) AND parent_uid IS NULL`,
+                    [...cases, ...page.map((row) => row.id), ...parentIds],
+                );
+                const updated = this.#affectedRows(result);
+                linked += updated;
+                if (page.length < rows || updated === 0) break;
+            }
         }
         return linked;
     }
