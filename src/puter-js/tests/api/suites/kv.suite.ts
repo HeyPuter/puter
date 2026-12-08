@@ -127,7 +127,10 @@ export default suite('kv', {
 
     'expire and expireAt resolve true': async (t) => {
         await t.puter.kv.set('kv-suite-resolve-true', 'v');
-        t.assert.equal(await t.puter.kv.expire('kv-suite-resolve-true', 60), true);
+        t.assert.equal(
+            await t.puter.kv.expire('kv-suite-resolve-true', 60),
+            true,
+        );
         t.assert.equal(
             await t.puter.kv.expireAt(
                 'kv-suite-resolve-true',
@@ -204,7 +207,11 @@ export default suite('kv', {
     },
 
     'list keeps leading and trailing spaces in the pattern': async (t) => {
-        for (const key of ['kv-suite-space item', 'kv-suite-spaces', ' kv-suite-space'])
+        for (const key of [
+            'kv-suite-space item',
+            'kv-suite-spaces',
+            ' kv-suite-space',
+        ])
             await t.puter.kv.set(key, 1);
         t.assert.deepEqual(await t.puter.kv.list('kv-suite-space '), [
             'kv-suite-space item',
@@ -213,6 +220,20 @@ export default suite('kv', {
             ' kv-suite-space',
         ]);
     },
+
+    'list reads spaces before * as a prefix, and other whitespace as given':
+        async (t) => {
+            for (const key of [
+                ' kv-suite-lead',
+                'kv-suite-lead',
+                '\tkv-suite-tab',
+            ])
+                await t.puter.kv.set(key, 1);
+            const spaced = await t.puter.kv.list(' *');
+            t.assert.ok(spaced.includes(' kv-suite-lead'));
+            t.assert.ok(spaced.every((key) => key.startsWith(' ')));
+            t.assert.deepEqual(await t.puter.kv.list('\t'), ['\tkv-suite-tab']);
+        },
 
     'list with returnValues returns key-value pairs': async (t) => {
         await t.puter.kv.set('kv-suite-pairs-x', 'val-x');
@@ -311,21 +332,56 @@ export default suite('kv', {
         t.assert.ok(keys.includes('kv-suite-all-2'));
     },
 
-    'list reverse supports arrays, pages, cursor resume, and streams': async (t) => {
-        await t.assert.rejects(async () => t.puter.kv.list({ reverse: 'true' } as never));
+    'list reverse supports arrays, pages, cursor resume, and streams': async (
+        t,
+    ) => {
+        await t.assert.rejects(async () =>
+            t.puter.kv.list({ reverse: 'true' } as never),
+        );
         const pattern = 'kv-suite-reverse-*';
-        const keys = ['kv-suite-reverse-a', 'kv-suite-reverse-b', 'kv-suite-reverse-c'];
+        const keys = [
+            'kv-suite-reverse-a',
+            'kv-suite-reverse-b',
+            'kv-suite-reverse-c',
+        ];
         for (let i = 0; i < keys.length; i++) await t.puter.kv.set(keys[i], i);
         const descending = [...keys].reverse();
-        t.assert.deepEqual(await t.puter.kv.list({ pattern, reverse: true }), descending);
-        t.assert.deepEqual(await t.puter.kv.list({ pattern, reverse: false }), keys);
-        const first = await t.puter.kv.list({ pattern, reverse: true, returnValues: true, limit: 1 });
+        t.assert.deepEqual(
+            await t.puter.kv.list({ pattern, reverse: true }),
+            descending,
+        );
+        t.assert.deepEqual(
+            await t.puter.kv.list({ pattern, reverse: false }),
+            keys,
+        );
+        const first = await t.puter.kv.list({
+            pattern,
+            reverse: true,
+            returnValues: true,
+            limit: 1,
+        });
         t.assert.deepEqual(first.items, [{ key: keys[2], value: 2 }]);
-        const rest = await t.puter.kv.list({ pattern, cursor: first.cursor, limit: 3 });
+        const rest = await t.puter.kv.list({
+            pattern,
+            cursor: first.cursor,
+            limit: 3,
+        });
         t.assert.deepEqual(rest.items, [keys[1], keys[0]]);
-        await t.assert.rejects(() => t.puter.kv.list({ pattern, cursor: first.cursor, reverse: false, limit: 1 }));
+        await t.assert.rejects(() =>
+            t.puter.kv.list({
+                pattern,
+                cursor: first.cursor,
+                reverse: false,
+                limit: 1,
+            }),
+        );
         const streamed: string[] = [];
-        for await (const page of t.puter.kv.list({ pattern, reverse: true, stream: true, limit: 1 })) {
+        for await (const page of t.puter.kv.list({
+            pattern,
+            reverse: true,
+            stream: true,
+            limit: 1,
+        })) {
             streamed.push(...page.items);
         }
         t.assert.deepEqual(streamed, descending);
@@ -470,10 +526,16 @@ export default suite('kv', {
 
     'set accepts the single-item object form': async (t) => {
         t.assert.equal(
-            await t.puter.kv.set({ key: 'kv-suite-obj-form', value: 'from object' }),
+            await t.puter.kv.set({
+                key: 'kv-suite-obj-form',
+                value: 'from object',
+            }),
             true,
         );
-        t.assert.equal(await t.puter.kv.get('kv-suite-obj-form'), 'from object');
+        t.assert.equal(
+            await t.puter.kv.get('kv-suite-obj-form'),
+            'from object',
+        );
     },
 
     'set accepts the batch object form': async (t) => {
@@ -503,17 +565,18 @@ export default suite('kv', {
         t.assert.deepEqual([...keys], ['kv-suite-set-null-ttl']);
     },
 
-    'set with a numeric-string expireAt in the past leaves the key unreadable': async (t) => {
-        await t.puter.kv.set(
-            'kv-suite-set-expired-string',
-            'stale',
-            String(Math.floor(Date.now() / 1000) - 60),
-        );
-        t.assert.equal(
-            await t.puter.kv.get('kv-suite-set-expired-string'),
-            null,
-        );
-    },
+    'set with a numeric-string expireAt in the past leaves the key unreadable':
+        async (t) => {
+            await t.puter.kv.set(
+                'kv-suite-set-expired-string',
+                'stale',
+                String(Math.floor(Date.now() / 1000) - 60),
+            );
+            t.assert.equal(
+                await t.puter.kv.get('kv-suite-set-expired-string'),
+                null,
+            );
+        },
 
     'set with a non-numeric expireAt rejects with bad_request': async (t) => {
         const err = await t.assert.rejects(
@@ -534,9 +597,18 @@ export default suite('kv', {
                 s: () => void,
                 err: () => void,
             ) => Promise<boolean>
-        )('kv-suite-set-cb', 'callback value', undefined, () => {}, () => {});
+        )(
+            'kv-suite-set-cb',
+            'callback value',
+            undefined,
+            () => {},
+            () => {},
+        );
         t.assert.equal(stored, true);
-        t.assert.equal(await t.puter.kv.get('kv-suite-set-cb'), 'callback value');
+        t.assert.equal(
+            await t.puter.kv.get('kv-suite-set-cb'),
+            'callback value',
+        );
     },
 
     'set of an empty batch rejects with items_required': async (t) => {
@@ -545,10 +617,15 @@ export default suite('kv', {
             'an empty batch should be rejected',
         );
         t.assert.equal((err as { code?: string })?.code, 'items_required');
-        t.assert.equal((err as { message?: string })?.message, 'Items are required');
+        t.assert.equal(
+            (err as { message?: string })?.message,
+            'Items are required',
+        );
     },
 
-    'set of a batch item without a key rejects with invalid_item': async (t) => {
+    'set of a batch item without a key rejects with invalid_item': async (
+        t,
+    ) => {
         const err = await t.assert.rejects(
             () => t.puter.kv.set([{ value: 'orphan' } as never]),
             'a batch item without a key should be rejected',
@@ -556,7 +633,9 @@ export default suite('kv', {
         t.assert.equal((err as { code?: string })?.code, 'invalid_item');
     },
 
-    'set of a batch item with an empty key rejects with key_undefined': async (t) => {
+    'set of a batch item with an empty key rejects with key_undefined': async (
+        t,
+    ) => {
         const err = await t.assert.rejects(
             () => t.puter.kv.set([{ key: '', value: 'nameless' }]),
             'an empty batch key should be rejected',
@@ -580,7 +659,9 @@ export default suite('kv', {
         );
     },
 
-    'set rejects a value under the cap that is too large once stored': async (t) => {
+    'set rejects a value under the cap that is too large once stored': async (
+        t,
+    ) => {
         // 280 KB of JSON; every element takes more room stored.
         const err = await t.assert.rejects(
             () => t.puter.kv.set('kv-suite-many-small', Array(140_000).fill(1)),
@@ -646,7 +727,10 @@ export default suite('kv', {
             await t.puter.kv.get({ key: 'kv-suite-obj-access' }),
             'accessible',
         );
-        t.assert.equal(await t.puter.kv.del({ key: 'kv-suite-obj-access' }), true);
+        t.assert.equal(
+            await t.puter.kv.del({ key: 'kv-suite-obj-access' }),
+            true,
+        );
         t.assert.equal(await t.puter.kv.get('kv-suite-obj-access'), null);
     },
 
@@ -666,17 +750,25 @@ export default suite('kv', {
         t.assert.equal(value, 7);
     },
 
-    'incr and decr with no arguments reject with arguments_required': async (t) => {
+    'incr and decr with no arguments reject with arguments_required': async (
+        t,
+    ) => {
         const incrError = await t.assert.rejects(
             () => (t.puter.kv.incr as () => Promise<number>)(),
             'incr with no arguments should be rejected',
         );
-        t.assert.equal((incrError as { code?: string })?.code, 'arguments_required');
+        t.assert.equal(
+            (incrError as { code?: string })?.code,
+            'arguments_required',
+        );
         const decrError = await t.assert.rejects(
             () => (t.puter.kv.decr as () => Promise<number>)(),
             'decr with no arguments should be rejected',
         );
-        t.assert.equal((decrError as { code?: string })?.code, 'arguments_required');
+        t.assert.equal(
+            (decrError as { code?: string })?.code,
+            'arguments_required',
+        );
     },
 
     'add without a value appends one at the root': async (t) => {
@@ -691,10 +783,10 @@ export default suite('kv', {
 
     'add with a scalar adds it at the root': async (t) => {
         await t.puter.kv.set('kv-suite-add-scalar', ['first']);
-        t.assert.deepEqual(await t.puter.kv.add('kv-suite-add-scalar', 'second'), [
-            'first',
-            'second',
-        ]);
+        t.assert.deepEqual(
+            await t.puter.kv.add('kv-suite-add-scalar', 'second'),
+            ['first', 'second'],
+        );
     },
 
     'add accepts the options-object form': async (t) => {
@@ -736,12 +828,16 @@ export default suite('kv', {
         await t.puter.kv.set('kv-suite-remove-guard', { a: 1, b: 2, c: 3 });
 
         const noPaths = await t.assert.rejects(
-            () => (t.puter.kv.remove as (k: string) => Promise<unknown>)(
-                'kv-suite-remove-guard',
-            ),
+            () =>
+                (t.puter.kv.remove as (k: string) => Promise<unknown>)(
+                    'kv-suite-remove-guard',
+                ),
             'remove with no paths should be rejected',
         );
-        t.assert.equal((noPaths as { code?: string })?.code, 'arguments_required');
+        t.assert.equal(
+            (noPaths as { code?: string })?.code,
+            'arguments_required',
+        );
         t.assert.equal(
             (noPaths as { message?: string })?.message,
             'At least one path is required',
@@ -751,7 +847,10 @@ export default suite('kv', {
             () => t.puter.kv.remove('kv-suite-remove-guard', ['a'] as never),
             'an array of paths should be rejected',
         );
-        t.assert.equal((arrayPaths as { code?: string })?.code, 'paths_invalid');
+        t.assert.equal(
+            (arrayPaths as { code?: string })?.code,
+            'paths_invalid',
+        );
         t.assert.equal(
             (arrayPaths as { message?: string })?.message,
             'Paths must be provided as separate arguments',
@@ -761,22 +860,34 @@ export default suite('kv', {
             () => t.puter.kv.remove('kv-suite-remove-guard', 7 as never),
             'a non-string path should be rejected',
         );
-        t.assert.equal((nonStringPath as { code?: string })?.code, 'paths_invalid');
+        t.assert.equal(
+            (nonStringPath as { code?: string })?.code,
+            'paths_invalid',
+        );
 
         const missingKey = await t.assert.rejects(
             () =>
-                (t.puter.kv.remove as (k: unknown, p: string) => Promise<unknown>)(
-                    undefined,
-                    'a',
-                ),
+                (
+                    t.puter.kv.remove as (
+                        k: unknown,
+                        p: string,
+                    ) => Promise<unknown>
+                )(undefined, 'a'),
             'remove without a key should be rejected',
         );
-        t.assert.equal((missingKey as { code?: string })?.code, 'key_undefined');
+        t.assert.equal(
+            (missingKey as { code?: string })?.code,
+            'key_undefined',
+        );
     },
 
     'remove deletes several paths in one call': async (t) => {
         await t.puter.kv.set('kv-suite-remove-many', { a: 1, b: 2, c: 3 });
-        const updated = await t.puter.kv.remove('kv-suite-remove-many', 'a', 'c');
+        const updated = await t.puter.kv.remove(
+            'kv-suite-remove-many',
+            'a',
+            'c',
+        );
         t.assert.deepEqual(updated, { b: 2 });
     },
 
@@ -798,19 +909,28 @@ export default suite('kv', {
                 ),
             'update without a path map should be rejected',
         );
-        t.assert.equal((missingMap as { code?: string })?.code, 'path_map_invalid');
+        t.assert.equal(
+            (missingMap as { code?: string })?.code,
+            'path_map_invalid',
+        );
 
         const arrayMap = await t.assert.rejects(
             () => t.puter.kv.update('kv-suite-update-guard', ['n'] as never),
             'an array path map should be rejected',
         );
-        t.assert.equal((arrayMap as { code?: string })?.code, 'path_map_invalid');
+        t.assert.equal(
+            (arrayMap as { code?: string })?.code,
+            'path_map_invalid',
+        );
 
         const emptyMap = await t.assert.rejects(
             () => t.puter.kv.update('kv-suite-update-guard', {}),
             'an empty path map should be rejected',
         );
-        t.assert.equal((emptyMap as { code?: string })?.code, 'path_map_invalid');
+        t.assert.equal(
+            (emptyMap as { code?: string })?.code,
+            'path_map_invalid',
+        );
         t.assert.equal(
             (emptyMap as { message?: string })?.message,
             'pathAndValueMap cannot be empty',
@@ -843,11 +963,7 @@ export default suite('kv', {
 
     'update with a positional numeric-string ttl applies it': async (t) => {
         await t.puter.kv.set('kv-suite-update-ttl-string', { n: 1 });
-        await t.puter.kv.update(
-            'kv-suite-update-ttl-string',
-            { n: 2 },
-            '-10',
-        );
+        await t.puter.kv.update('kv-suite-update-ttl-string', { n: 2 }, '-10');
         t.assert.equal(
             await t.puter.kv.get('kv-suite-update-ttl-string'),
             null,
@@ -867,21 +983,20 @@ export default suite('kv', {
         t.assert.equal((err as { code?: string })?.code, 'bad_request');
     },
 
-    'update of a missing key rejects with key_undefined when no key is given': async (
-        t,
-    ) => {
-        const err = await t.assert.rejects(
-            () =>
-                (
-                    t.puter.kv.update as (
-                        k: unknown,
-                        m: Record<string, unknown>,
-                    ) => Promise<unknown>
-                )(undefined, { n: 1 }),
-            'update without a key should be rejected',
-        );
-        t.assert.equal((err as { code?: string })?.code, 'key_undefined');
-    },
+    'update of a missing key rejects with key_undefined when no key is given':
+        async (t) => {
+            const err = await t.assert.rejects(
+                () =>
+                    (
+                        t.puter.kv.update as (
+                            k: unknown,
+                            m: Record<string, unknown>,
+                        ) => Promise<unknown>
+                    )(undefined, { n: 1 }),
+                'update without a key should be rejected',
+            );
+            t.assert.equal((err as { code?: string })?.code, 'key_undefined');
+        },
 
     'list treats a bare wildcard as no pattern at all': async (t) => {
         await t.puter.kv.set('kv-suite-wildcard-a', 1);
@@ -916,14 +1031,19 @@ export default suite('kv', {
     'flush accepts the object form and a positional callback': async (t) => {
         await t.puter.kv.set('kv-suite-flush-obj', 1);
         t.assert.equal(
-            await t.puter.kv.flush({ success: () => {}, error: () => {} } as never),
+            await t.puter.kv.flush({
+                success: () => {},
+                error: () => {},
+            } as never),
             true,
         );
         t.assert.equal(await t.puter.kv.get('kv-suite-flush-obj'), null);
 
         await t.puter.kv.set('kv-suite-flush-cb', 1);
         t.assert.equal(
-            await (t.puter.kv.flush as (s: () => void) => Promise<boolean>)(() => {}),
+            await (t.puter.kv.flush as (s: () => void) => Promise<boolean>)(
+                () => {},
+            ),
             true,
         );
         t.assert.equal(await t.puter.kv.get('kv-suite-flush-cb'), null);
@@ -933,8 +1053,14 @@ export default suite('kv', {
     // the GUI, so here those names are ordinary keys.
     'get of a GUI boot key returns the stored value': async (t) => {
         await t.puter.kv.set('user_preferences.show_hidden_files', 'true');
-        t.assert.equal(await t.puter.kv.get('user_preferences.show_hidden_files'), 'true');
-        t.assert.equal(await t.puter.kv.get('user_preferences.show_hidden_files'), 'true');
+        t.assert.equal(
+            await t.puter.kv.get('user_preferences.show_hidden_files'),
+            'true',
+        );
+        t.assert.equal(
+            await t.puter.kv.get('user_preferences.show_hidden_files'),
+            'true',
+        );
         t.assert.equal(
             await t.puter.kv.get('window_sidebar_width'),
             null,

@@ -946,8 +946,8 @@ const normalizePattern = (pattern?: string): string | undefined => {
         throw new HttpError(400, 'kv: pattern must be a string', {
             legacyCode: 'bad_request',
         });
-    // Whitespace counts toward the prefix; only a blank pattern matches all.
-    if (pattern.trim() === '') return undefined;
+    // Whitespace counts toward the prefix; only spaces alone match all.
+    if (/^ *$/u.test(pattern)) return undefined;
     if (pattern.endsWith('*')) {
         const prefix = pattern.slice(0, -1);
         return prefix === '' ? undefined : prefix;

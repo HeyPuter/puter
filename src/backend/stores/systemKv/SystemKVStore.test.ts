@@ -182,7 +182,10 @@ describe('SystemKVStore', () => {
             const huge = 'a'.repeat(400 * 1024);
             await expect(
                 target.set({ key: 'big', value: huge }, opts),
-            ).rejects.toMatchObject({ statusCode: 400, code: 'value_too_large' });
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                code: 'value_too_large',
+            });
         });
 
         it('rejects a value under the size limit that is too large once stored', async () => {
@@ -823,7 +826,8 @@ describe('SystemKVStore', () => {
             try {
                 await target.flush(opts);
                 expect(query.mock.calls.length).toBeGreaterThan(0);
-                for (const call of query.mock.calls) expect(call[5]).toBe(false);
+                for (const call of query.mock.calls)
+                    expect(call[5]).toBe(false);
             } finally {
                 query.mockRestore();
             }
@@ -863,7 +867,7 @@ describe('SystemKVStore', () => {
             ).toEqual({ deleted: 0, done: true });
         });
 
-        it('leaves the same user\'s other namespaces alone', async () => {
+        it("leaves the same user's other namespaces alone", async () => {
             await seed(2);
             await target.set({ key: 'global', value: 1 }, opts);
 
@@ -1233,7 +1237,9 @@ describe('SystemKVStore', () => {
                 ).rejects.toMatchObject({
                     statusCode: 400,
                     legacyCode: 'bad_request',
-                    message: expect.not.stringMatching(/UpdateExpression|Expression size/),
+                    message: expect.not.stringMatching(
+                        /UpdateExpression|Expression size/,
+                    ),
                 });
                 expect(update).toHaveBeenCalledTimes(1);
             } finally {
@@ -1341,10 +1347,7 @@ describe('SystemKVStore', () => {
         });
 
         it('rejects an object value when no field is named', async () => {
-            await target.set(
-                { key: 'objectCounter', value: { foo: 1 } },
-                opts,
-            );
+            await target.set({ key: 'objectCounter', value: { foo: 1 } }, opts);
             await expect(
                 target.incr(
                     { key: 'objectCounter', pathAndAmountMap: { '': 1 } },
@@ -1383,7 +1386,10 @@ describe('SystemKVStore', () => {
         });
 
         it('does not try to build paths for a type mismatch', async () => {
-            await target.set({ key: 'noPathBuildCounter', value: 'hello' }, opts);
+            await target.set(
+                { key: 'noPathBuildCounter', value: 'hello' },
+                opts,
+            );
             const update = vi.spyOn(server.clients.dynamo, 'update');
             try {
                 await expect(
@@ -1415,9 +1421,9 @@ describe('SystemKVStore', () => {
                     opts,
                 ),
             ).rejects.toMatchObject({ statusCode: 400, code: 'invalid_path' });
-            expect((await target.get({ key: 'nestedNumber' }, opts)).res).toEqual(
-                { a: 5 },
-            );
+            expect(
+                (await target.get({ key: 'nestedNumber' }, opts)).res,
+            ).toEqual({ a: 5 });
         });
     });
 
@@ -1646,7 +1652,10 @@ describe('SystemKVStore', () => {
                     },
                     opts,
                 ),
-            ).rejects.toMatchObject({ statusCode: 400, code: 'value_too_large' });
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                code: 'value_too_large',
+            });
         });
 
         it('sets a top-level path on a fresh key', async () => {
@@ -1843,7 +1852,9 @@ describe('SystemKVStore', () => {
                 ).rejects.toMatchObject({
                     statusCode: 400,
                     legacyCode: 'bad_request',
-                    message: expect.not.stringMatching(/UpdateExpression|Expression size/),
+                    message: expect.not.stringMatching(
+                        /UpdateExpression|Expression size/,
+                    ),
                 });
                 expect(update).toHaveBeenCalledTimes(1);
             } finally {
@@ -1880,7 +1891,9 @@ describe('SystemKVStore', () => {
                 ).rejects.toMatchObject({
                     statusCode: 400,
                     legacyCode: 'bad_request',
-                    message: expect.not.stringMatching(/UpdateExpression|Expression size/),
+                    message: expect.not.stringMatching(
+                        /UpdateExpression|Expression size/,
+                    ),
                 });
                 expect(update).toHaveBeenCalledTimes(1);
             } finally {
@@ -2277,10 +2290,11 @@ describe('SystemKVStore', () => {
                     const update = vi.spyOn(server.clients.dynamo, 'update');
                     try {
                         for (const [first, second] of overlapCases) {
-                            const key = `overlap-${method}-${first}-${second}`.replace(
-                                /[^\w-]/g,
-                                '_',
-                            );
+                            const key =
+                                `overlap-${method}-${first}-${second}`.replace(
+                                    /[^\w-]/g,
+                                    '_',
+                                );
                             const pathAndValueMap = { [first]: 1, [second]: 1 };
                             const run =
                                 method === 'incr'
@@ -2292,8 +2306,14 @@ describe('SystemKVStore', () => {
                                           opts,
                                       )
                                     : method === 'add'
-                                      ? target.add({ key, pathAndValueMap }, opts)
-                                      : target.update({ key, pathAndValueMap }, opts);
+                                      ? target.add(
+                                            { key, pathAndValueMap },
+                                            opts,
+                                        )
+                                      : target.update(
+                                            { key, pathAndValueMap },
+                                            opts,
+                                        );
                             await expect(run).rejects.toMatchObject({
                                 statusCode: 400,
                                 legacyCode: 'bad_request',
@@ -2326,10 +2346,11 @@ describe('SystemKVStore', () => {
                     const update = vi.spyOn(server.clients.dynamo, 'update');
                     try {
                         for (const [first, second] of conflictCases) {
-                            const key = `conflict-${method}-${first}-${second}`.replace(
-                                /[^\w-]/g,
-                                '_',
-                            );
+                            const key =
+                                `conflict-${method}-${first}-${second}`.replace(
+                                    /[^\w-]/g,
+                                    '_',
+                                );
                             const run =
                                 method === 'remove'
                                     ? target.remove(
@@ -2393,7 +2414,10 @@ describe('SystemKVStore', () => {
 
             it('accepts a path at the depth cap', async () => {
                 const result = await target.update(
-                    { key: 'depth-cap', pathAndValueMap: { [maxDepthPath]: 'v' } },
+                    {
+                        key: 'depth-cap',
+                        pathAndValueMap: { [maxDepthPath]: 'v' },
+                    },
                     opts,
                 );
                 expect(result.res).toBeTruthy();
@@ -2505,9 +2529,7 @@ describe('SystemKVStore', () => {
                     ).rejects.toMatchObject({
                         statusCode: 400,
                         legacyCode: 'bad_request',
-                        message: expect.stringMatching(
-                            /too many or too long/,
-                        ),
+                        message: expect.stringMatching(/too many or too long/),
                     });
                     expect(update).not.toHaveBeenCalled();
                 } finally {
@@ -2551,9 +2573,9 @@ describe('SystemKVStore', () => {
                 for (const call of update.mock.calls) {
                     const names = call[4] as Record<string, string> | undefined;
                     for (const name of Object.keys(names ?? {})) {
-                        expect(Buffer.byteLength(name, 'utf8')).toBeLessThanOrEqual(
-                            255,
-                        );
+                        expect(
+                            Buffer.byteLength(name, 'utf8'),
+                        ).toBeLessThanOrEqual(255);
                     }
                 }
             } finally {
@@ -2777,11 +2799,9 @@ describe('SystemKVStore', () => {
             });
         });
 
-        const rootArrayOperations: Array<[
-            string,
-            () => Promise<{ res: unknown }>,
-            unknown,
-        ]> = [
+        const rootArrayOperations: Array<
+            [string, () => Promise<{ res: unknown }>, unknown]
+        > = [
             [
                 'incr',
                 async () =>
@@ -2895,19 +2915,16 @@ describe('SystemKVStore', () => {
             });
         });
 
-        it(
-            'keeps distinct aliases for colliding attribute names in one operation',
-            async () => {
-                const result = await target.update(
-                    {
-                        key: 'alias-collision',
-                        pathAndValueMap: { 'a-b': 1, ab: 2 },
-                    },
-                    opts,
-                );
-                expect(result.res).toEqual({ 'a-b': 1, ab: 2 });
-            },
-        );
+        it('keeps distinct aliases for colliding attribute names in one operation', async () => {
+            const result = await target.update(
+                {
+                    key: 'alias-collision',
+                    pathAndValueMap: { 'a-b': 1, ab: 2 },
+                },
+                opts,
+            );
+            expect(result.res).toEqual({ 'a-b': 1, ab: 2 });
+        });
 
         it('keeps legacy empty dot chunks while parsing array paths', async () => {
             const result = await target.update(
@@ -2986,7 +3003,10 @@ describe('SystemKVStore', () => {
                 ).rejects.toMatchObject({ statusCode: 400 });
                 await expect(
                     target.update(
-                        { key: 'unsafe-update', pathAndValueMap: { [path]: 1 } },
+                        {
+                            key: 'unsafe-update',
+                            pathAndValueMap: { [path]: 1 },
+                        },
                         opts,
                     ),
                 ).rejects.toMatchObject({ statusCode: 400 });
@@ -3041,10 +3061,11 @@ describe('SystemKVStore', () => {
         it.each(failedWriteCases)(
             '%s key: %s via %s writes nothing',
             async (state, badPath, method) => {
-                const key = `failed-write-${state}-${badPath}-${method}`.replace(
-                    /[^\w-]/g,
-                    '_',
-                );
+                const key =
+                    `failed-write-${state}-${badPath}-${method}`.replace(
+                        /[^\w-]/g,
+                        '_',
+                    );
                 if (state === 'expired') {
                     await target.set(
                         {
@@ -3426,7 +3447,10 @@ describe('SystemKVStore', () => {
             );
             await expect(
                 target.add(
-                    { key: 'nest-add-too-deep', pathAndValueMap: { [path]: 'x' } },
+                    {
+                        key: 'nest-add-too-deep',
+                        pathAndValueMap: { [path]: 'x' },
+                    },
                     opts,
                 ),
             ).rejects.toMatchObject({
@@ -3476,7 +3500,10 @@ describe('SystemKVStore', () => {
                         target.batchPut(
                             {
                                 items: [
-                                    { key: 'nest-classify-batch', value: { a: 1 } },
+                                    {
+                                        key: 'nest-classify-batch',
+                                        value: { a: 1 },
+                                    },
                                 ],
                             },
                             opts,
@@ -4244,6 +4271,20 @@ describe('SystemKVStore', () => {
             ]);
         });
 
+        it('reads spaces before a `*` as a prefix', async () => {
+            const res = await target.list({ as: 'keys', pattern: ' *' }, opts);
+            expect(res.res).toEqual([' room:a', ' room:b', ' roomy']);
+        });
+
+        it('matches every key only for a pattern of spaces, not other whitespace', async () => {
+            await target.set({ key: '\ttabbed', value: 't' }, opts);
+            const keysFor = async (pattern: string) =>
+                (await target.list({ as: 'keys', pattern }, opts)).res;
+
+            expect(await keysFor('\t')).toEqual(['\ttabbed']);
+            expect(await keysFor(' \t ')).toEqual([]);
+        });
+
         it('keeps a prefix that starts with whitespace under a blank pattern', async () => {
             const res = await target.list(
                 {
@@ -4467,10 +4508,12 @@ describe('SystemKVStore', () => {
             const real = server.clients.dynamo.del.bind(server.clients.dynamo);
             const del = vi
                 .spyOn(server.clients.dynamo, 'del')
-                .mockImplementation(async (...args: Parameters<typeof real>) => {
-                    await target.set({ key, value: 10 }, opts);
-                    return real(...args);
-                });
+                .mockImplementation(
+                    async (...args: Parameters<typeof real>) => {
+                        await target.set({ key, value: 10 }, opts);
+                        return real(...args);
+                    },
+                );
             try {
                 const result = await target.incr(
                     { key, pathAndAmountMap: { '': 1 } },
@@ -4604,10 +4647,7 @@ describe('SystemKVStore', () => {
         });
 
         it('set with an expireAt of 0 stores no TTL', async () => {
-            await target.set(
-                { key: 'zeroTtl', value: 'v', expireAt: 0 },
-                opts,
-            );
+            await target.set({ key: 'zeroTtl', value: 'v', expireAt: 0 }, opts);
             const raw = await server.clients.dynamo.get(
                 PUTER_KV_STORE_TABLE_NAME,
                 { namespace: namespaceOf(actor), key: 'zeroTtl' },
@@ -4635,9 +4675,7 @@ describe('SystemKVStore', () => {
         it('batchPut with a null expireAt stores no TTL', async () => {
             await target.batchPut(
                 {
-                    items: [
-                        { key: 'bpNullTtl', value: 'v', expireAt: null },
-                    ],
+                    items: [{ key: 'bpNullTtl', value: 'v', expireAt: null }],
                 },
                 opts,
             );
@@ -4710,10 +4748,7 @@ describe('SystemKVStore', () => {
 
         it('expireAt 0 expires the key', async () => {
             await target.set({ key: 'expireAtZero', value: 'v' }, opts);
-            await target.expireAt(
-                { key: 'expireAtZero', timestamp: 0 },
-                opts,
-            );
+            await target.expireAt({ key: 'expireAtZero', timestamp: 0 }, opts);
             const got = await target.get({ key: 'expireAtZero' }, opts);
             expect(got.res).toBeNull();
             const listed = await target.list({ as: 'keys' }, opts);
@@ -4949,10 +4984,7 @@ describe('SystemKVStore', () => {
                 value: 'old',
                 ttl: past,
             });
-            await target.expire(
-                { key: 'legacyStringExpire', ttl: 60 },
-                opts,
-            );
+            await target.expire({ key: 'legacyStringExpire', ttl: 60 }, opts);
             const got = await target.get({ key: 'legacyStringExpire' }, opts);
             expect(got.res).toBeNull();
         });
@@ -5003,9 +5035,7 @@ describe('SystemKVStore', () => {
                 value: 5,
                 ttl: past,
             });
-            const real = server.clients.dynamo.del.bind(
-                server.clients.dynamo,
-            );
+            const real = server.clients.dynamo.del.bind(server.clients.dynamo);
             const del = vi
                 .spyOn(server.clients.dynamo, 'del')
                 .mockImplementation(
@@ -5109,10 +5139,7 @@ describe('SystemKVStore', () => {
             async (method, badValue) => {
                 const key = `keepsTtl-${method}-${String(badValue)}`;
                 const future = Math.floor(Date.now() / 1000) + 3600;
-                await target.set(
-                    { key, value: 'v', expireAt: future },
-                    opts,
-                );
+                await target.set({ key, value: 'v', expireAt: future }, opts);
                 const run =
                     method === 'expireAt'
                         ? target.expireAt(
@@ -5141,25 +5168,32 @@ describe('SystemKVStore', () => {
         it.each([
             ['an empty string', ''],
             ['false', false],
-        ])('update with %s as ttl keeps the stored TTL', async (_label, ttl) => {
-            const key = `updateKeepsTtl${_label}`.replace(/[^\w-]/g, '_');
-            const future = Math.floor(Date.now() / 1000) + 3600;
-            await target.set(
-                { key, value: { a: 1 }, expireAt: future },
-                opts,
-            );
-            await target.update(
-                { key, pathAndValueMap: { a: 2 }, ttl: ttl as unknown as number },
-                opts,
-            );
-            const raw = await server.clients.dynamo.get(
-                PUTER_KV_STORE_TABLE_NAME,
-                { namespace: namespaceOf(actor), key },
-            );
-            expect(raw.Item?.ttl).toBe(future);
-            const got = await target.get({ key }, opts);
-            expect(got.res).toEqual({ a: 2 });
-        });
+        ])(
+            'update with %s as ttl keeps the stored TTL',
+            async (_label, ttl) => {
+                const key = `updateKeepsTtl${_label}`.replace(/[^\w-]/g, '_');
+                const future = Math.floor(Date.now() / 1000) + 3600;
+                await target.set(
+                    { key, value: { a: 1 }, expireAt: future },
+                    opts,
+                );
+                await target.update(
+                    {
+                        key,
+                        pathAndValueMap: { a: 2 },
+                        ttl: ttl as unknown as number,
+                    },
+                    opts,
+                );
+                const raw = await server.clients.dynamo.get(
+                    PUTER_KV_STORE_TABLE_NAME,
+                    { namespace: namespaceOf(actor), key },
+                );
+                expect(raw.Item?.ttl).toBe(future);
+                const got = await target.get({ key }, opts);
+                expect(got.res).toEqual({ a: 2 });
+            },
+        );
 
         it.each([
             ['true', true],
@@ -5195,9 +5229,7 @@ describe('SystemKVStore', () => {
                 { namespace: namespaceOf(actor), key },
             );
             expect(typeof raw.Item?.ttl).toBe('number');
-            expect(raw.Item?.ttl as number).toBeGreaterThanOrEqual(
-                before + 59,
-            );
+            expect(raw.Item?.ttl as number).toBeGreaterThanOrEqual(before + 59);
             expect(raw.Item?.ttl as number).toBeLessThanOrEqual(before + 65);
         });
 
@@ -5229,12 +5261,19 @@ describe('SystemKVStore', () => {
                     },
                     opts,
                 ),
-            ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
         });
 
         it('set treats an empty string expireAt as no expiry', async () => {
             await target.set(
-                { key: 'emptyStringTtl', value: 'v', expireAt: '' as unknown as number },
+                {
+                    key: 'emptyStringTtl',
+                    value: 'v',
+                    expireAt: '' as unknown as number,
+                },
                 opts,
             );
             const raw = await server.clients.dynamo.get(
@@ -5278,7 +5317,10 @@ describe('SystemKVStore', () => {
                     },
                     opts,
                 ),
-            ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
         });
     });
 
