@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 8, 2026
 
+- Fixed the deprecated `puter.perms.requestReadAppRootDir()` and `puter.perms.requestWriteAppRootDir()` prompting the user for another app's root directory, which an app can never get. They resolve `undefined` without a prompt, as [`puter.perms.request('appRootDir')`](/Perms/request/) refuses it.
 - Fixed [`puter.kv.list()`](/KV/list/) trimming spaces from the start and end of `pattern`, which made `todo ` also match `todos` and kept keys that start with a space out of prefix listings. Spaces are part of the prefix, and only a pattern made of spaces matches every key.
 - Fixed [`me.puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) whose first request finished without waiting for it. Deploy the worker again to get the fix.
 - Fixed [`puter.ai.listModels()`](/AI/listModels/), [`puter.fs.stat()`](/FS/stat/), [`puter.fs.readdir()`](/FS/readdir/), and [`puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) or another Cloudflare Worker when an earlier request ended before the same call finished. Deploy the worker again to get the fix.
