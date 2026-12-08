@@ -67,9 +67,9 @@ const AGENT_OPTIONS: AgentOptions = {
 };
 
 /**
- * How long a response body may go without data once it is streaming. A
- * download stalls whenever its reader pauses, so this is far longer than the
- * handler's socket timeout, which still covers connect and first byte.
+ * How long a response body may go without data once it is streaming. A download
+ * stalls whenever its reader pauses, so this is far longer than the handler's
+ * socket timeout, which still covers connect and first byte.
  */
 export const S3_BODY_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 
