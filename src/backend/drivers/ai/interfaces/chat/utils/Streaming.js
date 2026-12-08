@@ -251,15 +251,7 @@ export class AIChatStream {
         if (typeof text === 'string') this.outputChars += text.length;
     }
 
-    /**
-     * Mark this stream's usage as metered. A usage object with no finite
-     * numbers in it is not a report — nothing was recorded from it (a Claude
-     * stream that died before its usage events ends with `{}`, and the driver's
-     * `end` wrapper decorates that with `usd_cents: null`), so the driver's
-     * estimate is still the only charge the stream would ever get.
-     *
-     * @param {Record<string, number> | undefined | null} usage
-     */
+    /** @param {Record<string, number> | undefined | null} usage */
     reportUsage(usage) {
         if (!usage) return;
         if (Object.values(usage).some((v) => Number.isFinite(v))) {
@@ -401,7 +393,7 @@ export class AIChatStream {
     }
 
     /**
-     * @param {Record<string, number>} usage
+     * @param {Record<string, number>} [usage]
      * @param {Record<string, unknown>} [extra] Fields for the `usage` line;
      *   override the stored state.
      */

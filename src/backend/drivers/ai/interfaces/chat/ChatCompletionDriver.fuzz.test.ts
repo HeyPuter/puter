@@ -1100,3 +1100,88 @@ describe('ChatCompletionDriver seeded fuzzing', () => {
         findings.assertNone();
     }, 1_800_000);
 });
+
+describe('a Claude stream that ends early', () => {
+    const [messageStart, blockStart, , blockStop, messageDelta, messageStop] =
+        anthropicEvents;
+    const textDelta = {
+        ...anthropicEvents[2],
+        delta: { type: 'text_delta', text: 'word '.repeat(800) },
+    };
+    const usageDelta = { ...messageDelta, usage: { output_tokens: 700 } };
+
+    const outputCharge = async (events: { type: string }[]) => {
+        upstream.respond = (request: UpstreamRequest) =>
+            request.url.pathname.endsWith('/messages')
+                ? { sse: events.map((data) => ({ event: data.type, data })) }
+                : healthyUpstream(request);
+        clearUnhealthyRoutes();
+        const batch = vi.spyOn(
+            server.services.metering,
+            'batchIncrementUsages',
+        );
+        try {
+            expect(
+                await complete({
+                    messages: [{ role: 'user', content: 'hi' }],
+                    provider: 'claude',
+                    model: 'claude-fable-5',
+                    stream: true,
+                    fallback: false,
+                }),
+            ).toBeUndefined();
+            return await vi.waitFor(() => {
+                const output = batch.mock.calls
+                    .flatMap(([, usages]) => usages)
+                    .filter((usage) =>
+                        usage.usageType.endsWith('output_tokens'),
+                    );
+                expect(output).not.toHaveLength(0);
+                return output;
+            });
+        } finally {
+            batch.mockRestore();
+            upstream.respond = healthyUpstream;
+        }
+    };
+
+    it.each([
+        ['after a content delta', [messageStart, blockStart, textDelta]],
+        [
+            'after content_block_stop',
+            [messageStart, blockStart, textDelta, blockStop],
+        ],
+    ])('charges the estimate when cut %s', async (_, events) => {
+        expect(await outputCharge(events)).toEqual([
+            expect.objectContaining({
+                usageType: 'claude:claude-fable-5:estimated_output_tokens',
+                usageAmount: 1000,
+            }),
+        ]);
+    });
+
+    it.each([
+        [
+            'a full stream',
+            [
+                messageStart,
+                blockStart,
+                textDelta,
+                blockStop,
+                usageDelta,
+                messageStop,
+            ],
+        ],
+        [
+            'a stream cut after message_delta',
+            [messageStart, blockStart, textDelta, blockStop, usageDelta],
+        ],
+    ])('charges the reported output of %s', async (_, events) => {
+        expect(await outputCharge(events)).toEqual([
+            expect.objectContaining({
+                usageType: 'claude:claude-fable-5:output_tokens',
+                usageAmount: 700,
+            }),
+        ]);
+    });
+});
