@@ -1347,11 +1347,14 @@ export class WorkerDriver extends PuterDriver {
             return await selfBinding();
         }
 
-        const app = await this.stores.app.getByUid(requestedAppUid);
+        let app = await this.stores.app.getByUid(requestedAppUid);
         if (!ownApp) {
-            // Root session: unchanged: bind to whatever it names. An unknown
-            // uid still mints a token, as it did before, and simply leaves the
-            // subdomain row unowned by any app.
+            // Root session: bind to whatever it names. A miss is asked of the
+            // primary, since a binding with no id leaves the row unowned by
+            // any app. A uid unknown there still mints a token.
+            app ??= await this.stores.app.getByUid(requestedAppUid, {
+                primary: true,
+            });
             return {
                 uid: requestedAppUid,
                 id: app?.id,
