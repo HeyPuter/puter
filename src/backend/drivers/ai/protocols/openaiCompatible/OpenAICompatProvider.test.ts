@@ -172,6 +172,30 @@ describe('OpenAICompatProvider', () => {
         expect('tools' in sent[1]!).toBe(false);
     });
 
+    it('sends web_search tools only for a vendor that opts in', async () => {
+        const fn = { type: 'function', function: { name: 'lookup' } };
+        const search = { type: 'web_search', web_search: { enable: true } };
+        const args = {
+            tools: [fn, search, { type: 'web_search_preview' }],
+            tool_choice: { type: 'auto' as const },
+        };
+
+        const plain = makeProvider({ compatParams: { only: ['tool_choice'] } });
+        await complete(plain.provider, args);
+        expect(plain.sent[0]!.tools).toEqual([fn]);
+        await complete(plain.provider, { ...args, tools: [search] });
+        expect(plain.sent[1]).not.toHaveProperty('tools');
+        expect(plain.sent[1]).not.toHaveProperty('tool_choice');
+
+        const billed = makeProvider({ webSearch: true });
+        await complete(billed.provider, args);
+        expect(billed.sent[0]!.tools).toEqual([
+            fn,
+            search,
+            { type: 'web_search_preview' },
+        ]);
+    });
+
     it("drops a replayed tool call's Gemini extra_content", async () => {
         const { provider, sent } = makeProvider({});
         await complete(provider, {
