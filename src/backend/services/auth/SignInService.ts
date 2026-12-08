@@ -572,6 +572,15 @@ export class SignInService extends PuterService {
         );
     }
 
+    /** Log a password refused without being checked. */
+    logRefusedPassword(
+        req: Request,
+        user: UserRow,
+        channel: PasswordChannel,
+    ): void {
+        logPasswordEvent(req, user, channel, 'password-refused');
+    }
+
     /**
      * Whether every window of a wrong-password budget has room, here and
      * shared.
