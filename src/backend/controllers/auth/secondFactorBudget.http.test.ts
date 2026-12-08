@@ -1,3 +1,4 @@
+import bcrypt from 'bcrypt';
 import { TOTP } from 'otpauth';
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -266,6 +267,32 @@ describe('the wrong-code budget for a second factor', () => {
         const repeated = await check(code);
         expect(repeated.every((r) => r.status === 'fulfilled' && r.value === true)).toBe(true);
         expect(await charged()).toBe(0);
+    });
+
+    it('takes a WebDAV code it just accepted again with the budget spent, until the password changes', async () => {
+        const { username, user, challenge } = await account();
+        const code = totp.generate();
+        expect(await dav(username, `${password}${code}`, 'dav-accept')).toBe(207);
+        await spend(challenge);
+        expect(await dav(username, `${password}${code}`, 'dav-again')).toBe(207);
+
+        const changed = 'second-factor-budget-changed';
+        await env.server.stores.user.update(user.id, {
+            password: await bcrypt.hash(changed, 8),
+        });
+        expect(await dav(username, `${changed}${code}`, 'dav-changed')).toBe(429);
+    });
+
+    it('stops taking a WebDAV code it just accepted once the authenticator changes', async () => {
+        const { username, user, challenge } = await account();
+        const code = totp.generate();
+        expect(await dav(username, `${password}${code}`, 'dav-accept')).toBe(207);
+        await spend(challenge);
+
+        await env.server.stores.user.update(user.id, {
+            otp_secret: 'KRSXG5CTMVRXEZLUKN2XAZLSKNSWG4TF',
+        });
+        expect(await dav(username, `${password}${code}`, 'dav-changed')).toBe(429);
     });
 
     it('checks codes at elevation, email change, 2FA disable and the authenticator test against the same budget', async () => {

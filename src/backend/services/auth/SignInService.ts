@@ -160,8 +160,21 @@ const ACCEPTED_CODE_TTL_SECONDS = 30;
 const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 100;
 
-const acceptedCodeKey = (user: Pick<UserRow, 'uuid'>, code: string) =>
-    `2fa-accepted:${createHash('sha256').update(`${user.uuid}:${code}`).digest('base64url')}`;
+type SecondFactorUser = Pick<UserRow, 'uuid' | 'password'> & {
+    otp_secret?: unknown;
+};
+
+// Includes the password hash and authenticator secret, so changing either
+// ends the acceptance.
+const acceptedCodeKey = (user: SecondFactorUser, code: string) => {
+    const state = JSON.stringify([
+        user.uuid,
+        code,
+        user.password ?? null,
+        user.otp_secret ?? null,
+    ]);
+    return `2fa-accepted:${createHash('sha256').update(state).digest('base64url')}`;
+};
 
 /** The refusal while the account's wrong-code budget is spent. */
 export const secondFactorLimitError = (): HttpError =>
@@ -573,11 +586,13 @@ export class SignInService extends PuterService {
      * Run `check` on a TOTP or recovery code within the account's wrong-code
      * budget, refusing with 429 before it runs once the budget is spent here or
      * shared. Only a `false` from `check` is charged; a right code or a thrown
-     * error is not. A `repeatable` code that passed is taken again unchecked
-     * for a short while, for clients that send it on every request.
+     * error is not. A `repeatable` code that passed is taken again unchecked,
+     * even with the budget spent, for a short while and only while the password
+     * and authenticator stay the same, for clients that send it on every
+     * request.
      */
     async checkSecondFactor(
-        user: Pick<UserRow, 'uuid'>,
+        user: SecondFactorUser,
         check: () => boolean | Promise<boolean>,
         { repeatable }: { repeatable?: string } = {},
     ): Promise<boolean> {
