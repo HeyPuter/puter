@@ -24,7 +24,11 @@ import type { Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { PuterServer } from '../../server.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
-import { createTestUser, setupTestServer } from '../../testUtil.js';
+import {
+    createTestUser,
+    lagReadReplica,
+    setupTestServer,
+} from '../../testUtil.js';
 
 describe('ShareService: deleting a shared item', () => {
     let server: PuterServer;
@@ -298,6 +302,48 @@ describe('ShareService: deleting a shared item', () => {
         expect(
             await server.stores.share.listAllByFsentrySubtree(dir.id),
         ).toEqual([]);
+    });
+
+    it('withdraws a share another node made that the replica has not seen', async () => {
+        const owner = await makeUser();
+        const recipient = await makeUser();
+        const file = await makeFile(owner.user);
+        // As another node writes a share: the grant and its row, but no mark
+        // on this node that the owner shared just now.
+        await runWithContext({ actor: owner.actor }, () =>
+            server.services.permission.grantUserUserPermission(
+                owner.actor,
+                recipient.user.username,
+                `fs:${file.uuid}:read`,
+            ),
+        );
+        await server.stores.share.upsertActive({
+            issuerUserId: owner.user.id,
+            holderUserId: recipient.user.id,
+            fsentryId: file.id,
+            mode: 'read',
+        });
+        const trash = await dirAt(`/${owner.user.username}/Trash`);
+
+        const replica = await lagReadReplica(
+            server,
+            /FROM `user_to_user_permissions`/u,
+        );
+        let moved;
+        try {
+            moved = await move(owner, file, trash);
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await canRead(recipient.actor, moved.path)).toBe(false);
+        expect(
+            await server.clients.db.pread(
+                'SELECT `permission` FROM `user_to_user_permissions` WHERE `holder_user_id` = ?',
+                [recipient.user.id],
+            ),
+        ).toEqual([]);
+        expect(await server.stores.share.listByFsentry(file.id)).toEqual([]);
     });
 
     it("does not honour a lagging replica's copy of a link the delete removed", async () => {

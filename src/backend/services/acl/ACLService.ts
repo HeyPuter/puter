@@ -613,11 +613,13 @@ export class ACLService extends PuterService {
         const permission = this.services.permission;
         return {
             lockKey: `group:${groupUid}`,
+            // The primary, as for users: `#setLocked` revokes from this read.
             query: (prefixes) =>
                 permission.queryIssuerGroupPermissionsByPrefixes(
                     issuer,
                     groupUid,
                     prefixes,
+                    { primary: true },
                 ),
             grant: (perm) =>
                 permission.grantUserGroupPermission(issuer, groupUid, perm),
@@ -688,12 +690,28 @@ export class ACLService extends PuterService {
             }
         }
 
-        // Unconditional: the read above can be a stale replica.
+        // Also when the mode is already held: the grant is an upsert.
         await holder.grant(fsEntryPermission(uid, mode));
 
         // One mode per node per issuer/holder — higher modes supersede lower.
         if (superseded.length > 0) await holder.revoke(superseded);
         return true;
+    }
+
+    /**
+     * Runs `fn` under the lock `setUserUser` holds for this issuer, holder and
+     * node, so a revoke can't interleave with a grant's writes.
+     */
+    withUserUserLock<T>(
+        issuerUserId: number,
+        holderUserId: number,
+        nodeUid: string,
+        fn: () => Promise<T>,
+    ): Promise<T> {
+        return this.#withNodeLock(
+            `${issuerUserId}:${holderUserId}:${nodeUid}`,
+            fn,
+        );
     }
 
     /**

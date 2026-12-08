@@ -1099,7 +1099,7 @@ export class ShareService extends PuterService {
                 await this.#revokeQuietly(
                     userRelatedActor(actor),
                     entry,
-                    holder.username,
+                    holder,
                     issuerId,
                 );
             }
@@ -1504,7 +1504,7 @@ export class ShareService extends PuterService {
             const { revoked: didRevoke, authorized } = await this.#revokeFor(
                 writer,
                 entry,
-                holder.username,
+                holder,
                 issuer,
             );
             if (didRevoke) revoked++;
@@ -1698,7 +1698,7 @@ export class ShareService extends PuterService {
             const { revoked: didRevoke, authorized } = await this.#revokeFor(
                 actor,
                 node,
-                downstream.username,
+                { id: holderId, username: downstream.username },
                 issuerId,
             );
             if (didRevoke) revoked++;
@@ -1927,30 +1927,35 @@ export class ShareService extends PuterService {
     ): Promise<void> {
         // A file's share rows can only name the file itself, so there is
         // nothing to list or hydrate.
-        if (!entry.isDir) {
-            await this.onEntryDeleted([entry.uuid], { primary });
-            await this.stores.share.deleteByFsentryIds(
-                [entry.id],
-                [entry.uuid],
-            );
-            return;
-        }
-        const rows = await this.stores.share.listAllByFsentrySubtree(entry.id, {
-            primary,
-        });
-        const fsentryIds = [
-            ...new Set([
+        let fsentryIds = [entry.id];
+        let uuids = [entry.uuid];
+        if (entry.isDir) {
+            const rows = await this.stores.share.listAllByFsentrySubtree(
                 entry.id,
-                ...rows.map((row: { fsentry_id: number }) =>
-                    Number(row.fsentry_id),
-                ),
-            ]),
-        ].filter((id) => Number.isFinite(id));
+                { primary },
+            );
+            fsentryIds = [
+                ...new Set([
+                    entry.id,
+                    ...rows.map((row: { fsentry_id: number }) =>
+                        Number(row.fsentry_id),
+                    ),
+                ]),
+            ].filter((id) => Number.isFinite(id));
+            const nodes = await this.stores.fsEntry.getEntriesByIds(fsentryIds);
+            uuids = [...nodes.values()].map((node) => node.uuid);
+        }
 
-        const nodes = await this.stores.fsEntry.getEntriesByIds(fsentryIds);
-        const uuids = [...nodes.values()].map((node) => node.uuid);
         if (uuids.length > 0) await this.onEntryDeleted(uuids, { primary });
-        await this.stores.share.deleteByFsentryIds(fsentryIds, uuids);
+        const indexed = await this.stores.share.deleteByFsentryIds(
+            fsentryIds,
+            uuids,
+        );
+        // Share rows mean grants a replica may not have yet, so sweep again
+        // on the primary for any the read above missed.
+        if (!primary && indexed > 0 && uuids.length > 0) {
+            await this.onEntryDeleted(uuids, { primary: true });
+        }
     }
 
     /**
@@ -1966,7 +1971,7 @@ export class ShareService extends PuterService {
         // The same sweep as a change of owner: every kind of row in the
         // subtree, since a link share deeper down grants access on its own.
         // Nearly every trashed entry has no shares, so the reads stay off the
-        // primary unless its owner shared just now.
+        // primary unless its owner shared just now or it has share rows.
         await this.onEntryOwnerChanged(entry, {
             primary: this.#sharedRecently([entry.userId]),
         });
@@ -3904,22 +3909,29 @@ export class ShareService extends PuterService {
     async #revokeFor(
         actor: Actor,
         entry: FSEntry,
-        username: string,
+        holder: { id: number; username: string },
         issuerUserId: number,
     ): Promise<{ revoked: boolean; authorized: boolean }> {
         const manageable =
-            username === actor.user.username
+            holder.username === actor.user.username
                 ? fsPermissionsFor(entry.uuid, 'see')
                 : await this.#manageableEntryPermissions(actor, entry);
 
-        const removed =
-            await this.services.permission.revokeUserUserPermissions(
-                actor,
-                username,
-                manageable,
-                { reason: 'unshared' },
-                { issuerUserId },
-            );
+        // Under the lock a share takes for its grant, so this can't land
+        // between the grant's row and flat writes and leave the flat one.
+        const removed = await this.services.acl.withUserUserLock(
+            issuerUserId,
+            holder.id,
+            entry.uuid,
+            () =>
+                this.services.permission.revokeUserUserPermissions(
+                    actor,
+                    holder.username,
+                    manageable,
+                    { reason: 'unshared' },
+                    { issuerUserId },
+                ),
+        );
         return {
             revoked: removed.length > 0,
             authorized: manageable.length > 0,
@@ -3929,11 +3941,11 @@ export class ShareService extends PuterService {
     async #revokeQuietly(
         actor: Actor,
         entry: FSEntry,
-        username: string,
+        holder: { id: number; username: string },
         issuerUserId: number,
     ): Promise<void> {
         try {
-            await this.#revokeFor(actor, entry, username, issuerUserId);
+            await this.#revokeFor(actor, entry, holder, issuerUserId);
         } catch {
             // Already failing the request; don't mask the original error.
         }

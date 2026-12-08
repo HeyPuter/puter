@@ -23,7 +23,11 @@ import type { Actor } from '../../core/actor.js';
 import { SYSTEM_ACTOR_UUID, makeActor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import type { PuterServer } from '../../server.js';
-import { createTestUser, setupTestServer } from '../../testUtil.js';
+import {
+    createTestUser,
+    lagReadReplica,
+    setupTestServer,
+} from '../../testUtil.js';
 import { MANAGE_PERM_PREFIX } from '../permission/consts.js';
 import {
     ACLService,
@@ -963,10 +967,15 @@ describe('ACLService.setUserGroup', () => {
         ).toHaveBeenCalledTimes(1);
         expect(
             permission.queryIssuerGroupPermissionsByPrefixes,
-        ).toHaveBeenCalledWith(issuerActor, 'g-1', [
-            'fs:uid\\C/issuer/projects/a.txt',
-            'manage:fs:uid\\C/issuer/projects/a.txt',
-        ]);
+        ).toHaveBeenCalledWith(
+            issuerActor,
+            'g-1',
+            [
+                'fs:uid\\C/issuer/projects/a.txt',
+                'manage:fs:uid\\C/issuer/projects/a.txt',
+            ],
+            { primary: true },
+        );
         expect(permission.revokeUserGroupPermissions).not.toHaveBeenCalled();
     });
 
@@ -1214,6 +1223,93 @@ describe('ACLService.setUserUser (integration)', () => {
             ),
         ).toBe(true);
         expect(await grantsOn(issuer, holder, res)).toEqual([`fs:${uid}:read`]);
+    });
+
+    // -- Mode changes against a replica behind the primary --
+
+    const USER_GRANT_READS = /FROM `user_to_user_permissions`/;
+    const GROUP_GRANT_READS = /FROM `user_to_group_permissions`/;
+    const setAs = (issuer: Actor, fn: () => Promise<boolean>) =>
+        runWithContext({ actor: issuer }, fn);
+
+    it('downgrades a write grant the replica has not seen yet', async () => {
+        const issuer = await makeUser();
+        const holder = await makeUser();
+        const res = await ownedResource(issuer);
+
+        await setAs(issuer, () => acl.setUserUser(issuer, holder, res, 'write'));
+        const replica = await lagReadReplica(server, USER_GRANT_READS);
+        try {
+            await setAs(issuer, () =>
+                acl.setUserUser(issuer, holder, res, 'read'),
+            );
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `fs:${res.uid}:read`,
+        ]);
+        expect(await acl.check(holder, res, 'write')).toBe(false);
+    });
+
+    it('upgrades again while the replica still shows the grant a downgrade removed', async () => {
+        const issuer = await makeUser();
+        const holder = await makeUser();
+        const res = await ownedResource(issuer);
+
+        await setAs(issuer, () => acl.setUserUser(issuer, holder, res, 'write'));
+        const replica = await lagReadReplica(server, USER_GRANT_READS, {
+            mode: 'frozen',
+        });
+        try {
+            await setAs(issuer, () =>
+                acl.setUserUser(issuer, holder, res, 'read'),
+            );
+            expect(
+                await setAs(issuer, () =>
+                    acl.setUserUser(issuer, holder, res, 'write'),
+                ),
+            ).toBe(true);
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await grantsOn(issuer, holder, res)).toEqual([
+            `fs:${res.uid}:write`,
+        ]);
+    });
+
+    it("downgrades a team's write grant the replica has not seen yet", async () => {
+        const issuer = await makeUser();
+        const res = await ownedResource(issuer);
+        const groupUid = uuidv4();
+        await server.clients.db.write(
+            'INSERT INTO `group` (`uid`, `owner_user_id`, `extra`, `metadata`) VALUES (?, ?, ?, ?)',
+            [groupUid, issuer.user.id, '{}', '{}'],
+        );
+        const teamGrants = async () =>
+            (
+                await server.clients.db.pread(
+                    'SELECT `permission` FROM `user_to_group_permissions` ' +
+                        'WHERE `user_id` = ? AND `permission` LIKE ?',
+                    [issuer.user.id, `fs:${res.uid}:%`],
+                )
+            ).map((row) => String(row.permission));
+
+        await setAs(issuer, () =>
+            acl.setUserGroup(issuer, groupUid, res, 'write'),
+        );
+        const replica = await lagReadReplica(server, GROUP_GRANT_READS);
+        try {
+            await setAs(issuer, () =>
+                acl.setUserGroup(issuer, groupUid, res, 'read'),
+            );
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await teamGrants()).toEqual([`fs:${res.uid}:read`]);
     });
 
     it("does not release the next holder's lock when its own TTL lapses mid-release", async () => {

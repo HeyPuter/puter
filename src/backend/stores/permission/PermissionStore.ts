@@ -1735,10 +1735,14 @@ export class PermissionStore extends PuterStore {
         }>;
     }
 
-    /** The grants under any of `prefixes` that any issuer/group pair made. */
+    /**
+     * The grants under any of `prefixes` that any issuer/group pair made.
+     * `primary` for a read-modify-write that must see the latest grants.
+     */
     async queryIssuerGroupPermsByPrefixes(
         pairs: Array<{ issuerUserId: number; groupId: number }>,
         prefixes: string[],
+        { primary = false }: { primary?: boolean } = {},
     ): Promise<
         Array<{ issuerUserId: number; groupId: number; permission: string }>
     > {
@@ -1747,7 +1751,7 @@ export class PermissionStore extends PuterStore {
         const who = pairs
             .map(() => '(`user_id` = ? AND `group_id` = ?)')
             .join(' OR ');
-        const rows = await this.clients.db.read(
+        const rows = await this.#grantRead(primary)(
             'SELECT `user_id`, `group_id`, `permission` FROM ' +
                 `\`user_to_group_permissions\` WHERE (${who}) AND (${subtree.where})`,
             [
@@ -2010,7 +2014,10 @@ export class PermissionStore extends PuterStore {
     // everything under it, so `fs:abc` must not reach `fs:abcdef`, and a `%`
     // or `_` in one must not widen the match.
 
-    /** What this issuer granted this holder under any of `prefixes`. */
+    /**
+     * What this issuer granted this holder under any of `prefixes`. From the
+     * primary: its one caller decides what to grant and revoke from it.
+     */
     async queryIssuerHolderPermsByPrefixes(
         issuerUserId: number,
         holderUserId: number,
@@ -2018,7 +2025,7 @@ export class PermissionStore extends PuterStore {
     ): Promise<string[]> {
         if (prefixes.length === 0) return [];
         const subtree = subtreeClause([...new Set(prefixes)].map(subtreeRoot));
-        const rows = await this.clients.db.read(
+        const rows = await this.clients.db.pread(
             'SELECT permission FROM `user_to_user_permissions` ' +
                 `WHERE issuer_user_id = ? AND holder_user_id = ? AND (${subtree.where})`,
             [issuerUserId, holderUserId, ...subtree.params],
