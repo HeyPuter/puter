@@ -7574,6 +7574,25 @@ describe('FSService — cross-app AppData access', () => {
             expect(await entryAt(owner, '/AppData')).toBeFalsy();
         });
 
+        it('lets an app empty it when its own folder is named in capitals', async () => {
+            for (const uid of [closedUid, contacts.uid]) {
+                await fs.remove(owner.userId, {
+                    entry: (await entryAt(owner, `/AppData/${uid}`))!,
+                    recursive: true,
+                });
+            }
+            const own = `/AppData/${calendar.uid.toUpperCase()}`;
+            await fs.mkdir(owner.userId, { path: `${owner.home}${own}` });
+            await asCalendar(() =>
+                fs.remove(owner.userId, {
+                    entry: appData,
+                    recursive: true,
+                    descendantsOnly: true,
+                }),
+            );
+            expect(await entryAt(owner, own)).toBeFalsy();
+        });
+
         it('lets the user copy it', async () => {
             await runWithContext({ actor: owner.actor }, () =>
                 fs.copy(owner.userId, {

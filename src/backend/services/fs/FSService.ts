@@ -156,6 +156,7 @@ const CLIENT_TRASH_METADATA_KEYS: readonly string[] = [
 /**
  * The app whose `AppData` subtree `path` sits in, when that app is not
  * `ownAppUid` — i.e. the target of a cross-app access. Null for anything else.
+ * Lowercase, as app uids are; the folder name may be stored in any case.
  */
 const foreignAppDataOwner = (
     path: string,
@@ -163,8 +164,8 @@ const foreignAppDataOwner = (
     ownAppUid: string,
 ): string | null => {
     if (path.split('/')[1] !== username) return null;
-    const appUid = appDataOwnerOf(path);
-    if (!appUid || appUid === ownAppUid) return null;
+    const appUid = appDataOwnerOf(path)?.toLowerCase();
+    if (!appUid || appUid === ownAppUid.toLowerCase()) return null;
     return appUid;
 };
 
