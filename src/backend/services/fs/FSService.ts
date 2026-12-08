@@ -5828,11 +5828,36 @@ export class FSService extends PuterService {
         const collision = await this.stores.fsEntry.getEntryByPath(targetPath, {
             foldedNames: true,
         });
-        if (collision && collision.uuid !== source.uuid) {
+        const occupant =
+            collision && collision.uuid !== source.uuid ? collision : null;
+
+        // Moving your entry into another tree hands it over, bytes included,
+        // so they have to fit the new owner's allowance. Checked before an
+        // overwrite removes anything, crediting what that removal frees.
+        const newOwnerId = destinationParent.userId;
+        if (newOwnerId !== source.userId) {
+            const replacesOccupant =
+                !!occupant &&
+                !!input.overwrite &&
+                !intoRestrictedTrash &&
+                occupant.userId === newOwnerId &&
+                !holdsFoldedName(occupant, targetPath);
+            const [incomingSize, freedSize] = await Promise.all([
+                this.#entryStorageSize(source),
+                replacesOccupant ? this.#entryStorageSize(occupant) : 0,
+            ]);
+            await this.#assertStorageAllowance(
+                newOwnerId,
+                incomingSize,
+                freedSize,
+            );
+        }
+
+        if (occupant) {
             name = await this.#resolveMoveCollision(
                 userId,
                 source,
-                collision,
+                occupant,
                 destinationParent,
                 name,
                 input,
@@ -5846,16 +5871,6 @@ export class FSService extends PuterService {
             metadataPatch = JSON.stringify(
                 this.#stripReservedMetadataKeys(newMetadata),
             );
-
-        // Moving your entry into another tree hands it over, bytes included,
-        // so they have to fit the new owner's allowance.
-        const newOwnerId = destinationParent.userId;
-        if (newOwnerId !== source.userId) {
-            await this.#assertStorageAllowance(
-                newOwnerId,
-                await this.#entryStorageSize(source),
-            );
-        }
 
         const applyMove = (entryName: string) =>
             this.stores.fsEntry.updateEntry(source.uuid, {

@@ -6881,6 +6881,76 @@ describe('FSService storage allowance in a shared tree', () => {
             ),
         ).resolves.toMatchObject({ uploadMode: 'single' });
     });
+
+    // `holder` moves a file into a folder `owner` shared with write access,
+    // over a 30-byte file of the owner's there.
+    const moveOverOwnersFile = async (ownerFree: number, movedBytes: number) => {
+        const owner = await quotaUser(ownerFree);
+        const holder = await quotaUser(1024);
+        const shared = await limitedFs.mkdir(owner.userId, {
+            path: `${owner.home}/Documents/Inbox`,
+        });
+        await limitedServer.services.acl.setUserUser(
+            owner.actor,
+            holder.actor,
+            {
+                path: shared.path,
+                resolveAncestors: () => limitedFs.getAncestorChain(shared.path),
+            },
+            'write',
+        );
+        await limitedFs.write(owner.userId, {
+            fileMetadata: { path: `${shared.path}/report.txt`, size: 30 },
+            fileContent: 'o'.repeat(30),
+        });
+        const { fsEntry: source } = await limitedFs.write(holder.userId, {
+            fileMetadata: {
+                path: `${holder.home}/Documents/report.txt`,
+                size: movedBytes,
+            },
+            fileContent: 'h'.repeat(movedBytes),
+        });
+        const move = () =>
+            runWithContext({ actor: holder.actor }, () =>
+                limitedFs.move(holder.userId, {
+                    source,
+                    destinationParent: shared,
+                    overwrite: true,
+                }),
+            );
+        const entryAt = (path: string) =>
+            limitedServer.stores.fsEntry.getEntryByPath(path, {
+                useTryHardRead: true,
+            });
+        return { owner, holder, shared, move, entryAt };
+    };
+
+    it("refuses a move into the owner's tree before its overwrite removes anything", async () => {
+        // 30 of 64 bytes are used; 70 more don't fit even with the 30 freed.
+        const { owner, holder, shared, move, entryAt } =
+            await moveOverOwnersFile(64, 70);
+
+        const error = await caught(move);
+        expect(error.statusCode).toBe(413);
+        expect(error.legacyCode).toBe('storage_limit_reached');
+        const occupant = await entryAt(`${shared.path}/report.txt`);
+        expect(occupant?.userId).toBe(owner.userId);
+        expect(occupant?.size).toBe(30);
+        expect(
+            await entryAt(`${holder.home}/Documents/report.txt`),
+        ).not.toBeNull();
+    });
+
+    it("credits the entry a move into the owner's tree replaces", async () => {
+        // 30 of 64 bytes are used: the 50 moved fit only once the 30 are freed.
+        const { owner, move } = await moveOverOwnersFile(64, 50);
+
+        const moved = await move();
+        expect(moved.userId).toBe(owner.userId);
+        await expect(
+            limitedFs.getUsersStorageAllowance(owner.userId),
+        ).resolves.toEqual({ curr: 50, max: 64 });
+    });
 });
 
 describe('FSService access checks', () => {
