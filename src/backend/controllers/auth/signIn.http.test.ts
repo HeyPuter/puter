@@ -1491,6 +1491,66 @@ describe('sign-in pipeline', () => {
                     ).toEqual([false]);
                 });
 
+                it.each([
+                    ['/card-verification/setup', 'puter.card-verification.setup'],
+                    [
+                        '/card-verification/confirm',
+                        'puter.card-verification.confirm',
+                    ],
+                ] as const)('remembers it once %s finds card verification switched off', async (route, hook) => {
+                    const { username, user } = await cardGatedAccount();
+                    const signedIn = await login(username);
+                    listen(hook, (event) => {
+                        event.enabled = false;
+                    });
+                    const response = await fetch(new URL(route, env.apiOrigin), {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            authorization: `Bearer ${String(signedIn.body.token)}`,
+                        },
+                        body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                    });
+                    expect(await response.json()).toMatchObject({
+                        card_verified: true,
+                        disabled: true,
+                    });
+                    await loadDesktop(signedIn);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            signedIn.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
+                it('remembers it once a phone-verified listener waives the card', async () => {
+                    stubSms();
+                    const { username, user } = await cardGatedAccount();
+                    await env.server.stores.user.update(user.id, {
+                        requires_phone_verification: 1,
+                    });
+                    const signedIn = await login(username);
+                    await env.server.stores.kv.set({
+                        key: `phone-verify-pending:${user.id}`,
+                        value: '+14155550999',
+                    });
+                    listen('user.phone-verified' as never, (async (event: {
+                        user_id: number;
+                    }) => {
+                        if (event.user_id === user.id)
+                            await env.server.stores.user.update(user.id, {
+                                requires_card_verification: 0,
+                            });
+                    }) as never);
+                    await proves(signedIn);
+                    await loadDesktop(signedIn);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            signedIn.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
                 it('remembers only the device that then proves the card', async () => {
                     const { username, user } = await cardGatedAccount();
                     const other = await login(username);
@@ -1522,6 +1582,70 @@ describe('sign-in pipeline', () => {
                         other.deviceCookie,
                     ]),
                 ).toEqual([false]);
+            });
+
+            it('refuses the proof while the proving session cannot be unmarked, and takes it on retry', async () => {
+                const { username, user } = await gatedAccount();
+                const owner = await login(username);
+                vi.spyOn(
+                    env.server.stores.session,
+                    'deleteMetaKey',
+                ).mockRejectedValueOnce(new Error('session store down'));
+                expect((await confirmPhone(owner.body.token)).status).toBe(500);
+                expect(
+                    (
+                        await env.server.stores.user.getById(user.id, {
+                            force: true,
+                        })
+                    )?.requires_phone_verification,
+                ).toBe(true);
+
+                await proves(owner);
+                await loadDesktop(owner);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                    ]),
+                ).toEqual([true]);
+            });
+
+            it('keeps the mark out of the session list a gated session reads', async () => {
+                const { username, user } = await gatedAccount();
+                const spare = await login(username);
+                const viewer = await login(username);
+                const headers = {
+                    'content-type': 'application/json',
+                    authorization: `Bearer ${String(viewer.body.token)}`,
+                };
+                const { token: antiCsrf } = (await (
+                    await fetch(new URL('/get-anticsrf-token', env.origin), {
+                        headers,
+                    })
+                ).json()) as { token: string };
+                const spareSession = (
+                    (await env.server.stores.session.getByUserId(user.id, {
+                        primary: true,
+                    })) as Array<{ uuid: string; meta: { ip?: string } }>
+                ).find((row) => row.meta?.ip === spare.ip)!;
+                const reply = await fetch(
+                    new URL('/auth/revoke-session', env.apiOrigin),
+                    {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                            uuid: spareSession.uuid,
+                            anti_csrf: antiCsrf,
+                        }),
+                    },
+                );
+                const { sessions } = (await reply.json()) as {
+                    sessions: Record<string, unknown>[];
+                };
+                expect(sessions.some((s) => s.current)).toBe(true);
+                for (const session of sessions)
+                    expect(session).not.toHaveProperty(
+                        PROOF_ON_FILE_OWED_META_KEY,
+                    );
             });
 
             it('keeps renewing the device of the browser that proved it', async () => {
