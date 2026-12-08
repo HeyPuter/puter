@@ -168,6 +168,13 @@ const foreignAppDataOwner = (
     return appUid;
 };
 
+const carriesClosedAppDataError = (verb: string) =>
+    new HttpError(
+        403,
+        `Cannot ${verb} a folder holding another app's private data`,
+        { legacyCode: 'forbidden' },
+    );
+
 const storageLimitError = () =>
     new HttpError(413, 'Storage limit reached', {
         legacyCode: 'storage_limit_reached',
@@ -4795,8 +4802,7 @@ export class FSService extends PuterService {
         this.#assertUsableName(newName);
         if (entry.name === newName) return entry;
         this.#assertAppDataRootsStay(entry.path);
-        await this.#assertCrossAppDeleteAllowed(entry);
-        await this.#assertCarriesNoClosedAppData(entry, 'rename');
+        await this.#assertCrossAppDeleteAllowed(entry, 'rename');
 
         const parentPath = pathPosix.dirname(entry.path);
         const newPath =
@@ -4908,9 +4914,14 @@ export class FSService extends PuterService {
      * system actor) is unaffected.
      *
      * A home or `AppData` folder takes every app's folder below it along, so
-     * each other app found there needs the delete class too.
+     * each other app found there needs the delete class too. That listing reads
+     * the primary, so a folder the replica lacks still counts. `carryVerb`
+     * (move, rename) also refuses closed AppData from the same listing.
      */
-    async #assertCrossAppDeleteAllowed(entry: FSEntry): Promise<void> {
+    async #assertCrossAppDeleteAllowed(
+        entry: FSEntry,
+        carryVerb?: string,
+    ): Promise<void> {
         const actor = Context.get('actor') as Actor | undefined;
         if (!actor) return;
         // The app the caller acts as, not the one it carries directly: a token
@@ -4918,11 +4929,12 @@ export class FSService extends PuterService {
         const app = actor.effectiveApp;
         if (!app) return;
         const username = actor.user?.username;
-        if (!username) return;
         const forbidden = () =>
             new HttpError(403, 'Forbidden', { legacyCode: 'forbidden' });
 
-        const targetAppUid = foreignAppDataOwner(entry.path, username, app.uid);
+        const targetAppUid = username
+            ? foreignAppDataOwner(entry.path, username, app.uid)
+            : null;
         if (targetAppUid) {
             const granted = await this.services.permission.check(
                 actor,
@@ -4932,25 +4944,40 @@ export class FSService extends PuterService {
             return;
         }
 
-        if (entry.path.split('/')[1] !== username) return;
+        const ownTree = !!username && entry.path.split('/')[1] === username;
+        if (!ownTree && !carryVerb) return;
         for await (const page of appDataFolderPages(
             this.stores.fsEntry,
             entry,
+            { primary: true },
         )) {
             const owners = new Set<string>();
-            for (const child of page) {
-                const uid = foreignAppDataOwner(child.path, username, app.uid);
+            for (const child of ownTree ? page : []) {
+                const uid = foreignAppDataOwner(child.path, username!, app.uid);
                 if (uid) owners.add(uid);
             }
-            if (owners.size === 0) continue;
-            const granted = await this.services.permission.checkMany(
-                actor,
-                [...owners].map((uid) =>
-                    appDataPermission(uid, 'fs', 'delete'),
-                ),
-            );
-            if ([...granted.values()].some((allowed) => !allowed)) {
+            const [granted, closed] = await Promise.all([
+                owners.size > 0
+                    ? this.services.permission.checkMany(
+                          actor,
+                          [...owners].map((uid) =>
+                              appDataPermission(uid, 'fs', 'delete'),
+                          ),
+                      )
+                    : null,
+                carryVerb
+                    ? closedAppDataOwners(
+                          this.stores.app,
+                          page.map((child) => child.path),
+                          app.uid,
+                      )
+                    : null,
+            ]);
+            if (granted && [...granted.values()].some((allowed) => !allowed)) {
                 throw forbidden();
+            }
+            if (closed && closed.size > 0) {
+                throw carriesClosedAppDataError(carryVerb!);
             }
         }
     }
@@ -5021,11 +5048,7 @@ export class FSService extends PuterService {
         const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
         if (!app) return;
         if (await carriesClosedAppData(this.stores, source, app.uid)) {
-            throw new HttpError(
-                403,
-                `Cannot ${verb} a folder holding another app's private data`,
-                { legacyCode: 'forbidden' },
-            );
+            throw carriesClosedAppDataError(verb);
         }
     }
 
@@ -5743,8 +5766,7 @@ export class FSService extends PuterService {
         this.#assertNotUserRoot(source, 'move');
         // The source only: moving *into* another app's AppData is a write, and
         // ACL plus the fs:write class already cover that.
-        await this.#assertCrossAppDeleteAllowed(source);
-        await this.#assertCarriesNoClosedAppData(source, 'move');
+        await this.#assertCrossAppDeleteAllowed(source, 'move');
         await this.#assertCanRestructure(source, userId);
         // Write inside a shared folder reorganizes it, it does not empty it.
         if (

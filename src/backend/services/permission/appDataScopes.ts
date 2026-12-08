@@ -243,11 +243,12 @@ type AppDataFolderLookup = Pick<
 /**
  * The children of the `AppData` folder below `folder`, a page at a time, when
  * `folder` is a home or an `AppData` folder. Any other folder yields nothing
- * without a read.
+ * without a read. `primary` lists from the primary.
  */
 export async function* appDataFolderPages(
     fsEntry: AppDataFolderLookup,
     folder: FSEntry,
+    { primary = false }: { primary?: boolean } = {},
 ): AsyncGenerator<FSEntry[]> {
     if (!folder.isDir) return;
     const segments = folder.path.split('/');
@@ -258,13 +259,17 @@ export async function* appDataFolderPages(
 
     const appData = isAppData
         ? folder
-        : await fsEntry.getEntryByPath(`${folder.path}/AppData`);
+        : await fsEntry.getEntryByPath(
+              `${folder.path}/AppData`,
+              primary ? { useTryHardRead: true } : undefined,
+          );
     if (!appData) return;
     let after: FSEntry | undefined;
     for (;;) {
         const page = await fsEntry.listChildrenOfParents([appData], {
             limit: APP_DATA_PAGE_SIZE,
             after,
+            primary,
         });
         yield page;
         if (page.length < APP_DATA_PAGE_SIZE) return;

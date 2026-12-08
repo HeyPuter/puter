@@ -7504,6 +7504,39 @@ describe('FSService — cross-app AppData access', () => {
             ).toBeTruthy();
         });
 
+        it('counts a folder in it that the replica has not seen yet', async () => {
+            // Replica reads miss every child of AppData; SQLite's pread calls
+            // read, so it is pinned to the real one.
+            const db = server.clients.db;
+            const read = (Object.getPrototypeOf(db) as typeof db).read;
+            vi.spyOn(db, 'pread').mockImplementation((sql, params) =>
+                read.call(db, sql, params),
+            );
+            vi.spyOn(db, 'read').mockImplementation(async (sql, params) =>
+                sql.includes('ORDER BY parent_uid, id') &&
+                params?.[0] === appData.uuid
+                    ? []
+                    : read.call(db, sql, params),
+            );
+            try {
+                await expect(
+                    asCalendar(() =>
+                        fs.remove(owner.userId, {
+                            entry: appData,
+                            recursive: true,
+                            descendantsOnly: true,
+                        }),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                await expect(
+                    asCalendar(() => fs.rename(owner.userId, appData, 'grab')),
+                ).rejects.toMatchObject({ statusCode: 403 });
+            } finally {
+                vi.restoreAllMocks();
+            }
+            expect(await entryAt(owner, '/AppData')).toBeTruthy();
+        });
+
         it('lets an app empty it once every other app there granted delete', async () => {
             await fs.remove(owner.userId, {
                 entry: (await entryAt(owner, `/AppData/${closedUid}`))!,
