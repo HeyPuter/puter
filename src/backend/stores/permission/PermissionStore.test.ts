@@ -36,6 +36,7 @@ import {
     PermissionStore,
     U2U_CACHE_MAX_ROWS,
     U2U_EXACT_DELETE_CHUNK,
+    U2U_PAIR_DELETE_MAX_BINDS,
 } from './PermissionStore.ts';
 
 describe('PermissionStore', () => {
@@ -1408,7 +1409,7 @@ describe('PermissionStore', () => {
             ).toEqual([]);
         });
 
-        it("leaves a group's grant the replica did not return for the primary sweep, and reports only the members it removed access from", async () => {
+        it("with onlyRowsRead, leaves a group's grant the replica did not return for the primary sweep, and reports only the members it removed access from", async () => {
             const issuer = await makeUser();
             const seenMember = await makeUser();
             const unseenMember = await makeUser();
@@ -1432,9 +1433,10 @@ describe('PermissionStore', () => {
             ]);
             let first;
             try {
-                first = await store.deleteUserGroupPermsByPermissionPrefixes([
-                    `fs:${node}`,
-                ]);
+                first = await store.deleteUserGroupPermsByPermissionPrefixes(
+                    [`fs:${node}`],
+                    { onlyRowsRead: true },
+                );
             } finally {
                 restore();
             }
@@ -1448,7 +1450,7 @@ describe('PermissionStore', () => {
 
             const second = await store.deleteUserGroupPermsByPermissionPrefixes(
                 [`fs:${node}`],
-                { primary: true },
+                { primary: true, onlyRowsRead: true },
             );
             expect(second.members.map((m) => m.id)).toEqual([unseenMember.id]);
             expect(
@@ -2643,7 +2645,7 @@ describe('PermissionStore', () => {
             ).toEqual([]);
         });
 
-        it('leaves a grant the replica did not return, with its flat entry, for the primary sweep', async () => {
+        it('with onlyRowsRead, leaves a grant the replica did not return, with its flat entry, for the primary sweep', async () => {
             const issuer = await makeUser();
             const seen = await makeUser();
             const unseen = await makeUser();
@@ -2665,9 +2667,10 @@ describe('PermissionStore', () => {
             ]);
             let removed;
             try {
-                removed = await store.deleteUserUserPermsByPermissionPrefixes([
-                    perm,
-                ]);
+                removed = await store.deleteUserUserPermsByPermissionPrefixes(
+                    [perm],
+                    { onlyRowsRead: true },
+                );
             } finally {
                 restore();
             }
@@ -2685,9 +2688,130 @@ describe('PermissionStore', () => {
             expect(
                 await store.deleteUserUserPermsByPermissionPrefixes([perm], {
                     primary: true,
+                    onlyRowsRead: true,
                 }),
             ).toEqual([expect.objectContaining({ holder_user_id: unseen.id })]);
             expect(await store.getFlatUserPerms(unseen.id, [perm])).toEqual([]);
+        });
+
+        it('with onlyRowsRead, rolls every chunk back when a later one fails', async () => {
+            const issuer = await makeUser();
+            const holder = await makeUser();
+            const node = uuidv4();
+            const bindsPerPair =
+                server.clients.db.engineName === 'mysql' ? 3 : 2;
+            const count =
+                Math.floor(U2U_PAIR_DELETE_MAX_BINDS / bindsPerPair) + 1;
+            const perms = Array.from(
+                { length: count },
+                (_, i) => `fs:${node}:p${i}`,
+            );
+            for (let i = 0; i < perms.length; i += 100) {
+                const slice = perms.slice(i, i + 100);
+                await server.clients.db.write(
+                    'INSERT INTO `user_to_user_permissions` ' +
+                        '(`holder_user_id`, `issuer_user_id`, `permission`, `extra`) VALUES ' +
+                        slice.map(() => '(?, ?, ?, ?)').join(', '),
+                    slice.flatMap((perm) => [holder.id, issuer.id, perm, '{}']),
+                );
+            }
+            const db = server.clients.db;
+            const batchWrite = db.batchWrite.bind(db);
+            // The second statement names a table that doesn't exist.
+            const writes = vi
+                .spyOn(db, 'batchWrite')
+                .mockImplementationOnce(async (entries) =>
+                    batchWrite(
+                        entries.map((entry, i) =>
+                            i === 1
+                                ? {
+                                      ...entry,
+                                      statement: entry.statement.replace(
+                                          '`user_to_user_permissions`',
+                                          '`user_to_user_permissions_missing`',
+                                      ),
+                                  }
+                                : entry,
+                        ),
+                    ),
+                );
+            let failed = false;
+            try {
+                await store.deleteUserUserPermsByPermissionPrefixes(
+                    [`fs:${node}`],
+                    { primary: true, onlyRowsRead: true },
+                );
+            } catch {
+                failed = true;
+            } finally {
+                writes.mockRestore();
+            }
+
+            expect(failed).toBe(true);
+            expect(
+                await store.readLinkedUserUserPermsFromPrimary(
+                    holder.id,
+                    perms,
+                ),
+            ).toHaveLength(count);
+        });
+
+        it('with onlyRowsRead, matches the permissions read byte for byte on MySQL', async () => {
+            /** Answers the sweep's read with one row and records the deletes. */
+            class MysqlRows extends AbstractDatabaseClient {
+                override readonly engineName = 'mysql';
+                readonly batches: { statement: string; values: unknown[] }[][] =
+                    [];
+
+                constructor() {
+                    super({ port: 0, extensions: [] } as IConfig);
+                }
+
+                override async pread() {
+                    return [
+                        {
+                            holder_user_id: 7,
+                            issuer_user_id: 1,
+                            permission: 'fs:n:READ',
+                        },
+                    ];
+                }
+
+                override async read() {
+                    return this.pread();
+                }
+
+                override async batchWrite(
+                    entries: { statement: string; values: unknown[] }[],
+                ) {
+                    this.batches.push(entries);
+                }
+            }
+            const db = new MysqlRows();
+            const mysqlStore = new PermissionStore(
+                { port: 0, extensions: [], jwt_secret_v2: 'x' } as IConfig,
+                { ...server.clients, db } as unknown as ConstructorParameters<
+                    typeof PermissionStore
+                >[1],
+                server.stores as unknown as ConstructorParameters<
+                    typeof PermissionStore
+                >[2],
+            );
+
+            await mysqlStore.deleteUserUserPermsByPermissionPrefixes(['fs:n'], {
+                primary: true,
+                onlyRowsRead: true,
+            });
+            expect(db.batches).toEqual([
+                [
+                    {
+                        statement:
+                            'DELETE FROM `user_to_user_permissions` WHERE ' +
+                            '(`holder_user_id` = ? AND `permission` = ? AND CAST(`permission` AS BINARY) = ?)',
+                        values: [7, 'fs:n:READ', 'fs:n:READ'],
+                    },
+                ],
+            ]);
         });
 
         it('does not let a wildcard in the prefix widen the match', async () => {
