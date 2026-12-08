@@ -2437,6 +2437,32 @@ describe('AppDriver custom-domain index_url', () => {
         });
     });
 
+    it('stores its index_url without a trailing dot on the host', async () => {
+        const { actor, userId } = await makeUser();
+        const { host } = await attachDomain(userId);
+        const create = (indexUrl: string) =>
+            withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('cd-dot'),
+                        title: 't',
+                        index_url: indexUrl,
+                    },
+                }),
+            );
+
+        const created = await create(`https://${host}./app/`);
+        expect(created.index_url).toBe(`https://${host}/app/`);
+        await expect(create(`https://${host}/app/`)).rejects.toMatchObject({
+            legacyCode: 'app_index_url_already_in_use',
+            fields: { app_uid: created.uid },
+        });
+
+        // A host that serves no site keeps the spelling it was given.
+        const external = `https://${uniqueName('ext')}.example.test./`;
+        expect((await create(external)).index_url).toBe(external);
+    });
+
     it('treats every host as external without a resolver (no prod extension)', async () => {
         const a = await makeUser();
         const b = await makeUser();
@@ -2668,6 +2694,47 @@ describe('AppDriver hosted-subdomain ownership check', () => {
             }),
         );
         expect(created.uid).toEqual(expect.any(String));
+    });
+
+    it('stores a hosted index_url without the trailing dot on its host', async () => {
+        const { actor, userId } = await makeUser();
+        const [first, second] = [uniqueName('dotted'), uniqueName('dotted')];
+        for (const subdomain of [first, second]) {
+            await server.stores.subdomain.create({ userId, subdomain });
+        }
+        const dotted = (sub: string) => `https://${sub}.site.puter.localhost./`;
+
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('app'),
+                    title: 'x',
+                    index_url: dotted(first),
+                },
+            }),
+        );
+        expect(created.index_url).toBe(hostedUrl(first));
+        await expect(
+            withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('app'),
+                        title: 'x',
+                        index_url: hostedUrl(first),
+                    },
+                }),
+            ),
+        ).rejects.toMatchObject({
+            legacyCode: 'app_index_url_already_in_use',
+        });
+
+        const updated = await withActor(actor, () =>
+            driver.update({
+                uid: created.uid,
+                object: { index_url: dotted(second) },
+            }),
+        );
+        expect(updated.index_url).toBe(hostedUrl(second));
     });
 
     // -- Launch guard: the backing subdomain can disappear AFTER the app
