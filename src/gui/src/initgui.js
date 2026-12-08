@@ -2200,9 +2200,12 @@ window.initgui = async function (options) {
         try {
             whoami = await puter.os.user();
         } catch (e) {
+            // A refused link token: drop it and boot with the stored session,
+            // or the sign-in prompt. Whoever holds a token has an account, so
+            // no temporary one is made for them.
             if (e.status === 401) {
-                window.logout();
-                return;
+                puter.setAuthToken(previous_auth_token);
+                window.first_visit_ever = false;
             }
         }
 

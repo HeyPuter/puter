@@ -656,3 +656,54 @@ describe('logging out of a temporary account', () => {
         expect(localStorage.getItem('auth_token_v2')).toBeNull();
     });
 });
+
+describe('a link token the server refuses at boot', () => {
+    const DEAD = guiToken({ session: 'dead0000-0000-4000-8000-000000000004' });
+    // The token each /whoami was asked with; it goes over XHR, so read the SDK's.
+    let whoamiTokens;
+    const refuseDead = (user) => {
+        whoamiTokens = [];
+        routes['/whoami'] = () => {
+            whoamiTokens.push(globalThis.puter.authToken);
+            return globalThis.puter.authToken === DEAD
+                ? [401, { code: 'token_auth_failed' }]
+                : [200, { ...user }];
+        };
+    };
+
+    it('boots with the stored temporary account and drops the token from the URL', async () => {
+        const tempUser = { ...USER, is_temp: true };
+        refuseDead(tempUser);
+        jQuery(document).off('logout');
+        const puter = await boot({
+            url: `/?auth_token=${DEAD}`,
+            beforeInit: () => {
+                window.user = tempUser;
+            },
+        });
+
+        expect([...new Set(whoamiTokens)]).toEqual([DEAD, STORED]);
+        expect(puter.authToken).toBe(STORED);
+        expect(localStorage.getItem('auth_token_v2')).toBe(STORED);
+        expect(new URLSearchParams(location.search).has('auth_token')).toBe(false);
+        expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
+    });
+
+    it('asks a browser with no session to sign in, without a temporary account', async () => {
+        const { default: UIAuthLogin } = await import('./UI/Auth/UIAuthLogin.js');
+        UIAuthLogin.mockClear();
+        refuseDead(USER);
+        routes['/get-gui-token'] = () => [401, { code: 'token_auth_failed' }];
+        await boot({
+            url: `/?auth_token=${DEAD}`,
+            signedOut: true,
+            beforeInit: () => {
+                window.first_visit_ever = true;
+            },
+        });
+
+        expect(UIAuthLogin).toHaveBeenCalledTimes(1);
+        expect(count('POST gui/signup')).toBe(0);
+        expect(localStorage.getItem('auth_token_v2')).toBeNull();
+    });
+});
