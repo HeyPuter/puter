@@ -283,6 +283,25 @@ describe('the wrong-code budget for a second factor', () => {
         expect(await dav(username, `${changed}${code}`, 'dav-changed')).toBe(429);
     });
 
+    it('refuses a WebDAV code it just accepted, with the budget spent, once the primary has a password the cached row lacks', async () => {
+        const { username, user, challenge } = await account();
+        const code = totp.generate();
+        expect(await dav(username, `${password}${code}`, 'dav-accept')).toBe(207);
+        await spend(challenge);
+
+        // Changed elsewhere: this process still reads the row from before.
+        const cached = (await env.server.stores.user.getByUsername(username))!;
+        await env.server.stores.user.update(user.id, {
+            password: await bcrypt.hash('second-factor-budget-elsewhere', 8),
+        });
+        vi.spyOn(env.server.stores.user, 'getByUsername').mockResolvedValue(cached);
+        try {
+            expect(await dav(username, `${password}${code}`, 'dav-stale')).toBe(429);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
     it('stops taking a WebDAV code it just accepted once the authenticator changes', async () => {
         const { username, user, challenge } = await account();
         const code = totp.generate();

@@ -160,7 +160,7 @@ const ACCEPTED_CODE_TTL_SECONDS = 30;
 const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 100;
 
-type SecondFactorUser = Pick<UserRow, 'uuid' | 'password'> & {
+type SecondFactorUser = Pick<UserRow, 'id' | 'uuid' | 'password'> & {
     otp_secret?: unknown;
 };
 
@@ -589,7 +589,7 @@ export class SignInService extends PuterService {
      * error is not. A `repeatable` code that passed is taken again unchecked,
      * even with the budget spent, for a short while and only while the password
      * and authenticator stay the same, for clients that send it on every
-     * request.
+     * request. With the budget spent, those are read from the primary.
      */
     async checkSecondFactor(
         user: SecondFactorUser,
@@ -600,8 +600,11 @@ export class SignInService extends PuterService {
         const accepted =
             repeatable === undefined ? null : acceptedCodeKey(user, repeatable);
         for (let tries = 0; ; tries++) {
-            if (accepted && (await this.#codeWasAccepted(accepted)))
-                return true;
+            if (accepted && (await this.#codeWasAccepted(accepted))) {
+                if (await this.#acceptanceStands(user, repeatable!, accepted))
+                    return true;
+                throw secondFactorLimitError();
+            }
             const [reservation, sharedOpen] = await Promise.all([
                 reserveRateLimit(
                     `${scope}:${user.uuid}`,
@@ -642,6 +645,35 @@ export class SignInService extends PuterService {
                 throw secondFactorLimitError();
             await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
         }
+    }
+
+    /**
+     * Whether an accepted code may be taken again. Past a spent budget, the
+     * password and authenticator it was accepted under must match the
+     * primary's: this process's row can predate a change made elsewhere.
+     */
+    async #acceptanceStands(
+        user: SecondFactorUser,
+        code: string,
+        key: string,
+    ): Promise<boolean> {
+        const [regionalOpen, sharedOpen] = await Promise.all([
+            failureBudgetOpen(
+                [SECOND_FACTOR_FAILURE_LIMIT],
+                user.uuid,
+                regionalPasswordBackend(),
+            ),
+            failureBudgetOpen(
+                SHARED_SECOND_FACTOR_FAILURE_LIMITS,
+                user.uuid,
+                'kv',
+            ),
+        ]);
+        if (regionalOpen && sharedOpen) return true;
+        const current = (
+            await this.stores.user.getByIdsFromPrimary([user.id])
+        ).get(user.id);
+        return !!current && acceptedCodeKey(current, code) === key;
     }
 
     async #codeWasAccepted(key: string): Promise<boolean> {
