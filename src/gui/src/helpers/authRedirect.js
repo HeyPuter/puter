@@ -163,10 +163,13 @@ export const takeOidcLoginChallenge = () => {
     let retryUrl = '/action/login';
     try {
         const retry = new URL(fragment.get('retryUrl'), url.origin);
-        if (retry.origin === url.origin && (
-            retry.pathname === '/action/login' ||
-            (isLoginRetryPage(retry.pathname) && retry.searchParams.get('action') === 'login')
-        )) retryUrl = retry.href;
+        const sameOrigin = retry.origin === url.origin;
+        // The backend sends /action/login bare, so anything after it is dropped.
+        if (sameOrigin && retry.pathname === '/action/login') {
+            retryUrl = `${url.origin}/action/login`;
+        } else if (sameOrigin && isLoginRetryPage(retry.pathname) && retry.searchParams.get('action') === 'login') {
+            retryUrl = retry.href;
+        }
     } catch { /* Missing or malformed retry context returns to ordinary login. */ }
     return { token: fragment.get('token'), retryUrl };
 };

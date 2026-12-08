@@ -132,6 +132,14 @@ describe('provider second-factor return context', () => {
     });
 
     it.each([
+        'https://puter.test/action/login?embedded_in_popup=true&msg_id=1',
+        'https://puter.test/action/login#embedded_in_popup=true',
+    ])('drops what follows /action/login: %s', retryUrl => {
+        const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
+        expect(result.retryUrl).toBe('https://puter.test/action/login');
+    });
+
+    it.each([
         'https://puter.test/auth/oidc/google/start?flow=login&action=login&embedded_in_popup=true',
         'https://puter.test/app/editor/extra?action=login',
         'https://puter.test/desktop?action=login',
