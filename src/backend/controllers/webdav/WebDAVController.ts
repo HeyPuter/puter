@@ -498,15 +498,27 @@ export class WebDAVController extends PuterController {
             throw passwordLockedError();
         }
 
-        const passwordOk =
-            baseOk &&
-            (!otpEnabled ||
-                (typeof user.otp_secret === 'string' &&
-                    verifyOtp(
-                        user.username,
-                        user.otp_secret,
-                        password.slice(-6),
-                    )));
+        // A right password then has its code checked in the account's
+        // wrong-code budget, which answers 429 once spent, as `/login` does.
+        // Clients send the same code with every request, so a code that
+        // passed is taken again for a short while.
+        let codeOk = !otpEnabled;
+        if (otpEnabled && baseOk) {
+            const code = password.slice(-6);
+            try {
+                codeOk = await this.services.signIn.checkSecondFactor(
+                    user,
+                    () =>
+                        typeof user.otp_secret === 'string' &&
+                        verifyOtp(user.username, user.otp_secret, code),
+                    { repeatable: code },
+                );
+            } catch (e) {
+                void attempt?.release();
+                throw e;
+            }
+        }
+        const passwordOk = baseOk && codeOk;
 
         if (!passwordOk) {
             await Promise.all([

@@ -1843,6 +1843,23 @@ describe('reserveRateLimit', () => {
         }
     });
 
+    it('retries a release whose first give-back fails', async () => {
+        const redis = new RedisMock();
+        configureRateLimit({ redis });
+        const key = `reserve-retry-${Math.random()}`;
+        const reserved = await reserveRateLimit(key, 1, 60_000, 'redis');
+        expect(reserved.ok).toBe(true);
+        const realZrem = redis.zrem.bind(redis);
+        const zrem = vi
+            .spyOn(redis, 'zrem')
+            .mockRejectedValueOnce(new Error('connection reset'))
+            .mockImplementation(realZrem);
+        await reserved.release();
+        expect(zrem).toHaveBeenCalledTimes(2);
+        expect(await peekRateLimit(key, 1, 60_000, 'redis')).toBe(true);
+        await redis.quit();
+    });
+
     it('fails open when the backend throws', async () => {
         configureRateLimit({
             default: 'redis',

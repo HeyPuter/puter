@@ -38,7 +38,6 @@ import { isAppActor, isPlainUserActor, makeActor } from '../../core/actor.js';
 import {
     checkRateLimit,
     consumeRouteRateLimit,
-    peekRateLimit,
     peekRouteRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
 import {
@@ -294,16 +293,6 @@ const CHANGE_USERNAME_ATTEMPT_LIMIT = {
     limit: 10,
     window: 60 * 60_000,
     key: 'user',
-} as const;
-
-/**
- * Wrong second-factor codes per account, shared by `/login/otp` and
- * `/login/recovery-code`. Charged only on a wrong code.
- */
-const SECOND_FACTOR_FAILURE_LIMIT = {
-    scope: 'login-2fa-failure',
-    limit: 10,
-    window: 30 * 60_000,
 } as const;
 
 /** Wrong email confirmation codes per account. Charged only on a wrong code. */
@@ -763,8 +752,10 @@ export class AuthController extends PuterController {
     async handleLoginOtp(req: Request, res: Response): Promise<void> {
         const { token, code, decoded, user } =
             await this.#beginSecondFactor(req);
-        if (!verifyOtp(user.username, user.otp_secret, code)) {
-            await this.#recordSecondFactorFailure(user.uuid);
+        const right = await this.services.signIn.checkSecondFactor(user, () =>
+            verifyOtp(user.username, user.otp_secret, code),
+        );
+        if (!right) {
             res.json({ proceed: false });
             return;
         }
@@ -887,16 +878,16 @@ if (window.opener) {
         const codes = ((user.otp_recovery_codes as string) || '')
             .split(',')
             .filter(Boolean);
-        const idx = codes.indexOf(hashed);
-        if (idx === -1) {
-            await this.#recordSecondFactorFailure(user.uuid);
-            res.json({ proceed: false });
-            return;
-        }
-        await this.#consumeOtpLoginToken(token);
-
-        if (!(await this.stores.user.consumeOtpRecoveryCode(user.id, hashed))) {
-            await this.#recordSecondFactorFailure(user.uuid);
+        const right = await this.services.signIn.checkSecondFactor(
+            user,
+            async () => {
+                if (!codes.includes(hashed)) return false;
+                await this.#consumeOtpLoginToken(token);
+                // A code another request redeemed first counts as a wrong one.
+                return this.stores.user.consumeOtpRecoveryCode(user.id, hashed);
+            },
+        );
+        if (!right) {
             res.json({ proceed: false });
             return;
         }
@@ -915,8 +906,7 @@ if (window.opener) {
 
     /**
      * The checks both second-factor legs open with: the `otp-login` token from
-     * `/login` is valid, its account exists, isn't suspended, and has
-     * wrong-code budget left.
+     * `/login` is valid, and its account exists and isn't suspended.
      */
     async #beginSecondFactor(req: Request): Promise<{
         token: string;
@@ -969,7 +959,6 @@ if (window.opener) {
             });
         }
 
-        await this.#assertSecondFactorAttemptsRemain(user.uuid);
         return { token, code, decoded, user };
     }
 
@@ -2790,7 +2779,10 @@ if (window.opener) {
         res.json({ username: new_username });
     }
 
-    #requireAccountTwoFactor(user: UserRow, code: unknown): void {
+    async #requireAccountTwoFactor(
+        user: UserRow,
+        code: unknown,
+    ): Promise<void> {
         if (user.otp_enabled) {
             if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
                 throw new HttpError(
@@ -2804,10 +2796,14 @@ if (window.opener) {
             }
             let verified = false;
             try {
-                verified =
-                    typeof user.otp_secret === 'string' &&
-                    verifyOtp(user.username, user.otp_secret, code);
-            } catch {
+                verified = await this.services.signIn.checkSecondFactor(
+                    user,
+                    () =>
+                        typeof user.otp_secret === 'string' &&
+                        verifyOtp(user.username, user.otp_secret, code),
+                );
+            } catch (e) {
+                if (e instanceof HttpError) throw e;
                 // Invalid or unavailable secrets cannot authorize a change.
             }
             if (!verified)
@@ -2851,7 +2847,7 @@ if (window.opener) {
                 legacyCode: 'not_found',
             });
         await this.#assertEmailChangeAllowed(req, user);
-        this.#requireAccountTwoFactor(user, req.body?.code);
+        await this.#requireAccountTwoFactor(user, req.body?.code);
 
         const { new_email } = req.body ?? {};
         if (!new_email || typeof new_email !== 'string') {
@@ -4697,7 +4693,12 @@ if (window.opener) {
                 throw new HttpError(400, 'Missing `code`', {
                     legacyCode: 'bad_request',
                 });
-            const ok = verifyOtp(user.username, user.otp_secret, code);
+            const verify = () =>
+                verifyOtp(user.username, user.otp_secret, code);
+            // Before 2FA is on, this only checks the secret setup just issued.
+            const ok = user.otp_enabled
+                ? await this.services.signIn.checkSecondFactor(user, verify)
+                : verify();
             res.json({ ok });
             return;
         }
@@ -4796,20 +4797,22 @@ if (window.opener) {
             typeof code === 'string' &&
             /^[A-Z0-9]{8}$/.test(code)
         ) {
-            await this.#assertSecondFactorAttemptsRemain(user.uuid);
-            const consumed = await this.stores.user.consumeOtpRecoveryCode(
-                user.id,
-                hashRecoveryCode(code),
+            const consumed = await this.services.signIn.checkSecondFactor(
+                user,
+                () =>
+                    this.stores.user.consumeOtpRecoveryCode(
+                        user.id,
+                        hashRecoveryCode(code),
+                    ),
             );
             if (!consumed) {
-                await this.#recordSecondFactorFailure(user.uuid);
                 throw new HttpError(401, 'Incorrect code.', {
                     legacyCode: 'code_mismatch',
                     fields: { factor: 'otp' },
                 });
             }
         } else {
-            this.#requireAccountTwoFactor(user, code);
+            await this.#requireAccountTwoFactor(user, code);
         }
 
         await this.stores.user.update(user.id, {
@@ -5021,13 +5024,16 @@ if (window.opener) {
                     legacyCode: 'bad_request',
                     fields: { factor: 'otp' },
                 });
-            if (
-                !verifyOtp(
-                    user.username,
-                    user.otp_secret as string,
-                    String(code),
-                )
-            )
+            const right = await this.services.signIn.checkSecondFactor(
+                user,
+                () =>
+                    verifyOtp(
+                        user.username,
+                        user.otp_secret as string,
+                        String(code),
+                    ),
+            );
+            if (!right)
                 throw new HttpError(401, 'Incorrect code.', {
                     legacyCode: 'code_mismatch' as never,
                     fields: { factor: 'otp' },
@@ -5171,23 +5177,6 @@ if (window.opener) {
                 fields: { 'retry-after': 900 },
             });
         }
-    }
-
-    /**
-     * Refuse once an account's wrong-code budget is spent, before checking the
-     * code.
-     */
-    async #assertSecondFactorAttemptsRemain(userUid: string): Promise<void> {
-        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
-        if (await peekRateLimit(`${scope}:${userUid}`, limit, window)) return;
-        throw new HttpError(429, 'Too many incorrect codes. Try again later.', {
-            legacyCode: 'too_many_requests',
-        });
-    }
-
-    async #recordSecondFactorFailure(userUid: string): Promise<void> {
-        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
-        await checkRateLimit(`${scope}:${userUid}`, limit, window);
     }
 
     async #sendPasswordChangeNotification(user: {

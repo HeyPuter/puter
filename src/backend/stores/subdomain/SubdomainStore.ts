@@ -83,6 +83,12 @@ export type CascadeRow = Pick<
  */
 export const WORKER_SUBDOMAIN_PREFIX = 'workers.puter.';
 
+/** A row's app binding as a number, or null for none or no row. */
+const appOwnerOf = (row: SubdomainRow | null): number | null =>
+    row?.app_owner === null || row?.app_owner === undefined
+        ? null
+        : Number(row.app_owner);
+
 const READ_ONLY_COLUMNS = new Set([
     'id',
     'uuid',
@@ -691,13 +697,19 @@ export class SubdomainStore extends PuterStore {
         return row;
     }
 
+    /**
+     * With `appOwner`, the update applies only while the row has that app
+     * binding (`null` for none), and resolves to null when it doesn't.
+     */
     async update(
         uuid: string,
         patch: Record<string, unknown>,
         {
             userId,
+            appOwner,
         }: {
             userId?: number | undefined;
+            appOwner?: number | null;
         } = {},
     ) {
         const allowed: Record<string, unknown> = {};
@@ -714,11 +726,17 @@ export class SubdomainStore extends PuterStore {
         const setClause = keys.map((k) => `\`${k}\` = ?`).join(', ');
         const values = keys.map((k) => allowed[k]);
 
-        const where =
+        let where =
             userId !== undefined
                 ? 'WHERE `uuid` = ? AND `user_id` = ?'
                 : 'WHERE `uuid` = ?';
-        const whereParams = userId !== undefined ? [uuid, userId] : [uuid];
+        const whereParams: unknown[] =
+            userId !== undefined ? [uuid, userId] : [uuid];
+        if (appOwner === null) where += ' AND `app_owner` IS NULL';
+        if (typeof appOwner === 'number') {
+            where += ' AND `app_owner` = ?';
+            whereParams.push(appOwner);
+        }
 
         await this.clients.db.write(
             `UPDATE \`subdomains\` SET ${setClause} ${where}`,
@@ -740,6 +758,8 @@ export class SubdomainStore extends PuterStore {
         for (const id of affectedRootDirIds) {
             await this.#invalidateRootDirEntry(id);
         }
+        if (appOwner !== undefined && appOwnerOf(after) !== appOwner)
+            return null;
         return after;
     }
 
@@ -824,17 +844,27 @@ export class SubdomainStore extends PuterStore {
      * redeployed under a different app. The caller has already authorized that
      * binding, which a patch through `update` never could.
      */
+    /**
+     * With `from`, moves the row only while it has that binding (`null` for
+     * none), and resolves to null when it didn't move.
+     */
     async setAppOwner(
         uuid: string,
         appOwner: number | null,
-        { userId }: { userId: number },
+        { userId, from }: { userId: number; from?: number | null },
     ): Promise<SubdomainRow | null> {
-        await this.clients.db.write(
-            'UPDATE `subdomains` SET `app_owner` = ? WHERE `uuid` = ? AND `user_id` = ?',
-            [appOwner, uuid, userId],
-        );
+        let sql =
+            'UPDATE `subdomains` SET `app_owner` = ? WHERE `uuid` = ? AND `user_id` = ?';
+        const params: unknown[] = [appOwner, uuid, userId];
+        if (from === null) sql += ' AND `app_owner` IS NULL';
+        if (typeof from === 'number') {
+            sql += ' AND `app_owner` = ?';
+            params.push(from);
+        }
+        await this.clients.db.write(sql, params);
         const after = await this.getByUuid(uuid, { userId, primary: true });
         await this.#publishChanged(after ? [after] : []);
+        if (from !== undefined && appOwnerOf(after) !== appOwner) return null;
         return after;
     }
 

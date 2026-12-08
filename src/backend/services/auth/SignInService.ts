@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 import type {
     EventMap,
@@ -136,6 +137,37 @@ const regionalPasswordBackend = (): 'redis' | undefined =>
     listConfiguredRateLimitBackends().available.includes('redis')
         ? 'redis'
         : undefined;
+
+/**
+ * Wrong second-factor codes per account, shared by every place a TOTP or
+ * recovery code is checked once two-factor is on. Reserved in the region before
+ * each check, kept on a wrong code.
+ */
+const SECOND_FACTOR_FAILURE_LIMIT: FailureLimit = {
+    scope: 'login-2fa-failure',
+    limit: 10,
+    window: 30 * 60_000,
+};
+
+/** The same window in the system KV, charged on a wrong code in any region. */
+const SHARED_SECOND_FACTOR_FAILURE_LIMITS: readonly FailureLimit[] = [
+    { scope: 'login-2fa-failure-global', limit: 10, window: 30 * 60_000 },
+];
+
+/** How long a code a `repeatable` check passed is taken again unchecked. */
+const ACCEPTED_CODE_TTL_SECONDS = 30;
+// A refused `repeatable` check waits out checks still holding the budget.
+const BUSY_RETRIES = 3;
+const BUSY_RETRY_MS = 100;
+
+const acceptedCodeKey = (user: Pick<UserRow, 'uuid'>, code: string) =>
+    `2fa-accepted:${createHash('sha256').update(`${user.uuid}:${code}`).digest('base64url')}`;
+
+/** The refusal while the account's wrong-code budget is spent. */
+export const secondFactorLimitError = (): HttpError =>
+    new HttpError(429, 'Too many incorrect codes. Try again later.', {
+        legacyCode: 'too_many_requests',
+    });
 
 /**
  * One lockout alarm and owner email a day per account and password, in every
@@ -535,6 +567,87 @@ export class SignInService extends PuterService {
                 await Promise.all(reservations.map((r) => r.release()));
             },
         };
+    }
+
+    /**
+     * Run `check` on a TOTP or recovery code within the account's wrong-code
+     * budget, refusing with 429 before it runs once the budget is spent here or
+     * shared. Only a `false` from `check` is charged; a right code or a thrown
+     * error is not. A `repeatable` code that passed is taken again unchecked
+     * for a short while, for clients that send it on every request.
+     */
+    async checkSecondFactor(
+        user: Pick<UserRow, 'uuid'>,
+        check: () => boolean | Promise<boolean>,
+        { repeatable }: { repeatable?: string } = {},
+    ): Promise<boolean> {
+        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
+        const accepted =
+            repeatable === undefined ? null : acceptedCodeKey(user, repeatable);
+        for (let tries = 0; ; tries++) {
+            if (accepted && (await this.#codeWasAccepted(accepted)))
+                return true;
+            const [reservation, sharedOpen] = await Promise.all([
+                reserveRateLimit(
+                    `${scope}:${user.uuid}`,
+                    limit,
+                    window,
+                    regionalPasswordBackend(),
+                ),
+                failureBudgetOpen(
+                    SHARED_SECOND_FACTOR_FAILURE_LIMITS,
+                    user.uuid,
+                    'kv',
+                ),
+            ]);
+            if (reservation.ok && sharedOpen) {
+                let right: boolean;
+                try {
+                    right = await check();
+                } catch (e) {
+                    await reservation.release();
+                    throw e;
+                }
+                if (!right) {
+                    await chargeFailure(
+                        SHARED_SECOND_FACTOR_FAILURE_LIMITS,
+                        user.uuid,
+                        'kv',
+                    );
+                    return false;
+                }
+                await reservation.release();
+                if (accepted) await this.#acceptCode(accepted);
+                return true;
+            }
+            void reservation.release();
+            // Only the regional window fills with checks in flight; the shared
+            // one counts wrong codes alone.
+            if (!accepted || !sharedOpen || tries >= BUSY_RETRIES)
+                throw secondFactorLimitError();
+            await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+        }
+    }
+
+    async #codeWasAccepted(key: string): Promise<boolean> {
+        try {
+            return (await this.clients.redis.get(key)) !== null;
+        } catch {
+            return false;
+        }
+    }
+
+    async #acceptCode(key: string): Promise<void> {
+        try {
+            await this.clients.redis.set(
+                key,
+                '1',
+                'EX',
+                ACCEPTED_CODE_TTL_SECONDS,
+            );
+        } catch {
+            // The next request checks the code again.
+        }
     }
 
     /**

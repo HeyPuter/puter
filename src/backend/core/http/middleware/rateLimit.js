@@ -1039,13 +1039,24 @@ export async function reserveRateLimit(key, limit, windowMs, backend) {
     let released = false;
     return {
         ok: true,
+        // Giving a hit back is idempotent, so a failed attempt is retried
+        // once before the hit is left to expire.
         release: async () => {
             if (released) return;
             released = true;
-            try {
-                await giveBack();
-            } catch (err) {
-                console.error('[rate-limit] imperative release failed:', err);
+            for (let tries = 1; ; tries++) {
+                try {
+                    await giveBack();
+                    return;
+                } catch (err) {
+                    if (tries >= 2) {
+                        console.error(
+                            '[rate-limit] imperative release failed:',
+                            err,
+                        );
+                        return;
+                    }
+                }
             }
         },
     };

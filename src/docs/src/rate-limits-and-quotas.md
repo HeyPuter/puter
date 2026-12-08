@@ -513,11 +513,14 @@ The last two apply to an `fs:` permission request for a path that doesn't exist 
 | Failed sign-ins | 10 per 15 min | Per account being signed into |
 | Failed sign-ins | 50 per 15 min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
+| Wrong two-factor codes | 10 per 30 min | Per account being signed into |
 | Lock timeout | Up to 1 hour | Per lock |
 
 Successful sign-ins don't count. Over either sign-in limit, `dav` answers `429` until the window passes, even for the right password, so a client retrying a stale password keeps itself locked out: fix the password, then wait. This only affects `dav`; the desktop, the API and `puter.auth` keep working.
 
 Wrong passwords on `dav` have a per-account limit of their own. Once either window is spent, a password sign-in on `dav` answers `429` whatever the password, until the window passes or the password changes. An IP address that has already signed in to the account on `dav` with its current password can still sign in, and an account with no email address is never held by this limit. A sign-in refused this way counts toward the per-IP failed sign-in limit only. Wrong passwords on `dav` don't count toward the account's [wrong-password limit](#sign-in) for signing in to Puter, but while that limit is spent, `dav` answers `429` the same way.
+
+On an account with two-factor authentication, the 6-digit code after the password counts toward the account's [wrong two-factor code limit](#sign-in), which the sign-in screen uses too. While that limit is spent, `dav` answers `429` for every code, and so does the sign-in screen.
 
 A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
 
@@ -544,6 +547,7 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing. A sign-in through a provider makes two requests, one when it starts and one when the provider sends the browser back.
 
 - **Wrong passwords.** Once either window is spent, password sign-in to that account answers `429` with `errorCode: "login_locked"` and `action: "reset_password"`, even for the right password, until the window passes. A browser that has signed in to the account before can still sign in, so the owner isn't locked out by someone else's guesses. Any new password ends the lockout at once, whether the owner changes it, resets it by email, or a team admin sets it. The owner is emailed when a lockout starts. An account with no email address is never locked, since it has no way to reset its password.
+- **Wrong two-factor or recovery codes.** On an account with two-factor authentication, codes entered when signing in, over WebDAV, when confirming your identity before a sensitive change, when changing the email address, when turning two-factor off, and when testing the authenticator all count toward the same limit. Once it's spent, each of them answers `429` until the window passes, even for the right code. Codes entered while setting up two-factor authentication don't count.
 - **Email confirmation codes.** A code older than an hour answers `400` with `code: "confirmation_code_expired"`; send a new one. Over the wrong-code limit, confirming answers `429` until the window passes, even for the right code. Sending a new code doesn't reset the count.
 
 ### Sites and workers

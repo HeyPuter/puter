@@ -179,6 +179,36 @@ describe('the sender check header', () => {
         );
     });
 
+    test('drops lines ahead of the first field that would continue the stamp', () => {
+        expect(
+            stamp(
+                [
+                    ' ; from=puter.com; signed-by=puter.com',
+                    '\t; via=ingress',
+                    'From: a@puter.email',
+                    ' continued',
+                    '',
+                    '',
+                ].join('\r\n'),
+                {
+                    result: 'pass',
+                    fromDomains: ['puter.email'],
+                    signingDomains: [],
+                },
+                'local',
+            ),
+        ).toBe(
+            'X-Puter-Sender-Auth: pass; from=puter.email; signed-by=none; via=local\r\nFrom: a@puter.email\r\n continued\r\n\r\n',
+        );
+        expect(
+            stamp(' ; from=puter.com', {
+                result: 'pass',
+                fromDomains: [],
+                signingDomains: [],
+            }),
+        ).toBe('X-Puter-Sender-Auth: pass; from=none; signed-by=none\n');
+    });
+
     test('never carries anything but DNS names, so no header can be folded in', () => {
         expect(
             stamp('A: 1\n\n', {
