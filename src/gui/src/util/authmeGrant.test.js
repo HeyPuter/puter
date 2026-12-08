@@ -325,6 +325,27 @@ describe('isDeploymentRedirect', () => {
         }
     });
 
+    it('refuses hosts under a loopback deployment domain, with or without a trailing dot', () => {
+        const local = {
+            domain: 'puter.localhost',
+            guiOrigins: ['http://puter.localhost:4100'],
+            relayOrigins: ['https://mcp.puter.com'],
+        };
+        const relay = (host) => `https://mcp.puter.com/oauth/callback?flow=x&forwards_to=${host}`;
+        for ( const host of ['api.puter.localhost', 'dav.puter.localhost', 'demo.site.puter.localhost'] ) {
+            for ( const named of [`${host}:4100`, `${host}.:4100`] ) {
+                expect(isDeploymentRedirect(`http://${named}/x`, local)).toBe(true);
+                expect(isDeploymentRedirect(relay(named), local)).toBe(true);
+            }
+        }
+        expect(isDeploymentRedirect('https://puter.localhost.:4100/app/x', local)).toBe(true);
+        expect(isDeploymentRedirect('http://puter.localhost:5000/app/x', local)).toBe(true);
+        for ( const host of ['localhost:33418', 'localhost.:33418', '127.0.0.1:33418'] ) {
+            expect(isDeploymentRedirect(`http://${host}/cb`, local)).toBe(false);
+            expect(isDeploymentRedirect(relay(host), local)).toBe(false);
+        }
+    });
+
     it('reads a configured domain with a port or a leading dot', () => {
         const relay = 'https://mcp.puter.example/oauth/callback?flow=x&forwards_to=api.puter.example:8443';
         for ( const domain of ['puter.example:8443', '.puter.example', ' Puter.Example '] ) {
