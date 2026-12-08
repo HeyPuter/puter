@@ -71,6 +71,7 @@ import { AclMode } from '../acl/ACLService.js';
 import type { puterServices } from '../index.js';
 import {
     APP_DATA_FS_MODE_CLASSES,
+    appDataFolderPages,
     appDataOwnerOf,
     appDataPermission,
     appDataRootPath,
@@ -4794,7 +4795,7 @@ export class FSService extends PuterService {
         this.#assertUsableName(newName);
         if (entry.name === newName) return entry;
         this.#assertAppDataRootsStay(entry.path);
-        await this.#assertCrossAppDeleteAllowed(entry.path);
+        await this.#assertCrossAppDeleteAllowed(entry);
         await this.#assertCarriesNoClosedAppData(entry, 'rename');
 
         const parentPath = pathPosix.dirname(entry.path);
@@ -4905,8 +4906,11 @@ export class FSService extends PuterService {
      * Reads the actor from context: these methods take a `userId`, not an
      * actor, and a caller with no actor (provisioning, internal mkdir, the
      * system actor) is unaffected.
+     *
+     * A home or `AppData` folder takes every app's folder below it along, so
+     * each other app found there needs the delete class too.
      */
-    async #assertCrossAppDeleteAllowed(path: string): Promise<void> {
+    async #assertCrossAppDeleteAllowed(entry: FSEntry): Promise<void> {
         const actor = Context.get('actor') as Actor | undefined;
         if (!actor) return;
         // The app the caller acts as, not the one it carries directly: a token
@@ -4915,16 +4919,39 @@ export class FSService extends PuterService {
         if (!app) return;
         const username = actor.user?.username;
         if (!username) return;
+        const forbidden = () =>
+            new HttpError(403, 'Forbidden', { legacyCode: 'forbidden' });
 
-        const targetAppUid = foreignAppDataOwner(path, username, app.uid);
-        if (!targetAppUid) return;
+        const targetAppUid = foreignAppDataOwner(entry.path, username, app.uid);
+        if (targetAppUid) {
+            const granted = await this.services.permission.check(
+                actor,
+                appDataPermission(targetAppUid, 'fs', 'delete'),
+            );
+            if (!granted) throw forbidden();
+            return;
+        }
 
-        const granted = await this.services.permission.check(
-            actor,
-            appDataPermission(targetAppUid, 'fs', 'delete'),
-        );
-        if (!granted) {
-            throw new HttpError(403, 'Forbidden', { legacyCode: 'forbidden' });
+        if (entry.path.split('/')[1] !== username) return;
+        for await (const page of appDataFolderPages(
+            this.stores.fsEntry,
+            entry,
+        )) {
+            const owners = new Set<string>();
+            for (const child of page) {
+                const uid = foreignAppDataOwner(child.path, username, app.uid);
+                if (uid) owners.add(uid);
+            }
+            if (owners.size === 0) continue;
+            const granted = await this.services.permission.checkMany(
+                actor,
+                [...owners].map((uid) =>
+                    appDataPermission(uid, 'fs', 'delete'),
+                ),
+            );
+            if ([...granted.values()].some((allowed) => !allowed)) {
+                throw forbidden();
+            }
         }
     }
 
@@ -5140,11 +5167,11 @@ export class FSService extends PuterService {
     ): Promise<void> {
         const { entry } = input;
         if (!input.systemInitiated) {
-            await this.#assertCrossAppDeleteAllowed(entry.path);
             // Emptying a home leaves it in place; only removing it is refused.
             if (!input.descendantsOnly) {
                 this.#assertNotUserRoot(entry, 'delete');
             }
+            await this.#assertCrossAppDeleteAllowed(entry);
         }
         await this.#assertCanRestructure(entry, userId);
 
@@ -5716,7 +5743,7 @@ export class FSService extends PuterService {
         this.#assertNotUserRoot(source, 'move');
         // The source only: moving *into* another app's AppData is a write, and
         // ACL plus the fs:write class already cover that.
-        await this.#assertCrossAppDeleteAllowed(source.path);
+        await this.#assertCrossAppDeleteAllowed(source);
         await this.#assertCarriesNoClosedAppData(source, 'move');
         await this.#assertCanRestructure(source, userId);
         // Write inside a shared folder reorganizes it, it does not empty it.
