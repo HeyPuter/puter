@@ -133,7 +133,12 @@ export class MoonshotProvider extends OpenAICompatProvider {
         return {
             ...rest,
             ...openAICompatParams(
-                { ...args, reasoning_effort: effort },
+                // The tools actually sent, so `tool_choice` follows them.
+                {
+                    ...args,
+                    tools: params.tools as unknown[] | undefined,
+                    reasoning_effort: effort,
+                },
                 'chat',
                 {
                     only: [
