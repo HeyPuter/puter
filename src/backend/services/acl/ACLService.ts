@@ -544,11 +544,10 @@ export class ACLService extends PuterService {
 
     /**
      * Grant `mode` on `resource` from `issuer` to `holder`, clearing any
-     * existing different-mode grants on the same node. No-op if the same mode
-     * (or, with `onlyIfHigher`, a higher mode) is already present.
+     * existing different-mode grants on the same node. With `onlyIfHigher`,
+     * nothing is written if the same or a higher mode is already present.
      *
-     * Returns `false` when no write was necessary; `true` when a grant (and
-     * possibly revokes) were issued.
+     * Returns `false` when `onlyIfHigher` declined the write; `true` otherwise.
      */
     async setUserUser(
         issuer: Actor,
@@ -670,18 +669,16 @@ export class ACLService extends PuterService {
         // Both namespaces: a `manage:fs:<uid>` grant lives outside the
         // `fs:<uid>` prefix, and a downgrade from manage has to see it to clear
         // it.
-        const existing = await holder.query(fsEntryPrefixes(uid));
+        const prefixes = fsEntryPrefixes(uid);
+        const perm = fsEntryPermission(uid, mode);
+        const modeOf = (p: string) => parseFsEntryPermission(p)?.mode ?? null;
 
-        const modeOf = (perm: string) =>
-            parseFsEntryPermission(perm)?.mode ?? null;
-        const existingModes = existing.map(modeOf);
-        const superseded = existing.filter((perm) => modeOf(perm) !== mode);
-        const already = existingModes.includes(mode);
-
-        // A half-finished downgrade leaves the higher grant for this to clear.
-        if (already && superseded.length === 0) return false;
-
+        let existing: string[];
         if (options.onlyIfHigher) {
+            existing = await holder.query(prefixes);
+            const existingModes = existing.map(modeOf);
+            if (existingModes.every((m) => m === mode) && existing.length > 0)
+                return false;
             const higher = FS_MODES_ABOVE[mode] ?? [mode];
             if (
                 existingModes.some(
@@ -692,12 +689,20 @@ export class ACLService extends PuterService {
             ) {
                 return false;
             }
+            await holder.grant(perm);
+        } else {
+            // The grant is an upsert, so it doesn't wait on the read: the read
+            // only decides what else to revoke, and the new row is filtered
+            // out below whether or not it sees it.
+            [existing] = await Promise.all([
+                holder.query(prefixes),
+                holder.grant(perm),
+            ]);
         }
 
-        // Also when the mode is already held: the grant is an upsert.
-        await holder.grant(fsEntryPermission(uid, mode));
-
         // One mode per node per issuer/holder — higher modes supersede lower.
+        // Also clears a higher grant a half-finished downgrade left behind.
+        const superseded = existing.filter((p) => modeOf(p) !== mode);
         if (superseded.length > 0) await holder.revoke(superseded);
         return true;
     }

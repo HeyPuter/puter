@@ -953,6 +953,51 @@ describe('ACLService.setUserGroup', () => {
         );
     });
 
+    it('writes the grant without waiting on the read', async () => {
+        const { service, permission } = withGroupGrants([`${node}:read`]);
+        let grantedDuringRead = false;
+        permission.queryIssuerGroupPermissionsByPrefixes.mockImplementation(
+            async () => {
+                await new Promise((resolve) => setImmediate(resolve));
+                grantedDuringRead =
+                    permission.grantUserGroupPermission.mock.calls.length > 0;
+                return [`${node}:read`];
+            },
+        );
+
+        await service.setUserGroup(
+            issuerActor,
+            'g-1',
+            resource('/issuer/projects'),
+            'write',
+        );
+        expect(grantedDuringRead).toBe(true);
+        expect(permission.revokeUserGroupPermissions).toHaveBeenCalledWith(
+            issuerActor,
+            'g-1',
+            [`${node}:read`],
+        );
+    });
+
+    it('keeps the new grant when the read already sees it', async () => {
+        const { service, permission } = withGroupGrants([
+            `${node}:read`,
+            `${node}:write`,
+        ]);
+
+        await service.setUserGroup(
+            issuerActor,
+            'g-1',
+            resource('/issuer/projects'),
+            'write',
+        );
+        expect(permission.revokeUserGroupPermissions).toHaveBeenCalledWith(
+            issuerActor,
+            'g-1',
+            [`${node}:read`],
+        );
+    });
+
     it('reads only the node, not the folders above it', async () => {
         const { service, permission } = withGroupGrants([]);
 
@@ -1151,7 +1196,7 @@ describe('ACLService.setUserUser (integration)', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    it('grants a mode, reports it back, and is a no-op the second time', async () => {
+    it('grants a mode, reports it back, and keeps one grant the second time', async () => {
         const issuer = await makeUser();
         const holder = await makeUser();
         const res = await ownedResource(issuer);
@@ -1169,12 +1214,11 @@ describe('ACLService.setUserUser (integration)', () => {
         expect(await acl.check(holder, res, 'read')).toBe(true);
         expect(await acl.check(holder, res, 'write')).toBe(false);
 
-        // Same mode again: nothing to write.
-        expect(
-            await runWithContext({ actor: issuer }, () =>
-                acl.setUserUser(issuer, holder, res, 'read'),
-            ),
-        ).toBe(false);
+        // Same mode again: the upsert leaves the one grant.
+        await runWithContext({ actor: issuer }, () =>
+            acl.setUserUser(issuer, holder, res, 'read'),
+        );
+        expect(await grantsOn(issuer, holder, res)).toEqual([`fs:${uid}:read`]);
     });
 
     it('upgrading to write revokes the superseded read grant', async () => {
