@@ -143,7 +143,7 @@ export async function startWebSession(
     });
 }
 
-const owesProofOnFile = (user: UserRow): boolean =>
+export const owesProofOnFile = (user: Partial<UserRow>): boolean =>
     isPhoneOnFileStep(user) || isCardOnFileStep(user);
 
 /**

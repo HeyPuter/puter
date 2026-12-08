@@ -21,6 +21,7 @@ import express from 'express';
 import path from 'node:path';
 import { PuterController } from '../types.js';
 import { rememberDevice } from '../auth/knownDevice.js';
+import { owesProofOnFile } from '../auth/webSession.js';
 import { isPlainUserActor } from '../../core/actor.js';
 import { toAppShellView } from '../../util/appShellView.js';
 import type { PuterRouter } from '../../core/http/PuterRouter';
@@ -375,6 +376,7 @@ export class HomepageController extends PuterController {
         if (req.headers['sec-fetch-dest'] !== 'document') return;
         if (!actor || !isPlainUserActor(actor)) return;
         if (actor.session?.kind !== 'web' || actor.session.parentUid) return;
+        if (owesProofOnFile(actor.user)) return;
         const { uuid, hasPassword, email } = actor.user;
         if (!uuid || (!hasPassword && !email)) return;
         void (async () => {
