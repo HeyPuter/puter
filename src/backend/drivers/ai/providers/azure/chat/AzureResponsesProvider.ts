@@ -72,9 +72,6 @@ const hasWebSearchTool = (tools: unknown[] | undefined): boolean => {
  * Codex / `responses_api_only` models reject the Chat Completions endpoint, so
  * the sibling {@link AzureChatProvider} (Chat Completions) filters them out and
  * the driver routes them here instead.
- *
- * Billing note: the model `costs` are the standard public OpenAI list prices,
- * NOT Azure's — Azure is subsidised for us.
  */
 export class AzureResponsesProvider implements IChatProvider {
     /** @type {import('openai').OpenAI} */

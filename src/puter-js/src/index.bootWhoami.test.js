@@ -186,6 +186,26 @@ describe.each([
         await expect(user).resolves.toEqual(USERS['tok-a']);
     });
 
+    it('sends its own request from a client built with the socket off', async () => {
+        globalThis.puter_socket_enabled = false;
+        let puter;
+        try {
+            puter = await bootWeb();
+        } finally {
+            delete globalThis.puter_socket_enabled;
+        }
+        puter.setAuthToken('tok-a');
+        await flush();
+        expect(whoamis).toHaveLength(0);
+        expect(puter.whoamiInFlight_).toBeNull();
+
+        const user = readUser(puter);
+        await flush();
+        expect(whoamis.map((r) => r.token)).toEqual(['tok-a']);
+        await answer();
+        await expect(user).resolves.toEqual(USERS['tok-a']);
+    });
+
     it('sends its own request in a Cloudflare Worker, which starts no boot lookup', async () => {
         const puter = await bootWeb();
         vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
