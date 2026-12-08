@@ -2623,9 +2623,17 @@ if (window.opener) {
 
         // A password reset is the "I think someone else has access" flow —
         // evict every interactive session so a hijacked one doesn't survive.
-        await this.services.auth.revokeInteractiveSessionsForUserId(
-            user.id as number,
-        );
+        // On an address never confirmed, the reset link is the first proof
+        // anyone holds it, so access tokens and worker sessions go too.
+        if (user.email_confirmed) {
+            await this.services.auth.revokeInteractiveSessionsForUserId(
+                user.id as number,
+            );
+        } else {
+            await this.services.auth.revokeAllSessionsForUserId(
+                user.id as number,
+            );
+        }
         await this.#sendPasswordChangeNotification(user);
 
         res.send('Password successfully updated.');

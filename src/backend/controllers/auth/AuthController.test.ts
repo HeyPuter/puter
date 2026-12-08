@@ -61,6 +61,7 @@ import {
     FULL_API_ACCESS,
     NOTIFICATIONS_PUSH_PERMISSION,
 } from '../../services/permission/consts.js';
+import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { startSilentRedis } from '../../testFixtures/silentRedis.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
@@ -7583,6 +7584,84 @@ describe('AuthController password recovery', () => {
         // Every interactive session is revoked (getByUuid gates on revoked_at).
         expect(await server.stores.session.getByUuid(uuid1)).toBeNull();
         expect(await server.stores.session.getByUuid(uuid2)).toBeNull();
+    });
+
+    describe('set-pass-using-token: access tokens and worker sessions', () => {
+        const reset = async (user: {
+            id: number;
+            uuid: string;
+            email?: string | null;
+        }) => {
+            const recoveryToken = uuidv4();
+            await server.stores.user.update(user.id, {
+                pass_recovery_token: recoveryToken,
+            });
+            const jwt = server.services.token.sign(
+                'otp',
+                {
+                    token: recoveryToken,
+                    user_uid: user.uuid,
+                    email: user.email,
+                    purpose: 'pass-recovery',
+                },
+                { expiresIn: '1h' },
+            );
+            await controller.handleSetPassUsingToken(
+                makeReq({ token: jwt, password: 'a-brand-new-password' }),
+                makeRes(),
+            );
+        };
+
+        /** A personal API token and a user-scoped worker's session token. */
+        const managedTokens = async (
+            user: Awaited<ReturnType<typeof makeUserAndActor>>['user'],
+        ) => {
+            const apiToken = await server.services.auth.createAccessToken(
+                makeActor({ user }),
+                [[FULL_API_ACCESS]],
+            );
+            const workerName = `reset-worker-${uniq()}`;
+            const workerRow = await server.stores.subdomain.create({
+                userId: user.id,
+                subdomain: `${WORKER_SUBDOMAIN_PREFIX}${workerName}`,
+            });
+            const { token: workerToken } =
+                await server.services.auth.createWorkerSessionToken(
+                    makeActor({ user }),
+                    user,
+                    workerName,
+                    {},
+                    { workerUid: workerRow.uuid },
+                );
+            return [apiToken, workerToken];
+        };
+
+        it('keeps them when the address was confirmed', async () => {
+            const { user } = await makeUserAndActor({ email_confirmed: 1 });
+            const tokens = await managedTokens(user);
+            await reset(user);
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeTruthy();
+            }
+        });
+
+        it('revokes them when the reset is the first proof of the address', async () => {
+            const { user } = await makeUserAndActor({ email_confirmed: 0 });
+            const tokens = await managedTokens(user);
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeTruthy();
+            }
+            await reset(user);
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeUndefined();
+            }
+        });
     });
 });
 
