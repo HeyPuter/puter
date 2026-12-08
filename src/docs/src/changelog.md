@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 8, 2026
+
+- Fixed [`puter.ai.listModels()`](/AI/listModels/), [`puter.fs.stat()`](/FS/stat/), [`puter.fs.readdir()`](/FS/readdir/), and [`puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) or another Cloudflare Worker when an earlier request ended before the same call finished. Deploy the worker again to get the fix.
+
 ## December 4, 2026
 
 - Fixed [`puter.ai.chat()`](/AI/chat/) dropping the `top_p` and `service_tier` options. Both are now sent with the request, and an explicit `serviceSpeed` takes precedence over `service_tier`.

@@ -1113,6 +1113,19 @@ describe('AI catalogue caching and options ownership', () => {
         expect(FakeXHR.requests).toHaveLength(1);
     });
 
+    it('joins only a loaded catalogue in a Cloudflare Worker', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+        try {
+            FakeXHR.respondWith = () => ({ models: [{ id: 'm', provider: 'p' }] });
+            await Promise.all([ai.listModels(), ai.listModels()]);
+            expect(FakeXHR.requests).toHaveLength(2);
+            expect(await ai.listModels()).toEqual([{ id: 'm', provider: 'p' }]);
+            expect(FakeXHR.requests).toHaveLength(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('refreshes after expiry, auth changes and origin changes', async () => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
