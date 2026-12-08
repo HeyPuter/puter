@@ -1523,6 +1523,51 @@ describe('sign-in pipeline', () => {
                     ).toEqual([true]);
                 });
 
+                it.each([
+                    ['/card-verification/setup', 'puter.card-verification.setup'],
+                    [
+                        '/card-verification/confirm',
+                        'puter.card-verification.confirm',
+                    ],
+                ] as const)('keeps the card gate when %s cannot unmark the sessions, and lifts it on retry', async (route, hook) => {
+                    const { username, user } = await cardGatedAccount();
+                    const signedIn = await login(username);
+                    listen(hook, (event) => {
+                        event.enabled = false;
+                    });
+                    vi.spyOn(
+                        env.server.stores.session,
+                        'deleteMetaKeyFromWebSessions',
+                    ).mockRejectedValueOnce(new Error('session store down'));
+                    const switchOff = () =>
+                        fetch(new URL(route, env.apiOrigin), {
+                            method: 'POST',
+                            headers: {
+                                'content-type': 'application/json',
+                                authorization: `Bearer ${String(signedIn.body.token)}`,
+                            },
+                            body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                        });
+                    expect((await switchOff()).status).toBe(500);
+                    expect(
+                        (
+                            await env.server.stores.user.getById(user.id, {
+                                force: true,
+                            })
+                        )?.requires_card_verification,
+                    ).toBe(true);
+
+                    expect(await (await switchOff()).json()).toMatchObject({
+                        disabled: true,
+                    });
+                    await loadDesktop(signedIn);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            signedIn.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
                 it('remembers it once a phone-verified listener waives the card', async () => {
                     stubSms();
                     const { username, user } = await cardGatedAccount();
@@ -1600,6 +1645,22 @@ describe('sign-in pipeline', () => {
                     )?.requires_phone_verification,
                 ).toBe(true);
 
+                await proves(owner);
+                await loadDesktop(owner);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                    ]),
+                ).toEqual([true]);
+            });
+
+            it('answers a proof that landed even when the sessions cannot be unmarked after it', async () => {
+                const { username, user } = await gatedAccount();
+                const owner = await login(username);
+                vi.spyOn(
+                    env.server.stores.session,
+                    'deleteMetaKeyFromWebSessions',
+                ).mockRejectedValueOnce(new Error('session store down'));
                 await proves(owner);
                 await loadDesktop(owner);
                 expect(
