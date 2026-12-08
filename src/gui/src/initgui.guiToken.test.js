@@ -574,3 +574,56 @@ describe('a link naming an account', () => {
         });
     });
 });
+
+describe('logging out of a temporary account', () => {
+    const bootAsTempUser = async () => {
+        // Each boot adds its own listener; keep only this one.
+        jQuery(document).off('logout');
+        await boot();
+        window.user = { ...window.user, is_temp: true };
+        requests = [];
+    };
+
+    it('keeps the account when the save window closes without saving', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
+        await bootAsTempUser();
+        UIAlert.mockClear().mockResolvedValueOnce('save_account');
+        UIWindowSaveAccount.mockReset().mockResolvedValueOnce(false);
+
+        window.logout();
+        await settle();
+
+        expect(UIWindowSaveAccount).toHaveBeenCalledTimes(1);
+        expect(count('POST gui/logout')).toBe(0);
+        expect(window.user?.uuid).toBe(USER.uuid);
+    });
+
+    it('logs the saved account out once', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
+        await bootAsTempUser();
+        UIAlert.mockClear().mockResolvedValueOnce('save_account');
+        UIWindowSaveAccount.mockReset().mockImplementationOnce(async () => {
+            window.user = { ...window.user, is_temp: false };
+            return true;
+        });
+
+        window.logout();
+        await settle();
+
+        expect(count('POST gui/logout')).toBe(1);
+    });
+
+    it('asks once and logs out once when the user picks Log out', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        await bootAsTempUser();
+        UIAlert.mockClear().mockResolvedValueOnce('log_out');
+
+        window.logout();
+        await settle();
+
+        expect(UIAlert).toHaveBeenCalledTimes(1);
+        expect(count('POST gui/logout')).toBe(1);
+    });
+});

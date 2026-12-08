@@ -2431,12 +2431,13 @@ window.initgui = async function (options) {
                     send_confirmation_code: false,
                     default_username: window.user.username,
                 });
+                // Saving stores a new token, which a second logout() clears;
+                // its own run of this listener then logs the saved account out.
                 if (saved) {
                     window.logout();
                 }
-            } else if (alert_resp === 'log_out') {
-                window.logout();
-            } else {
+                return;
+            } else if (alert_resp !== 'log_out') {
                 return;
             }
         }
