@@ -42,7 +42,12 @@ import {
     withAiCostFactor,
 } from '../../../../util/aiCostFactor.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
-import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
+import { parseRetryAfterMs } from '../../../../util/retryBackoff.js';
+import {
+    AI_CHAT_TOKEN_COUNT_TIMEOUT_MS,
+    AI_CONCURRENT,
+    AI_RATE_LIMIT,
+} from '../../shared/aiLimits.js';
 import {
     isCreditExhaustion as isUpstreamCreditExhaustion,
     isUpstreamConnectionError,
@@ -135,16 +140,33 @@ import {
     UNHEALTHY_TTL_SEC,
 } from './utils/providerHealth.js';
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
+import { abortableDelay } from '../../shared/polling.js';
 import { SDK_TIMEOUT_MS } from './utils/sdkClient.js';
 import { fromFinishReason } from './utils/stopReason.js';
 import { AIChatStream, payloadChars } from './utils/Streaming.js';
 import {
     estimateOutputTokens,
-    estimatePromptTokens,
-    estimateToolTokens,
+    estimatePrompt,
+    type PromptEstimate,
 } from './utils/usageEstimate.js';
 
-const MAX_ATTEMPTS = 3; // the first attempt plus two fallbacks
+// The first attempt plus two fallbacks, not counting rate-limited attempts.
+const MAX_ATTEMPTS = 3;
+
+// When every route rate-limited a request, it waits this long for the
+// upstream's `Retry-After` (or the default when none was sent) and tries the
+// routes once more. A longer `Retry-After` goes back to the caller instead.
+const RATE_LIMIT_RETRY_DEFAULT_WAIT_MS = 1_000;
+// Added to the default wait at random, so requests throttled together don't
+// all retry at the same moment.
+const RATE_LIMIT_RETRY_JITTER_MS = 500;
+const RATE_LIMIT_RETRY_MAX_WAIT_MS = 10_000;
+
+/**
+ * The reply the credit gate allows for when it decides whether a balance is
+ * close enough to a prompt's cost to ask the vendor for an exact token count.
+ */
+const PREFLIGHT_REPLY_TOKENS = 4096;
 
 /**
  * Providers built from `config.providers[configKey]` (default: `name`) when it
@@ -368,7 +390,37 @@ const isCreditExhaustion = (a: ProviderAttempt) =>
 
 const isRateLimit = (a: ProviderAttempt) =>
     a.status === 429 ||
+    a.upstreamType === 'rate_limit_error' ||
+    String(a.code) === '429' ||
     /rate[\s_-]?limit|too many requests|quota/i.test(a.error);
+
+/**
+ * Attempts that count toward `MAX_ATTEMPTS`. A rate-limited route turned the
+ * request away at once and billed nothing, so trying the next one is cheap; the
+ * bucket's size still bounds the chain. A 429 that reports exhausted credit is
+ * an account problem and counts.
+ */
+const countedAttempts = (attempts: ProviderAttempt[]) =>
+    attempts.filter((a) => !isRateLimit(a) || isCreditExhaustion(a)).length;
+
+/**
+ * How long to wait before trying rate-limited routes again: the longest
+ * `Retry-After` among the attempts, in seconds or as an HTTP date, or the
+ * jittered default when none sent one. Undefined when that's past the cap.
+ */
+const rateLimitRetryWaitMs = (
+    attempts: ProviderAttempt[],
+): number | undefined => {
+    const waits = attempts.flatMap((a) => {
+        const waitMs = parseRetryAfterMs(String(a.retryAfter ?? ''));
+        return waitMs === null ? [] : [waitMs];
+    });
+    const wait = waits.length
+        ? Math.max(...waits)
+        : RATE_LIMIT_RETRY_DEFAULT_WAIT_MS +
+          Math.random() * RATE_LIMIT_RETRY_JITTER_MS;
+    return wait <= RATE_LIMIT_RETRY_MAX_WAIT_MS ? wait : undefined;
+};
 
 const isModelAccessDenied = (a: ProviderAttempt) =>
     a.status === 403 && a.code === 'model_not_found';
@@ -435,6 +487,34 @@ const isTransientFailure = (a: ProviderAttempt) =>
 const routeId = (provider: string, modelId: string) => `${provider}:${modelId}`;
 
 /**
+ * Splits `service:vendor/model` into its service and the rest. A colon after
+ * the first slash belongs to the model name, as in `vendor/model:free`.
+ */
+const splitServicePrefix = (
+    name: string,
+): { service?: string; modelPath: string } => {
+    const separator = name.split('/', 1)[0]!.indexOf(':');
+    return separator < 0
+        ? { modelPath: name }
+        : {
+              service: name.slice(0, separator),
+              modelPath: name.slice(separator + 1),
+          };
+};
+
+/**
+ * Prompt token counts vendors gave for one request, by the route that counted;
+ * null for a count that failed, which isn't tried again.
+ */
+type PromptTokenCounts = Map<string, number | null>;
+
+/** A prompt's input cost, with request fees, and each output token's. */
+interface PromptPrice {
+    inputCost: number;
+    outputTokenCost: number;
+}
+
+/**
  * The error surfaced for a request-level upstream failure (a 4xx that is the
  * caller's own fault, e.g. a malformed tool or an oversized prompt) — thrown
  * immediately, with no fallback attempt, since a different provider would only
@@ -458,7 +538,7 @@ const isOverloaded = (a: ProviderAttempt) =>
  */
 const streamErrorStatus = (a: ProviderAttempt): number => {
     if (isOverloaded(a)) return 529;
-    if (a.upstreamType === 'rate_limit_error' || isRateLimit(a)) return 429;
+    if (isRateLimit(a)) return 429;
     if (a.upstreamType === 'timeout_error' || a.timedOut) return 504;
     if (a.status !== undefined && a.status >= 400 && a.status < 500)
         return a.status;
@@ -493,7 +573,11 @@ const streamErrorStatus = (a: ProviderAttempt): number => {
  */
 const classifyAttempts = (
     attempts: ProviderAttempt[],
-    { allModelsFree = false } = {},
+    {
+        allModelsFree = false,
+        // The attempts whose `Retry-After` the caller is told to wait.
+        retryHints = attempts,
+    }: { allModelsFree?: boolean; retryHints?: ProviderAttempt[] } = {},
 ): HttpError => {
     const fields = { attempts };
     if (attempts.length === 0) {
@@ -510,9 +594,13 @@ const classifyAttempts = (
         });
     }
     if (attempts.every(isRateLimit)) {
-        const retryAfters = attempts
-            .map((a) => Number(a.retryAfter))
-            .filter(Number.isFinite);
+        // Whole seconds, the unit of the `retry-after` header it becomes.
+        const retryAfters = retryHints.flatMap((a) => {
+            const waitMs = parseRetryAfterMs(String(a.retryAfter ?? ''));
+            return waitMs !== null && Number.isFinite(waitMs)
+                ? [Math.ceil(waitMs / 1000)]
+                : [];
+        });
         return new HttpError(429, 'AI provider rate limit exceeded', {
             legacyCode: 'upstream_rate_limited',
             fields: retryAfters.length
@@ -703,6 +791,8 @@ export class ChatCompletionDriver extends PuterDriver {
     readonly concurrent = AI_CONCURRENT;
 
     #providers: Record<string, IChatProvider> = Object.create(null);
+    /** The `chatTokenCountProxy` route, once the model map carries it. */
+    #proxyCountRoute: IChatModel | undefined;
     #modelIdMap: Record<string, IChatModel[]> = Object.create(null);
     /** Each bucket entry's own catalog entry, which keeps the vendor's casing. */
     #catalogEntries = new WeakMap<IChatModel, IChatModel>();
@@ -857,7 +947,14 @@ export class ChatCompletionDriver extends PuterDriver {
         // prompt — and the gate writes each attempt's output cap into
         // `args.max_tokens`, so the user's requested value has to be kept
         // apart from what the previous attempt was capped to.
-        const promptTokenEstimate = estimatePromptTokens(args.messages ?? []);
+        const promptEstimate = await estimatePrompt(
+            args.messages ?? [],
+            args.tools,
+        );
+        const promptTokenEstimate = promptEstimate.tokens;
+        // Vendor token counts the gate took for this request, shared by its
+        // attempts.
+        const tokenCounts: PromptTokenCounts = new Map();
         // Direct driver calls reach here without the controller's coercion, so
         // a non-finite max_tokens (e.g. NaN from the string "NaN") could still
         // arrive. Drop it to undefined — a poisoned value would disable the
@@ -1082,7 +1179,8 @@ export class ChatCompletionDriver extends PuterDriver {
                             attemptModel,
                             requestArgs,
                             {
-                                promptTokenEstimate,
+                                prompt: promptEstimate,
+                                tokenCounts,
                                 requestedMaxTokens,
                                 pricingTime,
                             },
@@ -1154,6 +1252,109 @@ export class ChatCompletionDriver extends PuterDriver {
             }
         };
 
+        // Routes this request has run on, so the chain never repeats one.
+        const tried = new Set([routeId(model.provider!, model.id)]);
+        // Read before any attempt: an attempt that opens a stream reassigns
+        // `model` to the speed variant it ran on, whose bucket is its own.
+        const bucketKey = model.id;
+        const firstRoute = model;
+
+        /**
+         * Runs the request on the model's next routes, in the order
+         * `compareModelPreference` ranks them, until one answers. Undefined
+         * when none did; every failure is recorded in `attempts`.
+         */
+        const runFallbacks = async (
+            first: ProviderAttempt,
+            startRoute?: IChatModel,
+        ): Promise<IChatCompleteResult | undefined> => {
+            // With `fallback: false` the caller wants this route's answer or
+            // its error, not a bill for another provider's attempt.
+            if (args.fallback === false) return undefined;
+            let next = startRoute;
+            while (countedAttempts(attempts) < MAX_ATTEMPTS) {
+                const fallback = next ?? this.#findFallback(bucketKey, tried);
+                next = undefined;
+                if (!fallback) return undefined;
+
+                const fbProvider = this.#providers[fallback.provider!];
+                if (!fbProvider) return undefined;
+
+                // Every attempt is a whole completion the account pays for, so
+                // each one goes through the full gate again rather than a
+                // token "do they have anything left" check: the balance may
+                // have been spent by a parallel request, and the fallback is
+                // a different model at a different price, whose output has to
+                // be capped against what is actually left.
+                // The previous attempt released its hold when it failed, so
+                // this one starts from nothing held.
+                pricingTime = new Date();
+
+                tried.add(routeId(fallback.provider!, fallback.id));
+
+                try {
+                    const served = await runAttempt(fbProvider, fallback);
+                    console.warn(
+                        `[ai-chat] fallback served (${completionId}, ${first.provider}:${first.model} -> ${fallback.provider}:${fallback.id}, first ${first.status ?? 'none'}${first.upstreamType ? `/${first.upstreamType}` : ''})`,
+                    );
+                    return served;
+                } catch (fbErr) {
+                    if (fbErr === creditGateError) throw fbErr;
+                    await hold.release();
+                    hold = NO_CREDIT_HOLD;
+                    abortSignal?.throwIfAborted();
+                    if (isModerationRefusal(fbErr)) throw fbErr;
+                    const attempt = recordFailure(fallback, fbErr);
+                    // A fallback's own 4xx is a translation gap between
+                    // vendors, not the caller's fault — stop climbing the
+                    // chain here, but still classify on whichever attempts
+                    // were actually route-level. Non-strict callers keep
+                    // falling back past a request-level failure, as main did.
+                    if (
+                        (isHttpError(fbErr) &&
+                            fbErr.statusCode < 500 &&
+                            fbErr.legacyCode !== 'bad_response') ||
+                        (strict && !isRouteLevelFailure(attempt))
+                    ) {
+                        console.warn(
+                            `[ai-chat] fallback rejected request (${completionId}, ${fallback.provider}:${fallback.id}, ${attempt.status})`,
+                        );
+                        return undefined;
+                    }
+                }
+            }
+            return undefined;
+        };
+
+        // Where the routes started over after a rate limit, once they have.
+        let retryRoundStart: number | undefined;
+        /**
+         * Waits out the rate limit every route answered with, then walks the
+         * routes once more. Undefined when the chain failed some other way, the
+         * wait is past the cap, or the routes were already retried.
+         */
+        const retryAfterRateLimit = async (): Promise<
+            IChatCompleteResult | undefined
+        > => {
+            if (
+                retryRoundStart !== undefined ||
+                args.fallback === false ||
+                attempts.length === 0 ||
+                !attempts.every((a) => isRateLimit(a) && !isCreditExhaustion(a))
+            ) {
+                return undefined;
+            }
+            const waitMs = rateLimitRetryWaitMs(attempts);
+            if (waitMs === undefined) return undefined;
+            retryRoundStart = attempts.length;
+            await abortableDelay(waitMs, abortSignal);
+            abortSignal?.throwIfAborted();
+            tried.clear();
+            // The round starts where the first one did, so a named route
+            // goes first again.
+            return runFallbacks(attempts.at(-1)!, firstRoute);
+        };
+
         try {
             res = await runAttempt(provider, model);
         } catch (e) {
@@ -1189,71 +1390,7 @@ export class ChatCompletionDriver extends PuterDriver {
             if (strict && !isRouteLevelFailure(first))
                 throw requestLevelError(first);
 
-            // Fallback loop — the bucket holds every provider that serves this
-            // model, ranked by `compareModelPreference`, so each miss walks one
-            // step down that order.
-            const bucketKey = model.id;
-            const tried = new Set([routeId(model.provider!, model.id)]);
-            let lastError: Error | null = e as Error;
-            // With `fallback: false` the caller wants this route's answer or
-            // its error, not a bill for another provider's attempt.
-            const fallbackAllowed = args.fallback !== false;
-
-            while (
-                fallbackAllowed &&
-                lastError &&
-                attempts.length < MAX_ATTEMPTS
-            ) {
-                const fallback = this.#findFallback(bucketKey, tried);
-                if (!fallback) break;
-
-                const fbProvider = this.#providers[fallback.provider!];
-                if (!fbProvider) break;
-
-                // Every attempt is a whole completion the account pays for, so
-                // each one goes through the full gate again rather than a
-                // token "do they have anything left" check: the balance may
-                // have been spent by a parallel request, and the fallback is
-                // a different model at a different price, whose output has to
-                // be capped against what is actually left.
-                // The previous attempt released its hold when it failed, so
-                // this one starts from nothing held.
-                pricingTime = new Date();
-
-                tried.add(routeId(fallback.provider!, fallback.id));
-
-                try {
-                    res = await runAttempt(fbProvider, fallback);
-                    lastError = null;
-                    console.warn(
-                        `[ai-chat] fallback served (${completionId}, ${first.provider}:${first.model} -> ${fallback.provider}:${fallback.id}, first ${first.status ?? 'none'}${first.upstreamType ? `/${first.upstreamType}` : ''})`,
-                    );
-                } catch (fbErr) {
-                    if (fbErr === creditGateError) throw fbErr;
-                    await hold.release();
-                    hold = NO_CREDIT_HOLD;
-                    abortSignal?.throwIfAborted();
-                    if (isModerationRefusal(fbErr)) throw fbErr;
-                    const attempt = recordFailure(fallback, fbErr);
-                    // A fallback's own 4xx is a translation gap between
-                    // vendors, not the caller's fault — stop climbing the
-                    // chain here, but still classify on whichever attempts
-                    // were actually route-level. Non-strict callers keep
-                    // falling back past a request-level failure, as main did.
-                    if (
-                        (isHttpError(fbErr) &&
-                            fbErr.statusCode < 500 &&
-                            fbErr.legacyCode !== 'bad_response') ||
-                        (strict && !isRouteLevelFailure(attempt))
-                    ) {
-                        console.warn(
-                            `[ai-chat] fallback rejected request (${completionId}, ${fallback.provider}:${fallback.id}, ${attempt.status})`,
-                        );
-                        break;
-                    }
-                    lastError = fbErr as Error;
-                }
-            }
+            res = (await runFallbacks(first)) ?? (await retryAfterRateLimit());
         }
 
         if (!res) {
@@ -1265,10 +1402,13 @@ export class ChatCompletionDriver extends PuterDriver {
             if (attempts[0] && !isRouteLevelFailure(attempts[0])) {
                 throw requestLevelError(attempts[0]);
             }
-            const failure = classifyAttempts(
-                attempts.filter(isRouteLevelFailure),
-                { allModelsFree },
-            );
+            const routeFailures = attempts.filter(isRouteLevelFailure);
+            const failure = classifyAttempts(routeFailures, {
+                allModelsFree,
+                retryHints: attempts
+                    .slice(retryRoundStart ?? 0)
+                    .filter(isRouteLevelFailure),
+            });
             // A deduped alarm shows only its latest occurrence, so each
             // request's per-route failures are logged here, under its trace.
             if (!failure.noAlarm) {
@@ -1561,11 +1701,56 @@ export class ChatCompletionDriver extends PuterDriver {
             });
             Context.get('keepConcurrencySlot')?.(upstreamRunning);
 
+            /**
+             * A stream whose route failed before it generated or reported
+             * anything moves to the model's next route, the way a request that
+             * failed before streaming does. Undefined when it can't, and then
+             * the failure is the stream's error.
+             */
+            const rerunFailedStream = async (
+                e: unknown,
+            ): Promise<IChatCompleteResult | undefined> => {
+                // Output counted but not yet written, such as buffered
+                // tool-call arguments, was generated and is charged.
+                if (
+                    chatStream.hasOutput ||
+                    chatStream.outputChars > 0 ||
+                    chatStream.reportedUsage ||
+                    chatStream.detached ||
+                    abortSignal?.aborted ||
+                    isModerationRefusal(e)
+                ) {
+                    return undefined;
+                }
+                tried.add(routeId(model.provider!, model.id));
+                const failed = recordFailure(model, e);
+                if (!isRouteLevelFailure(failed)) return undefined;
+                await hold.release();
+                hold = NO_CREDIT_HOLD;
+                const rerun =
+                    (await runFallbacks(failed)) ??
+                    (await retryAfterRateLimit());
+                if (!rerun || !('init_chat_stream' in rerun)) return undefined;
+                chatStream.restart();
+                return rerun;
+            };
+
             // The stream writes happen async while the response is piped to
             // the client.
             (async () => {
                 try {
-                    await init({ chatStream });
+                    let populate = init;
+                    for (;;) {
+                        try {
+                            await populate({ chatStream });
+                            break;
+                        } catch (e) {
+                            const rerun = await rerunFailedStream(e);
+                            if (!rerun?.init_chat_stream) throw e;
+                            cleanups.push(rerun.finally_fn);
+                            populate = rerun.init_chat_stream;
+                        }
+                    }
                     while (declinedEnd) {
                         const { usage } = declinedEnd;
                         declinedEnd = undefined;
@@ -1846,15 +2031,22 @@ export class ChatCompletionDriver extends PuterDriver {
             return { input_tokens: await provider.countTokens(requestArgs) };
         }
         return {
-            input_tokens:
-                estimatePromptTokens(requestArgs.messages ?? []) +
-                estimateToolTokens(requestArgs.tools),
+            input_tokens: (
+                await estimatePrompt(
+                    requestArgs.messages ?? [],
+                    requestArgs.tools,
+                )
+            ).tokens,
         };
     }
 
     /**
      * The model a call names. With neither a model nor a provider named, the
-     * default provider's default model, which is written into `args.model`.
+     * default provider's default model, which is written into `args.model`. A
+     * `puterId` names its provider's route, which then serves first, as if
+     * `provider` were set; with fallback on, a route marked by a recent failure
+     * is passed over like any other, and an unserved one resolves without its
+     * service prefix.
      */
     async #resolveRequestedModel(
         args: ICompleteArguments,
@@ -1871,16 +2063,50 @@ export class ChatCompletionDriver extends PuterDriver {
             args.model = this.#providers[intendedProvider].getDefaultModel();
         }
 
-        const model = await this.#resolveLoadedModel(
+        let model = await this.#resolveLoadedModel(
             args.model,
             intendedProvider,
         );
+        // A puterId whose service is down, unknown, or no longer lists the
+        // model falls back to the same model under its other routes.
+        if (
+            !model &&
+            typeof args.model === 'string' &&
+            args.fallback !== false
+        ) {
+            const { service, modelPath } = splitServicePrefix(args.model);
+            if (service !== undefined) {
+                model = await this.#resolveLoadedModel(
+                    modelPath,
+                    intendedProvider,
+                );
+            }
+        }
         if (!model) {
             throw new HttpError(400, `Model not found: ${args.model}`, {
                 legacyCode: 'bad_request',
             });
         }
+        if (!intendedProvider) {
+            const named = this.#namedRoute(args.model);
+            if (
+                named &&
+                (args.fallback === false ||
+                    !isRouteUnhealthy(named.provider!, named.id))
+            ) {
+                return { model: named, intendedProvider: named.provider! };
+            }
+        }
         return { model, intendedProvider };
+    }
+
+    /** The route whose `puterId` is exactly `modelId`, if any. */
+    #namedRoute(modelId: string): IChatModel | undefined {
+        const key = normalizeModelKey(modelId);
+        return this.#modelIdMap[key]?.find(
+            (m) =>
+                m.puterId !== undefined && normalizeModelKey(m.puterId) === key,
+        );
     }
 
     /** Normalizes messages, tools and `tool_choice` in place. */
@@ -1911,7 +2137,9 @@ export class ChatCompletionDriver extends PuterDriver {
      * Rejects when the account can't afford the approximate input cost, keeps
      * subscriber-only models gated, and tightens `args.max_tokens` so the
      * output this attempt can produce is bounded by the remaining balance. A
-     * balance short of either is first offered to top-up listeners.
+     * balance short of either is first offered to top-up listeners. A balance
+     * the prompt could overrun if its estimate ran low is priced on the
+     * vendor's own token count instead, where a route to the model has one.
      *
      * Returns a hold on what the attempt can cost at worst, so requests this
      * account is running in parallel see the spend before it is recorded. The
@@ -1925,11 +2153,13 @@ export class ChatCompletionDriver extends PuterDriver {
         args: ICompleteArguments,
         estimates: {
             /**
-             * Prompt tokens, estimated once before any attempt — counts
-             * attachments as well as text, and predates any in-place message
-             * rewriting a previous attempt's provider did.
+             * The prompt, estimated once before any attempt: counts attachments
+             * as well as text, and predates any in-place message rewriting a
+             * previous attempt's provider did.
              */
-            promptTokenEstimate: number;
+            prompt: PromptEstimate;
+            /** Vendor counts taken for this request, shared by its attempts. */
+            tokenCounts: PromptTokenCounts;
             /**
              * What the user asked for, kept apart from `args.max_tokens`, which
              * carries the previous attempt's cap: a cheap fallback must not
@@ -1945,83 +2175,197 @@ export class ChatCompletionDriver extends PuterDriver {
         hold: CreditHold;
         fundsCap?: number;
         costFactor: number;
-        /** The prompt estimate this attempt was priced on. */
+        /** The prompt tokens this attempt was priced on. */
         promptTokenEstimate: number;
     }> {
         const metering = this.services.metering;
-        const { requestedMaxTokens, pricingTime } = estimates;
-        let { promptTokenEstimate } = estimates;
+        const { prompt, requestedMaxTokens, pricingTime, tokenCounts } =
+            estimates;
+        const counter = this.#tokenCounter(model, args, prompt.media);
+        const counterKey =
+            counter && routeId(counter.route.provider!, counter.route.id);
         // Providers reserve tool calls using the same caps they send upstream.
         const pricing =
-            this.#providers[model.provider!]?.requestPricing?.(args, model, {
-                promptTokenEstimate,
-            }) ?? {};
-        promptTokenEstimate += pricing.additionalPromptTokens ?? 0;
+            this.#providers[model.provider!]?.requestPricing?.(args, model) ??
+            {};
+        const additionalPromptTokens = pricing.additionalPromptTokens ?? 0;
         const { inputKey: defaultInputKey, outputKey: defaultOutputKey } =
             costKeys(model);
         const inputKey = pricing.inputKey ?? defaultInputKey;
         const outputKey = pricing.outputKey ?? defaultOutputKey;
-        // A prompt estimated past a long-context threshold pays the raised
-        // rates on input and output alike.
-        const multipliers = longContextMultipliers(model, promptTokenEstimate);
         // Recorded costs pass through the AI cost factor; the gate prices at
         // the same rate or it under-reserves on every request.
         const costFactor = await this.#aiMetering.costFactor(
             actor,
             this.#meteringModelKey(model),
         );
-        const requestCosts = costsForRequest(
-            model,
-            promptTokenEstimate,
-            pricingTime,
-        );
-        // `|| 0` also catches NaN from a malformed cost table.
-        const inputTokenCost =
-            (Number(requestCosts[inputKey] ?? 0) || 0) *
-            multipliers.input *
-            costFactor;
-        const outputTokenCost =
-            (Number(requestCosts[outputKey] ?? 0) || 0) *
-            multipliers.output *
-            costFactor;
-        const approximateInputCost = promptTokenEstimate * inputTokenCost;
-        const requestFee = catalogPrice(requestCosts.request) ?? 0;
-        const extras = ((pricing.extraCost ?? 0) + requestFee) * costFactor;
         const minimumCredits = Number(model.minimumCredits || 1);
-        const needed = Math.max(approximateInputCost + extras, minimumCredits);
-        // What the request would get with money no object.
-        const limit = Math.min(
-            requestedMaxTokens ?? Number.POSITIVE_INFINITY,
-            outputCeiling(model, promptTokenEstimate),
-            positiveOrInfinity(pricing.maxTokens),
-        );
-        // The least that runs at all: the prompt and one token of reply.
-        const runnable = Math.max(
-            needed,
-            approximateInputCost + extras + outputTokenCost,
-        );
-        // The prompt plus output run to `limit`. A balance short of it would
-        // cut the reply off, which the caller is told the same way as a refusal.
-        const fullCost =
-            outputTokenCost > 0 && Number.isFinite(limit)
-                ? Math.max(
-                      runnable,
-                      approximateInputCost + extras + limit * outputTokenCost,
-                  )
-                : runnable;
 
-        // One read of the balance and its holds serves the whole gate: the
+        // A prompt of `tokens`: one past a long-context threshold pays the
+        // raised rates on input and output alike.
+        const priceAt = (tokens: number): PromptPrice => {
+            const costs = costsForRequest(model, tokens, pricingTime);
+            const multipliers = longContextMultipliers(model, tokens);
+            // `|| 0` also catches NaN from a malformed cost table.
+            const inputRate =
+                (Number(costs[inputKey] ?? 0) || 0) *
+                multipliers.input *
+                costFactor;
+            const perToken = pricing.extraCostPerPromptToken ?? 0;
+            const extras =
+                (pricing.extraCost ?? 0) +
+                (perToken > 0 ? perToken * tokens : 0) +
+                (catalogPrice(costs.request) ?? 0);
+            return {
+                inputCost:
+                    (inputRate > 0 ? tokens * inputRate : 0) +
+                    extras * costFactor,
+                outputTokenCost:
+                    (Number(costs[outputKey] ?? 0) || 0) *
+                    multipliers.output *
+                    costFactor,
+            };
+        };
+        // The estimate, or the vendor's count once taken. The model's own
+        // count covers what its provider adds to a prompt; another model's
+        // only raises the estimate, as its provider may drop or tokenize
+        // parts differently.
+        const promptTokens = (): number => {
+            const counted = counterKey ? tokenCounts.get(counterKey) : null;
+            if (counted != null && counter!.sameModel) return counted;
+            return (
+                Math.max(counted ?? 0, prompt.tokens) + additionalPromptTokens
+            );
+        };
+        // What the request would get with money no object.
+        const limitAt = (tokens: number): number =>
+            Math.min(
+                requestedMaxTokens ?? Number.POSITIVE_INFINITY,
+                outputCeiling(model, tokens),
+                positiveOrInfinity(pricing.maxTokens),
+            );
+        const thresholds = (price: PromptPrice, limit: number) => {
+            const needed = Math.max(price.inputCost, minimumCredits);
+            // The least that runs at all: the prompt and one token of reply.
+            const runnable = Math.max(
+                needed,
+                price.inputCost + price.outputTokenCost,
+            );
+            // Output run to `limit`. A balance short of it would cut the
+            // reply off, which the caller is told the same way as a refusal.
+            const full =
+                price.outputTokenCost > 0 && Number.isFinite(limit)
+                    ? Math.max(
+                          runnable,
+                          price.inputCost + limit * price.outputTokenCost,
+                      )
+                    : runnable;
+            return { needed, runnable, full };
+        };
+
+        let tokens = promptTokens();
+        let price = priceAt(tokens);
+        let limit = limitAt(tokens);
+        // Until a count settles it, the prompt could count up to its ceiling,
+        // at rates no lower than the estimate's.
+        let worst: PromptPrice | undefined;
+        if (counterKey && !tokenCounts.has(counterKey)) {
+            const ceiling = priceAt(
+                Math.min(
+                    prompt.ceiling + additionalPromptTokens,
+                    positiveOrInfinity(model.context),
+                ),
+            );
+            worst = {
+                inputCost: Math.max(ceiling.inputCost, price.inputCost),
+                outputTokenCost: Math.max(
+                    ceiling.outputTokenCost,
+                    price.outputTokenCost,
+                ),
+            };
+        }
+        // The worst prompt with a typical reply.
+        const countAt = (): number =>
+            worst
+                ? worst.inputCost +
+                  Math.min(limit, PREFLIGHT_REPLY_TOKENS) *
+                      worst.outputTokenCost
+                : Number.NEGATIVE_INFINITY;
+        let subscriberChecked = !model.subscriberOnly;
+        const assertSubscriber = async (): Promise<void> => {
+            if (subscriberChecked) return;
+            subscriberChecked = true;
+            const subscription = await metering.getActorSubscription(actor);
+            if (isFreeSubscription(subscription.id)) {
+                throw new HttpError(
+                    403,
+                    `The model ${model.id} is only available to subscribers. Please subscribe to access this model.`,
+                    { legacyCode: 'permission_denied' },
+                );
+            }
+        };
+        // `available` covers the estimate but not `countAt`: the vendor's
+        // count settles the prompt. A failed count leaves the estimate.
+        const countIfClose = async (available: number): Promise<boolean> => {
+            if (
+                !worst ||
+                available < thresholds(price, limit).needed ||
+                available >= countAt()
+            ) {
+                return false;
+            }
+            // Before the prompt is sent anywhere.
+            await assertSubscriber();
+            tokenCounts.set(
+                counterKey!,
+                await this.#countPromptTokens(counter!.route, args),
+            );
+            worst = undefined;
+            tokens = promptTokens();
+            price = priceAt(tokens);
+            limit = limitAt(tokens);
+            return true;
+        };
+
+        // One read of the balance and its holds serves the gate: the
         // affordability check here and the output cap below, net of holds,
         // and the balance alone, which tells spent from committed to requests
-        // that are still running.
-        let headroom = await metering.getUsageHeadroom(actor, {
-            versioned: true,
-        });
-        // Short of funds rather than of what running requests hold: a top-up
-        // made at this moment is worth reading the balance once more, and an
-        // overdraft widens what this request may spend. `held` tells the
-        // listener how much of an overdraft running requests already hold.
-        if (headroom.balance < fullCost) {
+        // that are still running. A count, at most one, is followed by a fresh
+        // read and a fresh look at the top-up.
+        const readHeadroom = () =>
+            metering.getUsageHeadroom(actor, { versioned: true });
+        let headroom = await readHeadroom();
+        for (let relieved = false; ; ) {
+            const available = Math.max(
+                0,
+                headroom.balance + (headroom.overdraft ?? 0) - headroom.held,
+            );
+            // Before any top-up, which the count may show isn't needed; a
+            // top-up or overdraft can bring the balance close as well.
+            if (await countIfClose(available)) {
+                headroom = await readHeadroom();
+                relieved = false;
+                continue;
+            }
+            if (relieved) break;
+            const { runnable, full } = thresholds(price, limit);
+            // An uncounted reply is sized from the worst prompt.
+            const worstFull =
+                worst &&
+                available >= countAt() &&
+                price.outputTokenCost > 0 &&
+                Number.isFinite(limit)
+                    ? worst.inputCost + limit * worst.outputTokenCost
+                    : 0;
+            const reliefCost = Number.isFinite(worstFull)
+                ? Math.max(full, worstFull)
+                : full;
+            if (headroom.balance >= reliefCost) break;
+            // Short of funds rather than of what running requests hold: a
+            // top-up made at this moment is worth reading the balance once
+            // more, and an overdraft widens what this request may spend.
+            // `held` tells the listener how much of an overdraft running
+            // requests already hold.
             const { refilled, overdraft } = await creditRelief(
                 this.clients.event,
                 actor,
@@ -2031,10 +2375,9 @@ export class ChatCompletionDriver extends PuterDriver {
                     required: runnable,
                 },
             );
+            relieved = true;
             if (refilled) {
-                headroom = await metering.getUsageHeadroom(actor, {
-                    versioned: true,
-                });
+                headroom = await readHeadroom();
             } else if (overdraft > 0) {
                 headroom = { ...headroom, overdraft };
             }
@@ -2042,26 +2385,24 @@ export class ChatCompletionDriver extends PuterDriver {
         const { held } = headroom;
         const balance = headroom.balance + (headroom.overdraft ?? 0);
         const remainingCredits = Math.max(0, balance - held);
+        const { needed } = thresholds(price, limit);
 
         if (remainingCredits < needed) {
             throw fundsRefusal(balance >= needed);
         }
 
-        if (model.subscriberOnly) {
-            const subscription = await metering.getActorSubscription(actor);
-            if (isFreeSubscription(subscription.id)) {
-                throw new HttpError(
-                    403,
-                    `The model ${model.id} is only available to subscribers. Please subscribe to access this model.`,
-                    { legacyCode: 'permission_denied' },
-                );
-            }
-        }
+        await assertSubscriber();
+
+        // What the reply is sized from: the prompt as estimated or counted,
+        // or its worst while uncounted.
+        const replyBasis =
+            worst && Number.isFinite(worst.inputCost) ? worst : price;
+        const { outputTokenCost } = price;
 
         let fundsCap: number | undefined;
         if (outputTokenCost > 0) {
             const affordableOutputTokens = (credits: number): number =>
-                (credits - approximateInputCost - extras) / outputTokenCost;
+                (credits - replyBasis.inputCost) / replyBasis.outputTokenCost;
             const cap = Math.floor(
                 Math.min(limit, affordableOutputTokens(remainingCredits)),
             );
@@ -2104,9 +2445,7 @@ export class ChatCompletionDriver extends PuterDriver {
         // `reserveCredits`, which doesn't scale a second time, and released
         // only once this request's usage has been recorded.
         const worstCaseCost =
-            approximateInputCost +
-            extras +
-            (args.max_tokens ?? 0) * outputTokenCost;
+            price.inputCost + (args.max_tokens ?? 0) * outputTokenCost;
         // Held only if it still fits the headroom the cap was sized from.
         // Requests this account started at the same moment read the same
         // headroom; the ones that lose size themselves again from what is left.
@@ -2152,7 +2491,71 @@ export class ChatCompletionDriver extends PuterDriver {
                 staleAttempt,
             );
         }
-        return { hold, fundsCap, costFactor, promptTokenEstimate };
+        return { hold, fundsCap, costFactor, promptTokenEstimate: tokens };
+    }
+
+    /**
+     * The route whose provider counts prompt tokens for `model`: its own, or
+     * another healthy route to the same model. Failing those, the configured
+     * `chatTokenCountProxy`, another model whose count stands in for a
+     * text-only prompt; vendors bill media in their own units. `fallback:
+     * false` keeps the prompt on the route the caller named.
+     */
+    #tokenCounter(
+        model: IChatModel,
+        args: ICompleteArguments,
+        promptHasMedia: boolean,
+    ): { route: IChatModel; sameModel: boolean } | undefined {
+        if (this.#providers[model.provider!]?.countTokens) {
+            return { route: model, sameModel: true };
+        }
+        if (args.fallback === false) return undefined;
+        const counts = (route: IChatModel) =>
+            !!this.#providers[route.provider!]?.countTokens &&
+            !isRouteUnhealthy(route.provider!, route.id);
+        const sibling =
+            this.#modelIdMap[normalizeModelKey(model.id)]?.find(counts);
+        if (sibling) return { route: sibling, sameModel: true };
+
+        const proxy = this.#proxyCountRoute;
+        if (!proxy || promptHasMedia || !counts(proxy)) return undefined;
+        return { route: proxy, sameModel: false };
+    }
+
+    /**
+     * The prompt's tokens as `counter`'s provider counts them, or null when it
+     * can't say in time; the request itself reports a prompt it rejects.
+     */
+    async #countPromptTokens(
+        counter: IChatModel,
+        args: ICompleteArguments,
+    ): Promise<number | null> {
+        const abortSignal = Context.get('abortSignal');
+        const timeout = AbortSignal.timeout(AI_CHAT_TOKEN_COUNT_TIMEOUT_MS);
+        try {
+            const tokens = await this.#providers[counter.provider!]
+                .countTokens!(
+                { ...args, model: counter.id, provider: counter.provider },
+                {
+                    preflight: true,
+                    signal: abortSignal
+                        ? AbortSignal.any([abortSignal, timeout])
+                        : timeout,
+                },
+            );
+            return Number.isFinite(tokens) && tokens >= 0 ? tokens : null;
+        } catch (error) {
+            abortSignal?.throwIfAborted();
+            const { status, statusCode, name } = error as {
+                status?: number;
+                statusCode?: number;
+                name?: string;
+            };
+            console.warn(
+                `[ai-chat] token count failed (${counter.provider}:${counter.id}, ${status ?? statusCode ?? name ?? 'error'})`,
+            );
+            return null;
+        }
     }
 
     /** The key `model`'s usage is recorded and cost-factored under. */
@@ -2456,6 +2859,10 @@ export class ChatCompletionDriver extends PuterDriver {
     /** The map and its listing change together, so they never disagree. */
     #publish(modelIdMap: Record<string, IChatModel[]>) {
         this.#modelIdMap = modelIdMap;
+        const proxy = this.config.chatTokenCountProxy;
+        const route = proxy && this.#resolveModel(proxy.model, proxy.provider);
+        this.#proxyCountRoute =
+            route && route.provider === proxy.provider ? route : undefined;
         try {
             this.#listing = buildModelListing(modelIdMap);
         } catch {
@@ -2503,20 +2910,9 @@ export class ChatCompletionDriver extends PuterDriver {
                 // instantiations. The bucket gets its own copy instead.
                 // Keep upstream ids for provider calls and publish a qualified
                 // routing name even when a catalog omits its vendor namespace.
-                const publicId = entry.puterId || entry.id;
-                // A colon after the first slash belongs to the model name, as
-                // in `vendor/model:free`, and names no service.
-                const serviceSeparator = publicId
-                    .split('/', 1)[0]!
-                    .indexOf(':');
-                const service =
-                    serviceSeparator < 0
-                        ? providerName
-                        : publicId.slice(0, serviceSeparator);
-                const modelPath =
-                    serviceSeparator < 0
-                        ? publicId
-                        : publicId.slice(serviceSeparator + 1);
+                const split = splitServicePrefix(entry.puterId || entry.id);
+                const service = split.service ?? providerName;
+                const { modelPath } = split;
                 const puterId =
                     providerName === 'fake-chat'
                         ? entry.puterId

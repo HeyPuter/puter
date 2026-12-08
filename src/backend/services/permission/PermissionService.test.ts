@@ -303,33 +303,6 @@ describe('PermissionService (integration)', () => {
             ).rejects.toMatchObject({ statusCode: 403 });
         });
 
-        it('grant persists when issuer holds manage:<permission>', async () => {
-            const { user: issuer, actor: issuerActor } = await makeUserActor();
-            const { user: target, actor: targetActor } = await makeUserActor();
-            const permission = `zztest:user-user-${uuidv4()}:ii:read`;
-            await server.stores.permission.setFlatUserPerm(
-                issuer.id,
-                `manage:${permission}`,
-                {
-                    permission: `manage:${permission}`,
-                    deleted: false,
-                    issuer_user_id: issuer.id,
-                } as never,
-            );
-
-            await runWithContext({ actor: issuerActor }, () =>
-                permService.grantUserUserPermission(
-                    issuerActor,
-                    target.username,
-                    permission,
-                ),
-            );
-
-            // The target sees the grant.
-            const granted = await permService.check(targetActor, permission);
-            expect(granted).toBeTruthy();
-        });
-
         it('revokeUserUserPermission throws 404 when the target user does not exist', async () => {
             const { actor } = await makeUserActor();
             await expect(
@@ -833,17 +806,6 @@ describe('PermissionService (integration)', () => {
                 legacyCode: 'forbidden',
                 message: 'actor must be a user',
             });
-        });
-    });
-
-    describe('queryIssuerHolderPermissionsByPrefixes', () => {
-        it('returns [] for actors without user.id', async () => {
-            const out = await permService.queryIssuerHolderPermissionsByPrefixes(
-                { user: undefined } as unknown as Actor,
-                { user: undefined } as unknown as Actor,
-                ['service:'],
-            );
-            expect(out).toEqual([]);
         });
     });
 

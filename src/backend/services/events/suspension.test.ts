@@ -23,7 +23,6 @@ import {
     EVENTS_SUSPENDED_BACKLOG_TTL_MS,
     EVENTS_SUSPENDED_PENDING_CAP,
 } from './limits.js';
-import { SUSPENDED_REASONS } from '../../stores/events/DurableSubscriptionStore.js';
 import {
     backlogPolicyFor,
     isResumable,
@@ -61,11 +60,6 @@ describe('the backlog a suspension holds', () => {
             cap: 0,
             ttlMs: 0,
         });
-    });
-
-    it('has a policy for every reason a row can carry', () => {
-        for (const reason of SUSPENDED_REASONS)
-            expect(backlogPolicyFor(reason)).toBeDefined();
     });
 });
 

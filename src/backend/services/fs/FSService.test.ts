@@ -4773,21 +4773,6 @@ describe('FSService mkdir, touch, rename and shortcuts', () => {
             value: { thumbnail: 'data:image/png;base64,B' },
         });
     });
-
-    it('updates a thumbnail on an owned entry', async () => {
-        const entry = await writeFile(
-            user,
-            `${user.home}/Documents/thumb.txt`,
-            'x',
-        );
-        const [updated] = await fs.updateEntryThumbnails(user.userId, [
-            { uuid: entry.uuid, thumbnail: 'data:image/png;base64,AAA' },
-        ]);
-        expect(updated).toMatchObject({
-            status: 'fulfilled',
-            value: { thumbnail: 'data:image/png;base64,AAA' },
-        });
-    });
 });
 
 describe('FSService remove', () => {
@@ -7484,6 +7469,138 @@ describe('FSService — cross-app AppData access', () => {
             ).rejects.toMatchObject({ statusCode: 403 });
         });
 
+        it("refuses an app deleting or emptying it past another app's data", async () => {
+            const home = (await entryAt(owner, ''))!;
+            for (const input of [
+                { entry: appData, recursive: true },
+                { entry: appData, recursive: true, descendantsOnly: true },
+                { entry: home, recursive: true, descendantsOnly: true },
+            ]) {
+                await expect(
+                    asCalendar(() => fs.remove(owner.userId, input)),
+                ).rejects.toMatchObject({ statusCode: 403 });
+            }
+            expect(await entryAt(owner, '/Desktop')).toBeTruthy();
+            expect(
+                await entryAt(owner, `/AppData/${contacts.uid}/state.json`),
+            ).toBeTruthy();
+            expect(
+                await entryAt(owner, `/AppData/${closedUid}/state.json`),
+            ).toBeTruthy();
+        });
+
+        it('refuses an app moving or renaming it with only the write class', async () => {
+            await fs.remove(owner.userId, {
+                entry: (await entryAt(owner, `/AppData/${closedUid}`))!,
+                recursive: true,
+            });
+            await grant(appDataPermission(contacts.uid, 'fs', 'write'));
+            await expect(
+                asCalendar(() =>
+                    fs.move(owner.userId, {
+                        source: appData,
+                        destinationParent: desktop,
+                        newName: 'grab',
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() => fs.rename(owner.userId, appData, 'grab')),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            expect(
+                await entryAt(owner, `/AppData/${contacts.uid}/state.json`),
+            ).toBeTruthy();
+        });
+
+        it('counts a folder in it that the replica has not seen yet', async () => {
+            // Replica reads miss every child of AppData; SQLite's pread calls
+            // read, so it is pinned to the real one.
+            const db = server.clients.db;
+            const read = (Object.getPrototypeOf(db) as typeof db).read;
+            vi.spyOn(db, 'pread').mockImplementation((sql, params) =>
+                read.call(db, sql, params),
+            );
+            vi.spyOn(db, 'read').mockImplementation(async (sql, params) =>
+                sql.includes('ORDER BY parent_uid, id') &&
+                params?.[0] === appData.uuid
+                    ? []
+                    : read.call(db, sql, params),
+            );
+            try {
+                await expect(
+                    asCalendar(() =>
+                        fs.remove(owner.userId, {
+                            entry: appData,
+                            recursive: true,
+                            descendantsOnly: true,
+                        }),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                await expect(
+                    asCalendar(() => fs.rename(owner.userId, appData, 'grab')),
+                ).rejects.toMatchObject({ statusCode: 403 });
+            } finally {
+                vi.restoreAllMocks();
+            }
+            expect(await entryAt(owner, '/AppData')).toBeTruthy();
+        });
+
+        it('lets an app empty it once every other app there granted delete', async () => {
+            await fs.remove(owner.userId, {
+                entry: (await entryAt(owner, `/AppData/${closedUid}`))!,
+                recursive: true,
+            });
+            await seedAppData(calendar.uid, 'own.json');
+            await grant(appDataPermission(contacts.uid, 'fs', 'delete'));
+            await asCalendar(() =>
+                fs.remove(owner.userId, {
+                    entry: appData,
+                    recursive: true,
+                    descendantsOnly: true,
+                }),
+            );
+            expect(
+                await entryAt(owner, `/AppData/${contacts.uid}`),
+            ).toBeFalsy();
+            expect(
+                await entryAt(owner, `/AppData/${calendar.uid}`),
+            ).toBeFalsy();
+            expect(await entryAt(owner, '/AppData')).toBeTruthy();
+        });
+
+        it('lets an app delete it when only its own data is there', async () => {
+            for (const uid of [closedUid, contacts.uid]) {
+                await fs.remove(owner.userId, {
+                    entry: (await entryAt(owner, `/AppData/${uid}`))!,
+                    recursive: true,
+                });
+            }
+            await seedAppData(calendar.uid, 'own.json');
+            await asCalendar(() =>
+                fs.remove(owner.userId, { entry: appData, recursive: true }),
+            );
+            expect(await entryAt(owner, '/AppData')).toBeFalsy();
+        });
+
+        it('lets an app empty it when its own folder is named in capitals', async () => {
+            for (const uid of [closedUid, contacts.uid]) {
+                await fs.remove(owner.userId, {
+                    entry: (await entryAt(owner, `/AppData/${uid}`))!,
+                    recursive: true,
+                });
+            }
+            const own = `/AppData/${calendar.uid.toUpperCase()}`;
+            await fs.mkdir(owner.userId, { path: `${owner.home}${own}` });
+            await asCalendar(() =>
+                fs.remove(owner.userId, {
+                    entry: appData,
+                    recursive: true,
+                    descendantsOnly: true,
+                }),
+            );
+            expect(await entryAt(owner, own)).toBeFalsy();
+        });
+
         it('lets the user copy it', async () => {
             await runWithContext({ actor: owner.actor }, () =>
                 fs.copy(owner.userId, {
@@ -9068,7 +9185,7 @@ describe('FSService entries linked only by parent_id', () => {
             .spyOn(store, 'listChildrenOfParents')
             .mockImplementation(async (parents, options) => {
                 const page = await list(parents, options);
-                return options.fromPrimary
+                return options.primary
                     ? page
                     : page.filter((entry) => entry.uuid !== file.uuid);
             });

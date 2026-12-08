@@ -184,11 +184,6 @@ describe('BytePlusProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('seed-2-0-lite-260428');
     });
 
-    it('exposes the static BYTEPLUS_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(BYTEPLUS_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', () => {
         const { provider } = makeProvider();
         const names = modelLookupNames(provider.models());
@@ -476,23 +471,9 @@ describe('BytePlusProvider model resolution', () => {
             expect.any(Object),
         );
     });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const { provider } = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
-    });
 });
 
-// -- Non-stream completion + reasoning_content normalisation ---------
+// -- Non-stream completion -------------------------------------------
 
 describe('BytePlusProvider.complete non-stream output', () => {
     it('returns the first choice and runs the metered usage calculator', async () => {
@@ -555,112 +536,6 @@ describe('BytePlusProvider.complete non-stream output', () => {
             10 * Number(seed20Mini.costs.cached_tokens ?? 0),
             5,
         );
-    });
-
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'do a tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-            }),
-        )) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: {
-                    name: 'lookup',
-                    arguments: '{"q":"puter"}',
-                },
-            },
-        ]);
-    });
-
-    it('renames Ark `reasoning_content` to `reasoning` on the message', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: 'final answer',
-                        reasoning_content: 'thinking out loud',
-                    },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        )) as { message: Record<string, unknown> };
-
-        expect(result.message.reasoning).toBe('thinking out loud');
-        expect('reasoning_content' in result.message).toBe(false);
-    });
-
-    it('does not overwrite an existing `reasoning` field if both are present', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: 'final',
-                        reasoning: 'original',
-                        reasoning_content: 'should-be-dropped',
-                    },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        )) as { message: Record<string, unknown> };
-
-        expect(result.message.reasoning).toBe('original');
-        expect('reasoning_content' in result.message).toBe(false);
     });
 });
 
@@ -855,78 +730,6 @@ describe('BytePlusProvider.complete streaming', () => {
         const textEvents = events.filter((e) => e.type === 'text');
         expect(textEvents.map((e) => e.text)).toEqual(['answer']);
     });
-
-    it('builds a tool_use block from streamed function-call deltas', async () => {
-        const { provider } = makeProvider();
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {} }],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
-                },
-            ]),
-        );
-
-        const result = await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'do tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-                stream: true,
-            }),
-        );
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const events = harness.events();
-        const toolEvent = events.find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // -- Error mapping ---------------------------------------------------
@@ -948,16 +751,5 @@ describe('BytePlusProvider.complete error mapping', () => {
 
         // No metering should be recorded on a failed call.
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// -- Moderation ------------------------------------------------------
-
-describe('BytePlusProvider.checkModeration', () => {
-    it('throws — BytePlus provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });

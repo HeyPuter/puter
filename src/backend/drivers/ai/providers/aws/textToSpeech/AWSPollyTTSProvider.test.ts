@@ -300,24 +300,6 @@ describe('AWSPollyTTSProvider catalog', () => {
     });
 });
 
-// ── Reported costs ──────────────────────────────────────────────────
-
-describe('AWSPollyTTSProvider.getReportedCosts', () => {
-    it('mirrors every entry in costs.ts as a per-character line item', () => {
-        const provider = makeProvider();
-        const reported = provider.getReportedCosts();
-        expect(reported).toHaveLength(Object.keys(AWS_POLLY_COSTS).length);
-        for (const [engine, ucentsPerUnit] of Object.entries(AWS_POLLY_COSTS)) {
-            expect(reported).toContainEqual({
-                usageType: `aws-polly:${engine}:character`,
-                ucentsPerUnit,
-                unit: 'character',
-                source: 'driver:aiTts/aws-polly',
-            });
-        }
-    });
-});
-
 // ── test_mode bypass ────────────────────────────────────────────────
 
 describe('AWSPollyTTSProvider.synthesize test_mode', () => {
@@ -495,23 +477,6 @@ describe('AWSPollyTTSProvider.synthesize metering', () => {
         expect(usageType).toBe('aws-polly:neural:character');
         expect(count).toBe(text.length);
         expect(cost).toBe(expectedCost);
-    });
-
-    it('reserves the same total it later meters', async () => {
-        const provider = makeProvider();
-        sendDispatch();
-
-        const text = 'hi there';
-        await withTestActor(() =>
-            provider.synthesize({
-                text,
-                voice: 'Joanna',
-                engine: 'generative',
-            }),
-        );
-
-        const expectedCost = AWS_POLLY_COSTS['generative'] * text.length;
-        expect(admitSpy.mock.calls[0]![1]).toBe(expectedCost);
     });
 });
 

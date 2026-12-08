@@ -1,14 +1,16 @@
 import { fetchUrl } from '../../lib/networkUtils.js';
 
+/** @typedef {import('./types.js').ChatModel} ChatModel */
+
 const MODEL_CACHE_MS = 60_000;
 const MAX_CACHED_PROVIDERS = 32;
-/** @type {WeakMap<object, { origin: string; token: string; entries: Map<string, { expires: number; promise: Promise<Record<string, unknown>[]> }> }>} */
+/** @type {WeakMap<object, { origin: string; token: string; entries: Map<string, { expires: number; promise: Promise<ChatModel[]> }> }>} */
 const modelCaches = new WeakMap();
 
 /**
  * @overload
  * @param {string} [provider]
- * @returns {Promise<Record<string, unknown>[]>}
+ * @returns {Promise<ChatModel[]>}
  */
 /**
  * Returns a list of available AI models, optionally filtered by provider.
@@ -16,7 +18,7 @@ const modelCaches = new WeakMap();
  *
  * @this {import('./index.js').AIModule}
  * @param {string} [provider]
- * @returns {Promise<Record<string, unknown>[]>}
+ * @returns {Promise<ChatModel[]>}
  */
 export async function listModels (provider) {
     const { puter } = this;

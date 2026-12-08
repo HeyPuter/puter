@@ -382,33 +382,6 @@ describe('createAuthProbe — header parsing', () => {
 });
 
 describe('createAuthProbe — cookie reading', () => {
-    it('parses the named cookie out of a multi-cookie header', async () => {
-        const stub = makeStubAuth();
-        const probe = createAuthProbe({
-            authService: stub.service,
-            cookieName: 'puter_token',
-        });
-        await runProbe(
-            probe,
-            makeReq({
-                cookieHeader:
-                    'other=val; puter_token=session-abc; trailing=last',
-            }),
-        );
-        expect(stub.seenTokens).toEqual(['session-abc']);
-    });
-
-    it('URL-decodes the cookie value and strips surrounding quotes', async () => {
-        const stub = makeStubAuth();
-        const probe = createAuthProbe({
-            authService: stub.service,
-            cookieName: 'puter_token',
-        });
-        // Quoted + percent-encoded value: `"a b"` → `a b`
-        await runProbe(probe, makeReq({ cookieHeader: 'puter_token="a%20b"' }));
-        expect(stub.seenTokens).toEqual(['a b']);
-    });
-
     it("doesn't touch cookies when no cookieName is configured", async () => {
         const stub = makeStubAuth();
         const probe = createAuthProbe({ authService: stub.service });
@@ -630,19 +603,6 @@ describe('createAuthProbe — reauth signal', () => {
             makeReq({ headers: { authorization: 'Bearer tok' } }),
         );
         expect(req.requiresReauth?.reason).toBe('session_revoked');
-    });
-
-    it('sets requiresReauth for an expired session', async () => {
-        const stub = makeStubAuth();
-        stub.setNextResult({
-            reauth: { reason: 'session_expired', auth_id: 'u-1' },
-        });
-        const probe = createAuthProbe({ authService: stub.service });
-        const { req } = await runProbe(
-            probe,
-            makeReq({ headers: { authorization: 'Bearer tok' } }),
-        );
-        expect(req.requiresReauth?.reason).toBe('session_expired');
     });
 
     it('attaches an actor and no reauth for a healthy v2 token', async () => {

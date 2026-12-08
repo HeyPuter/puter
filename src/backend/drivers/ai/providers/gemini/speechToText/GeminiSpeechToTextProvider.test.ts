@@ -51,10 +51,10 @@ import { callerError } from '../../../shared/integrationTestUtil.js';
 import type { SpeechToTextDriver } from '../../../interfaces/speechToText/SpeechToTextDriver.js';
 import type { ITranscribeArgs } from '../../../interfaces/speechToText/types.js';
 import {
-    GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
     GEMINI_STT_MAX_AUDIO_BYTES,
     GEMINI_STT_MAX_RESPONSE_BYTES,
 } from './GeminiSpeechToTextProvider.js';
+import { GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES } from '../geminiRest.js';
 
 const MODEL = 'gemini-3.5-transcribe';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';

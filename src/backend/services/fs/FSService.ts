@@ -37,6 +37,7 @@ import {
 } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import { asNumber } from '../../core/http/requestBody.js';
 import {
     AncestorChain,
     FSEntry,
@@ -50,6 +51,7 @@ import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
     isMissingObjectError,
+    isRejectedPartsError,
 } from '../../stores/fs/S3ObjectStore.js';
 import { toUploadReservationBytes } from '../../stores/fs/UploadReservationStore.js';
 import type {
@@ -75,6 +77,7 @@ import { AclMode } from '../acl/ACLService.js';
 import type { puterServices } from '../index.js';
 import {
     APP_DATA_FS_MODE_CLASSES,
+    appDataFolderPages,
     appDataOwnerOf,
     appDataPermission,
     appDataRootPath,
@@ -159,6 +162,7 @@ const CLIENT_TRASH_METADATA_KEYS: readonly string[] = [
 /**
  * The app whose `AppData` subtree `path` sits in, when that app is not
  * `ownAppUid` — i.e. the target of a cross-app access. Null for anything else.
+ * Lowercase, as app uids are; the folder name may be stored in any case.
  */
 const foreignAppDataOwner = (
     path: string,
@@ -166,10 +170,17 @@ const foreignAppDataOwner = (
     ownAppUid: string,
 ): string | null => {
     if (path.split('/')[1] !== username) return null;
-    const appUid = appDataOwnerOf(path);
-    if (!appUid || appUid === ownAppUid) return null;
+    const appUid = appDataOwnerOf(path)?.toLowerCase();
+    if (!appUid || appUid === ownAppUid.toLowerCase()) return null;
     return appUid;
 };
+
+const carriesClosedAppDataError = (verb: string) =>
+    new HttpError(
+        403,
+        `Cannot ${verb} a folder holding another app's private data`,
+        { legacyCode: 'forbidden' },
+    );
 
 const storageLimitError = () =>
     new HttpError(413, 'Storage limit reached', {
@@ -299,6 +310,20 @@ const unreachableDestinationError = (): HttpError =>
             legacyCode: 'conflict',
         },
     );
+
+/** An ETag as an object store issues one: printable ASCII, quotes included. */
+const PART_ETAG = /^[\x20-\x7e]{1,256}$/;
+
+function assertUploadId(uploadId: unknown): asserts uploadId is string {
+    if (typeof uploadId === 'string' && uploadId.length > 0) return;
+    throw new HttpError(
+        400,
+        uploadId ? 'Invalid uploadId' : 'Missing uploadId',
+        {
+            legacyCode: 'bad_request',
+        },
+    );
+}
 
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
@@ -773,7 +798,7 @@ export class FSService extends PuterService {
             });
         }
 
-        const size = Number(metadata.size);
+        const size = asNumber(metadata.size);
         if (!Number.isFinite(size) || size < 0) {
             throw new HttpError(400, 'Invalid file size', {
                 legacyCode: 'bad_request',
@@ -1501,15 +1526,86 @@ export class FSService extends PuterService {
     }
 
     #toMultipartParts(
-        parts: CompleteWriteRequest['parts'],
+        parts: unknown,
+        partCount: number | null,
     ): MultipartCompletePart[] {
-        if (!parts || parts.length === 0) {
+        if (!parts) {
             return [];
         }
-        return parts.map((part) => ({
-            partNumber: Number(part.partNumber),
-            etag: part.etag,
-        }));
+        const invalid = () =>
+            new HttpError(400, 'Invalid parts', { legacyCode: 'bad_request' });
+        if (!Array.isArray(parts)) {
+            throw invalid();
+        }
+        const seen = new Set<number>();
+        return parts.map((part: Partial<MultipartCompletePart> | null) => {
+            const partNumber = asNumber(part?.partNumber);
+            const etag = part?.etag;
+            if (
+                !Number.isInteger(partNumber) ||
+                partNumber <= 0 ||
+                (partCount !== null && partNumber > partCount) ||
+                seen.has(partNumber) ||
+                typeof etag !== 'string' ||
+                !PART_ETAG.test(etag)
+            ) {
+                throw invalid();
+            }
+            seen.add(partNumber);
+            return { partNumber, etag };
+        });
+    }
+
+    async #completeMultipartObject(
+        session: PendingUploadSession,
+        createInput: FSEntryCreateInput,
+        parts: unknown,
+    ): Promise<void> {
+        if (!session.multipartUploadId) {
+            throw new HttpError(
+                400,
+                'Multipart upload id missing from session',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
+        const completeParts = this.#toMultipartParts(
+            parts,
+            session.multipartPartCount,
+        );
+        if (completeParts.length === 0) {
+            throw new HttpError(
+                400,
+                'Multipart upload completion requires parts',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
+        try {
+            await this.stores.s3Object.completeMultipartUpload(
+                {
+                    bucket:
+                        session.bucket ??
+                        createInput.bucket ??
+                        this.#resolveBucket(),
+                    objectKey: session.objectKey,
+                    multipartUploadId: session.multipartUploadId,
+                    parts: completeParts,
+                },
+                session.bucketRegion ??
+                    createInput.bucketRegion ??
+                    this.#resolveBucketRegion(),
+            );
+        } catch (error) {
+            if (!isRejectedPartsError(error)) {
+                throw error;
+            }
+            throw new HttpError(
+                400,
+                'Multipart upload parts were not accepted',
+                { legacyCode: 'bad_request' },
+            );
+        }
     }
 
     #parseSessionMetadata(session: PendingUploadSession): FSEntryCreateInput {
@@ -2990,6 +3086,7 @@ export class FSService extends PuterService {
         if (uploadIds.length === 0) {
             return [];
         }
+        for (const uploadId of uploadIds) assertUploadId(uploadId);
         const sessions =
             await this.stores.fsEntry.getPendingEntriesBySessionIds(uploadIds);
         return sessions.map((session) => {
@@ -3013,11 +3110,7 @@ export class FSService extends PuterService {
         request: SignMultipartPartsRequest,
         preloadedSession?: PendingUploadSession,
     ): Promise<SignMultipartPartsResponse> {
-        if (!request?.uploadId) {
-            throw new HttpError(400, 'Missing uploadId', {
-                legacyCode: 'bad_request',
-            });
-        }
+        assertUploadId(request?.uploadId);
         if (
             !Array.isArray(request.partNumbers) ||
             request.partNumbers.length === 0
@@ -3028,7 +3121,7 @@ export class FSService extends PuterService {
         }
 
         const uniquePartNumbers = Array.from(
-            new Set(request.partNumbers.map((value) => Number(value))),
+            new Set(request.partNumbers.map((value) => asNumber(value))),
         );
         if (
             uniquePartNumbers.some(
@@ -3526,6 +3619,7 @@ export class FSService extends PuterService {
         userId: number,
         completeWriteRequest: CompleteWriteRequest,
     ): Promise<CompleteWriteResponse> {
+        assertUploadId(completeWriteRequest.uploadId);
         // Read here, not taken from the caller's access check: an abort or a
         // second completion landing during that check must still get a 409.
         const session = await this.stores.fsEntry.getPendingEntryBySessionId(
@@ -3563,38 +3657,10 @@ export class FSService extends PuterService {
 
         try {
             if (session.uploadMode === 'multipart') {
-                if (!session.multipartUploadId) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload id missing from session',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                const completeParts = this.#toMultipartParts(
+                await this.#completeMultipartObject(
+                    session,
+                    createInput,
                     completeWriteRequest.parts,
-                );
-                if (completeParts.length === 0) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload completion requires parts',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                await this.stores.s3Object.completeMultipartUpload(
-                    {
-                        bucket:
-                            session.bucket ??
-                            createInput.bucket ??
-                            this.#resolveBucket(),
-                        objectKey: session.objectKey,
-                        multipartUploadId: session.multipartUploadId,
-                        parts: completeParts,
-                    },
-                    session.bucketRegion ??
-                        createInput.bucketRegion ??
-                        this.#resolveBucketRegion(),
                 );
             }
 
@@ -3695,6 +3761,7 @@ export class FSService extends PuterService {
         const uploadIds = completeWriteRequests.map(
             (request) => request.uploadId,
         );
+        for (const uploadId of uploadIds) assertUploadId(uploadId);
         const uniqueUploadIds = new Set(uploadIds);
         if (uniqueUploadIds.size !== uploadIds.length) {
             throw new HttpError(
@@ -3774,41 +3841,13 @@ export class FSService extends PuterService {
             (item) => item.session.uploadMode === 'multipart',
         );
         const multipartCompletions = await Promise.allSettled(
-            multipartItems.map(async (item) => {
-                if (!item.session.multipartUploadId) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload id missing from session',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                const completeParts = this.#toMultipartParts(
+            multipartItems.map((item) =>
+                this.#completeMultipartObject(
+                    item.session,
+                    item.finalData,
                     item.request.parts,
-                );
-                if (completeParts.length === 0) {
-                    throw new HttpError(
-                        400,
-                        'Multipart upload completion requires parts',
-                        { legacyCode: 'bad_request' },
-                    );
-                }
-
-                await this.stores.s3Object.completeMultipartUpload(
-                    {
-                        bucket:
-                            item.session.bucket ??
-                            item.finalData.bucket ??
-                            this.#resolveBucket(),
-                        objectKey: item.session.objectKey,
-                        multipartUploadId: item.session.multipartUploadId,
-                        parts: completeParts,
-                    },
-                    item.session.bucketRegion ??
-                        item.finalData.bucketRegion ??
-                        this.#resolveBucketRegion(),
-                );
-            }),
+                ),
+            ),
         );
 
         const failedMultipartItems: Array<{
@@ -3994,6 +4033,7 @@ export class FSService extends PuterService {
     }
 
     async abortUrlWrite(userId: number, uploadId: string): Promise<void> {
+        assertUploadId(uploadId);
         const session =
             await this.stores.fsEntry.getPendingEntryBySessionId(uploadId);
         if (!session) {
@@ -4794,8 +4834,7 @@ export class FSService extends PuterService {
         this.#assertUsableName(newName);
         if (entry.name === newName) return entry;
         this.#assertAppDataRootsStay(entry.path);
-        await this.#assertCrossAppDeleteAllowed(entry.path);
-        await this.#assertCarriesNoClosedAppData(entry, 'rename');
+        await this.#assertCrossAppDeleteAllowed(entry, 'rename');
 
         const parentPath = pathPosix.dirname(entry.path);
         const newPath =
@@ -4905,8 +4944,16 @@ export class FSService extends PuterService {
      * Reads the actor from context: these methods take a `userId`, not an
      * actor, and a caller with no actor (provisioning, internal mkdir, the
      * system actor) is unaffected.
+     *
+     * A home or `AppData` folder takes every app's folder below it along, so
+     * each other app found there needs the delete class too. That listing reads
+     * the primary, so a folder the replica lacks still counts. `carryVerb`
+     * (move, rename) also refuses closed AppData from the same listing.
      */
-    async #assertCrossAppDeleteAllowed(path: string): Promise<void> {
+    async #assertCrossAppDeleteAllowed(
+        entry: FSEntry,
+        carryVerb?: string,
+    ): Promise<void> {
         const actor = Context.get('actor') as Actor | undefined;
         if (!actor) return;
         // The app the caller acts as, not the one it carries directly: a token
@@ -4914,17 +4961,56 @@ export class FSService extends PuterService {
         const app = actor.effectiveApp;
         if (!app) return;
         const username = actor.user?.username;
-        if (!username) return;
+        const forbidden = () =>
+            new HttpError(403, 'Forbidden', { legacyCode: 'forbidden' });
 
-        const targetAppUid = foreignAppDataOwner(path, username, app.uid);
-        if (!targetAppUid) return;
+        const targetAppUid = username
+            ? foreignAppDataOwner(entry.path, username, app.uid)
+            : null;
+        if (targetAppUid) {
+            const granted = await this.services.permission.check(
+                actor,
+                appDataPermission(targetAppUid, 'fs', 'delete'),
+            );
+            if (!granted) throw forbidden();
+            return;
+        }
 
-        const granted = await this.services.permission.check(
-            actor,
-            appDataPermission(targetAppUid, 'fs', 'delete'),
-        );
-        if (!granted) {
-            throw new HttpError(403, 'Forbidden', { legacyCode: 'forbidden' });
+        const ownTree = !!username && entry.path.split('/')[1] === username;
+        if (!ownTree && !carryVerb) return;
+        for await (const page of appDataFolderPages(
+            this.stores.fsEntry,
+            entry,
+            { primary: true },
+        )) {
+            const owners = new Set<string>();
+            for (const child of ownTree ? page : []) {
+                const uid = foreignAppDataOwner(child.path, username!, app.uid);
+                if (uid) owners.add(uid);
+            }
+            const [granted, closed] = await Promise.all([
+                owners.size > 0
+                    ? this.services.permission.checkMany(
+                          actor,
+                          [...owners].map((uid) =>
+                              appDataPermission(uid, 'fs', 'delete'),
+                          ),
+                      )
+                    : null,
+                carryVerb
+                    ? closedAppDataOwners(
+                          this.stores.app,
+                          page.map((child) => child.path),
+                          app.uid,
+                      )
+                    : null,
+            ]);
+            if (granted && [...granted.values()].some((allowed) => !allowed)) {
+                throw forbidden();
+            }
+            if (closed && closed.size > 0) {
+                throw carriesClosedAppDataError(carryVerb!);
+            }
         }
     }
 
@@ -4994,11 +5080,7 @@ export class FSService extends PuterService {
         const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
         if (!app) return;
         if (await carriesClosedAppData(this.stores, source, app.uid)) {
-            throw new HttpError(
-                403,
-                `Cannot ${verb} a folder holding another app's private data`,
-                { legacyCode: 'forbidden' },
-            );
+            throw carriesClosedAppDataError(verb);
         }
     }
 
@@ -5140,11 +5222,11 @@ export class FSService extends PuterService {
     ): Promise<void> {
         const { entry } = input;
         if (!input.systemInitiated) {
-            await this.#assertCrossAppDeleteAllowed(entry.path);
             // Emptying a home leaves it in place; only removing it is refused.
             if (!input.descendantsOnly) {
                 this.#assertNotUserRoot(entry, 'delete');
             }
+            await this.#assertCrossAppDeleteAllowed(entry);
         }
         await this.#assertCanRestructure(entry, userId);
 
@@ -5489,7 +5571,7 @@ export class FSService extends PuterService {
             }
             const listed = await this.stores.fsEntry.listChildrenOfParents(
                 frame.dirs,
-                { limit, after: frame.after, fromPrimary },
+                { limit, after: frame.after, primary: fromPrimary },
             );
             frame.done = listed.length < limit;
             frame.after = listed[listed.length - 1];
@@ -5507,7 +5589,7 @@ export class FSService extends PuterService {
                     batches.map((batch) =>
                         this.stores.fsEntry.listChildrenOfParents(batch, {
                             limit: 1,
-                            fromPrimary,
+                            primary: fromPrimary,
                         }),
                     ),
                 );
@@ -5928,8 +6010,7 @@ export class FSService extends PuterService {
         this.#assertNotUserRoot(source, 'move');
         // The source only: moving *into* another app's AppData is a write, and
         // ACL plus the fs:write class already cover that.
-        await this.#assertCrossAppDeleteAllowed(source.path);
-        await this.#assertCarriesNoClosedAppData(source, 'move');
+        await this.#assertCrossAppDeleteAllowed(source, 'move');
         await this.#assertCanRestructure(source, userId);
         // Write inside a shared folder reorganizes it, it does not empty it.
         if (

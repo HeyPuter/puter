@@ -27,7 +27,6 @@ import {
     groupByPendingUploadSessionPartition,
     isPendingUploadSession,
     normalizePendingUploadSession,
-    PENDING_UPLOAD_SESSION_KEY_PREFIX,
     PENDING_UPLOAD_SESSION_PARTITIONS,
     toPendingUploadSession,
     toPendingUploadSessionExpiresAtSeconds,
@@ -66,9 +65,10 @@ const session = (over: Partial<PendingUploadSession> = {}) => ({
 });
 
 describe('toPendingUploadSessionKey', () => {
-    it('namespaces the session id under the upload-session prefix', () => {
+    it('keeps the stored key format', () => {
+        // Golden value: a change here strands every live session.
         expect(toPendingUploadSessionKey('abc')).toBe(
-            `${PENDING_UPLOAD_SESSION_KEY_PREFIX}abc`,
+            'prodfsv2:upload-session:abc',
         );
     });
 });

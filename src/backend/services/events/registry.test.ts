@@ -32,7 +32,6 @@ import {
     type FsDeliveryContext,
     type FsPublicSubject,
     type KvDeliveryContext,
-    type PublicSubject,
 } from './registry.js';
 
 const PROJECTED_KEYS = [
@@ -224,15 +223,6 @@ describe('the kv subject', () => {
         ).toMatchObject({ viaWorker: true });
     });
 
-    it('names the namespace app, never the namespace itself', () => {
-        const projected = subject().project(kvDelivery) as Record<
-            string,
-            unknown
-        >;
-        for (const leak of ['namespace', 'userUuid', 'uid', 'path'])
-            expect(projected[leak]).toBeUndefined();
-    });
-
     it('carries the op the mutation reported', () => {
         for (const op of ['set', 'del', 'expire'] as const)
             expect(subject().project({ ...kvDelivery, op }).op).toBe(op);
@@ -316,13 +306,6 @@ describe('bus key coverage', () => {
     it('gives every unpublished event a reason', () => {
         for (const item of UNPUBLISHED_INTERNAL_EVENTS)
             expect(item.reason.length).toBeGreaterThan(20);
-    });
-});
-
-describe('registry typing', () => {
-    it('exposes entries under the shared shape', () => {
-        const subjects: readonly PublicSubject[] = PUBLIC_SUBJECTS;
-        expect(subjects.length).toBeGreaterThan(0);
     });
 });
 

@@ -663,6 +663,70 @@ describe('batch write handlers with a malformed element', () => {
     });
 });
 
+describe('start handlers given a number that cannot be converted', () => {
+    // Parsed JSON can hold an object whose conversion to a number throws.
+    const unconvertible = { valueOf: 1, toString: 1 };
+
+    it.each([
+        [
+            'startWrite',
+            (c: typeof controller, r: Request, res: Response) =>
+                c.startWrite(r as never, res as never),
+            (item: unknown): unknown => item,
+        ],
+        [
+            'startBatchWrites',
+            (c: typeof controller, r: Request, res: Response) =>
+                c.startBatchWrites(r as never, res as never),
+            (item: unknown): unknown => [item],
+        ],
+    ])(
+        '%s answers 400 where the number is required',
+        async (_label, call, toBody) => {
+            const { actor, username } = await makeUser();
+            const start = (item: Record<string, unknown>) => {
+                const req = makeReq({ actor });
+                (req as { body?: unknown }).body = toBody(item);
+                return withActor(actor, () =>
+                    call(controller, req, makeRes().res),
+                );
+            };
+            const path = `/${username}/Documents/unconvertible.bin`;
+
+            await expect(
+                start({ fileMetadata: { path, size: unconvertible } }),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                message: 'Invalid file size',
+            });
+            await expect(
+                start({
+                    fileMetadata: { path, size: 4 },
+                    thumbnailMetadata: {
+                        contentType: 'image/png',
+                        size: unconvertible,
+                    },
+                }),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                message: 'thumbnailMetadata.size must be a non-negative number',
+            });
+            // Optional numbers are read as absent.
+            await expect(
+                start({
+                    fileMetadata: {
+                        path,
+                        size: 4,
+                        multipartPartSize: unconvertible,
+                        associatedAppId: unconvertible,
+                    },
+                    expiresInSeconds: unconvertible,
+                }),
+            ).resolves.toBeUndefined();
+        },
+    );
+});
+
 describe('batch write handlers at the item cap', () => {
     // Null elements fail the per-item body check, so which 400 comes back
     // shows whether the cap ran before any item was read.
@@ -1368,7 +1432,13 @@ describe('FSController.completeWrite', () => {
                     makeRes().res,
                 ),
             ),
-        ).rejects.toMatchObject({ statusCode: 404 });
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            message: 'Missing uploadId',
+        });
+        await expect(
+            server.stores.fsEntry.getPendingEntryBySessionId(started.sessionId),
+        ).resolves.toMatchObject({ status: 'pending' });
     });
 
     // The access check reads the session before the status decision; another

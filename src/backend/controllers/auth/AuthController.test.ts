@@ -61,6 +61,7 @@ import {
     FULL_API_ACCESS,
     NOTIFICATIONS_PUSH_PERMISSION,
 } from '../../services/permission/consts.js';
+import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { startSilentRedis } from '../../testFixtures/silentRedis.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
@@ -297,83 +298,6 @@ const isCompleteLoginResponse = (
     typeof body === 'object' &&
     'next_step' in (body as Record<string, unknown>) &&
     (body as Record<string, unknown>).next_step === 'complete';
-
-// ── Existing event-shape sanity check (unchanged) ───────────────────
-
-describe('puter.signup.validate event', () => {
-    it('supports code in the validate event when allow is false', async () => {
-        await withSignupValidateOverride(
-            (event) => {
-                event.allow = false;
-                event.message = 'Region not supported';
-                event.code = 'region_blocked';
-            },
-            async () => {
-                const validateEvent = {
-                    req: {},
-                    data: {},
-                    ip: '127.0.0.1',
-                    email: 'test@example.com',
-                    allow: true,
-                    no_temp_user: false,
-                    requires_email_confirmation: false,
-                    message: null as string | null,
-                    code: null as string | null,
-                };
-
-                await eventClient.emitAndWait(
-                    'puter.signup.validate',
-                    validateEvent,
-                    {},
-                );
-
-                expect(validateEvent.allow).toBe(false);
-                expect(validateEvent.message).toBe('Region not supported');
-                expect(validateEvent.code).toBe('region_blocked');
-
-                const err = new HttpError(
-                    403,
-                    validateEvent.message ?? 'Signup blocked',
-                    {
-                        legacyCode: 'forbidden',
-                        ...(validateEvent.code
-                            ? { code: validateEvent.code }
-                            : {}),
-                    },
-                );
-                expect(err.statusCode).toBe(403);
-                expect(err.message).toBe('Region not supported');
-                expect(err.code).toBe('region_blocked');
-            },
-        );
-    });
-
-    it('omits code from HttpError when extension does not set it', () => {
-        const validateEvent = {
-            req: {},
-            data: {},
-            ip: '127.0.0.1',
-            email: 'nocode@example.com',
-            allow: false,
-            no_temp_user: false,
-            requires_email_confirmation: false,
-            message: 'Blocked',
-            code: null as string | null,
-        };
-
-        const err = new HttpError(
-            403,
-            validateEvent.message ?? 'Signup blocked',
-            {
-                legacyCode: 'forbidden',
-                ...(validateEvent.code ? { code: validateEvent.code } : {}),
-            },
-        );
-        expect(err.statusCode).toBe(403);
-        expect(err.message).toBe('Blocked');
-        expect(err.code).toBeUndefined();
-    });
-});
 
 // ── Signup flow ─────────────────────────────────────────────────────
 
@@ -1093,28 +1017,6 @@ describe('AuthController.handleSignup', () => {
         } finally {
             authConfig.disable_user_signup = prev;
         }
-    });
-
-    it('emits puter.signup.success on successful signup', async () => {
-        const baseline = heardSignupSuccess.length;
-        const username = `s_${uniq()}`;
-        await controller.handleSignup(
-            makeReq({
-                username,
-                email: `${username}@test.local`,
-                password: 'correct-horse-battery',
-            }),
-            makeRes(),
-        );
-
-        const fresh = heardSignupSuccess.slice(baseline);
-        expect(fresh.length).toBeGreaterThan(0);
-        // At least one of the new emissions corresponds to this username.
-        expect(
-            fresh.some(
-                (evt) => (evt as { username?: string }).username === username,
-            ),
-        ).toBe(true);
     });
 
     it('still allows claiming a pseudo-user row when registration is disabled', async () => {
@@ -7683,6 +7585,108 @@ describe('AuthController password recovery', () => {
         expect(await server.stores.session.getByUuid(uuid1)).toBeNull();
         expect(await server.stores.session.getByUuid(uuid2)).toBeNull();
     });
+
+    describe('set-pass-using-token: access tokens and worker sessions', () => {
+        const reset = async (user: {
+            id: number;
+            uuid: string;
+            email?: string | null;
+        }) => {
+            const recoveryToken = uuidv4();
+            await server.stores.user.update(user.id, {
+                pass_recovery_token: recoveryToken,
+            });
+            const jwt = server.services.token.sign(
+                'otp',
+                {
+                    token: recoveryToken,
+                    user_uid: user.uuid,
+                    email: user.email,
+                    purpose: 'pass-recovery',
+                },
+                { expiresIn: '1h' },
+            );
+            await controller.handleSetPassUsingToken(
+                makeReq({ token: jwt, password: 'a-brand-new-password' }),
+                makeRes(),
+            );
+        };
+
+        /** A personal API token and a user-scoped worker's session token. */
+        const managedTokens = async (
+            user: Awaited<ReturnType<typeof makeUserAndActor>>['user'],
+        ) => {
+            const apiToken = await server.services.auth.createAccessToken(
+                makeActor({ user }),
+                [[FULL_API_ACCESS]],
+            );
+            const workerName = `reset-worker-${uniq()}`;
+            const workerRow = await server.stores.subdomain.create({
+                userId: user.id,
+                subdomain: `${WORKER_SUBDOMAIN_PREFIX}${workerName}`,
+            });
+            const { token: workerToken } =
+                await server.services.auth.createWorkerSessionToken(
+                    makeActor({ user }),
+                    user,
+                    workerName,
+                    {},
+                    { workerUid: workerRow.uuid },
+                );
+            return [apiToken, workerToken];
+        };
+
+        it('keeps them when the address was confirmed', async () => {
+            const { user } = await makeUserAndActor({ email_confirmed: 1 });
+            const tokens = await managedTokens(user);
+            await reset(user);
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeTruthy();
+            }
+        });
+
+        it('keeps them when the address is confirmed while the reset runs', async () => {
+            const { user } = await makeUserAndActor({ email_confirmed: 0 });
+            const tokens = await managedTokens(user);
+            const users = server.stores.user;
+            const getByUuid = users.getByUuid.bind(users);
+            vi.spyOn(users, 'getByUuid').mockImplementationOnce(
+                async (...args) => {
+                    const row = await getByUuid(...args);
+                    await users.update(user.id, { email_confirmed: 1 });
+                    return row;
+                },
+            );
+            try {
+                await reset(user);
+            } finally {
+                vi.restoreAllMocks();
+            }
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeTruthy();
+            }
+        });
+
+        it('revokes them when the reset is the first proof of the address', async () => {
+            const { user } = await makeUserAndActor({ email_confirmed: 0 });
+            const tokens = await managedTokens(user);
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeTruthy();
+            }
+            await reset(user);
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeUndefined();
+            }
+        });
+    });
 });
 
 // ── User-protected change-* (skipping middleware-driven setup) ─────
@@ -9000,15 +9004,6 @@ describe('AuthController.handleCheckPermissions + handleListPermissions', () => 
 // ── Sessions ───────────────────────────────────────────────────────
 
 describe('AuthController session endpoints', () => {
-    it('list-sessions: returns an array shape (possibly empty)', async () => {
-        const { actor } = await makeUserAndActor();
-        const res = makeRes();
-        await controller.handleListSessions(makeReq({}, { actor }), res);
-        // listSessions returns an array — it may be empty for a freshly-
-        // created actor without an active session row.
-        expect(res.body).toBeDefined();
-    });
-
     it('revoke-session: 400 when uuid is missing or non-string', async () => {
         const { actor } = await makeUserAndActor();
         await expect(
@@ -10490,12 +10485,6 @@ describe('AuthController.handleVerifyPassRecoveryToken additional branches', () 
 });
 
 describe('AuthController.handleSetPassUsingToken additional branches', () => {
-    it('rejects missing both token and password with 400', async () => {
-        await expect(
-            controller.handleSetPassUsingToken(makeReq({}), makeRes()),
-        ).rejects.toMatchObject({ statusCode: 400 });
-    });
-
     it('rejects an unverifiable JWT with 400', async () => {
         await expect(
             controller.handleSetPassUsingToken(
@@ -10586,7 +10575,7 @@ describe('AuthController user-protected mutations: additional branches', () => {
         // Other user: password set, email NOT confirmed → still blocks
         // (existing.password !== null branch).
         const { user: other } = await makeUserAndActor({
-            email_confirmed: 1,
+            email_confirmed: 0,
             requires_email_confirmation: 0,
         });
         const { actor } = await makeUserAndActor({

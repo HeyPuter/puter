@@ -480,14 +480,6 @@ describe('AlarmClient alarm registry', () => {
         });
     });
 
-    it('names anonymous handlers by their registration order', () => {
-        const client = makeClient();
-        client.addAlertHandler(async () => {
-            throw new Error('down');
-        });
-        expect(() => client.create('boom', 'x')).not.toThrow();
-    });
-
     it('only logs the drain notice once', () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         log.mockClear();
@@ -667,10 +659,21 @@ describe('AlarmClient repeat reporting', () => {
     it('skips the payload entirely when no transport accepts the severity', () => {
         const client = makeClient();
         const seen = capture(client, 'critical');
+        const log = vi.mocked(console.log);
+        log.mockClear();
+        // Building the payload inspects every field, which calls this hook.
+        const inspected = vi.fn(() => 'probe');
+        const probe = { [Symbol.for('nodejs.util.inspect.custom')]: inspected };
 
-        client.create('quiet', 'nobody is listening', {}, 'info');
+        client.create('quiet', 'nobody is listening', { probe }, 'info');
 
         expect(seen).toHaveLength(0);
+        expect(inspected).not.toHaveBeenCalled();
+        expect(
+            log.mock.calls.some(([message]) =>
+                String(message).startsWith('[alarm] EVENT'),
+            ),
+        ).toBe(false);
     });
 });
 

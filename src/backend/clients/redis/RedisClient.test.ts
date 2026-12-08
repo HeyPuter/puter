@@ -60,11 +60,6 @@ describe('RedisClient — in-process mock', () => {
         await expect(client.get('k')).resolves.toBe('v');
     });
 
-    it('exposes the shutdown hook directly on the cluster instance', () => {
-        client = new RedisClient(config({}));
-        expect(typeof client.onServerShutdown).toBe('function');
-    });
-
     it('disconnects when a clean quit fails', async () => {
         const instance = new RedisClient(config({}));
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -483,6 +483,27 @@ describe('InfronProvider.complete request shape', () => {
         expect(recordSpy).not.toHaveBeenCalled();
     });
 
+    it('forwards an OpenAI web_search tool, billed at the reported cost', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({ ...baseCompletion, cost: 0.02 });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'infron:deepseek/deepseek-v4-flash',
+                messages: [{ role: 'user', content: 'hello' }],
+                tools: [{ type: 'web_search' }],
+            } as never),
+        )) as { usage: Record<string, number> };
+
+        const [args] = createMock.mock.calls[0]!;
+        expect(args.tools).toEqual([{ type: 'web_search' }]);
+        expect(args.usage).toEqual({ include: true });
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage.billedUsage).toBe(1);
+        expect(overrides.billedUsage).toBe(0.02 * 100_000_000);
+        expect(result.usage.usd_cents).toBe(2);
+    });
+
     it('strips the infron: prefix from the wire model id', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);
@@ -729,18 +750,6 @@ describe('InfronProvider.complete streaming', () => {
         expect(overrides.billedUsage).toBe(0.00005 * 100_000_000);
     });
 });
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('InfronProvider.checkModeration', () => {
-    it('throws — Infron provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
-    });
-});
-
 
 describe('Infron catalog price validation', () => {
     it('keeps missing tier prices unknown and preserves fractional microcents', async () => {

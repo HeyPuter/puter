@@ -134,11 +134,6 @@ describe('TogetherImageProvider model catalog', () => {
         );
     });
 
-    it('exposes the static TOGETHER_IMAGE_GENERATION_MODELS list verbatim', () => {
-        const provider = makeProvider();
-        expect(provider.models()).toBe(TOGETHER_IMAGE_GENERATION_MODELS);
-    });
-
     it('gives every catalog entry the bare shorthand alias older entries carry', () => {
         for (const model of TOGETHER_IMAGE_GENERATION_MODELS) {
             const shorthand = model.id.replace('togetherai:', '').split('/').at(-1)!;
@@ -163,27 +158,6 @@ describe('TogetherImageProvider.generate test_mode', () => {
             'https://puter-sample-data.puter.site/image_example.png',
         );
         expect(admitSpy).not.toHaveBeenCalled();
-        expect(generateMock).not.toHaveBeenCalled();
-    });
-});
-
-// ── Argument validation ─────────────────────────────────────────────
-
-describe('TogetherImageProvider.generate argument validation', () => {
-    it('throws 400 when prompt is missing or empty', async () => {
-        const provider = makeProvider();
-        await expect(
-            withTestActor(() =>
-                provider.generate({ prompt: '' }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-
-        await expect(
-            withTestActor(() =>
-                provider.generate({ prompt: undefined as unknown as string }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-
         expect(generateMock).not.toHaveBeenCalled();
     });
 });

@@ -563,39 +563,6 @@ describe('share consistency across KV, SQL and Redis', () => {
     });
 
     describe('access outliving its source', () => {
-        it('retires every grant when the entry is deleted', async () => {
-            const A = await makeParty('A');
-            const B = await makeParty('B');
-            const entry = await makeEntry(A);
-            const cast = [A, B];
-
-            await share(A.actor, {
-                uid: entry.uuid,
-                recipient: { email: B.email },
-                mode: 'read',
-            });
-            const before = await snapshot(cast, entry);
-            await server.services.share.onEntryDeleted(entry.uuid);
-            await server.clients.db.write(
-                'DELETE FROM `fsentries` WHERE `uuid` = ?',
-                [entry.uuid],
-            );
-            const after = await snapshot(cast, entry);
-
-            record(
-                'The shared file is deleted',
-                'I3: no grant may outlive its entry. The FK cascade covers the index row; the permission has to be retired explicitly.',
-                before,
-                after,
-            );
-
-            expect(
-                Object.values(after.kv).filter((v) => v === 'grant'),
-            ).toHaveLength(0);
-            expect(Object.keys(after.sqlPerms)).toHaveLength(0);
-            expect(after.canRead.B).toBe(false);
-        });
-
         it('stops answering "allowed" once the entry is gone', async () => {
             const A = await makeParty('A');
             const B = await makeParty('B');

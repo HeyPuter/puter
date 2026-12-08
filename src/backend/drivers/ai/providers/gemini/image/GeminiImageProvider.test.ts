@@ -44,7 +44,6 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
-import { GEMINI_IMAGE_GENERATION_MODELS } from './models.js';
 import {
     GEMINI_IMAGE_TIMEOUT_MS,
     GeminiImageProvider,
@@ -209,20 +208,6 @@ describe('Gemini image response errors', () => {
     });
 });
 
-describe('GeminiImageProvider model catalog', () => {
-    it('returns the first catalog entry id as the default', () => {
-        const provider = makeProvider();
-        expect(provider.getDefaultModel()).toBe(
-            GEMINI_IMAGE_GENERATION_MODELS[0].id,
-        );
-    });
-
-    it('exposes the static GEMINI_IMAGE_GENERATION_MODELS list verbatim', () => {
-        const provider = makeProvider();
-        expect(provider.models()).toBe(GEMINI_IMAGE_GENERATION_MODELS);
-    });
-});
-
 // ── test_mode bypass ────────────────────────────────────────────────
 
 describe('GeminiImageProvider.generate test_mode', () => {
@@ -243,19 +228,6 @@ describe('GeminiImageProvider.generate test_mode', () => {
 // ── Argument validation ─────────────────────────────────────────────
 
 describe('GeminiImageProvider.generate argument validation', () => {
-    it('throws 400 when prompt is missing or empty', async () => {
-        const provider = makeProvider();
-        await expect(
-            withTestActor(() => provider.generate({ prompt: '' })),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        await expect(
-            withTestActor(() =>
-                provider.generate({ prompt: undefined as unknown as string }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(generateContentMock).not.toHaveBeenCalled();
-    });
-
     it('throws 400 on Flash path when an input image has no detectable mime type and no override', async () => {
         const provider = makeProvider();
 

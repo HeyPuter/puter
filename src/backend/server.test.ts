@@ -132,7 +132,7 @@ describe('PuterServer host header validation', () => {
             `api.puter.localhost:${port}`,
             `anything.puter.localhost:${port}`,
         ]) {
-            const res = await request('/healthcheck', { host });
+            const res = await request('/', { host });
             expect(res.status).not.toBe(400);
         }
     });

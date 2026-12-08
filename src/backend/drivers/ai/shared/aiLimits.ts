@@ -104,3 +104,11 @@ export const AI_CHAT_MAX_PUTER_FILE_PARTS = 1500;
 
 /** Stored size of all of one chat request's Puter file parts together. */
 export const AI_CHAT_MAX_PUTER_FILE_BYTES = 128 * 1024 * 1024;
+
+// -- Chat token count ---------------------------------------------------
+
+/**
+ * How long the credit gate waits for a vendor's prompt token count before it
+ * prices the request on its own estimate.
+ */
+export const AI_CHAT_TOKEN_COUNT_TIMEOUT_MS = 5000;

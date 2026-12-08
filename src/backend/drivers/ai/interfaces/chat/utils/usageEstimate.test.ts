@@ -20,10 +20,12 @@
 import { describe, expect, it } from 'vitest';
 import {
     estimateOutputTokens,
+    estimatePrompt,
     estimatePromptTokens,
     estimateTextTokens,
-    estimateToolTokens,
+    UNMEASURED_ATTACHMENT_TOKENS,
 } from './usageEstimate.js';
+import { buildPdf } from '../../../../../testFixtures/pdf.js';
 
 // A ~150KB base64 payload — the shape a client sends video frames in.
 const base64Image = (bytes: number) =>
@@ -311,19 +313,431 @@ describe('estimatePromptTokens compaction blocks', () => {
     });
 });
 
-describe('estimateToolTokens', () => {
-    it('is zero for no tools', () => {
-        expect(estimateToolTokens(undefined)).toBe(0);
-        expect(estimateToolTokens([])).toBe(0);
+describe('estimatePromptTokens documents', () => {
+    const prose = 'The quick brown fox jumps over the lazy dog. '.repeat(2000);
+    const withDocument = (document: Record<string, unknown>) => [
+        { role: 'user', content: [{ type: 'document', ...document }] },
+    ];
+    const pdf = (pages: number) => buildPdf(pages).toString('base64');
+
+    it('counts a text source as the text it holds', () => {
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'text',
+                        media_type: 'text/plain',
+                        data: prose,
+                    },
+                }),
+            ),
+        ).toBe(estimateTextTokens(prose));
     });
 
-    it('estimates from the serialized JSON', () => {
+    it('counts a content source by its parts', () => {
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: {
+                        type: 'content',
+                        content: [
+                            { type: 'text', text: prose },
+                            { type: 'text', text: 'a second block' },
+                        ],
+                    },
+                }),
+            ),
+        ).toBe(
+            estimatePromptTokens([
+                { role: 'user', content: prose },
+                { role: 'user', content: 'a second block' },
+            ]),
+        );
+        expect(
+            estimatePromptTokens(
+                withDocument({ source: { type: 'content', content: prose } }),
+            ),
+        ).toBe(estimateTextTokens(prose));
+    });
+
+    it('counts a document title and context', () => {
+        const source = { type: 'text', media_type: 'text/plain', data: 'body' };
+        expect(
+            estimatePromptTokens(
+                withDocument({ source, title: 'Report', context: prose }),
+            ),
+        ).toBeGreaterThan(estimateTextTokens(prose));
+    });
+
+    it('charges a PDF at least a page rate for each page it holds', async () => {
+        const document = (data: string) =>
+            withDocument({
+                source: { type: 'base64', media_type: 'application/pdf', data },
+            });
+        expect((await estimatePrompt(document(pdf(40)))).tokens).toBe(
+            40 * 2500,
+        );
+        const packed = buildPdf(12, { objectStream: true }).toString('base64');
+        expect((await estimatePrompt(document(packed))).tokens).toBe(12 * 2500);
+        expect(
+            (
+                await estimatePrompt([
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'image_url',
+                                image_url: {
+                                    url: `data:application/pdf;base64,${pdf(3)}`,
+                                },
+                            },
+                        ],
+                    },
+                ])
+            ).tokens,
+        ).toBe(3 * 2500);
+        expect(estimatePromptTokens(document(pdf(40)))).toBeLessThan(2500);
+    });
+
+    it('scans a bounded amount of PDF per prompt', async () => {
+        // 9 MiB of padding ahead of the pages puts them past the scan.
+        const padded = Buffer.concat([
+            Buffer.from('%PDF-1.4\n'),
+            Buffer.alloc(9 * 1024 * 1024, 0x20),
+            Buffer.from('1 0 obj << /Type /Page >> endobj\n'.repeat(5000)),
+        ]).toString('base64');
+        const source = (data: string) => ({
+            type: 'document',
+            source: { type: 'base64', media_type: 'application/pdf', data },
+        });
+        const alone = [{ role: 'user', content: [source(padded)] }];
+        expect((await estimatePrompt(alone)).tokens).toBe(
+            estimatePromptTokens(alone),
+        );
+        // A second PDF in the same prompt has no budget left to be scanned.
+        const both = [
+            { role: 'user', content: [source(padded), source(pdf(40))] },
+        ];
+        expect((await estimatePrompt(both)).tokens).toBe(
+            estimatePromptTokens(both),
+        );
+    });
+
+    it('keeps the byte rate for a PDF whose pages it cannot find', async () => {
+        const data = Buffer.concat([
+            Buffer.from('%PDF-1.7\n'),
+            Buffer.alloc(300_000, 0x41),
+        ]).toString('base64');
+        expect(
+            (
+                await estimatePrompt(
+                    withDocument({
+                        source: {
+                            type: 'base64',
+                            media_type: 'application/pdf',
+                            data,
+                        },
+                    }),
+                )
+            ).tokens,
+        ).toBe(Math.ceil(300_009 / 150));
+    });
+
+    it('charges a document it cannot read the flat estimate', () => {
+        expect(
+            estimatePromptTokens(
+                withDocument({
+                    source: { type: 'url', url: 'https://example.com/a.pdf' },
+                }),
+            ),
+        ).toBe(UNMEASURED_ATTACHMENT_TOKENS);
+        expect(
+            estimatePromptTokens(
+                withDocument({ source: { type: 'file', file_id: 'file_1' } }),
+            ),
+        ).toBe(UNMEASURED_ATTACHMENT_TOKENS);
+    });
+});
+
+describe('estimatePrompt', () => {
+    it('adds the tool list, as its JSON, to the message estimate', async () => {
+        const messages = [{ role: 'user', content: 'hello there' }];
         const tools = [
             { name: 'lookup', input_schema: { type: 'object' } },
             { name: 'search', input_schema: { type: 'object' } },
         ];
-        expect(estimateToolTokens(tools)).toBe(
-            estimateTextTokens(JSON.stringify(tools)),
+        expect((await estimatePrompt(messages, tools)).tokens).toBe(
+            estimatePromptTokens(messages) +
+                estimateTextTokens(JSON.stringify(tools)),
+        );
+        expect((await estimatePrompt(messages, [])).tokens).toBe(
+            estimatePromptTokens(messages),
+        );
+    });
+
+    it('bounds text at a token a byte', async () => {
+        const text = '漢字'.repeat(1000);
+        const tools = [{ name: 'lookup' }];
+        const { tokens, ceiling } = await estimatePrompt(
+            [
+                { role: 'user', content: text },
+                { role: 'user', content: [{ type: 'text', text: 'plain' }] },
+            ],
+            tools,
+        );
+        expect(ceiling).toBe(
+            Buffer.byteLength(text) +
+                Buffer.byteLength('plain') +
+                Buffer.byteLength(JSON.stringify(tools)),
+        );
+        expect(ceiling).toBeGreaterThan(tokens);
+    });
+
+    it('bounds an image at the most a provider bills for one', async () => {
+        const image = (url: string) => [
+            { role: 'user', content: [{ type: 'image_url', image_url: { url } }] },
+        ];
+        expect((await estimatePrompt(image(base64Image(1500)))).ceiling).toBe(5000);
+        const large = await estimatePrompt(image(base64Image(3_000_000)));
+        expect(large.ceiling).toBe(large.tokens);
+    });
+
+    it('adds only the flat estimate for a part no counter can read', async () => {
+        const { tokens, ceiling } = await estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'https://example.com/cat.png' },
+                    },
+                    { puter_path: '/user/Desktop/scan.pdf' },
+                    {
+                        type: 'video_url',
+                        video_url: { url: 'https://example.com/clip.mp4' },
+                    },
+                ],
+            },
+        ]);
+        expect(tokens).toBe(3 * UNMEASURED_ATTACHMENT_TOKENS);
+        expect(ceiling).toBe(tokens);
+    });
+
+    it('counts the IDs, names and arguments of tool calls kept beside an assistant message’s text', async () => {
+        const args = 'word '.repeat(1600);
+        const toolCalls = [
+            {
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'write', arguments: args },
+                // Vendor metadata a provider may drop is not counted.
+                extra_content: { google: { thought_signature: 'x'.repeat(16_000) } },
+            },
+        ];
+        const text = [{ type: 'text', text: 'ok' }];
+        const alone = await estimatePrompt([{ role: 'assistant', content: text }]);
+        const withCalls = await estimatePrompt([
+            { role: 'assistant', content: text, tool_calls: toolCalls },
+        ]);
+        expect(withCalls.tokens - alone.tokens).toBe(
+            estimateTextTokens('call_1') +
+                estimateTextTokens('write') +
+                estimateTextTokens(args),
+        );
+        expect(withCalls.ceiling - alone.ceiling).toBe(
+            Buffer.byteLength('call_1write') + Buffer.byteLength(args),
+        );
+    });
+
+    it('bounds tool examples it leaves out of the estimate', async () => {
+        const tool = {
+            type: 'function',
+            function: { name: 'lookup', parameters: { type: 'object' } },
+        };
+        const examples = [{ input: { query: 'word '.repeat(400) } }];
+        const withExamples = await estimatePrompt(
+            [],
+            [{ ...tool, input_examples: examples }],
+        );
+        expect(withExamples.tokens).toBe(
+            (await estimatePrompt([], [tool])).tokens,
+        );
+        expect(withExamples.ceiling).toBe(
+            Buffer.byteLength(
+                JSON.stringify([{ ...tool, input_examples: examples }]),
+            ),
+        );
+    });
+
+    it('counts an attachment that carries a caption', async () => {
+        const url = base64Image(1500);
+        const captioned = await estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    { type: 'image_url', image_url: { url }, text: 'a cat' },
+                ],
+            },
+        ]);
+        const apart = await estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    { type: 'text', text: 'a cat' },
+                    { type: 'image_url', image_url: { url } },
+                ],
+            },
+        ]);
+        expect(captioned).toEqual(apart);
+        expect(captioned.media).toBe(true);
+        const audio = await estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'input_audio',
+                        input_audio: { data: 'AAAA', format: 'wav' },
+                        text: 'a cat',
+                    },
+                ],
+            },
+        ]);
+        expect(audio.ceiling).toBe(Number.POSITIVE_INFINITY);
+        expect(audio.media).toBe(true);
+    });
+
+    it('reads a text part as its text alone', async () => {
+        const ok = await estimatePrompt([
+            { role: 'user', content: [{ type: 'text', text: 'ok' }] },
+        ]);
+        expect(
+            await estimatePrompt([
+                {
+                    role: 'user',
+                    content: [{ type: 'text', text: 'ok', data: 'AAAA' }],
+                },
+            ]),
+        ).toEqual(ok);
+    });
+
+    it('counts a tool call block’s ID and name with its input', async () => {
+        const call = async (id: string) =>
+            (await estimatePrompt([
+                {
+                    role: 'assistant',
+                    content: [
+                        { type: 'tool_use', id, name: 'write', input: { a: 1 } },
+                    ],
+                },
+            ])).ceiling;
+        expect((await call('call_' + 'x'.repeat(32))) - (await call('call_'))).toBe(
+            32,
+        );
+    });
+
+    it('tells a prompt with media from a text-only one', async () => {
+        const mediaOf = async (content: unknown) =>
+            (await estimatePrompt([{ role: 'user', content }])).media;
+        expect(await mediaOf('hello')).toBe(false);
+        expect(
+            await mediaOf([
+                { type: 'text', text: 'hello' },
+                { type: 'tool_result', tool_use_id: 'call_1', content: 'found' },
+                {
+                    type: 'tool_result',
+                    tool_use_id: 'call_2',
+                    content: [{ type: 'text', text: 'found' }],
+                },
+            ]),
+        ).toBe(false);
+        for (const part of [
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+            {
+                type: 'document',
+                source: { type: 'text', media_type: 'text/plain', data: 'hi' },
+            },
+            {
+                type: 'tool_result',
+                tool_use_id: 'call_1',
+                content: [{ type: 'search_result', source: 'https://example.com' }],
+            },
+            {
+                type: 'document',
+                source: {
+                    type: 'base64',
+                    media_type: 'application/pdf',
+                    data: 'JVBERi0xLjQK',
+                },
+            },
+            { puter_path: '/user/Desktop/notes.txt' },
+            { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } },
+            {
+                type: 'tool_result',
+                tool_use_id: 'call_1',
+                content: [
+                    {
+                        type: 'image',
+                        source: { type: 'url', url: 'https://example.com/a.png' },
+                    },
+                ],
+            },
+        ]) {
+            expect(await mediaOf([part])).toBe(true);
+        }
+    });
+
+    it('reads a data URI scheme in any case', async () => {
+        const ceilingOf = async (url: string) =>
+            (
+                await estimatePrompt([
+                    { role: 'user', content: [{ type: 'video_url', video_url: { url } }] },
+                ])
+            ).ceiling;
+        expect(await ceilingOf('DATA:video/mp4;base64,AAAA')).toBe(
+            Number.POSITIVE_INFINITY,
+        );
+        const image = await estimatePrompt([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'DATA:image/png;base64,AAAA' },
+                    },
+                ],
+            },
+        ]);
+        expect(image.tokens).toBe(1);
+        expect(image.ceiling).toBe(5000);
+    });
+
+    it('has no bound for inline media that is not an image, or a part it does not know', async () => {
+        const ceilingOf = async (part: Record<string, unknown>) =>
+            (await estimatePrompt([{ role: 'user', content: [part] }])).ceiling;
+        expect(
+            await ceilingOf({
+                type: 'document',
+                source: {
+                    type: 'base64',
+                    media_type: 'application/pdf',
+                    data: 'JVBERi0xLjQK',
+                },
+            }),
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(
+            await ceilingOf({
+                type: 'image_url',
+                image_url: { url: 'data:video/mp4;base64,AAAA' },
+            }),
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(
+            await ceilingOf({
+                type: 'video_url',
+                video_url: { url: 'data:video/mp4;base64,AAAA' },
+            }),
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(await ceilingOf({ type: 'web_search_tool_result', content: [] })).toBe(
+            Number.POSITIVE_INFINITY,
         );
     });
 });

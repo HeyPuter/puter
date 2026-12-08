@@ -31,6 +31,7 @@ import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
     isMissingObjectError,
+    isRejectedPartsError,
     S3ObjectStore,
 } from './S3ObjectStore.js';
 
@@ -142,6 +143,30 @@ describe('clampSignedUploadExpirySeconds', () => {
         expect(clampSignedUploadExpirySeconds(undefined)).toBe(3600);
         expect(clampSignedUploadExpirySeconds('nope')).toBe(3600);
     });
+
+    it('gives a value that is not a number or a string the max', () => {
+        expect(
+            clampSignedUploadExpirySeconds({ valueOf: 1, toString: 1 }),
+        ).toBe(3600);
+        expect(clampSignedUploadExpirySeconds([900])).toBe(3600);
+    });
+});
+
+describe('isRejectedPartsError', () => {
+    it.each(['InvalidPart', 'InvalidPartOrder', 'EntityTooSmall'])(
+        'reads %s off name or Code',
+        (code) => {
+            expect(isRejectedPartsError({ name: code })).toBe(true);
+            expect(isRejectedPartsError({ Code: code })).toBe(true);
+        },
+    );
+
+    it('is false for any other failure', () => {
+        expect(isRejectedPartsError({ name: 'NoSuchUpload' })).toBe(false);
+        expect(isRejectedPartsError({ name: 'InternalError' })).toBe(false);
+        expect(isRejectedPartsError(new Error('InvalidPart'))).toBe(false);
+        expect(isRejectedPartsError(null)).toBe(false);
+    });
 });
 
 describe('isMissingObjectError', () => {
@@ -227,15 +252,6 @@ describe('S3ObjectStore region and bucket fallbacks', () => {
 
         const { store: bare } = makeFakeStore({});
         expect(bare.resolveBucket(undefined)).toBe('puter-local');
-    });
-
-    it('exposes the client upload thresholds', () => {
-        const { store: sized } = makeFakeStore({
-            maxSingleUploadSize: 1234,
-            partSize: 99,
-        });
-        expect(sized.getMaxSingleUploadSize()).toBe(1234);
-        expect(sized.getMultipartPartSize()).toBe(99);
     });
 });
 

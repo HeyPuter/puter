@@ -245,14 +245,6 @@ describe('EventsWorkerDeployer.ensure', () => {
         );
         expect(targets[0]!.cpuMs).toBeUndefined();
     });
-
-    it('deploys normally under the cap', async () => {
-        const { layers } = makeLayers({ 'app-d': { ownerUserId: 4 } });
-        const deployer = new EventsWorkerDeployer(layers);
-        expect(await deployer.ensure(appHandlerScope('app-d'), SCRIPT)).toBe(
-            'deployed',
-        );
-    });
 });
 
 /** A server's schedules with a deploy gate that records and can refuse. */

@@ -109,6 +109,11 @@ export interface OpenAICompatOptions {
         only?: string[];
         toolChoiceAutoOnly?: boolean;
     };
+    /**
+     * Forward `web_search`/`web_search_preview` tools. Set only when the bill
+     * covers the searches: an upstream-reported cost or a per-search price.
+     */
+    webSearch?: boolean;
     /** Strip Anthropic-only message shape first (`toOpenAIChatMessages`). */
     stripAnthropicShape?: boolean | 'keepCacheControl';
     /** Inline http(s) image URLs for every model, or only vision models. */
@@ -199,16 +204,11 @@ export class OpenAICompatProvider implements IChatProvider {
                     options.stripAnthropicShape === 'keepCacheControl',
             });
         }
-        messages = this.prepareMessages(
-            await OpenAIUtil.process_input_messages(messages, {
-                preserveToolCallOrder: this.preservesToolCallOrder(model),
-                keepExtraContent: this.keepsToolCallExtraContent(model),
-                keepAssistantContent: this.preservesAssistantContent(model),
-            }),
-            model,
-        );
+        messages = await this.processMessages(messages, model);
 
-        const tools = args.tools ? toolsToWire(args.tools, 'chat') : undefined;
+        const tools = args.tools
+            ? toolsToWire(args.tools, 'chat', { webSearch: options.webSearch })
+            : undefined;
         const maxTokens = args.max_tokens ?? options.defaultMaxTokens;
         const streamUsage = options.streamUsage ?? true;
         const shared: Record<string, unknown> = {
@@ -365,6 +365,24 @@ export class OpenAICompatProvider implements IChatProvider {
      */
     protected preservesAssistantContent(_model: IChatModel): boolean {
         return false;
+    }
+
+    /**
+     * `messages` as this provider sends them, past the steps every request
+     * takes; `process_input_messages` rewrites them in place.
+     */
+    protected async processMessages(
+        messages: PuterMessage[],
+        model: IChatModel,
+    ): Promise<PuterMessage[]> {
+        return this.prepareMessages(
+            await OpenAIUtil.process_input_messages(messages, {
+                preserveToolCallOrder: this.preservesToolCallOrder(model),
+                keepExtraContent: this.keepsToolCallExtraContent(model),
+                keepAssistantContent: this.preservesAssistantContent(model),
+            }),
+            model,
+        );
     }
 
     /** Last pass over the messages, after `process_input_messages`. */

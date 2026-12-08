@@ -169,6 +169,21 @@ describe('extractPuterHostedSubdomain', () => {
         ).toBe('myapp');
     });
 
+    it('reads a host with a trailing dot as the same host', () => {
+        expect(
+            extractPuterHostedSubdomain('https://myapp.puter.site./', CONFIG),
+        ).toBe('myapp');
+        expect(
+            extractPuterHostedSubdomain(
+                'https://a.site.puter.localhost..:8080/x',
+                CONFIG,
+            ),
+        ).toBe('a');
+        expect(
+            extractPuterHostedSubdomain('https://puter.site./', CONFIG),
+        ).toBeNull();
+    });
+
     it('prefers the longest matching hosting domain', () => {
         // `x.site.puter.localhost` ends with both `site.puter.localhost`
         // and (hypothetically) a shorter configured suffix. Longest wins,

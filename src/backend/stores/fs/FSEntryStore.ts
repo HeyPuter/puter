@@ -3334,34 +3334,32 @@ export class FSEntryStore extends PuterStore {
      * One page of the children of `parents`, by parent and then id; pass the
      * previous page's last row as `after`. Keyed by `parent_uid`, which every
      * row carries (old rows have no `parent_id`); on MySQL and SQLite its index
-     * ends in the id, so a page reads only its own rows. Owner-blind.
+     * ends in the id, so a page reads only its own rows. Owner-blind. `primary`
+     * reads the primary, for checks a lagging replica must not pass.
      */
     async listChildrenOfParents(
         parents: FSEntry[],
-        options: {
-            limit: number;
-            after?: FSEntry | null;
-            /** Read the primary: a teardown must not take lag for emptiness. */
-            fromPrimary?: boolean;
-        },
+        options: { limit: number; after?: FSEntry | null; primary?: boolean },
     ): Promise<FSEntry[]> {
         if (parents.length === 0) return [];
         const { after } = options;
         const seek = after
             ? 'AND (parent_uid > ? OR (parent_uid = ? AND id > ?))'
             : '';
-        const db = this.clients.db;
-        const rows = (await (options.fromPrimary ? db.pread : db.read).call(
-            db,
-            `SELECT ${this.#selectFsentriesColumns()} FROM fsentries
+        const sql = `SELECT ${this.#selectFsentriesColumns()} FROM fsentries
              WHERE parent_uid IN (${parents.map(() => '?').join(', ')}) ${seek}
-             ORDER BY parent_uid, id LIMIT ?`,
-            [
-                ...parents.map((parent) => parent.uuid),
-                ...(after ? [after.parentUid, after.parentUid, after.id] : []),
-                Math.max(1, options.limit),
-            ],
-        )) as unknown as FSEntryRow[];
+             ORDER BY parent_uid, id LIMIT ?`;
+        const params = [
+            ...parents.map((parent) => parent.uuid),
+            ...(after ? [after.parentUid, after.parentUid, after.id] : []),
+            Math.max(1, options.limit),
+        ];
+        const rows = (options.primary
+            ? await this.clients.db.pread(sql, params)
+            : await this.clients.db.read(
+                  sql,
+                  params,
+              )) as unknown as FSEntryRow[];
         const parentPaths = new Map(
             parents.map((parent) => [parent.uuid, parent.path]),
         );

@@ -50,6 +50,7 @@ import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
+import { UNMEASURED_ATTACHMENT_TOKENS } from '../../../interfaces/chat/utils/usageEstimate.js';
 import { GEMINI_MODELS } from './models.js';
 import { GeminiChatProvider } from './GeminiChatProvider.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
@@ -188,19 +189,6 @@ describe('GeminiChatProvider model catalog', () => {
         expect(ids).toContain('gemini-2.5-flash');
         expect(ids).toContain('google/gemini-2.5-flash');
     });
-
-    // The assertion above is blind to duplicates: toContain passes just as
-    // happily on a doubled id, and a doubled id is not hypothetical here --
-    // gemini-3.7-flash was once declared twice with two different cache
-    // prices. Catalog-wide uniqueness is enforced for every provider in
-    // interfaces/chat/modelCatalogs.test.ts; this checks the other end, that the
-    // provider actually routes through the deduplicating helper rather than
-    // flattening the catalog itself.
-    it('list() emits every id exactly once', async () => {
-        const { provider } = makeProvider();
-        const ids = modelLookupNames(await provider.models());
-        expect(ids).toHaveLength(new Set(ids).size);
-    });
 });
 
 // ── Request shape ──────────────────────────────────────────────────
@@ -289,6 +277,22 @@ describe('GeminiChatProvider.complete request shape', () => {
 
         const [args] = createMock.mock.calls[0]!;
         expect('cache_control' in args.messages[0]).toBe(false);
+    });
+
+    it('forwards a web_search tool, metered as a grounding request', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'gemini-2.5-flash',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'web_search' }],
+            } as never),
+        );
+
+        const [args] = createMock.mock.calls[0]!;
+        expect(args.tools).toEqual([{ type: 'web_search' }]);
     });
 
     it('replays a tool call with its thought signature', async () => {
@@ -487,6 +491,41 @@ describe('GeminiChatProvider video and audio parts', () => {
         );
 
         expect(createMock.mock.calls.at(-1)![0].messages[0].content).toEqual([
+            {
+                type: 'input_audio',
+                input_audio: { data: 'YXVkaW8=', format: 'mp3' },
+            },
+        ]);
+    });
+
+    it('reads a data URL scheme in any case', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+        const video = 'DATA:video/mp4;base64,dmlkZW8=';
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'gemini-3.5-flash',
+                messages: [
+                    {
+                        role: 'user',
+                        content: [
+                            { type: 'video_url', video_url: { url: video } },
+                            {
+                                type: 'input_audio',
+                                input_audio: {
+                                    data: 'Data:audio/mpeg;base64,YXVkaW8=',
+                                    format: 'mpeg',
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+
+        expect(createMock.mock.calls.at(-1)![0].messages[0].content).toEqual([
+            { type: 'image_url', image_url: { url: video } },
             {
                 type: 'input_audio',
                 input_audio: { data: 'YXVkaW8=', format: 'mp3' },
@@ -1295,13 +1334,288 @@ describe('GeminiChatProvider.complete error mapping', () => {
     });
 });
 
-// ── Moderation ──────────────────────────────────────────────────────
+describe('GeminiChatProvider.countTokens', () => {
+    const MODEL = 'gemini-2.5-flash';
+    const COUNT_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:countTokens`;
+    const PNG = 'iVBORw0KGgo=';
 
-describe('GeminiChatProvider.checkModeration', () => {
-    it('throws — Gemini provider does not implement moderation', () => {
+    const answerWith = (totalTokens: unknown) =>
+        vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(Response.json({ totalTokens }));
+
+    const sentBody = (fetchSpy: MockInstance<typeof fetch>) =>
+        JSON.parse(String(fetchSpy.mock.calls[0]![1]!.body));
+
+    const request = () => ({
+        model: MODEL,
+        max_tokens: 500,
+        messages: [
+            { role: 'system', content: 'be brief' },
+            {
+                role: 'user',
+                cache_control: { type: 'ephemeral' },
+                content: [
+                    { type: 'text', text: 'what is in these?' },
+                    {
+                        type: 'image_url',
+                        image_url: { url: `data:image/png;base64,${PNG}` },
+                    },
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'https://example.com/cat.png' },
+                    },
+                    {
+                        type: 'video_url',
+                        video_url: { url: 'https://example.com/clip.mp4' },
+                    },
+                    { puter_path: '/user/Desktop/scan.pdf' },
+                ],
+            },
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'text', text: 'looking it up' },
+                    {
+                        type: 'tool_use',
+                        id: 'call_1',
+                        name: 'lookup',
+                        input: { query: 'cats' },
+                    },
+                ],
+            },
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'tool_result',
+                        tool_use_id: 'call_1',
+                        content: 'a cat',
+                    },
+                ],
+            },
+        ],
+        tools: [
+            {
+                type: 'function',
+                function: {
+                    name: 'lookup',
+                    description: 'Looks things up',
+                    parameters: {
+                        type: 'object',
+                        properties: { query: { type: 'string' } },
+                    },
+                },
+            },
+        ],
+    });
+
+    it('counts the request generateContent would be sent', async () => {
         const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
+        const fetchSpy = answerWith(321);
+
+        const tokens = await provider.countTokens!(request() as never);
+
+        // The remote image, the remote video and the Puter file.
+        expect(tokens).toBe(321 + 3 * UNMEASURED_ATTACHMENT_TOKENS);
+        const [url, init] = fetchSpy.mock.calls[0]!;
+        expect(url).toBe(COUNT_URL);
+        expect(new Headers(init!.headers).get('x-goog-api-key')).toBe(
+            'test-key',
         );
+        const { generateContentRequest: sent } = sentBody(fetchSpy);
+        expect(sent.model).toBe(`models/${MODEL}`);
+        expect(sent.systemInstruction).toEqual({
+            parts: [{ text: 'be brief' }],
+        });
+        expect(sent.tools).toEqual([
+            {
+                functionDeclarations: [
+                    {
+                        name: 'lookup',
+                        description: 'Looks things up',
+                        parametersJsonSchema: {
+                            type: 'object',
+                            properties: { query: { type: 'string' } },
+                        },
+                    },
+                ],
+            },
+        ]);
+        expect(sent.contents.map((c: { role: string }) => c.role)).toEqual([
+            'user',
+            'model',
+            'user',
+        ]);
+        const [first, call, result] = sent.contents;
+        expect(first.parts[0]).toEqual({ text: 'what is in these?' });
+        expect(first.parts[1]).toEqual({
+            inlineData: { mimeType: 'image/png', data: PNG },
+        });
+        expect(JSON.stringify(first.parts)).not.toContain('example.com');
+        // Text beside a replayed tool call isn't sent, so it isn't counted.
+        expect(call.parts).toHaveLength(1);
+        expect(call.parts[0].functionCall).toMatchObject({
+            name: 'lookup',
+            args: { query: 'cats' },
+        });
+        expect(result.parts[0].functionResponse).toMatchObject({
+            name: 'lookup',
+            response: { result: 'a cat' },
+        });
+    });
+
+    it('leaves the request as it was', async () => {
+        const { provider } = makeProvider();
+        answerWith(321);
+        const args = request();
+        const before = structuredClone(args);
+
+        await provider.countTokens!(args as never, { preflight: true });
+
+        expect(args).toEqual(before);
+    });
+
+    it('leaves tool calls kept beside text as they were', async () => {
+        const { provider } = makeProvider();
+        answerWith(321);
+        const toolCalls = [
+            {
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'lookup', arguments: '{}' },
+            },
+        ];
+        const args = {
+            model: MODEL,
+            messages: [
+                { role: 'user', content: 'look twice' },
+                {
+                    role: 'assistant',
+                    content: [
+                        { type: 'text', text: 'looking' },
+                        {
+                            type: 'tool_use',
+                            id: 'call_2',
+                            name: 'lookup',
+                            input: {},
+                        },
+                    ],
+                    tool_calls: toolCalls,
+                },
+            ],
+        };
+
+        await provider.countTokens!(args as never, { preflight: true });
+
+        expect(args.messages[1]!.tool_calls).toHaveLength(1);
+        expect(args.messages[1]!.content).toHaveLength(2);
+    });
+
+    it('counts text blocks a completion keeps', async () => {
+        const { provider } = makeProvider();
+        const fetchSpy = answerWith(321);
+        const header = 'x-anthropic-billing-header: cc_version=2.1';
+
+        await provider.countTokens!({
+            model: MODEL,
+            messages: [
+                {
+                    role: 'user',
+                    content: [
+                        { type: 'text', text: header },
+                        { type: 'text', text: 'hello' },
+                    ],
+                },
+            ],
+        } as never);
+
+        expect(
+            JSON.stringify(sentBody(fetchSpy).generateContentRequest.contents),
+        ).toContain(header);
+    });
+
+    it('fails on a reply without a count', async () => {
+        const { provider } = makeProvider();
+        answerWith(undefined);
+
+        await expect(
+            provider.countTokens!(request() as never),
+        ).rejects.toMatchObject({ statusCode: 502 });
+    });
+
+    it('is not offered through a custom endpoint', () => {
+        const provider = new GeminiChatProvider(
+            { apiKey: 'test-key', apiBaseUrl: 'https://proxy.example.com/v1/' },
+            server.services.metering,
+        );
+        expect(provider.countTokens).toBeUndefined();
+    });
+});
+
+describe('GeminiChatProvider.requestPricing', () => {
+    const model = (id: string) => GEMINI_MODELS.find((m) => m.id === id)!;
+    const withPart = (part: Record<string, unknown>) => ({
+        messages: [
+            { role: 'user', content: [{ type: 'text', text: 'what is this?' }, part] },
+        ],
+    });
+    const audio = withPart({
+        type: 'input_audio',
+        input_audio: { data: 'AAAA', format: 'wav' },
+    });
+    const video = withPart({
+        type: 'video_url',
+        video_url: { url: 'data:video/mp4;base64,AAAA' },
+    });
+
+    it('prices a prompt with audio or video at the audio rate', () => {
+        const { provider } = makeProvider();
+        const flash = model('gemini-2.5-flash');
+        expect(provider.requestPricing(audio as never, flash).inputKey).toBe(
+            'audio_tokens',
+        );
+        expect(provider.requestPricing(video as never, flash).inputKey).toBe(
+            'audio_tokens',
+        );
+        expect(
+            provider.requestPricing(
+                { messages: [{ role: 'user', content: 'hi' }] } as never,
+                flash,
+            ).inputKey,
+        ).toBeUndefined();
+    });
+
+    it('keeps the prompt rate for a model without an audio rate, or through a custom endpoint', () => {
+        const { provider } = makeProvider();
+        expect(
+            provider.requestPricing(audio as never, model('gemini-2.5-pro'))
+                .inputKey,
+        ).toBeUndefined();
+        const proxied = new GeminiChatProvider(
+            { apiKey: 'test-key', apiBaseUrl: 'https://proxy.example.com/v1/' },
+            server.services.metering,
+        );
+        expect(
+            proxied.requestPricing(video as never, model('gemini-2.5-flash'))
+                .inputKey,
+        ).toBeUndefined();
+    });
+
+    it('never has an audio rate below the prompt rate', () => {
+        for (const m of GEMINI_MODELS) {
+            if (m.costs.audio_tokens === undefined) continue;
+            for (const costs of [
+                m.costs,
+                ...(m.pricingOverrides ?? []).map((o) => ({
+                    ...m.costs,
+                    ...o.costs,
+                })),
+            ]) {
+                expect(Number(costs.audio_tokens)).toBeGreaterThanOrEqual(
+                    Number(costs.prompt_tokens),
+                );
+            }
+        }
     });
 });

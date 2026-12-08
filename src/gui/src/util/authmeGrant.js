@@ -147,6 +147,17 @@ const hostnameOf = (value) => {
     }
 };
 
+/** The URL with its host's trailing dot dropped, or the value as given. */
+const withoutTrailingDot = (value) => {
+    try {
+        const url = new URL(value);
+        url.hostname = url.hostname.replace(/\.+$/, '');
+        return url.href;
+    } catch {
+        return value;
+    }
+};
+
 /**
  * Does the redirect land on a host this deployment serves?
  *
@@ -154,9 +165,9 @@ const hostnameOf = (value) => {
  * that app), and the API and WebDAV hosts serve users' files inline, so a
  * grant delivered to any of them reaches content the dialog doesn't name.
  * Hosts are compared by name, ignoring scheme, port and a trailing dot, and
- * every host under the deployment's domain counts. The configured relays are
- * the exception, and a loopback destination other than the GUI itself is the
- * user's own machine.
+ * every host under the deployment's domain counts, loopback names included. A
+ * configured relay is judged by the host it forwards the grant to, under either
+ * scheme, and any other loopback destination is the user's own machine.
  *
  * @param {string} redirectURL
  * @param {object} deployment
@@ -169,19 +180,27 @@ export const isDeploymentRedirect = (
     redirectURL,
     { domain, guiOrigins = [], relayOrigins = [] } = {},
 ) => {
-    if ( isListedOrigin(redirectURL, guiOrigins) ) return true;
-    if ( isListedOrigin(redirectURL, relayOrigins) ) return false;
-    if ( isLoopbackTarget(redirectURL) ) return false;
+    const undotted = withoutTrailingDot(redirectURL);
+    if ( isListedOrigin(undotted, guiOrigins.map(withoutTrailingDot)) ) return true;
+    if ( isListedOrigin(redirectURL, relayOrigins) ) {
+        const forwardsTo = forwardedDestination(redirectURL, relayOrigins);
+        return !!forwardsTo && ['http:', 'https:'].some(scheme =>
+            isDeploymentRedirect(`${scheme}//${forwardsTo}/`, { domain, guiOrigins }));
+    }
 
     const host = hostnameOf(redirectURL);
     if ( ! host ) return false;
-    const ownHosts = guiOrigins.map(hostnameOf).filter(Boolean);
-    if ( ownHosts.includes(host) ) return true;
-
+    // Read like the backend's `normalizeHost`: no leading dot, no port.
     const ownDomain = typeof domain === 'string'
-        ? domain.toLowerCase().replace(/\.+$/, '')
+        ? domain.trim().toLowerCase().replace(/^\./, '').split(':')[0]
+            .replace(/\.+$/, '')
         : '';
-    return !!ownDomain && (host === ownDomain || host.endsWith(`.${ownDomain}`));
+    // Checked before loopback: a local deployment's hosts are loopback names.
+    if ( ownDomain && (host === ownDomain || host.endsWith(`.${ownDomain}`)) ) {
+        return true;
+    }
+    if ( isLoopbackTarget(undotted) ) return false;
+    return guiOrigins.map(hostnameOf).filter(Boolean).includes(host);
 };
 
 /**

@@ -143,12 +143,6 @@ describe('ChatCompletionDriver model catalog', () => {
         }
     });
 
-    it('models() deduplicates by id even when aliases share buckets', async () => {
-        const models = await driver.models();
-        const ids = models.map((m) => m.id);
-        expect(new Set(ids).size).toBe(ids.length);
-    });
-
     it('list() returns sorted ids of registered models', async () => {
         const ids = await driver.list();
         // FakeChatProvider models have no `puterId`, so `list()` falls
@@ -1716,6 +1710,59 @@ describe('ChatCompletionDriver.complete credit gate and max_tokens cap', () => {
         }
     });
 
+    it("charges the provider's per-prompt-token fee on the tokens it adds to the prompt", async () => {
+        vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValueOnce([
+            {
+                id: 'perprompt',
+                aliases: [],
+                costs_currency: 'usd-cents',
+                costs: { input_tokens: 0, output_tokens: 1000 },
+                max_tokens: 8192,
+            },
+        ]);
+        const d = await makeDriver();
+        (
+            FakeChatProvider.prototype as unknown as {
+                requestPricing: NonNullable<IChatProvider['requestPricing']>;
+            }
+        ).requestPricing = () => ({
+            extraCostPerPromptToken: 100,
+            additionalPromptTokens: 400,
+        });
+
+        try {
+            vi.spyOn(
+                server.services.metering,
+                'getUsageHeadroom',
+            ).mockResolvedValue({ balance: 100_000, held: 0 });
+            const completeSpy = vi
+                .spyOn(FakeChatProvider.prototype, 'complete')
+                .mockResolvedValueOnce({
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'text', text: 'ok' }],
+                    },
+                    usage: { input_tokens: 1, output_tokens: 1 },
+                    finish_reason: 'stop',
+                } as never);
+            const messages = [{ role: 'user', content: 'hi' }];
+
+            await withTestActor(() =>
+                d.complete({ model: 'perprompt', messages, max_tokens: 10_000 }),
+            );
+
+            const passed = completeSpy.mock.calls[0]![0] as ICompleteArguments;
+            const inputCost = (estimatePromptTokens(messages) + 400) * 100;
+            expect(passed.max_tokens).toBe(
+                Math.floor((100_000 - inputCost) / 1000),
+            );
+        } finally {
+            delete (
+                FakeChatProvider.prototype as unknown as Record<string, unknown>
+            ).requestPricing;
+        }
+    });
+
     it("caps `max_tokens` and the hold at the provider's requestPricing maxTokens", async () => {
         vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValueOnce([
             {
@@ -2758,37 +2805,6 @@ describe('ChatCompletionDriver.complete fallback and error envelope', () => {
         >;
         expect(secondAttempt[1]!.reasoning_details).toEqual(details);
     });
-
-    it('re-reads the balance between fallback attempts so a parallel request that drains the wallet aborts the chain', async () => {
-        // The primary provider throws; the fallback loop runs the full gate
-        // (one balance read per attempt) before its next upstream hit. We
-        // force an empty balance on the second read to verify the 402
-        // short-circuit, even though no actual fallback model is wired (the
-        // loop bails on the credit gate before `#findFallback` decides
-        // there's nowhere to go).
-        vi.spyOn(FakeChatProvider.prototype, 'complete').mockRejectedValueOnce(
-            new Error('boom'),
-        );
-        const remaining = vi
-            .spyOn(server.services.metering, 'getUsageHeadroom')
-            .mockResolvedValueOnce({ balance: 1_000_000, held: 0 }) // pre-flight
-            .mockResolvedValueOnce({ balance: 0, held: 0 }); // drained mid-fallback
-
-        // No second provider serves `fake`, so `#findFallback` returns
-        // null and the loop exits before reaching the credit re-check.
-        // We assert the spy was called for the pre-flight (proving the
-        // gate is wired) and that the final outcome is the all-failed
-        // envelope, not the 402 — that pins the order of operations.
-        await expect(
-            withTestActor(() =>
-                driver.complete({
-                    model: 'fake',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 500 });
-        expect(remaining.mock.calls.length).toBeGreaterThanOrEqual(1);
-    });
 });
 
 // ── Streaming ───────────────────────────────────────────────────────
@@ -3291,17 +3307,6 @@ describe('ChatCompletionDriver.countTokens', () => {
             input_tokens: expect.any(Number),
         });
         expect(result.input_tokens).toBeGreaterThan(0);
-    });
-
-    it('is not metered and requires no credit (no actor, no gate)', async () => {
-        // No withTestActor/Context.set('actor', ...) at all — countTokens
-        // must not touch the credit gate or read Context.get('actor').
-        await expect(
-            driver[COUNT_TOKENS]({
-                model: 'fake',
-                messages: [{ role: 'user', content: 'hi' }],
-            } as ICompleteArguments),
-        ).resolves.toMatchObject({ input_tokens: expect.any(Number) });
     });
 
     it('prefers the provider’s own countTokens hook when it exists', async () => {

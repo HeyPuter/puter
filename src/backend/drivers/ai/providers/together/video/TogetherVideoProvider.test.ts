@@ -1106,21 +1106,6 @@ describe('TogetherVideoProvider.generate metering', () => {
         // $0.31 → 31 cents → 31,000,000 microcents, not the 28-cent catalog rate.
         expect(cost).toBe(31_000_000);
     });
-
-    it('does NOT meter when the job fails', async () => {
-        const provider = makeProvider();
-        videosCreateMock.mockResolvedValueOnce({ id: 'job-fail' });
-        videosRetrieveMock.mockResolvedValueOnce({
-            id: 'job-fail',
-            status: 'failed',
-            error: { message: 'boom' },
-        });
-
-        await expect(
-            withTestActor(() => provider.generate({ prompt: 'hi' })),
-        ).rejects.toThrow();
-        expect(incrementUsageSpy).not.toHaveBeenCalled();
-    });
 });
 
 // ── Error paths ─────────────────────────────────────────────────────

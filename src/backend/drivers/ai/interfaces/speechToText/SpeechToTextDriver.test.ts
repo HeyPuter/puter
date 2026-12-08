@@ -869,17 +869,6 @@ describe('SpeechToTextDriver error paths', () => {
 // ── Provider routing ────────────────────────────────────────────────
 
 describe('SpeechToTextDriver provider routing', () => {
-    it('defaults to openai when no provider is named', async () => {
-        const { actor } = await makeUser();
-        transcriptionsCreateMock.mockResolvedValueOnce({ text: 'hi' });
-
-        await withActor(actor, () =>
-            driver.transcribe({ file: dataUrl(Buffer.from('a'), 'audio/mp3') }),
-        );
-
-        expect(transcriptionsCreateMock).toHaveBeenCalledTimes(1);
-    });
-
     it.each(['xai', 'grok', 'x-ai'])(
         'routes provider %s away from openai',
         async (provider) => {

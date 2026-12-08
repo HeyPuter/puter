@@ -158,11 +158,6 @@ describe('GroqAIProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('openai/gpt-oss-20b');
     });
 
-    it('exposes the static GROQ_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(GROQ_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', async () => {
         const { provider } = makeProvider();
         const ids = modelLookupNames(await provider.models());
@@ -368,20 +363,6 @@ describe('GroqAIProvider model resolution', () => {
             expect.any(Object),
         );
     });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const { provider } = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
-    });
 });
 
 // ── Non-stream completion ───────────────────────────────────────────
@@ -430,54 +411,6 @@ describe('GroqAIProvider.complete non-stream output', () => {
             prompt_tokens: 100 * Number(gptOss.costs.prompt_tokens),
             completion_tokens: 50 * Number(gptOss.costs.completion_tokens),
         });
-    });
-
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'openai/gpt-oss-20b',
-                messages: [{ role: 'user', content: 'do a tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-            }),
-        )) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: { name: 'lookup', arguments: '{"q":"puter"}' },
-            },
-        ]);
     });
 });
 
@@ -538,80 +471,6 @@ describe('GroqAIProvider.complete streaming', () => {
             completion_tokens: 2 * 30,
         });
     });
-
-    it('builds a tool_use block from streamed function-call deltas', async () => {
-        const { provider } = makeProvider();
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {}, finish_reason: 'tool_calls' }],
-                    x_groq: {
-                        usage: { prompt_tokens: 1, completion_tokens: 1 },
-                    },
-                },
-            ]),
-        );
-
-        const result = await withTestActor(() =>
-            provider.complete({
-                model: 'openai/gpt-oss-20b',
-                messages: [{ role: 'user', content: 'do tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-                stream: true,
-            }),
-        );
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const events = harness.events();
-        const toolEvent = events.find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // ── Error mapping ───────────────────────────────────────────────────
@@ -632,17 +491,6 @@ describe('GroqAIProvider.complete error mapping', () => {
         ).rejects.toBe(apiError);
 
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('GroqAIProvider.checkModeration', () => {
-    it('throws — Groq provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });
 

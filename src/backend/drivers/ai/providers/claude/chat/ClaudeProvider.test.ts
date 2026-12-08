@@ -58,7 +58,11 @@ import { usageReadRecorder } from '../../../interfaces/chat/utils/usageReadsTest
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
 import { normalize_messages } from '../../../interfaces/chat/utils/Messages.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
-import { estimatePromptTokens } from '../../../interfaces/chat/utils/usageEstimate.js';
+import {
+    estimatePromptTokens,
+    estimateTextTokens,
+    UNMEASURED_ATTACHMENT_TOKENS,
+} from '../../../interfaces/chat/utils/usageEstimate.js';
 import { FILES_API_BETA } from './fileUpload.js';
 import { CLAUDE_MODELS } from './models.js';
 import { ANTHROPIC_USAGE_FIELDS, ClaudeProvider } from './ClaudeProvider.js';
@@ -274,16 +278,6 @@ describe('ClaudeProvider model catalog', () => {
         });
     });
 
-    it('returns claude-haiku-4-5-20251001 as the default', () => {
-        const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('claude-haiku-4-5-20251001');
-    });
-
-    it('exposes the static CLAUDE_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(CLAUDE_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', async () => {
         const { provider } = makeProvider();
         const ids = modelLookupNames(await provider.models());
@@ -408,6 +402,54 @@ describe('ClaudeProvider.complete request shape', () => {
             expect(args.betas).toBeUndefined();
         },
     );
+
+    it('sends the extended cache TTL beta for a 1h breakpoint, an advisor’s included', async () => {
+        const { provider } = makeProvider();
+        const ttl1h = { type: 'ephemeral', ttl: '1h' };
+        const betasFor = async (args: Record<string, unknown>) => {
+            messagesCreateMock.mockResolvedValueOnce(baseResponse);
+            await withTestActor(() =>
+                provider.complete({
+                    model: 'claude-haiku-4-5-20251001',
+                    messages: [{ role: 'user', content: 'hi' }],
+                    ...args,
+                } as never),
+            );
+            return messagesCreateMock.mock.calls.at(-1)![0].betas ?? [];
+        };
+
+        expect(await betasFor({ cacheControl: ttl1h })).toContain(
+            'extended-cache-ttl-2025-04-11',
+        );
+        expect(
+            await betasFor({
+                tools: [
+                    {
+                        type: 'advisor_20260301',
+                        model: 'claude-opus-4-8',
+                        caching: ttl1h,
+                    },
+                ],
+            }),
+        ).toContain('extended-cache-ttl-2025-04-11');
+        // A schema property named `cache_control` is not a breakpoint.
+        expect(
+            await betasFor({
+                tools: [
+                    {
+                        type: 'function',
+                        function: {
+                            name: 'lookup',
+                            parameters: {
+                                type: 'object',
+                                properties: { cache_control: ttl1h },
+                            },
+                        },
+                    },
+                ],
+            }),
+        ).not.toContain('extended-cache-ttl-2025-04-11');
+    });
 
     it('never forwards mcp_servers — sdkParams is an explicit field list', async () => {
         const { provider } = makeProvider();
@@ -1304,6 +1346,34 @@ describe('ClaudeProvider model resolution', () => {
         usage: { input_tokens: 1, output_tokens: 1 },
     };
 
+    it.each([
+        ['sonnet-5.5', 'claude-sonnet-5-5'],
+        ['sonnet-5-5', 'claude-sonnet-5-5'],
+        ['opus-5', 'claude-opus-5'],
+        ['fable-5.2', 'claude-fable-5-2'],
+        ['opus-4.5', 'claude-opus-4-5-20251101'],
+        ['haiku-5.5', 'claude-haiku-5-5'],
+    ])('resolves the short name %s to %s', async (model, id) => {
+        const { provider } = makeProvider();
+        messagesCreateMock.mockResolvedValueOnce(baseResponse);
+
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        expect(messagesCreateMock.mock.calls[0]![0].model).toBe(id);
+    });
+
+    it('gives every Claude model its name without the claude- prefix', () => {
+        for (const m of CLAUDE_MODELS) {
+            const short = m.id.replace(/^claude-/, '').replace(/-\d{8}$/, '');
+            expect(m.aliases).toContain(short);
+        }
+    });
+
     it('resolves an alias to its canonical id', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce(baseResponse);
@@ -1915,6 +1985,34 @@ describe('ClaudeProvider.complete streaming', () => {
         ).rejects.toBe(refused);
     });
 
+    it('restores uploaded file parts before a failed stream falls back', async () => {
+        const { provider } = makeProvider();
+        const { actor, path } = await makeUserWithFile();
+        filesUploadMock.mockResolvedValue({ id: 'file_failed_stream' });
+        const limited = Object.assign(new Error('Rate limit exceeded'), { status: 429 });
+        messagesStreamMock.mockReturnValueOnce({
+            ...makeStreamLike([]),
+            async *[Symbol.asyncIterator]() {
+                throw limited;
+            },
+        });
+        const part: Record<string, unknown> = { puter_path: path };
+        const result = await withTestActor(() => provider.complete({
+            model: 'claude-haiku-4-5-20251001',
+            messages: [{ role: 'user', content: [part] }],
+            stream: true,
+        }), actor);
+        const { chatStream } = makeCapturingChatStream();
+        if (!result.init_chat_stream) throw new Error('Expected a stream');
+        await expect(withTestActor(() => result.init_chat_stream!({ chatStream }), actor))
+            .rejects.toBe(limited);
+        expect(part).toEqual({ puter_path: path });
+        await result.finally_fn();
+        expect(filesDeleteMock).toHaveBeenCalledWith('file_failed_stream', {
+            betas: [FILES_API_BETA],
+        });
+    });
+
     it('deletes the uploaded files and hands back the puter_path when the stream is refused', async () => {
         const { provider } = makeProvider();
         const { actor, path } = await makeUserWithFile();
@@ -2491,17 +2589,6 @@ describe('ClaudeProvider.complete compaction', () => {
     });
 });
 
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('ClaudeProvider.checkModeration', () => {
-    it('throws — Claude provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not provided by claude/i,
-        );
-    });
-});
-
 // -- Metering ----------------------------------------------------
 
 describe('ClaudeProvider metering', () => {
@@ -2862,14 +2949,10 @@ describe('ClaudeProvider.requestPricing', () => {
     it('leaves token reservation keys to the selected catalog rate card', () => {
         const { provider } = makeProvider();
         expect(
-            provider.requestPricing({ speed: 'fast', tools: [] } as never, opus55, {
-                promptTokenEstimate: 10,
-            }),
+            provider.requestPricing({ speed: 'fast', tools: [] } as never, opus55),
         ).toEqual({});
         expect(
-            provider.requestPricing({ speed: 'fast', tools: [] } as never, haiku, {
-                promptTokenEstimate: 10,
-            }),
+            provider.requestPricing({ speed: 'fast', tools: [] } as never, haiku),
         ).toEqual({});
     });
 
@@ -2878,7 +2961,6 @@ describe('ClaudeProvider.requestPricing', () => {
         const pricing = provider.requestPricing(
             { tools: [{ type: 'web_search_20250305', max_uses: 2 }] } as never,
             haiku,
-            { promptTokenEstimate: 10 },
         );
         const expected = 2 * (Number(haiku.costs.web_search_requests) + 10_000 * Number(haiku.costs.input_tokens));
         expect(pricing.extraCost).toBe(expected);
@@ -2889,13 +2971,12 @@ describe('ClaudeProvider.requestPricing', () => {
         const pricing = provider.requestPricing(
             { tools: [{ type: 'web_search_20260209', max_uses: 2 }] } as never,
             haiku,
-            { promptTokenEstimate: 10 },
         );
         const expected = 2 * (Number(haiku.costs.web_search_requests) + 10_000 * Number(haiku.costs.input_tokens));
         expect(pricing.extraCost).toBe(expected);
     });
 
-    it('prices an advisor tool\'s reservation from the prompt estimate and its max_tokens', () => {
+    it('prices an advisor tool\'s reservation per prompt token and from its max_tokens', () => {
         const { provider } = makeProvider();
         const opus48 = CLAUDE_MODELS.find((m) => m.id === 'claude-opus-4-8')!;
         const pricing = provider.requestPricing(
@@ -2905,16 +2986,223 @@ describe('ClaudeProvider.requestPricing', () => {
                 ],
             } as never,
             haiku,
-            { promptTokenEstimate: 500 },
         );
-        const expected =
-            2 * (500 * Number(opus48.costs.input_tokens) + 1000 * Number(opus48.costs.output_tokens));
-        expect(pricing.extraCost).toBe(expected);
+        expect(pricing.extraCostPerPromptToken).toBe(2 * Number(opus48.costs.input_tokens));
+        expect(pricing.extraCost).toBe(2 * 1000 * Number(opus48.costs.output_tokens));
+    });
+
+    it('adds the tool examples it sends to the prompt', () => {
+        const { provider } = makeProvider();
+        const examples = [{ input: { query: 'word '.repeat(400) } }];
+        const tool = {
+            type: 'function',
+            function: { name: 'lookup', parameters: { type: 'object' } },
+        };
+        expect(
+            provider.requestPricing(
+                { tools: [{ ...tool, input_examples: examples }, tool] } as never,
+                haiku,
+            ),
+        ).toEqual({
+            additionalPromptTokens: estimateTextTokens(JSON.stringify([examples])),
+        });
     });
 
     it('returns {} for a request with no tools and no fast mode', () => {
         const { provider } = makeProvider();
-        expect(provider.requestPricing({} as never, haiku, { promptTokenEstimate: 10 })).toEqual({});
+        expect(provider.requestPricing({} as never, haiku)).toEqual({});
+    });
+
+    it('prices the prompt as a cache write when any part asks for caching', () => {
+        const { provider } = makeProvider();
+        const block = (cache_control: unknown) => [
+            { role: 'user', content: [{ type: 'text', text: 'hi', cache_control }] },
+        ];
+        expect(
+            provider.requestPricing(
+                { messages: block({ type: 'ephemeral' }) } as never,
+                haiku,
+            ),
+        ).toEqual({ inputKey: 'ephemeral_5m_input_tokens' });
+        expect(
+            provider.requestPricing(
+                { messages: block({ type: 'ephemeral', ttl: '1h' }) } as never,
+                haiku,
+            ),
+        ).toEqual({ inputKey: 'ephemeral_1h_input_tokens' });
+        expect(
+            provider.requestPricing(
+                {
+                    messages: [{ role: 'user', content: 'hi' }],
+                    cacheControl: { type: 'ephemeral' },
+                } as never,
+                haiku,
+            ),
+        ).toEqual({ inputKey: 'ephemeral_5m_input_tokens' });
+        expect(
+            provider.requestPricing(
+                {
+                    messages: [{ role: 'user', content: 'hi' }],
+                    tools: [
+                        {
+                            type: 'function',
+                            function: { name: 'lookup' },
+                            cache_control: { type: 'ephemeral', ttl: '1h' },
+                        },
+                    ],
+                } as never,
+                haiku,
+            ),
+        ).toEqual({ inputKey: 'ephemeral_1h_input_tokens' });
+    });
+
+    it('reads caching where the request builder places a breakpoint', () => {
+        const { provider } = makeProvider();
+        const inputKey = (args: Record<string, unknown>) =>
+            provider.requestPricing(args as never, haiku).inputKey;
+        const cached = { type: 'text', text: 'hi', cache_control: {} };
+
+        // A tool parameter that happens to be named `cache_control`.
+        expect(
+            inputKey({
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [
+                    {
+                        type: 'function',
+                        function: {
+                            name: 'configure',
+                            parameters: {
+                                type: 'object',
+                                properties: { cache_control: { type: 'object' } },
+                            },
+                        },
+                    },
+                ],
+            }),
+        ).toBeUndefined();
+        // The 1h TTL is kept on the wire without a `type`.
+        expect(
+            inputKey({
+                messages: [{ role: 'user', content: 'hi' }],
+                cacheControl: { ttl: '1h' },
+            }),
+        ).toBe('ephemeral_1h_input_tokens');
+        expect(
+            inputKey({
+                messages: [
+                    {
+                        role: 'user',
+                        cache_control: { type: 'ephemeral' },
+                        content: [{ type: 'text', text: 'hi' }],
+                    },
+                ],
+            }),
+        ).toBe('ephemeral_5m_input_tokens');
+        expect(
+            inputKey({
+                messages: [
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'tool_result',
+                                tool_use_id: 'call_1',
+                                content: [cached],
+                            },
+                        ],
+                    },
+                ],
+            }),
+        ).toBe('ephemeral_5m_input_tokens');
+        expect(
+            inputKey({
+                messages: [
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'document',
+                                source: { type: 'content', content: [cached] },
+                            },
+                        ],
+                    },
+                ],
+            }),
+        ).toBe('ephemeral_5m_input_tokens');
+        // A tool call's input and metadata are data, not breakpoints.
+        const ttl1h = { type: 'ephemeral', ttl: '1h' };
+        expect(
+            inputKey({
+                messages: [
+                    {
+                        role: 'assistant',
+                        content: [
+                            {
+                                type: 'tool_use',
+                                id: 'call_1',
+                                name: 'configure',
+                                input: { cache_control: ttl1h },
+                                extra_content: { cache_control: ttl1h },
+                            },
+                        ],
+                        tool_calls: [
+                            {
+                                id: 'call_2',
+                                type: 'function',
+                                function: { name: 'configure', arguments: '{}' },
+                                extra_content: { cache_control: ttl1h },
+                            },
+                        ],
+                    },
+                ],
+            }),
+        ).toBeUndefined();
+        // Every other `cache_control` in the messages is sent, however deep.
+        expect(
+            inputKey({
+                messages: [
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'web_fetch_tool_result',
+                                tool_use_id: 'srvtoolu_1',
+                                content: {
+                                    type: 'web_fetch_result',
+                                    url: 'https://example.com',
+                                    content: {
+                                        type: 'document',
+                                        source: {
+                                            type: 'text',
+                                            media_type: 'text/plain',
+                                            data: 'page',
+                                        },
+                                        cache_control: { ttl: '1h' },
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }),
+        ).toBe('ephemeral_1h_input_tokens');
+    });
+
+    it('has a cache-write rate for every model, at each speed', () => {
+        for (const model of CLAUDE_MODELS) {
+            const rateCards = [
+                model.costs,
+                ...Object.values(model.serviceSpeedRates ?? {}),
+            ];
+            for (const costs of rateCards) {
+                expect(costs.ephemeral_5m_input_tokens).toBeGreaterThan(
+                    Number(costs.input_tokens),
+                );
+                expect(costs.ephemeral_1h_input_tokens).toBeGreaterThan(
+                    Number(costs.ephemeral_5m_input_tokens),
+                );
+            }
+        }
     });
 });
 
@@ -3214,6 +3502,254 @@ describe('ClaudeProvider.countTokens', () => {
         // No other route serves a token count, so a transient failure gets
         // the SDK's retries instead of reaching the caller.
         expect(countTokensMock.mock.calls[0]![1]).toEqual({ maxRetries: 2 });
+    });
+
+    describe('as a preflight', () => {
+        const pdf = {
+            type: 'document',
+            source: {
+                type: 'base64',
+                media_type: 'application/pdf',
+                data: 'JVBERi0xLjQK',
+            },
+        };
+        const remoteImage = {
+            type: 'image_url',
+            image_url: { url: 'https://example.com/cat.png' },
+        };
+        const request = () => ({
+            model: 'claude-haiku-4-5-20251001',
+            max_tokens: 500,
+            messages: [
+                { role: 'system', content: 'be brief' },
+                {
+                    role: 'user',
+                    cache_control: { type: 'ephemeral' },
+                    content: [
+                        { type: 'text', text: 'what is in these?' },
+                        remoteImage,
+                        pdf,
+                        { puter_path: '/user/Desktop/scan.pdf' },
+                    ],
+                },
+                {
+                    role: 'assistant',
+                    content: 'calling a tool',
+                    tool_calls: [
+                        {
+                            id: 'call_1',
+                            type: 'function',
+                            function: { name: 'lookup', arguments: '{}' },
+                        },
+                    ],
+                },
+                {
+                    role: 'user',
+                    content: [
+                        {
+                            type: 'tool_result',
+                            tool_use_id: 'call_1',
+                            content: [
+                                { type: 'text', text: 'found' },
+                                {
+                                    type: 'image',
+                                    source: {
+                                        type: 'url',
+                                        url: 'https://example.com/a.png',
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+            tools: [
+                {
+                    type: 'function',
+                    function: {
+                        name: 'lookup',
+                        parameters: { type: 'object', properties: {} },
+                    },
+                },
+                { type: 'web_search_20250305', max_uses: 2 },
+                { type: 'web_fetch_20250910' },
+                { type: 'advisor_20260301', model: 'claude-opus-4-8' },
+            ],
+        });
+
+        it('swaps what count_tokens cannot read for the flat estimate', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValueOnce({ input_tokens: 1000 });
+
+            const tokens = await withTestActor(() =>
+                provider.countTokens(request() as never, { preflight: true }),
+            );
+
+            // The remote image, the Puter file and the tool result's image.
+            expect(tokens).toBe(1000 + 3 * UNMEASURED_ATTACHMENT_TOKENS);
+            const [payload] = countTokensMock.mock.calls[0]!;
+            const sent = JSON.stringify(payload.messages);
+            expect(sent).not.toContain('example.com');
+            expect(sent).not.toContain('puter_path');
+            expect(sent).toContain('JVBERi0xLjQK');
+        });
+
+        it('leaves out the server tools count_tokens refuses', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValueOnce({ input_tokens: 1000 });
+
+            await withTestActor(() =>
+                provider.countTokens(request() as never, { preflight: true }),
+            );
+
+            const [payload] = countTokensMock.mock.calls[0]!;
+            expect(
+                payload.tools.map((tool: { type?: string; name: string }) =>
+                    tool.type ?? tool.name,
+                ),
+            ).toEqual(['lookup', 'advisor_20260301']);
+        });
+
+        it('keeps the title and context of a document it leaves out', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValueOnce({ input_tokens: 1000 });
+
+            const tokens = await withTestActor(() =>
+                provider.countTokens(
+                    {
+                        model: 'claude-haiku-4-5-20251001',
+                        messages: [
+                            {
+                                role: 'user',
+                                content: [
+                                    { type: 'text', text: 'summarize' },
+                                    {
+                                        type: 'document',
+                                        source: {
+                                            type: 'url',
+                                            url: 'https://example.com/q3.pdf',
+                                        },
+                                        title: 'Q3 report',
+                                        context: 'Board notes for Q3',
+                                    },
+                                ],
+                            },
+                        ],
+                    } as never,
+                    { preflight: true },
+                ),
+            );
+
+            expect(tokens).toBe(1000 + UNMEASURED_ATTACHMENT_TOKENS);
+            const sent = JSON.stringify(countTokensMock.mock.calls[0]![0]);
+            expect(sent).not.toContain('example.com');
+            expect(sent).toContain('Q3 report');
+            expect(sent).toContain('Board notes for Q3');
+        });
+
+        it('drops a tool choice that names a server tool it leaves out', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValue({ input_tokens: 1000 });
+            const countWith = (name: string) =>
+                withTestActor(() =>
+                    provider.countTokens(
+                        {
+                            ...request(),
+                            tool_choice: { type: 'tool', name },
+                        } as never,
+                        { preflight: true },
+                    ),
+                );
+
+            await countWith('web_fetch');
+            await countWith('lookup');
+
+            expect('tool_choice' in countTokensMock.mock.calls[0]![0]).toBe(
+                false,
+            );
+            expect(countTokensMock.mock.calls[1]![0].tool_choice).toMatchObject(
+                { type: 'tool', name: 'lookup' },
+            );
+        });
+
+        it('sends no tools when only server tools were asked for', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValueOnce({ input_tokens: 1000 });
+
+            await withTestActor(() =>
+                provider.countTokens(
+                    {
+                        ...request(),
+                        tools: [{ type: 'web_search_20250305' }],
+                    } as never,
+                    { preflight: true },
+                ),
+            );
+
+            const [payload] = countTokensMock.mock.calls[0]!;
+            expect('tools' in payload).toBe(false);
+            expect('tool_choice' in payload).toBe(false);
+        });
+
+        it('makes one attempt, under the signal it is given', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValueOnce({ input_tokens: 1000 });
+            const { signal } = new AbortController();
+
+            await withTestActor(() =>
+                provider.countTokens(request() as never, {
+                    preflight: true,
+                    signal,
+                }),
+            );
+
+            expect(countTokensMock.mock.calls[0]![1]).toEqual({
+                maxRetries: 0,
+                signal,
+            });
+        });
+
+        it('leaves the request as it was', async () => {
+            const { provider } = makeProvider();
+            countTokensMock.mockResolvedValue({ input_tokens: 1000 });
+            const args = request();
+            const before = structuredClone(args);
+
+            await withTestActor(() =>
+                provider.countTokens(args as never, { preflight: true }),
+            );
+            await withTestActor(() => provider.countTokens(args as never));
+
+            expect(args).toEqual(before);
+        });
+    });
+
+    it('forwards a URL source and server tools outside a preflight', async () => {
+        const { provider } = makeProvider();
+        countTokensMock.mockResolvedValueOnce({ input_tokens: 42 });
+
+        const tokens = await withTestActor(() =>
+            provider.countTokens({
+                model: 'claude-haiku-4-5-20251001',
+                messages: [
+                    {
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'image_url',
+                                image_url: { url: 'https://example.com/cat.png' },
+                            },
+                        ],
+                    },
+                ],
+                tools: [{ type: 'web_search_20250305' }],
+            } as never),
+        );
+
+        expect(tokens).toBe(42);
+        const [payload] = countTokensMock.mock.calls[0]!;
+        expect(JSON.stringify(payload.messages)).toContain('example.com');
+        expect(payload.tools).toHaveLength(1);
     });
 });
 

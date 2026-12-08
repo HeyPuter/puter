@@ -884,6 +884,51 @@ describe('AppDriver.update', () => {
         ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
     });
 
+    it('refuses a rename to a builtin app name, whatever the case', async () => {
+        const { actor } = await makeUser();
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('rename'),
+                    title: 't',
+                    index_url: uniqueIndexUrl(),
+                },
+            }),
+        );
+        for (const name of ['app-center', 'App-Center']) {
+            await expect(
+                withActor(actor, () =>
+                    driver.update({ uid: created.uid, object: { name } }),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
+        }
+    });
+
+    it('keeps updating an app that already holds a builtin app name', async () => {
+        const { actor, userId } = await makeUser();
+        const existing = await server.stores.app.create(
+            { name: 'APP-CENTER', title: 't', index_url: uniqueIndexUrl() },
+            { ownerUserId: userId },
+        );
+        try {
+            const updated = await withActor(actor, () =>
+                driver.update({
+                    uid: existing.uid,
+                    object: { name: 'APP-CENTER', title: 'Renamed' },
+                }),
+            );
+            expect(updated).toMatchObject({
+                name: 'APP-CENTER',
+                title: 'Renamed',
+            });
+        } finally {
+            await server.stores.app.delete(existing.id);
+        }
+    });
+
     it('keeps updating an app whose existing name has the form of an app uid', async () => {
         const { actor, userId } = await makeUser();
         const origin = new URL(uniqueIndexUrl()).origin;
@@ -1065,6 +1110,11 @@ describe('AppDriver.isNameAvailable', () => {
         expect(await driver.isNameAvailable(`app-${uuidv4()}`)).toBe(false);
     });
 
+    it('reports builtin app names as unavailable, whatever the case', async () => {
+        expect(await driver.isNameAvailable('app-center')).toBe(false);
+        expect(await driver.isNameAvailable('App-Center')).toBe(false);
+    });
+
     it('rejects an invalid name format with 400', async () => {
         await expect(driver.isNameAvailable('has spaces')).rejects.toMatchObject(
             { statusCode: 400 },
@@ -1085,6 +1135,22 @@ describe('AppDriver.create additional branches', () => {
                 driver.create({ object: 'not an object' as unknown as object }),
             ),
         ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it('rejects a builtin app name with 400, whatever the case', async () => {
+        const { actor } = await makeUser();
+        for (const name of ['app-center', 'App-Center', 'DEV-CENTER']) {
+            await expect(
+                withActor(actor, () =>
+                    driver.create({
+                        object: { name, title: 't', index_url: uniqueIndexUrl() },
+                    }),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
+        }
     });
 
     it('rejects a too-long name with 400', async () => {
@@ -2371,6 +2437,32 @@ describe('AppDriver custom-domain index_url', () => {
         });
     });
 
+    it('stores its index_url without a trailing dot on the host', async () => {
+        const { actor, userId } = await makeUser();
+        const { host } = await attachDomain(userId);
+        const create = (indexUrl: string) =>
+            withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('cd-dot'),
+                        title: 't',
+                        index_url: indexUrl,
+                    },
+                }),
+            );
+
+        const created = await create(`https://${host}./app/`);
+        expect(created.index_url).toBe(`https://${host}/app/`);
+        await expect(create(`https://${host}/app/`)).rejects.toMatchObject({
+            legacyCode: 'app_index_url_already_in_use',
+            fields: { app_uid: created.uid },
+        });
+
+        // A host that serves no site keeps the spelling it was given.
+        const external = `https://${uniqueName('ext')}.example.test./`;
+        expect((await create(external)).index_url).toBe(external);
+    });
+
     it('treats every host as external without a resolver (no prod extension)', async () => {
         const a = await makeUser();
         const b = await makeUser();
@@ -2565,6 +2657,84 @@ describe('AppDriver hosted-subdomain ownership check', () => {
                 }),
             ),
         ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("rejects another user's subdomain written with a trailing dot", async () => {
+        const owner = await makeUser();
+        const intruder = await makeUser();
+        const sub = uniqueName('dotted');
+        await server.stores.subdomain.create({
+            userId: owner.userId,
+            subdomain: sub,
+        });
+        const dotted = `https://${sub}.site.puter.localhost./`;
+
+        await expect(
+            withActor(intruder.actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('app'),
+                        title: 'x',
+                        index_url: dotted,
+                    },
+                }),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'subdomain_not_owned',
+        });
+
+        const created = await withActor(owner.actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('app'),
+                    title: 'x',
+                    index_url: dotted,
+                },
+            }),
+        );
+        expect(created.uid).toEqual(expect.any(String));
+    });
+
+    it('stores a hosted index_url without the trailing dot on its host', async () => {
+        const { actor, userId } = await makeUser();
+        const [first, second] = [uniqueName('dotted'), uniqueName('dotted')];
+        for (const subdomain of [first, second]) {
+            await server.stores.subdomain.create({ userId, subdomain });
+        }
+        const dotted = (sub: string) => `https://${sub}.site.puter.localhost./`;
+
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('app'),
+                    title: 'x',
+                    index_url: dotted(first),
+                },
+            }),
+        );
+        expect(created.index_url).toBe(hostedUrl(first));
+        await expect(
+            withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('app'),
+                        title: 'x',
+                        index_url: hostedUrl(first),
+                    },
+                }),
+            ),
+        ).rejects.toMatchObject({
+            legacyCode: 'app_index_url_already_in_use',
+        });
+
+        const updated = await withActor(actor, () =>
+            driver.update({
+                uid: created.uid,
+                object: { index_url: dotted(second) },
+            }),
+        );
+        expect(updated.index_url).toBe(hostedUrl(second));
     });
 
     // -- Launch guard: the backing subdomain can disappear AFTER the app

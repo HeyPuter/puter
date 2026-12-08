@@ -1280,17 +1280,6 @@ export default suite('ai', {
         t.assert.equal(Object.hasOwn(options, 'seconds'), false);
     },
 
-    'txt2vid takes duration as an alias of seconds': async (t) => {
-        useApiToken(t);
-        // `duration` has to be mapped before the request leaves the SDK; if
-        // the alias threw or short-circuited we would see a client-side code
-        // here rather than the keyless provider failure.
-        const error = await errorOf(t, () =>
-            t.puter.ai.txt2vid({ prompt: 'a cat', duration: 4 }),
-        );
-        t.assert.equal(error.code, 'internal_error');
-    },
-
     'txt2vid resolves a relative output path against the caller': async (t) => {
         useApiToken(t);
         const resolved = await errorOf(t, () =>

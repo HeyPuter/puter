@@ -425,15 +425,6 @@ describe('NotificationDriver.select', () => {
 
         expect(result.map((r) => r.uid)).toEqual([ack.uid]);
     });
-
-    it('caps `limit` at the driver max even when overridden by the caller', async () => {
-        const { actor } = await makeUser();
-        // Verify shape, not exact upper bound — keep test fast.
-        const result = (await withActor(actor, () =>
-            driver.select({ limit: 100_000 }),
-        )) as unknown[];
-        expect(Array.isArray(result)).toBe(true);
-    });
 });
 
 // ── mark_shown / mark_acknowledged ─────────────────────────────────

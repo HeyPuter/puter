@@ -693,6 +693,15 @@ describe('ServerHealthService.getStatus — filtering', () => {
         service.onServerShutdown();
     });
 
+    it('ignores unknown names without affecting real failures', async () => {
+        const service = await failingService();
+        expect(await service.getStatus({ ignore: ['not-a-check'] })).toEqual({
+            ok: false,
+            failed: ['alpha', 'beta'],
+        });
+        service.onServerShutdown();
+    });
+
     it('demotes degraded failures without flipping ok to false', async () => {
         const service = await failingService();
         expect(await service.getStatus({ degrade: ['alpha', 'beta'] })).toEqual(
@@ -703,6 +712,17 @@ describe('ServerHealthService.getStatus — filtering', () => {
             failed: ['beta'],
             degraded: ['alpha'],
         });
+        service.onServerShutdown();
+    });
+
+    it('lets ignore take precedence over degrade for the same name', async () => {
+        const service = await failingService();
+        expect(
+            await service.getStatus({
+                ignore: ['alpha', 'beta'],
+                degrade: ['alpha', 'beta'],
+            }),
+        ).toEqual({ ok: true });
         service.onServerShutdown();
     });
 

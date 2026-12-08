@@ -1020,9 +1020,18 @@ describe('SubdomainStore reads and writes', () => {
             userId: owner,
             subdomain: `pr${Math.random().toString(36).slice(2, 8)}`,
         } as never);
-        expect((await store.getByUuid(row.uuid, { primary: true }))?.uuid).toBe(
-            row.uuid,
-        );
+        const pread = vi.spyOn(server.clients.db, 'pread');
+        try {
+            expect(
+                (await store.getByUuid(row.uuid, { primary: true }))?.uuid,
+            ).toBe(row.uuid);
+            expect(pread).toHaveBeenCalledWith(
+                expect.stringContaining('FROM `subdomains`'),
+                [row.uuid],
+            );
+        } finally {
+            pread.mockRestore();
+        }
     });
 
     it('getBySubdomain rejects an empty name and heals a stale negative marker', async () => {

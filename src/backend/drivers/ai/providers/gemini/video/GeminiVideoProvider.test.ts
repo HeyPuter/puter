@@ -53,11 +53,11 @@ import { loadFileInput } from '../../../../util/fileInput.js';
 import type { IGenerateVideoParams } from '../../../interfaces/video/types.js';
 import type { VideoGenerationDriver } from '../../../interfaces/video/VideoGenerationDriver.js';
 import {
-    GEMINI_OMNI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
     GEMINI_OMNI_MAX_IMAGE_BYTES,
     GEMINI_OMNI_MAX_RESPONSE_BYTES,
     GEMINI_OMNI_MAX_VIDEO_BYTES,
 } from './GeminiVideoProvider.js';
+import { GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES } from '../geminiRest.js';
 
 const { secureFetchMock } = vi.hoisted(() => ({ secureFetchMock: vi.fn() }));
 
@@ -1567,7 +1567,7 @@ describe('GeminiVideoProvider countTokens preflight', () => {
     it('stops reading a countTokens reply over 64 KiB', async () => {
         const { actor } = await makeUser();
         fetchSpy.mockResolvedValueOnce(
-            oversizedBody(GEMINI_OMNI_COUNT_TOKENS_MAX_RESPONSE_BYTES),
+            oversizedBody(GEMINI_COUNT_TOKENS_MAX_RESPONSE_BYTES),
         );
         expect(await callerError(() => generate(), actor)).toMatchObject({
             statusCode: 502,

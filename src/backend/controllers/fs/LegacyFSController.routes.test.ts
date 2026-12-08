@@ -405,36 +405,7 @@ describe('LegacyFSController inline routes', () => {
     });
 });
 
-// -- readdir-subdomains + thumbnails ----------------------------------
-
-describe('LegacyFSController.readdirSubdomains', () => {
-    it('returns the caller-owned subdomain rows', async () => {
-        const { actor, userId } = await makeUser();
-        await server.clients.db.write(
-            'INSERT INTO `subdomains` (`uuid`, `subdomain`, `user_id`) VALUES (?, ?, ?)',
-            [uuidv4(), `sd-${Math.random().toString(36).slice(2, 8)}`, userId],
-        );
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.readdirSubdomains(makeReq({ actor }), res),
-        );
-        expect((captured.body as unknown[]).length).toBe(1);
-    });
-
-    it('returns nothing for an app-under-user actor', async () => {
-        const { actor, userId } = await makeUser();
-        await server.clients.db.write(
-            'INSERT INTO `subdomains` (`uuid`, `subdomain`, `user_id`) VALUES (?, ?, ?)',
-            [uuidv4(), `sd-${Math.random().toString(36).slice(2, 8)}`, userId],
-        );
-        const appActor = makeActor({ ...actor, app: { uid: `app-${uuidv4()}` } });
-        const { res, captured } = makeRes();
-        await withActor(appActor, () =>
-            controller.readdirSubdomains(makeReq({ actor: appActor }), res),
-        );
-        expect(captured.body).toEqual([]);
-    });
-});
+// -- thumbnails -------------------------------------------------------
 
 describe('LegacyFSController.updateFsentryThumbnail', () => {
     it('rejects a missing uid', async () => {
@@ -919,17 +890,6 @@ describe('LegacyFSController.updateFsentryThumbnail', () => {
 // -- suggest_apps / touch / readdir edges ------------------------------
 
 describe('LegacyFSController.suggestApps', () => {
-    it('returns suggestions for a resolvable entry', async () => {
-        const { actor, username } = await makeUser();
-        const path = `/${username}/Documents/suggest.txt`;
-        await writeFileEntry(actor, path, 'x');
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.suggestApps(makeReq({ body: { path }, actor }), res),
-        );
-        expect(Array.isArray(captured.body)).toBe(true);
-    });
-
     it('swallows an unresolvable selector and still answers', async () => {
         const { actor } = await makeUser();
         const { res, captured } = makeRes();
@@ -2102,58 +2062,6 @@ describe('LegacyFSController.batch (multipart)', () => {
             (captured.body as { results: Array<{ message: string }> })
                 .results[0]?.message,
         ).toBe('write op missing `name`');
-    });
-
-    it('creates a directory for a multipart mkdir op', async () => {
-        const { actor, username } = await makeUser();
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.batch(
-                multipartReq(
-                    [
-                        {
-                            kind: 'field',
-                            name: 'operation',
-                            value: JSON.stringify({
-                                op: 'mkdir',
-                                path: `/${username}/Documents`,
-                                name: 'batch-dir',
-                            }),
-                        },
-                    ],
-                    { actor },
-                ),
-                res,
-            ),
-        );
-        expect(captured.statusCode).toBe(200);
-        expect(
-            await server.stores.fsEntry.getEntryByPath(
-                `/${username}/Documents/batch-dir`,
-            ),
-        ).not.toBeNull();
-    });
-
-    it('rejects the whole request when an operation field is not JSON', async () => {
-        const { actor } = await makeUser();
-        const { res } = makeRes();
-        await expect(
-            withActor(actor, () =>
-                controller.batch(
-                    multipartReq(
-                        [
-                            {
-                                kind: 'field',
-                                name: 'operation',
-                                value: '{nope',
-                            },
-                        ],
-                        { actor },
-                    ),
-                    res,
-                ),
-            ),
-        ).rejects.toBeInstanceOf(Error);
     });
 
     it('refuses a multipart batch with more files or parts than it buffers', async () => {

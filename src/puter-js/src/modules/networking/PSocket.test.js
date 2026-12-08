@@ -253,24 +253,15 @@ describe('PSocket connect', () => {
 });
 
 describe('PSocket inbound data', () => {
-    it('emits each chunk the remote sends', async () => {
+    it('emits whole chunks in order', async () => {
         const { events, stream } = await connected();
 
         stream.push(new Uint8Array([1, 2, 3]));
-        await until(() => expect(events.data).toHaveBeenCalledTimes(1));
-
-        expect(Array.from(events.data.mock.calls[0][0])).toEqual([1, 2, 3]);
-    });
-
-    it('emits chunks in order', async () => {
-        const { events, stream } = await connected();
-
-        stream.push(new Uint8Array([1]));
-        stream.push(new Uint8Array([2]));
+        stream.push(new Uint8Array([4, 5]));
         await until(() => expect(events.data).toHaveBeenCalledTimes(2));
 
         expect(events.data.mock.calls.map(([chunk]) => Array.from(chunk)))
-            .toEqual([[1], [2]]);
+            .toEqual([[1, 2, 3], [4, 5]]);
     });
 
     it('closes without an error flag when the remote ends the stream', async () => {

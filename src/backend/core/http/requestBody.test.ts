@@ -19,7 +19,7 @@
 
 import type { Request } from 'express';
 import { describe, expect, it } from 'vitest';
-import { asRecord, bodyRecord } from './requestBody';
+import { asNumber, asRecord, bodyRecord } from './requestBody';
 
 const req = (body: unknown) => ({ body }) as Request;
 
@@ -55,5 +55,22 @@ describe('asRecord', () => {
     it('passes an object through unchanged', () => {
         const source = { a: 1 };
         expect(asRecord(source)).toBe(source);
+    });
+});
+
+describe('asNumber', () => {
+    it('converts as Number does for a value that is not an object', () => {
+        expect(asNumber(7)).toBe(7);
+        expect(asNumber('7')).toBe(7);
+        expect(asNumber(null)).toBe(0);
+        expect(asNumber(true)).toBe(1);
+        expect(asNumber('nope')).toBeNaN();
+        expect(asNumber(undefined)).toBeNaN();
+    });
+
+    it('gives NaN for an object or array, including one that cannot convert', () => {
+        expect(asNumber({ valueOf: 1, toString: 1 })).toBeNaN();
+        expect(asNumber({})).toBeNaN();
+        expect(asNumber([7])).toBeNaN();
     });
 });

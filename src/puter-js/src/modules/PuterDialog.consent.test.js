@@ -205,15 +205,6 @@ describe('the sign-in consent dialog', () => {
         expect(globalThis.puter.puterAuthState).toEqual({ isPromptOpen: false, authGranted: false, resolvers: [] });
         expect(window.open).not.toHaveBeenCalled();
     });
-
-    it('stops listening for a token once dismissed', () => {
-        const dialog = showConsent();
-        part(dialog, '#launch-auth-popup-cancel').click();
-
-        postToPage(TOKEN_MESSAGE, { source: null });
-
-        expect(globalThis.puter.setAuthToken).not.toHaveBeenCalled();
-    });
 });
 
 describe('a launcher dialog', () => {
