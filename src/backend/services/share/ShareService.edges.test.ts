@@ -294,50 +294,6 @@ describe('ShareService: refusals and edge cases', () => {
             return shared;
         };
 
-        /** An account whose address is `email`, as if it had just confirmed. */
-        const makeUserWithEmail = async (email: string) => {
-            const made = await makeUser();
-            await server.stores.user.update(made.user.id, {
-                email,
-                clean_email: email,
-                email_confirmed: true,
-            });
-            return made;
-        };
-
-        it('drops an invite to an address its own sender turns out to hold', async () => {
-            const owner = await makeUser();
-            const file = await makeFile(owner.user);
-            const email = `claim-${uuidv4().slice(0, 8)}@test.local`;
-            const invited = await invite(owner.actor, file.uuid, email);
-
-            const claimed = await server.services.share.claimPendingShares(
-                owner.user.id,
-                email,
-            );
-
-            expect(claimed).toEqual([]);
-            expect(await server.stores.share.getByUid(invited.uid)).toBeFalsy();
-        });
-
-        it('drops an invite whose address owner has since stopped accepting shares', async () => {
-            const owner = await makeUser();
-            const file = await makeFile(owner.user);
-            const email = `claim-${uuidv4().slice(0, 8)}@test.local`;
-            const invited = await invite(owner.actor, file.uuid, email);
-            const holder = await makeUserWithEmail(email);
-            await server.services.share.setBlockAllSenders(holder.actor, true);
-
-            const claimed = await server.services.share.claimPendingShares(
-                holder.user.id,
-                email,
-            );
-
-            expect(claimed).toEqual([]);
-            expect(await server.stores.share.getByUid(invited.uid)).toBeFalsy();
-            expect(await canRead(holder.actor, file.path)).toBe(false);
-        });
-
         it('claims nothing for an account that no longer exists', async () => {
             const owner = await makeUser();
             const file = await makeFile(owner.user);

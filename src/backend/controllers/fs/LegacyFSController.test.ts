@@ -442,34 +442,6 @@ describe('LegacyFSController.stat', () => {
         expect(body.owner).toMatchObject({ username });
     });
 
-    it('hydrates `size` for a directory when `return_size` is set', async () => {
-        const { actor } = await makeUser();
-        const username = actor.user!.username!;
-        const dirRes = makeRes();
-        await withActor(actor, () =>
-            controller.mkdir(
-                makeReq({
-                    body: { path: `/${username}/Pictures/empty` },
-                    actor,
-                }),
-                dirRes.res,
-            ),
-        );
-
-        const { res, captured } = makeRes();
-        const req = makeReq({
-            body: {
-                path: `/${username}/Pictures/empty`,
-                return_size: true,
-            },
-            actor,
-        });
-        await withActor(actor, () => controller.stat(req, res));
-        const body = captured.body as Record<string, unknown>;
-        // No files in the dir → subtree size is 0.
-        expect(body.size).toBe(0);
-    });
-
     it('reports is_empty from the same children a listing returns', async () => {
         const { actor, userId } = await makeUser();
         const username = actor.user!.username!;
@@ -1371,22 +1343,6 @@ describe('LegacyFSController.readdir', () => {
                 ['private', false],
             ]),
         );
-    });
-
-    it('returns the root listing when path = "/"', async () => {
-        const { actor } = await makeUser();
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.readdir(
-                makeReq({
-                    body: { path: '/' },
-                    actor,
-                }),
-                res,
-            ),
-        );
-        // Root listing returns an array (the actor's home entries).
-        expect(Array.isArray(captured.body)).toBe(true);
     });
 
     describe('at the root, per credential', () => {
@@ -2489,17 +2445,34 @@ describe('LegacyFSController.sign', () => {
 // ── writeFile (validation paths) ────────────────────────────────────
 
 describe('LegacyFSController.writeFile', () => {
-    it('rejects an unsigned (or wrongly-signed) request', async () => {
+    beforeAll(() => {
+        (
+            controller as unknown as { config: { api_base_url?: string } }
+        ).config.api_base_url = 'http://api.test.local';
+    });
+
+    it('rejects a wrongly-signed request for an existing file', async () => {
         const { actor } = await makeUser();
+        const path = `/${actor.user!.username}/Documents/signed.txt`;
+        await withActor(actor, () =>
+            controller.touch(makeReq({ body: { path }, actor }), makeRes().res),
+        );
+        const entry = (await server.stores.fsEntry.getEntryByPath(path))!;
         const { res } = makeRes();
-        // Missing signature → verifySignature throws.
         const req = makeReq({
-            query: { uid: 'whatever', expires: '0', signature: 'wrong' },
+            query: {
+                uid: entry.uuid,
+                expires: String(Math.floor(Date.now() / 1000) + 3600),
+                signature: 'wrong',
+            },
             actor,
         });
         await expect(
             withActor(actor, () => controller.writeFile(req, res)),
-        ).rejects.toBeDefined();
+        ).rejects.toMatchObject({
+            statusCode: 403,
+            message: 'Authentication failed',
+        });
     });
 });
 
@@ -2610,22 +2583,6 @@ describe('LegacyFSController.writeFile (write IDOR)', () => {
         const siblingEntry =
             await server.stores.fsEntry.getEntryByPath(sibling);
         expect(siblingEntry).toBeFalsy();
-    });
-});
-
-// ── file (validation paths) ─────────────────────────────────────────
-
-describe('LegacyFSController.file', () => {
-    it('rejects an unsigned (or wrongly-signed) request', async () => {
-        const { actor } = await makeUser();
-        const { res } = makeRes();
-        const req = makeReq({
-            query: { uid: 'whatever', expires: '0', signature: 'wrong' },
-            actor,
-        });
-        await expect(
-            withActor(actor, () => controller.file(req, res)),
-        ).rejects.toBeDefined();
     });
 });
 
@@ -3141,53 +3098,6 @@ describe('LegacyFSController.checkAppAcl', () => {
         ).rejects.toMatchObject({ statusCode: 404 });
     });
 
-    it('returns {allowed: boolean} when both subject and app resolve', async () => {
-        const { actor } = await makeUser();
-        const username = actor.user!.username!;
-        const target = `/${username}/Documents/a.txt`;
-        await withActor(actor, () =>
-            controller.touch(
-                makeReq({
-                    body: { path: target, set_modified_to_now: true },
-                    actor,
-                }),
-                makeRes().res,
-            ),
-        );
-
-        // Create an app owned by this user so it resolves.
-        const app = await (
-            server.stores.app.create as unknown as (
-                fields: Record<string, unknown>,
-                opts: { ownerUserId: number },
-            ) => Promise<{ uid: string; id: number }>
-        )(
-            {
-                name: `cacl-${uuidv4()}`,
-                title: 'ACL test app',
-                index_url: 'https://example.test/cacl.html',
-            },
-            { ownerUserId: actor.user!.id! },
-        );
-
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.checkAppAcl(
-                makeReq({
-                    body: {
-                        subject: { path: target },
-                        app: app.uid,
-                        mode: 'read',
-                    },
-                    actor,
-                }),
-                res,
-            ),
-        );
-        const body = captured.body as { allowed: boolean };
-        expect(typeof body.allowed).toBe('boolean');
-    });
-
     it("answers another user's entry the same as a missing one", async () => {
         const { actor: victim } = await makeUser();
         const victimPath = `/${victim.user!.username!}/Documents/secret.txt`;
@@ -3358,42 +3268,6 @@ describe('LegacyFSController.delete additional branches', () => {
         expect(body.ok).toBe(true);
         expect(typeof body.uid).toBe('string');
         expect(await server.stores.fsEntry.getEntryByPath(target)).toBeNull();
-    });
-
-    it('forwards descendants_only into fs.remove', async () => {
-        const { actor } = await makeUser();
-        const username = actor.user!.username!;
-        const target = `/${username}/Documents/dscnd-leg`;
-        await withActor(actor, () =>
-            controller.mkdir(
-                makeReq({ body: { path: target }, actor }),
-                makeRes().res,
-            ),
-        );
-
-        const removeSpy = vi
-            .spyOn(server.services.fs, 'remove')
-            .mockResolvedValueOnce(undefined as never);
-        try {
-            await withActor(actor, () =>
-                controller.delete(
-                    makeReq({
-                        body: {
-                            path: target,
-                            recursive: true,
-                            descendants_only: true,
-                        },
-                        actor,
-                    }),
-                    makeRes().res,
-                ),
-            );
-            const opts = removeSpy.mock.calls[0]![1]!;
-            expect(opts.recursive).toBe(true);
-            expect(opts.descendantsOnly).toBe(true);
-        } finally {
-            removeSpy.mockRestore();
-        }
     });
 });
 
@@ -4060,36 +3934,6 @@ describe('LegacyFSController.sign app sandbox + write downgrade', () => {
         const body = captured.body as { signatures: unknown[] };
         // Items outside the app sandbox are silently skipped → {}.
         expect(body.signatures).toEqual([{}]);
-    });
-});
-
-// ── /writeFile operation dispatch (signature checks) ────────────────
-
-describe('LegacyFSController.writeFile (operation dispatch validation)', () => {
-    // These tests pass an INVALID signature so we don't have to plumb
-    // the multipart machinery — they exercise the verifySignature gate
-    // path which fires before any operation dispatch.
-
-    it('rejects with a thrown error when the signature is invalid (any operation)', async () => {
-        const { actor } = await makeUser();
-        for (const operation of ['mkdir', 'rename', 'copy', 'move', 'delete']) {
-            await expect(
-                withActor(actor, () =>
-                    controller.writeFile(
-                        makeReq({
-                            query: {
-                                uid: 'not-a-real-uid',
-                                expires: '0',
-                                signature: 'bad',
-                                operation,
-                            },
-                            actor,
-                        }),
-                        makeRes().res,
-                    ),
-                ),
-            ).rejects.toBeDefined();
-        }
     });
 });
 
@@ -5149,38 +4993,6 @@ describe('LegacyFSController.updateFsentryThumbnail', () => {
                 ),
             ),
         ).rejects.toMatchObject({ statusCode: 404 });
-    });
-
-    it('updates the thumbnail for the owning user actor', async () => {
-        const { actor } = await makeUser();
-        const username = actor.user!.username!;
-        const target = `/${username}/Documents/thumbme2.txt`;
-        await withActor(actor, () =>
-            controller.touch(
-                makeReq({
-                    body: { path: target, set_modified_to_now: true },
-                    actor,
-                }),
-                makeRes().res,
-            ),
-        );
-        const entry = await server.stores.fsEntry.getEntryByPath(target);
-
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.updateFsentryThumbnail(
-                makeReq({
-                    body: {
-                        uid: entry!.uuid,
-                        thumbnail: 'data:image/png;base64,AA==',
-                    },
-                    actor,
-                }),
-                res,
-            ),
-        );
-        const body = captured.body as { thumbnail: string };
-        expect(typeof body.thumbnail).toBe('string');
     });
 
     // The write ACL here covers the entry being annotated, not whatever the

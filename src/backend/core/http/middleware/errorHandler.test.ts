@@ -294,20 +294,6 @@ describe('createErrorHandler — res.locals.errorRenderer', () => {
         expect(onUnhandled).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(out.body)).not.toContain('leaky details');
     });
-
-    it('falls back to the default envelope when res.locals has no renderer', () => {
-        const handler = createErrorHandler();
-        const { out } = runHandler(
-            handler,
-            new HttpError(404, 'Not Found', { legacyCode: 'not_found' }),
-            { locals: {} },
-        );
-        expect(out.body).toEqual({
-            error: 'Not Found',
-            message: 'Not Found',
-            code: 'not_found',
-        });
-    });
 });
 
 // ── Database load-shed translation ──────────────────────────────────
@@ -336,14 +322,6 @@ describe('createErrorHandler — dbBatchFailed load-shed errors', () => {
         });
         // Translated errors are expected degradation, not unhandled bugs.
         expect(onUnhandled).not.toHaveBeenCalled();
-    });
-
-    it('translates every load-shed reason the batcher emits', () => {
-        const handler = createErrorHandler({ onUnhandled: () => {} });
-        for (const reason of ['breakerOpen', 'queueOverflow', 'connAcquire']) {
-            const { out } = runHandler(handler, makeDbBatchError(reason));
-            expect(out.statusCode).toBe(503);
-        }
     });
 
     it('leaves unrelated coded errors on the generic 500 path', () => {

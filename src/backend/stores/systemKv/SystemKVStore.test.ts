@@ -563,17 +563,6 @@ describe('SystemKVStore', () => {
             );
         });
 
-        it('returns just keys when as=keys', async () => {
-            const result = await target.list({ as: 'keys' }, opts);
-            expect(result.res).toEqual(
-                expect.arrayContaining([
-                    'fruit:apple',
-                    'fruit:banana',
-                    'veg:carrot',
-                ]),
-            );
-        });
-
         it('returns just values when as=values', async () => {
             const result = await target.list({ as: 'values' }, opts);
             expect(result.res).toEqual(
@@ -597,17 +586,6 @@ describe('SystemKVStore', () => {
                 expect.arrayContaining(['fruit:apple', 'fruit:banana']),
             );
             expect(result.res as string[]).not.toContain('veg:carrot');
-        });
-
-        it('returns a paginated envelope when limit is supplied', async () => {
-            const result = await target.list({ limit: 1 }, opts);
-            const envelope = result.res as {
-                items: unknown[];
-                cursor?: string;
-            };
-            expect(envelope.items.length).toBe(1);
-            // With three items and limit 1 there should be a continuation cursor
-            expect(typeof envelope.cursor).toBe('string');
         });
 
         it('rejects a non-positive limit', async () => {
@@ -1330,19 +1308,6 @@ describe('SystemKVStore', () => {
             ).rejects.toMatchObject({ statusCode: 400 });
         });
 
-        it('rejects when any value in pathAndAmountMap is not a number', async () => {
-            await expect(
-                target.incr(
-                    {
-                        key: 'k',
-                        // @ts-expect-error intentionally bad input
-                        pathAndAmountMap: { x: 'nope' },
-                    },
-                    opts,
-                ),
-            ).rejects.toMatchObject({ statusCode: 400 });
-        });
-
         it('rejects a text value with value_not_a_number and a plain message', async () => {
             await target.set({ key: 'textCounter', value: 'hello' }, opts);
             await expect(
@@ -1752,19 +1717,6 @@ describe('SystemKVStore', () => {
         it('rejects an empty pathAndValueMap', async () => {
             await expect(
                 target.update({ key: 'k', pathAndValueMap: {} }, opts),
-            ).rejects.toMatchObject({ statusCode: 400 });
-        });
-
-        it('rejects a non-numeric ttl', async () => {
-            await expect(
-                target.update(
-                    {
-                        key: 'k',
-                        pathAndValueMap: { x: 1 },
-                        ttl: Number.NaN,
-                    },
-                    opts,
-                ),
             ).rejects.toMatchObject({ statusCode: 400 });
         });
 

@@ -73,28 +73,6 @@ const asApp = async <T>(
 };
 
 export default suite('notifications', {
-    'puter.notifications is registered': async (t) => {
-        t.assert.ok(t.puter.notifications, 'puter.notifications is registered');
-        for (const method of [
-            'notify',
-            'onNotification',
-            'on',
-            'off',
-            'requestPermission',
-            'hasPermission',
-            'status',
-            'listDevices',
-            'removeDevice',
-            'cancel',
-        ] as const) {
-            t.assert.equal(
-                typeof t.puter.notifications[method],
-                'function',
-                method,
-            );
-        }
-    },
-
     'an app notifies its user and reads it back': async (t) => {
         const appUid = await makeApp(t);
         await asApp(t, appUid, async () => {

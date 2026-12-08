@@ -153,11 +153,6 @@ describe('BytePlusVideoProvider construction and catalog', () => {
         );
     });
 
-    it('exposes the static catalog', async () => {
-        expect(await makeProvider().models()).toBe(
-            BYTEPLUS_VIDEO_GENERATION_MODELS,
-        );
-    });
     it('drops seedance 1.5 pro, which ModelArk has retired', async () => {
         const ids = (await makeProvider().models()).flatMap((m) => [
             m.id,

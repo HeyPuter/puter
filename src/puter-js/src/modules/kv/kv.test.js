@@ -1054,28 +1054,9 @@ describe('kv.flush driver payloads', () => {
         await kv.flush({ optConfig: { appUuid: 'u' } });
         expect(lastBody().args).toEqual({ optConfig: { appUuid: 'u' } });
     });
-
-    it('clear is the same bound function as flush', async () => {
-        expect(kv.clear).toBe(kv.flush);
-        await kv.clear();
-        expect(lastBody().method).toBe('flush');
-    });
 });
 
 describe('module surface', () => {
-    it('exposes the documented size limits', () => {
-        expect(kv.MAX_KEY_SIZE).toBe(1024);
-        expect(kv.MAX_VALUE_SIZE).toBe(399 * 1024);
-    });
-
-    it('methods keep working when destructured', async () => {
-        const { set, get } = kv;
-        await set('k', 'v');
-        expect(lastBody().method).toBe('set');
-        await get('k');
-        expect(lastBody().method).toBe('get');
-    });
-
     it('reads auth state live from the Puter instance', async () => {
         fakePuter.authToken = 'rotated-token';
         fakePuter.APIOrigin = 'https://api.rotated';

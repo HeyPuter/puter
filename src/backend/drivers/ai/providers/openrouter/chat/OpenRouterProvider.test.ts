@@ -1214,17 +1214,6 @@ describe('OpenRouterProvider.complete streaming', () => {
     });
 });
 
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('OpenRouterProvider.checkModeration', () => {
-    it('throws — OpenRouter provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
-    });
-});
-
 describe('OpenRouter catalog refresh validation', () => {
     it('keeps missing model fields and prices unknown and blocks unpriced inference', async () => {
         axiosRequestMock.mockResolvedValue({

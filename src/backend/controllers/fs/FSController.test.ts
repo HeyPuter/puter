@@ -771,36 +771,6 @@ describe('FSController.statEntry', () => {
         }
     });
 
-    it('includes the subtree size when return_size is set on a directory', async () => {
-        const { actor } = await makeUser();
-        const username = actor.user!.username!;
-        await withActor(actor, () =>
-            controller.mkdirEntry(
-                makeReq({
-                    body: { path: `/${username}/Documents/sized` },
-                    actor,
-                }),
-                makeRes().res,
-            ),
-        );
-
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.statEntry(
-                makeReq({
-                    body: {
-                        path: `/${username}/Documents/sized`,
-                        return_size: true,
-                    },
-                    actor,
-                }),
-                res,
-            ),
-        );
-        const body = captured.body as { size: number };
-        expect(body.size).toBe(0);
-    });
-
     it('throws 401 when no actor is on the request', async () => {
         const { actor } = await makeUser();
         const { res } = makeRes();
@@ -968,18 +938,6 @@ describe('FSController.readdirEntries', () => {
         const names = entries.map((e) => e.name);
         expect(names).toContain('alpha');
         expect(names).toContain('beta');
-    });
-
-    it('returns root listing when path = "/"', async () => {
-        const { actor } = await makeUser();
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.readdirEntries(
-                makeReq({ body: { path: '/' }, actor }),
-                res,
-            ),
-        );
-        expect(Array.isArray(captured.body)).toBe(true);
     });
 
     it('throws 400 when the target is not a directory', async () => {

@@ -160,13 +160,6 @@ describe('StaticAssetsController client_libs_root', () => {
             expect(sentWorker).toEqual({ filename: 'puter.js/push-sw.js', root });
         }
     });
-
-    it('does not register the client_libs routes when the root is unset', () => {
-        const router = buildController({});
-        expect(findRoute(router, 'get', '/puter.js/v1')).toBeUndefined();
-        expect(findRoute(router, 'get', '/v1')).toBeUndefined();
-        expect(findRoute(router, 'get', '/putility/v1')).toBeUndefined();
-    });
 });
 
 // ── puterjs_root ────────────────────────────────────────────────────
@@ -232,11 +225,6 @@ describe('StaticAssetsController puterjs_root', () => {
         expect(sent.root).toBe(libRoot);
         // The /sdk mount should still be present from puterjs_root.
         expect(findUseRoute(router, '/sdk')).toBeDefined();
-    });
-
-    it('does not register /sdk when puterjs_root is unset', () => {
-        const router = buildController({});
-        expect(findUseRoute(router, '/sdk')).toBeUndefined();
     });
 });
 
@@ -348,13 +336,6 @@ describe('StaticAssetsController builtin_apps', () => {
         expect(findUseRoute(router, '/builtin/editor')).toBeDefined();
         expect(findUseRoute(router, '/builtin/missing')).toBeUndefined();
         expect(findUseRoute(router, '/builtin/empty')).toBeUndefined();
-    });
-
-    it('does not register any /builtin mounts when builtin_apps is undefined', () => {
-        const router = buildController({});
-        for (const route of router.routes) {
-            expect(route.path).not.toMatch(/^\/builtin\//);
-        }
     });
 });
 

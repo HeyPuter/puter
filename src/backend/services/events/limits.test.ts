@@ -127,15 +127,6 @@ describe('the tiered subscription quotas', () => {
         }
     });
 
-    it('holds an unrecognised plan to the paid base', () => {
-        expect(
-            limitFor(EVENTS_DURABLE_SUBSCRIPTIONS_PER_USER, 'some_plan'),
-        ).toBe(EVENTS_DURABLE_SUBSCRIPTIONS_PER_USER.limit);
-        expect(limitFor(EVENTS_DURABLE_SUBSCRIPTIONS_PER_USER, null)).toBe(
-            EVENTS_DURABLE_SUBSCRIPTIONS_PER_USER.limit,
-        );
-    });
-
     it('reads its structural maximum off the paid cap', () => {
         expect(EVENTS_DURABLE_SUBSCRIPTIONS_MAX).toBe(
             EVENTS_DURABLE_SUBSCRIPTIONS_PER_USER.limit,

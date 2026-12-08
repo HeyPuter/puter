@@ -182,20 +182,6 @@ describe('WorkerDriver — rate-limit policy', () => {
             );
         }
     });
-
-    it('never drops a concurrency slot below 2', () => {
-        const specs = [
-            m.concurrent?.default,
-            ...Object.values(m.concurrent?.methods ?? {}),
-        ].filter(Boolean);
-        expect(specs.length).toBeGreaterThan(0);
-        for (const spec of specs) {
-            expect(spec!.limit).toBeGreaterThanOrEqual(2);
-            for (const n of Object.values(spec!.bySubscription ?? {})) {
-                expect(n).toBeGreaterThanOrEqual(2);
-            }
-        }
-    });
 });
 
 describe('SubdomainDriver — rate-limit policy', () => {

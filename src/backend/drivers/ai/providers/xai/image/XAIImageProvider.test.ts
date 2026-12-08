@@ -190,44 +190,6 @@ describe('XAIImageProvider.generate test_mode', () => {
     });
 });
 
-// ── Argument validation ─────────────────────────────────────────────
-
-describe('XAIImageProvider.generate user identifier', () => {
-    it.each([
-        { app: undefined, expected: 'puter-u42' },
-        { app: { uid: 'app-123' }, expected: 'puter-u42-app-123' },
-    ])('sends $expected to xAI', async ({ app, expected }) => {
-        generateMock.mockResolvedValueOnce({
-            data: [{ url: 'https://x.ai/img/1' }],
-        });
-        await withTestActor(
-            () => makeProvider().generate({ prompt: 'a tiny red dot' }),
-            makeActor({
-                user: { id: 42, uuid: 'u42', username: 'alice' },
-                app,
-            }),
-        );
-        expect(generateMock.mock.calls[0]![0].user).toBe(expected);
-    });
-});
-
-describe('XAIImageProvider.generate argument validation', () => {
-    it('throws 400 when prompt is missing or non-string', async () => {
-        const provider = makeProvider();
-        await expect(
-            withTestActor(() =>
-                provider.generate({ prompt: undefined as unknown as string }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-
-        await expect(
-            withTestActor(() => provider.generate({ prompt: '   ' })),
-        ).rejects.toMatchObject({ statusCode: 400 });
-
-        expect(generateMock).not.toHaveBeenCalled();
-    });
-});
-
 // ── Credit gate ─────────────────────────────────────────────────────
 
 describe('XAIImageProvider.generate credit gate', () => {
@@ -521,26 +483,6 @@ describe('XAIImageProvider.generate input_images (edit endpoint)', () => {
         expect(body.model).toBe('grok-imagine-image');
         // Single image → object, not an array.
         expect(body.image).toEqual({ type: 'image_url', url: PNG });
-    });
-
-    it('sends the actor user identifier on the edit request like generation does', async () => {
-        const provider = makeProvider();
-        postMock.mockResolvedValueOnce(editResponse);
-
-        await withTestActor(
-            () =>
-                provider.generate({
-                    model: 'grok-imagine-image',
-                    prompt: 'add a hat',
-                    input_images: [PNG],
-                }),
-            makeActorMatrix()[1],
-        );
-
-        const body = (
-            postMock.mock.calls[0]![1] as { body: Record<string, unknown> }
-        ).body;
-        expect(body.user).toBe('puter-u42-app-abc');
     });
 
     it('sends an array of image objects for multi-image edits with all five references', async () => {

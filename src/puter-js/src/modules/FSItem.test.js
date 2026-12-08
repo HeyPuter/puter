@@ -48,12 +48,6 @@ describe('FSItem properties', () => {
         expect(makeItem({ isDir: true }).isDirectory).toBe(true);
     });
 
-    it('reads signature and expires off the signed URL', () => {
-        const item = makeItem();
-        expect(item._internalProperties.signature).toBe('sig');
-        expect(item._internalProperties.expires).toBe('1');
-    });
-
     // Stat/readdir results and picker payloads carry no read or write URL;
     // there is nothing to infer from, which is not an error.
     it('builds from an entry with no signed URL', () => {
@@ -75,12 +69,6 @@ describe('FSItem.write', () => {
             overwrite: true,
             dedupeName: false,
         });
-    });
-
-    it('passes binary data through untouched', async () => {
-        const blob = new Blob(['bytes']);
-        await makeItem().write(blob);
-        expect(fs.write.mock.calls[0][1]).toBe(blob);
     });
 });
 

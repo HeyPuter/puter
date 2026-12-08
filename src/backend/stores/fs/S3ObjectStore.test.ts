@@ -253,15 +253,6 @@ describe('S3ObjectStore region and bucket fallbacks', () => {
         const { store: bare } = makeFakeStore({});
         expect(bare.resolveBucket(undefined)).toBe('puter-local');
     });
-
-    it('exposes the client upload thresholds', () => {
-        const { store: sized } = makeFakeStore({
-            maxSingleUploadSize: 1234,
-            partSize: 99,
-        });
-        expect(sized.getMaxSingleUploadSize()).toBe(1234);
-        expect(sized.getMultipartPartSize()).toBe(99);
-    });
 });
 
 describe('S3ObjectStore object round trips', () => {

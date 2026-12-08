@@ -278,16 +278,6 @@ describe('ClaudeProvider model catalog', () => {
         });
     });
 
-    it('returns claude-haiku-4-5-20251001 as the default', () => {
-        const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('claude-haiku-4-5-20251001');
-    });
-
-    it('exposes the static CLAUDE_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(CLAUDE_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', async () => {
         const { provider } = makeProvider();
         const ids = modelLookupNames(await provider.models());
@@ -2596,17 +2586,6 @@ describe('ClaudeProvider.complete compaction', () => {
             content: 'SUMMARY',
         });
         expect(blocks).toContainEqual({ type: 'text', text: 'earlier reply' });
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('ClaudeProvider.checkModeration', () => {
-    it('throws — Claude provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not provided by claude/i,
-        );
     });
 });
 

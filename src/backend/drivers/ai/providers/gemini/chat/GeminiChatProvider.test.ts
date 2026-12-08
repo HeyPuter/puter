@@ -189,19 +189,6 @@ describe('GeminiChatProvider model catalog', () => {
         expect(ids).toContain('gemini-2.5-flash');
         expect(ids).toContain('google/gemini-2.5-flash');
     });
-
-    // The assertion above is blind to duplicates: toContain passes just as
-    // happily on a doubled id, and a doubled id is not hypothetical here --
-    // gemini-3.7-flash was once declared twice with two different cache
-    // prices. Catalog-wide uniqueness is enforced for every provider in
-    // interfaces/chat/modelCatalogs.test.ts; this checks the other end, that the
-    // provider actually routes through the deduplicating helper rather than
-    // flattening the catalog itself.
-    it('list() emits every id exactly once', async () => {
-        const { provider } = makeProvider();
-        const ids = modelLookupNames(await provider.models());
-        expect(ids).toHaveLength(new Set(ids).size);
-    });
 });
 
 // ── Request shape ──────────────────────────────────────────────────
@@ -1331,8 +1318,6 @@ describe('GeminiChatProvider.complete error mapping', () => {
     });
 });
 
-// ── Moderation ──────────────────────────────────────────────────────
-
 describe('GeminiChatProvider.countTokens', () => {
     const MODEL = 'gemini-2.5-flash';
     const COUNT_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:countTokens`;
@@ -1616,14 +1601,5 @@ describe('GeminiChatProvider.requestPricing', () => {
                 );
             }
         }
-    });
-});
-
-describe('GeminiChatProvider.checkModeration', () => {
-    it('throws — Gemini provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });

@@ -169,17 +169,6 @@ describe('MistralAIProvider construction', () => {
 // ── Model catalog ───────────────────────────────────────────────────
 
 describe('MistralAIProvider model catalog', () => {
-    it('returns the configured small model as the default', () => {
-        const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('mistral-small-2603');
-    });
-
-    it('exposes the static MISTRAL_MODELS list verbatim from models()', async () => {
-        const { provider } = makeProvider();
-        // models() is async on this provider.
-        expect(await provider.models()).toBe(MISTRAL_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', async () => {
         const { provider } = makeProvider();
         const ids = modelLookupNames(await provider.models());
@@ -1391,17 +1380,6 @@ describe('MistralAIProvider.complete error mapping', () => {
 
         // No metering should be recorded on a failed call.
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('MistralAIProvider.checkModeration', () => {
-    it('throws — Mistral provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });
 

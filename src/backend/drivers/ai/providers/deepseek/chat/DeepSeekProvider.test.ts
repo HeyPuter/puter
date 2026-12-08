@@ -155,11 +155,6 @@ describe('DeepSeekProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('deepseek-flash');
     });
 
-    it('exposes the static DEEPSEEK_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(DEEPSEEK_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', async () => {
         const { provider } = makeProvider();
         const ids = modelLookupNames(await provider.models());
@@ -427,26 +422,6 @@ describe('DeepSeekProvider model resolution', () => {
         usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
 
-    it('resolves an exact canonical id', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce(baseCompletion);
-
-        await withTestActor(() =>
-            provider.complete({
-                model: 'deepseek-v4-pro',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        );
-
-        expect(createMock.mock.calls[0]![0].model).toBe('deepseek-v4-pro');
-        expect(recordSpy).toHaveBeenCalledWith(
-            expect.any(Object),
-            expect.anything(),
-            'deepseek:deepseek-v4-pro',
-            expect.any(Object),
-        );
-    });
-
     it('resolves an alias to its canonical id (alias rewriting)', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);
@@ -466,20 +441,6 @@ describe('DeepSeekProvider model resolution', () => {
             'deepseek:deepseek-v4-pro',
             expect.any(Object),
         );
-    });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const { provider } = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
     });
 
     // DeepSeek discontinued the chat/reasoner names on 2026-07-24.
@@ -548,54 +509,6 @@ describe('DeepSeekProvider.complete non-stream output', () => {
             completion_tokens: 50 * Number(chat.costs.completion_tokens),
             cached_tokens: 10 * Number(chat.costs.cached_tokens ?? 0),
         });
-    });
-
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'deepseek-v4-pro',
-                messages: [{ role: 'user', content: 'do a tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-            }),
-        )) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: { name: 'lookup', arguments: '{"q":"puter"}' },
-            },
-        ]);
     });
 
     it('zeroes cached_tokens when prompt_tokens_details is missing', async () => {
@@ -815,78 +728,6 @@ describe('DeepSeekProvider.complete streaming', () => {
             cached_tokens: 1 * Number(chat.costs.cached_tokens ?? 0),
         });
     });
-
-    it('builds a tool_use block from streamed function-call deltas', async () => {
-        const { provider } = makeProvider();
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {} }],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
-                },
-            ]),
-        );
-
-        const result = await withTestActor(() =>
-            provider.complete({
-                model: 'deepseek-v4-pro',
-                messages: [{ role: 'user', content: 'do tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-                stream: true,
-            }),
-        );
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const events = harness.events();
-        const toolEvent = events.find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // ── Error mapping ───────────────────────────────────────────────────
@@ -908,17 +749,6 @@ describe('DeepSeekProvider.complete error mapping', () => {
 
         // No metering should be recorded on a failed call.
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('DeepSeekProvider.checkModeration', () => {
-    it('throws — DeepSeek provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });
 

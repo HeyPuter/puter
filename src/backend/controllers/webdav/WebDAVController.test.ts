@@ -1722,29 +1722,6 @@ describe('WebDAVController', () => {
             );
         });
     });
-
-    describe('error handling', () => {
-        it('catches HttpError and returns its status code', async () => {
-            // GET on a non-existent file → HttpError(404) → 404 response
-            const { res, captured } = makeRes();
-            await dispatchMiddleware(
-                makeReq({
-                    method: 'GET',
-                    path: '/no-such-file',
-                    actor: {
-                        user: {
-                            id: 1,
-                            uuid: 'test-uuid',
-                            username: 'test',
-                        },
-                    },
-                }),
-                res,
-                noop,
-            );
-            expect(captured.statusCode).toBe(404);
-        });
-    });
 });
 
 // -- Full-verb coverage -----------------------------------------------

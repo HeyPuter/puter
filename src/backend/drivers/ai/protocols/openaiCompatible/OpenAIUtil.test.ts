@@ -1937,6 +1937,29 @@ describe('handle_completion_output non-stream', () => {
         expect(result.usage).toEqual({ input_tokens: 1, output_tokens: 2 });
     });
 
+    it('does not overwrite an existing `reasoning` field if both are present', async () => {
+        const result = await handle_completion_output({
+            deviations: undefined,
+            stream: false,
+            completion: {
+                choices: [
+                    {
+                        message: {
+                            role: 'assistant',
+                            content: 'final',
+                            reasoning: 'original',
+                            reasoning_content: 'should-be-dropped',
+                        },
+                        finish_reason: 'stop',
+                    },
+                ],
+                usage: { prompt_tokens: 1, completion_tokens: 1 },
+            },
+        });
+        expect(result.message.reasoning).toBe('original');
+        expect('reasoning_content' in result.message).toBe(false);
+    });
+
     it.each([
         ['missing', {}],
         ['null', { choices: null }],

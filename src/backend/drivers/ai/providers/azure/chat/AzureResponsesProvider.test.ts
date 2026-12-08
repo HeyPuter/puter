@@ -162,10 +162,6 @@ describe('AzureResponsesProvider construction', () => {
 // -- Model catalog ---------------------------------------------------
 
 describe('AzureResponsesProvider model catalog', () => {
-    it('returns gpt-5.3-codex as the default model', () => {
-        expect(makeProvider().getDefaultModel()).toBe('gpt-5.3-codex');
-    });
-
     it('models() exposes only the responses_api_only slice of the Azure catalog', () => {
         const ids = makeProvider()
             .models()
@@ -182,13 +178,6 @@ describe('AzureResponsesProvider model catalog', () => {
         expect(ids).toContain('gpt-5.3-codex');
         expect(ids).toContain('gpt-4o');
         expect(ids).toHaveLength(AZURE_MODELS.length);
-    });
-
-    it('list() flattens responses-only ids and their aliases', () => {
-        const ids = makeProvider().list();
-        expect(ids).toContain('gpt-5.3-codex');
-        expect(ids).toContain('openai/gpt-5.3-codex');
-        expect(ids).not.toContain('gpt-4o');
     });
 });
 

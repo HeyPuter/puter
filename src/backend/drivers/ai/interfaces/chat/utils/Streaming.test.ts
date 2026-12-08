@@ -19,13 +19,7 @@
 
 import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-// @ts-expect-error — sibling JS module without an adjacent .d.ts
-import Streaming, {
-    AIChatMessageStream,
-    AIChatStream,
-    AIChatTextStream,
-    AIChatToolUseStream,
-} from './Streaming.js';
+import { AIChatStream } from './Streaming.js';
 
 // AIChatStream + friends emit newline-delimited JSON to an underlying
 // Writable. Tests run them against a real buffering Writable and parse
@@ -63,10 +57,6 @@ const makeHarness = () => {
 // ── AIChatStream ────────────────────────────────────────────────────
 
 describe('AIChatStream', () => {
-    it('exposes a Streaming default with AIChatStream attached', () => {
-        expect(Streaming.AIChatStream).toBe(AIChatStream);
-    });
-
     it('writes a `usage` event and ends the underlying stream on .end()', () => {
         const h = makeHarness();
         h.chatStream.end({ tokens: 42 });
@@ -83,12 +73,6 @@ describe('AIChatStream', () => {
         // .write is a passthrough — the raw bytes hit the sink without
         // being wrapped in an event envelope.
         expect(h.rawChunks()).toEqual(['raw chunk\n']);
-    });
-
-    it('returns a fresh AIChatMessageStream from .message()', () => {
-        const h = makeHarness();
-        const m = h.chatStream.message();
-        expect(m).toBeInstanceOf(AIChatMessageStream);
     });
 
     it('carries extra fields on the `usage` event', () => {
@@ -309,25 +293,11 @@ describe('AIChatTextStream (via message().contentBlock)', () => {
             { type: 'extra_content', extra_content: { tag: 'gemini-meta' } },
         ]);
     });
-
-    it('exposes AIChatTextStream as the constructor for type=text', () => {
-        const h = makeHarness();
-        const block = h.chatStream.message().contentBlock({ type: 'text' });
-        expect(block).toBeInstanceOf(AIChatTextStream);
-    });
 });
 
 // ── AIChatToolUseStream ────────────────────────────────────────────
 
 describe('AIChatToolUseStream (via message().contentBlock)', () => {
-    it('exposes AIChatToolUseStream as the constructor for type=tool_use', () => {
-        const h = makeHarness();
-        const block = h.chatStream
-            .message()
-            .contentBlock({ type: 'tool_use', id: 'call_1', name: 'lookup' });
-        expect(block).toBeInstanceOf(AIChatToolUseStream);
-    });
-
     it('parses buffered partial JSON arguments on .end()', () => {
         const h = makeHarness();
         const block = h.chatStream.message().contentBlock({

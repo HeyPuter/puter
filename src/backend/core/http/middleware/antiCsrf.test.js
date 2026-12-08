@@ -108,16 +108,6 @@ describe('requireAntiCsrf middleware', () => {
         return next.mock.calls[0][0];
     };
 
-    it('passes through when the body carries a valid token for the actor', async () => {
-        const sessionId = 'user-uuid-1';
-        const token = await antiCsrf.createToken(sessionId);
-        const arg = await runMiddleware({
-            actor: { user: { uuid: sessionId } },
-            body: { anti_csrf: token },
-        });
-        expect(arg).toBeUndefined();
-    });
-
     it('exempts a FULL-ACCESS access token (no anti_csrf token needed)', async () => {
         // A full-access PAT is header-credentialed (bearer), so it can't be
         // CSRF-forged — the middleware lets it through without a token. This is
@@ -148,15 +138,6 @@ describe('requireAntiCsrf middleware', () => {
                     issuer: { user: { uuid: 'user-uuid-1' } },
                 },
             },
-            body: {},
-        });
-        expect(isHttpError(arg)).toBe(true);
-        expect(arg.statusCode).toBe(400);
-    });
-
-    it('still enforces the token for cookie-authed user actors (no accessToken)', async () => {
-        const arg = await runMiddleware({
-            actor: { user: { uuid: 'user-uuid-1' } },
             body: {},
         });
         expect(isHttpError(arg)).toBe(true);

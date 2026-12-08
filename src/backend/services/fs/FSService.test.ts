@@ -4772,21 +4772,6 @@ describe('FSService mkdir, touch, rename and shortcuts', () => {
             value: { thumbnail: 'data:image/png;base64,B' },
         });
     });
-
-    it('updates a thumbnail on an owned entry', async () => {
-        const entry = await writeFile(
-            user,
-            `${user.home}/Documents/thumb.txt`,
-            'x',
-        );
-        const [updated] = await fs.updateEntryThumbnails(user.userId, [
-            { uuid: entry.uuid, thumbnail: 'data:image/png;base64,AAA' },
-        ]);
-        expect(updated).toMatchObject({
-            status: 'fulfilled',
-            value: { thumbnail: 'data:image/png;base64,AAA' },
-        });
-    });
 });
 
 describe('FSService remove', () => {

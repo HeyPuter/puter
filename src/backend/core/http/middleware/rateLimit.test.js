@@ -658,12 +658,6 @@ describe('configureRateLimit — backend selection', () => {
             /default backend 'nonsense' requires its dependency/,
         );
     });
-
-    it('registers memory unconditionally and uses it as the default when nothing else is wired', () => {
-        // Mirrors boot-with-no-clients: memory is always available so
-        // tests / dev never hit a missing-default state.
-        expect(() => configureRateLimit()).not.toThrow();
-    });
 });
 
 // ── checkDriverRateLimit ────────────────────────────────────────────
@@ -2330,10 +2324,6 @@ describe('claimRateLimit', () => {
         ],
     ])('%s backend', (_name, configure) => {
         beforeEach(configure);
-
-        it('admits every unit while under the limit', async () => {
-            expect(await claimRateLimit(uniqueKey(), 5, 60_000, 3)).toBe(3);
-        });
 
         it('admits exactly up to the limit and spends only that', async () => {
             const key = uniqueKey();

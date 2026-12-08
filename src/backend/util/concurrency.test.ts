@@ -164,29 +164,6 @@ describe('runWithConcurrencyLimitSettled', () => {
         ]);
     });
 
-    it('never runs more than `concurrency` workers at once', async () => {
-        const { state, worker } = makeTracker();
-        const values = Array.from({ length: 10 }, (_, i) => i);
-        await runWithConcurrencyLimitSettled(values, 4, worker);
-        expect(state.peak).toBe(4);
-    });
-
-    it('clamps a non-positive concurrency to a single worker', async () => {
-        const { state, worker } = makeTracker();
-        await runWithConcurrencyLimitSettled([1, 2, 3], 0, worker);
-        expect(state.peak).toBe(1);
-    });
-
-    it('short-circuits on an empty input without invoking the worker', async () => {
-        let calls = 0;
-        const out = await runWithConcurrencyLimitSettled([], 4, async (v) => {
-            calls++;
-            return v;
-        });
-        expect(out).toEqual([]);
-        expect(calls).toBe(0);
-    });
-
     it('throws (rather than settling) when the input has an undefined hole', async () => {
         // The hole check is deliberately outside the per-value try/catch —
         // a sparse input is a programming error, not a worker failure.

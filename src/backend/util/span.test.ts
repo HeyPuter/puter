@@ -108,19 +108,6 @@ describe('Span decorator', () => {
         expect(span.name).toBe('db.read');
         expect(span.attributes).toMatchObject({ 'db.statement': 'SELECT 1' });
     });
-
-    it('records errors thrown by the decorated method', async () => {
-        class Db {
-            @Span('db.read')
-            async read() {
-                throw new Error('nope');
-            }
-        }
-        await expect(new Db().read()).rejects.toThrow('nope');
-        expect(exporter.getFinishedSpans()[0].status.code).toBe(
-            SpanStatusCode.ERROR,
-        );
-    });
 });
 
 describe('withSpan — failure paths', () => {

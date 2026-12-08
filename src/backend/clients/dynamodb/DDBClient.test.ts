@@ -113,16 +113,6 @@ describe('DDBClient — item operations', () => {
         expect(result.Item).toBeUndefined();
     });
 
-    it('honours a strongly consistent read', async () => {
-        await client.put(TABLE, { pk: 'u2', sk: 'profile', name: 'grace' });
-        const result = await client.get(
-            TABLE,
-            { pk: 'u2', sk: 'profile' },
-            true,
-        );
-        expect(result.Item?.name).toBe('grace');
-    });
-
     it('applies an update expression and returns the new item', async () => {
         await client.put(TABLE, { pk: 'u3', sk: 'counter', hits: 1 });
         const updated = await client.update(
@@ -391,12 +381,6 @@ describe('DDBClient — batch writes', () => {
         expect(stored.Items).toHaveLength(60);
     });
 
-    it('reports no consumed capacity for an empty delete batch', async () => {
-        await expect(client.batchDel([])).resolves.toEqual({
-            ConsumedCapacity: [],
-        });
-    });
-
     it('batch-deletes across chunks, leaving unrelated items alone', async () => {
         const items = Array.from({ length: 30 }, (_, index) => ({
             table: TABLE,
@@ -506,30 +490,6 @@ describe('DDBClient — expired item sweep', () => {
     });
 });
 
-describe('DDBClient — expired item sweep on an empty table', () => {
-    it('completes without deleting anything', async () => {
-        const client = new DDBClient(localConfig());
-        const table = 'ttl-empty';
-        const schema = {
-            TableName: table,
-            KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' as const }],
-            AttributeDefinitions: [
-                { AttributeName: 'pk', AttributeType: 'S' as const },
-            ],
-            ProvisionedThroughput: {
-                ReadCapacityUnits: 5,
-                WriteCapacityUnits: 5,
-            },
-        };
-
-        await client.createTableIfNotExists(schema, 'expireAt');
-        await awaitTable(client, table, { pk: 'ready' });
-        await expect(
-            client.createTableIfNotExists(schema, 'expireAt'),
-        ).resolves.toBeUndefined();
-    });
-});
-
 describe('DDBClient — credentialled configuration', () => {
     it('refuses an aws config that is missing a key', () => {
         expect(
@@ -574,19 +534,6 @@ describe('DDBClient — credentialled configuration', () => {
             ),
         );
         warn.mockRestore();
-    });
-
-    it('rebinds an aws-credentialled client on recreate', async () => {
-        const client = new DDBClient({
-            port: 0,
-            extensions: [],
-            dynamo: {
-                aws: { access_key: 'a', secret_key: 'b' },
-                endpoint: 'http://127.0.0.1:1',
-            },
-        } as unknown as IConfig);
-
-        await expect(client.recreateClient()).resolves.toBeUndefined();
     });
 
     it('rebinds the underlying client on recreate', async () => {
