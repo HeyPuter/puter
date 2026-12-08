@@ -5633,7 +5633,11 @@ describe('FSService move', () => {
             path: `${user.home}/Documents/nest/photos/photos`,
             createMissingParents: true,
         });
-        await writeFile(user, `${user.home}/Documents/nest/photos/photos/a.txt`, 'keep');
+        await writeFile(
+            user,
+            `${user.home}/Documents/nest/photos/photos/a.txt`,
+            'keep',
+        );
         const nest = (await entryAt(user, '/Documents/nest'))!;
 
         const refused = await caught(() =>
@@ -5644,7 +5648,9 @@ describe('FSService move', () => {
             }),
         );
         expect(refused.statusCode).toBe(400);
-        expect(await entryAt(user, '/Documents/nest/photos/photos/a.txt')).toBeTruthy();
+        expect(
+            await entryAt(user, '/Documents/nest/photos/photos/a.txt'),
+        ).toBeTruthy();
     });
 
     /**
@@ -5972,7 +5978,11 @@ describe('FSService copy', () => {
             path: `${user.home}/Documents/cp-nest/photos/photos`,
             createMissingParents: true,
         });
-        await writeFile(user, `${user.home}/Documents/cp-nest/photos/photos/a.txt`, 'keep');
+        await writeFile(
+            user,
+            `${user.home}/Documents/cp-nest/photos/photos/a.txt`,
+            'keep',
+        );
         const nest = (await entryAt(user, '/Documents/cp-nest'))!;
 
         const refused = await caught(() =>
@@ -5983,7 +5993,9 @@ describe('FSService copy', () => {
             }),
         );
         expect(refused.statusCode).toBe(400);
-        expect(await entryAt(user, '/Documents/cp-nest/photos/photos/a.txt')).toBeTruthy();
+        expect(
+            await entryAt(user, '/Documents/cp-nest/photos/photos/a.txt'),
+        ).toBeTruthy();
     });
 
     it('handles a destination collision by conflict, overwrite or dedupe', async () => {
@@ -6884,7 +6896,10 @@ describe('FSService storage allowance in a shared tree', () => {
 
     // `holder` moves a file into a folder `owner` shared with write access,
     // over a 30-byte file of the owner's there.
-    const moveOverOwnersFile = async (ownerFree: number, movedBytes: number) => {
+    const moveOverOwnersFile = async (
+        ownerFree: number,
+        movedBytes: number,
+    ) => {
         const owner = await quotaUser(ownerFree);
         const holder = await quotaUser(1024);
         const shared = await limitedFs.mkdir(owner.userId, {
@@ -6910,12 +6925,12 @@ describe('FSService storage allowance in a shared tree', () => {
             },
             fileContent: 'h'.repeat(movedBytes),
         });
-        const move = () =>
+        const move = (overwrite = true) =>
             runWithContext({ actor: holder.actor }, () =>
                 limitedFs.move(holder.userId, {
                     source,
                     destinationParent: shared,
-                    overwrite: true,
+                    overwrite,
                 }),
             );
         const entryAt = (path: string) =>
@@ -6930,7 +6945,7 @@ describe('FSService storage allowance in a shared tree', () => {
         const { owner, holder, shared, move, entryAt } =
             await moveOverOwnersFile(64, 70);
 
-        const error = await caught(move);
+        const error = await caught(() => move());
         expect(error.statusCode).toBe(413);
         expect(error.legacyCode).toBe('storage_limit_reached');
         const occupant = await entryAt(`${shared.path}/report.txt`);
@@ -6950,6 +6965,27 @@ describe('FSService storage allowance in a shared tree', () => {
         await expect(
             limitedFs.getUsersStorageAllowance(owner.userId),
         ).resolves.toEqual({ curr: 50, max: 64 });
+    });
+
+    it("answers a same-name move into a full owner's tree with the name conflict, then replaces it", async () => {
+        // The owner's 30 of 30 bytes are the occupant; the move is 30 too.
+        const { owner, shared, move, entryAt } = await moveOverOwnersFile(
+            30,
+            30,
+        );
+
+        const error = await caught(() => move(false));
+        expect(error.statusCode).toBe(409);
+        expect(error.legacyCode).toBe('item_with_same_name_exists');
+        expect((await entryAt(`${shared.path}/report.txt`))?.userId).toBe(
+            owner.userId,
+        );
+
+        const moved = await move(true);
+        expect(moved.userId).toBe(owner.userId);
+        await expect(
+            limitedFs.getUsersStorageAllowance(owner.userId),
+        ).resolves.toEqual({ curr: 30, max: 30 });
     });
 });
 
