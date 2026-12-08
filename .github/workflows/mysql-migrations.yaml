@@ -46,7 +46,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Apply and replay every MySQL migration
+      - name: Run the MySQL client against MariaDB
         run: >-
           npx vitest run --config src/backend/vitest.config.ts
           src/backend/clients/database/MySQLDatabaseClient.integration.test.ts

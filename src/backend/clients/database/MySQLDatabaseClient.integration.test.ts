@@ -24,13 +24,14 @@ import {
     type RowDataPacket,
 } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { IConfig } from '../../types';
 import { MySQLDatabaseClient } from './MySQLDatabaseClient.js';
 
 const mysqlUrl = process.env.PUTER_TEST_MYSQL_URL;
 const migrationsPath = 'src/backend/clients/database/migrations/mysql';
 const migrationTimeoutMs = 180_000;
 
-describe.skipIf(!mysqlUrl)('MySQL migrations on a real server', () => {
+describe.skipIf(!mysqlUrl)('MySQLDatabaseClient on a real server', () => {
     const url = new URL(mysqlUrl ?? 'mysql://localhost');
     const server = {
         host: url.hostname,
@@ -41,26 +42,25 @@ describe.skipIf(!mysqlUrl)('MySQL migrations on a real server', () => {
     const database = `puter_migrations_${randomBytes(8).toString('hex')}`;
     let admin: Connection;
 
-    const migrate = async () => {
+    const withClient = async (
+        options: Partial<NonNullable<IConfig['database']>>,
+        use: (client: MySQLDatabaseClient) => Promise<void>,
+    ) => {
         const client = new MySQLDatabaseClient({
             port: 0,
             extensions: [],
-            database: {
-                engine: 'mysql',
-                ...server,
-                database,
-                migrationPaths: [migrationsPath],
-                // MariaDB has no max_execution_time, so the select timeout's
-                // SET SESSION would fail every pooled connection.
-                selectTimeoutMs: 0,
-            },
+            database: { engine: 'mysql', ...server, database, ...options },
         });
         try {
             await client.onServerStart();
+            await use(client);
         } finally {
             await client.onServerShutdown();
         }
     };
+
+    const migrate = () =>
+        withClient({ migrationPaths: [migrationsPath] }, async () => {});
 
     const schemaSnapshot = async () => {
         const [columns] = await admin.query(
@@ -129,4 +129,19 @@ describe.skipIf(!mysqlUrl)('MySQL migrations on a real server', () => {
         },
         migrationTimeoutMs,
     );
+
+    it('cuts off a read that runs past the select timeout', async () => {
+        await withClient({ selectTimeoutMs: 500 }, async (client) => {
+            await expect(
+                client.read(
+                    `SELECT COUNT(*) FROM information_schema.COLLATIONS a,
+                        information_schema.COLLATIONS b,
+                        information_schema.COLLATIONS c,
+                        information_schema.COLLATIONS d`,
+                ),
+            ).rejects.toThrow(
+                /max_statement_time|maximum statement execution time/,
+            );
+        });
+    }, 60_000);
 });

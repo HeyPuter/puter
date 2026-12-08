@@ -56,6 +56,20 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     private dbPrimaryRead!: SQLBatcher;
     private configuration = Configuration.SINGLE;
 
+    // Server-side kill switch for runaway reads, kept write-safe: MySQL's
+    // max_execution_time caps only SELECTs. MariaDB lacks it and its
+    // max_statement_time caps writes too, so each read carries that cap in a
+    // /*M! */ comment only MariaDB runs, and MariaDB skips /*!50708 */. 0 disables.
+    private readonly selectTimeoutMs = Math.floor(
+        Number(
+            this.config.database?.selectTimeoutMs ?? DEFAULT_SELECT_TIMEOUT_MS,
+        ),
+    );
+    private readonly readTimeoutPrefix =
+        this.selectTimeoutMs > 0
+            ? `/*M! SET STATEMENT max_statement_time=${this.selectTimeoutMs / 1000} FOR */ `
+            : '';
+
     constructor(config: IConfig) {
         super(config);
     }
@@ -126,9 +140,10 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         params: unknown[] = [],
     ): Promise<Record<string, unknown>[]> {
         assertBindableParams(query, params);
+        const sql = this.readTimeoutPrefix + query;
         let result;
         try {
-            result = await this.dbReplica.execute(query, params);
+            result = await this.dbReplica.execute(sql, params);
         } catch (error) {
             // Replica-side degradation (batcher load-shed or a transient
             // connection failure) shouldn't fail reads while the primary is
@@ -141,7 +156,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                 throw error;
             }
             replicaFailoverCounter.add(1);
-            result = await this.dbPrimaryRead.execute(query, params);
+            result = await this.dbPrimaryRead.execute(sql, params);
         }
         if (!result) return [];
         return (result[0] as Record<string, unknown>[]) ?? [];
@@ -153,7 +168,10 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         params: unknown[] = [],
     ): Promise<Record<string, unknown>[]> {
         assertBindableParams(query, params);
-        const result = await this.dbPrimaryRead.execute(query, params);
+        const result = await this.dbPrimaryRead.execute(
+            this.readTimeoutPrefix + query,
+            params,
+        );
         if (!result) return [];
         return (result[0] as Record<string, unknown>[]) ?? [];
     }
@@ -220,7 +238,10 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         params: unknown[],
     ): Promise<Record<string, unknown>[]> {
         assertBindableParams(query, params);
-        const result = await this.dbReplica.execute(query, params);
+        const result = await this.dbReplica.execute(
+            this.readTimeoutPrefix + query,
+            params,
+        );
         if (!result) return [];
         return (result[0] as Record<string, unknown>[]) ?? [];
     }
@@ -248,21 +269,10 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
             multipleStatements: true,
         } as PoolConfig);
 
-        // Server-side kill switch for runaway reads: MySQL applies
-        // max_execution_time to SELECT statements only, so this is
-        // write-safe. Without it, a stalled database turns reads into
-        // indefinite hangs that no client-side timeout ever converts
-        // into a failure. 0 disables.
-        const selectTimeoutMs = Math.floor(
-            Number(
-                this.config.database?.selectTimeoutMs ??
-                    DEFAULT_SELECT_TIMEOUT_MS,
-            ),
-        );
-        if (selectTimeoutMs > 0) {
+        if (this.selectTimeoutMs > 0) {
             pool.on('connection', (conn) => {
                 conn.query(
-                    `SET SESSION max_execution_time = ${selectTimeoutMs}`,
+                    `SET @puter_select_timeout_ms = ${this.selectTimeoutMs} /*!50708 , SESSION max_execution_time = ${this.selectTimeoutMs} */`,
                 );
             });
         }

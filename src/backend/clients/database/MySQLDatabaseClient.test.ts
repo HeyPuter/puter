@@ -366,8 +366,25 @@ describe('MySQLDatabaseClient — pool construction', () => {
         const conn = { query: vi.fn() };
         pool.connectionHandlers[0](conn);
         expect(conn.query).toHaveBeenCalledWith(
-            'SET SESSION max_execution_time = 12000',
+            'SET @puter_select_timeout_ms = 12000 /*!50708 , SESSION max_execution_time = 12000 */',
         );
+    });
+
+    it('caps each read with a MariaDB statement timeout and leaves writes uncapped', async () => {
+        const client = await startClient({ selectTimeoutMs: 12_000 });
+        const pool = createdPools[0];
+        pool.respond = (sql) =>
+            sql.includes('SELECT') ? rowSets([]) : writeHeader({});
+
+        await client.read('SELECT 1');
+        await client.pread('SELECT 2');
+        await client.write('DELETE FROM `user` WHERE `id` = ?', [1]);
+
+        expect(pool.calls.map((c) => c.sql)).toEqual([
+            '/*M! SET STATEMENT max_statement_time=12 FOR */ SELECT 1; SELECT 1',
+            '/*M! SET STATEMENT max_statement_time=12 FOR */ SELECT 2; SELECT 1',
+            'DELETE FROM `user` WHERE `id` = ?',
+        ]);
     });
 
     it('omits the statement timeout when configured to 0', async () => {
@@ -390,7 +407,7 @@ describe('MySQLDatabaseClient — pool construction', () => {
 
 describe('MySQLDatabaseClient — query interface', () => {
     it('sends the query and its parameters through to the driver', async () => {
-        const client = await startClient();
+        const client = await startClient({ selectTimeoutMs: 0 });
         const pool = createdPools[0];
         pool.respond = () => rowSets([{ id: 1, username: 'ada' }]);
 
@@ -434,7 +451,10 @@ describe('MySQLDatabaseClient — query interface', () => {
     ] as const)(
         '$method: flushes lone reads at once until 8 are in flight, then waits $maxTimeInQueue ms and coalesces',
         async ({ method, poolIndex, maxTimeInQueue }) => {
-            const client = await startClient({ replica: { host: 'replica' } });
+            const client = await startClient({
+                replica: { host: 'replica' },
+                selectTimeoutMs: 0,
+            });
             const pool = createdPools[poolIndex];
             const held: Array<() => void> = [];
             pool.respond = (sql) =>
