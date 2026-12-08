@@ -2546,6 +2546,67 @@ describe('FSService batch writes', () => {
         ).rejects.toThrow();
     });
 
+    it('keeps the file a refused signed batch landed once the upload retries each item and aborts the rest', async () => {
+        const landedPath = `${user.home}/Documents/signed-landed.txt`;
+        const lostPath = `${user.home}/Documents/signed-lost.txt`;
+        const started = await fs.batchStartUrlWrites(user.userId, [
+            { fileMetadata: { path: landedPath, size: 6 } },
+            { fileMetadata: { path: lostPath, size: 4 } },
+        ]);
+        await fetch(started[0]!.url!, { method: 'PUT', body: 'landed' });
+        await fetch(started[1]!.url!, { method: 'PUT', body: 'lost' });
+        const lost = started[1]!.objectKey;
+        aroundInsertOf(lost, async (insert) => {
+            await writeFile(user, lostPath, 'theirs');
+            const written = await insert();
+            await server.clients.db.write(
+                'DELETE FROM fsentries WHERE uuid = ?',
+                [lost],
+            );
+            return written;
+        });
+
+        const error = await caught(() =>
+            fs.batchCompleteUrlWrite(
+                user.userId,
+                started.map((item) => ({ uploadId: item!.sessionId })),
+            ),
+        );
+        vi.restoreAllMocks();
+        expect(error.statusCode).toBe(409);
+
+        const retried = await Promise.allSettled(
+            started.map((item) =>
+                fs.completeUrlWrite(user.userId, { uploadId: item!.sessionId }),
+            ),
+        );
+        for (const [i, result] of retried.entries()) {
+            if (result.status === 'rejected') {
+                await fs.abortUrlWrite(user.userId, started[i]!.sessionId);
+            }
+        }
+
+        const contentAt = async (path: string) => {
+            const entry = await entryAt(user, path);
+            return entry
+                ? readBack(entry).catch((e: HttpError) => e.statusCode)
+                : null;
+        };
+        expect({
+            retried: retried.map((result) =>
+                result.status === 'fulfilled'
+                    ? 'completed'
+                    : (result.reason as HttpError).statusCode,
+            ),
+            landed: await contentAt('/Documents/signed-landed.txt'),
+            lost: await contentAt('/Documents/signed-lost.txt'),
+        }).toEqual({
+            retried: ['completed', 409],
+            landed: 'landed',
+            lost: 'theirs',
+        });
+    });
+
     it('refuses to take over a file another writer created in another bucket', async () => {
         const path = `${user.home}/Documents/remote-winner.txt`;
         const { prepared, uploaded } = await prepareAndUpload([
