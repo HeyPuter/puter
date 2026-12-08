@@ -7647,6 +7647,30 @@ describe('AuthController password recovery', () => {
             }
         });
 
+        it('keeps them when the address is confirmed while the reset runs', async () => {
+            const { user } = await makeUserAndActor({ email_confirmed: 0 });
+            const tokens = await managedTokens(user);
+            const users = server.stores.user;
+            const getByUuid = users.getByUuid.bind(users);
+            vi.spyOn(users, 'getByUuid').mockImplementationOnce(
+                async (...args) => {
+                    const row = await getByUuid(...args);
+                    await users.update(user.id, { email_confirmed: 1 });
+                    return row;
+                },
+            );
+            try {
+                await reset(user);
+            } finally {
+                vi.restoreAllMocks();
+            }
+            for (const token of tokens) {
+                expect(
+                    (await server.services.auth.authenticate(token)).actor,
+                ).toBeTruthy();
+            }
+        });
+
         it('revokes them when the reset is the first proof of the address', async () => {
             const { user } = await makeUserAndActor({ email_confirmed: 0 });
             const tokens = await managedTokens(user);

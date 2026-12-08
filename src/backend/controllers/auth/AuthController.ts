@@ -2624,8 +2624,9 @@ if (window.opener) {
         // A password reset is the "I think someone else has access" flow —
         // evict every interactive session so a hijacked one doesn't survive.
         // On an address never confirmed, the reset link is the first proof
-        // anyone holds it, so access tokens and worker sessions go too.
-        if (user.email_confirmed) {
+        // anyone holds it, so access tokens and worker sessions go too. Read
+        // from the row as written: the address may be confirmed meanwhile.
+        if (result.email_confirmed) {
             await this.services.auth.revokeInteractiveSessionsForUserId(
                 user.id as number,
             );

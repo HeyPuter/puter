@@ -654,25 +654,28 @@ export class UserStore extends PuterStore {
      * bodies.
      */
     async update(userId: number, patch: Record<string, unknown>): Promise<void>;
+    /** The row as written, or null when the recovery token no longer matched. */
     async update(
         userId: number,
         patch: Record<string, unknown>,
         options: { expectedRecoveryToken: string },
-    ): Promise<boolean>;
+    ): Promise<UserRow | null>;
     async update(
         userId: number,
         patch: Record<string, unknown>,
         { expectedRecoveryToken }: { expectedRecoveryToken?: string } = {},
-    ): Promise<boolean | void> {
-        const updated = await this.#write(
+    ): Promise<UserRow | null | void> {
+        if (expectedRecoveryToken === undefined) {
+            await this.#write(userId, patch);
+            return;
+        }
+        const fresh = await this.#writeAndRead(
             userId,
             patch,
-            expectedRecoveryToken === undefined
-                ? undefined
-                : '`pass_recovery_token` = ?',
-            expectedRecoveryToken === undefined ? [] : [expectedRecoveryToken],
+            '`pass_recovery_token` = ?',
+            [expectedRecoveryToken],
         );
-        if (expectedRecoveryToken !== undefined) return updated;
+        return fresh || null;
     }
 
     /**
@@ -870,6 +873,25 @@ export class UserStore extends PuterStore {
         guard?: string,
         guardValues: unknown[] = [],
     ): Promise<boolean> {
+        const fresh = await this.#writeAndRead(
+            userId,
+            patch,
+            guard,
+            guardValues,
+        );
+        return fresh !== false;
+    }
+
+    /**
+     * {@link #write} that answers with the primary's row after the write instead
+     * of true: null when nothing was written or no row came back.
+     */
+    async #writeAndRead(
+        userId: number,
+        patch: Record<string, unknown>,
+        guard?: string,
+        guardValues: unknown[] = [],
+    ): Promise<UserRow | null | false> {
         const dbPatch: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(patch)) {
             dbPatch[key] =
@@ -881,7 +903,7 @@ export class UserStore extends PuterStore {
         }
 
         const keys = Object.keys(dbPatch);
-        if (keys.length === 0) return true;
+        if (keys.length === 0) return null;
 
         assertLatin1Writable(dbPatch);
 
@@ -960,7 +982,7 @@ export class UserStore extends PuterStore {
                 {},
             );
         }
-        return true;
+        return fresh;
     }
 
     /**
