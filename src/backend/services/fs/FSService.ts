@@ -22,7 +22,11 @@ import { posix as pathPosix } from 'node:path';
 import type { TransformCallback } from 'node:stream';
 import { finished, Readable, Transform } from 'node:stream';
 import { v4 as uuidv4 } from 'uuid';
-import type { EventKey, EventMap } from '../../clients/event/types.js';
+import type {
+    EventKey,
+    EventMap,
+    EventMetadata,
+} from '../../clients/event/types.js';
 import {
     Actor,
     handlerDepthOf,
@@ -62,6 +66,7 @@ import type { puterStores } from '../../stores/index.js';
 import type { LayerInstances } from '../../types.js';
 import {
     awaitLater,
+    runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
@@ -257,6 +262,8 @@ const PURGE_TASK = 'fs.purge';
  * still runs and removes what did move.
  */
 const PURGE_HOLD_MS = 5 * 60_000;
+/** Thumbnail deletes in flight at once for a removal that emits no events. */
+const THUMBNAIL_DISCARD_CONCURRENCY = 16;
 
 /**
  * Some objects could not be deleted, so their entries were kept along with the
@@ -5217,6 +5224,9 @@ export class FSService extends PuterService {
         // An entry linked the old way, or one trashed during the move, stayed
         // behind.
         if (await fsEntry.hasChildren(trash)) {
+            if ((await fsEntry.adoptUnlinkedChildren([trash])) > 0) {
+                await fsEntry.moveChildrenToPurgeRoot(trash, root);
+            }
             await this.#removeDescendants(trash, {
                 survivors: this.#memoizedChain(trash.path),
             });
@@ -5243,10 +5253,18 @@ export class FSService extends PuterService {
      * are still stored.
      */
     async #deleteEmptied(directory: FSEntry): Promise<void> {
-        if (await this.stores.fsEntry.hasChildren(directory)) {
-            throw storageRemovalFailed(1);
+        const { fsEntry } = this.stores;
+        if (await fsEntry.hasChildren(directory)) {
+            // Rows linked to it by `parent_id` alone, which no walk saw.
+            if ((await fsEntry.adoptUnlinkedChildren([directory])) === 0) {
+                throw storageRemovalFailed(1);
+            }
+            await this.#removeDescendants(directory, { fromPrimary: true });
+            if (await fsEntry.hasChildren(directory)) {
+                throw storageRemovalFailed(1);
+            }
         }
-        await this.stores.fsEntry.deleteEntry(directory);
+        await fsEntry.deleteEntry(directory);
     }
 
     /**
@@ -5271,11 +5289,21 @@ export class FSService extends PuterService {
         // Directories that still hold something, by uuid.
         const occupied = new Set<string>();
         let kept = 0;
+        // Kept only for rows linked to them by `parent_id` alone.
+        let unlinkedHolders: FSEntry[] = [];
         const removeEntries = async (entries: FSEntry[]) => {
             if (entries.length === 0) return;
             if (proceed && !(await proceed())) throw new RemovalStopped();
             // S3 objects are batched per bucket+region.
             const undeleted = await this.#removeDescendantsStorage(entries);
+            // Without events, nothing else deletes their thumbnails.
+            if (!survivors) {
+                for (const uuid of await this.#discardThumbnails(
+                    entries.filter((entry) => !undeleted.has(entry.uuid)),
+                )) {
+                    undeleted.add(uuid);
+                }
+            }
             // A directory the walk emptied can still hold a row linked only
             // the other way, which deleting it would cascade over.
             const held = await this.stores.fsEntry.withChildren(
@@ -5289,6 +5317,9 @@ export class FSService extends PuterService {
                     occupied.has(entry.uuid) ||
                     held.has(entry.id)
                 ) {
+                    if (!undeleted.has(entry.uuid) && !occupied.has(entry.uuid)) {
+                        unlinkedHolders.push(entry);
+                    }
                     kept += 1;
                     if (entry.parentUid) occupied.add(entry.parentUid);
                 } else {
@@ -5298,22 +5329,37 @@ export class FSService extends PuterService {
             await this.stores.fsEntry.deleteEntries(removable);
             if (survivors) this.#emitRemoveEvents(removable, survivors);
         };
-        try {
-            await this.#walkSubtree(
-                root,
-                async (page) => {
-                    await removeEntries(page.filter((entry) => !entry.isDir));
-                    return page.filter((entry) => entry.isDir);
-                },
-                removeEntries,
-                options.fromPrimary,
-            );
-        } catch (err) {
-            if (err instanceof RemovalStopped) return false;
-            throw err;
+        for (;;) {
+            try {
+                await this.#walkSubtree(
+                    root,
+                    async (page) => {
+                        await removeEntries(
+                            page.filter((entry) => !entry.isDir),
+                        );
+                        return page.filter((entry) => entry.isDir);
+                    },
+                    removeEntries,
+                    options.fromPrimary,
+                );
+            } catch (err) {
+                if (err instanceof RemovalStopped) return false;
+                throw err;
+            }
+            // Rows a walk can't see: link them, then walk again for them.
+            const holders = unlinkedHolders;
+            if (
+                holders.length > 0 &&
+                (await this.stores.fsEntry.adoptUnlinkedChildren(holders)) > 0
+            ) {
+                kept = 0;
+                occupied.clear();
+                unlinkedHolders = [];
+                continue;
+            }
+            if (kept > 0) throw storageRemovalFailed(kept);
+            return true;
         }
-        if (kept > 0) throw storageRemovalFailed(kept);
-        return true;
     }
 
     /**
@@ -5501,6 +5547,11 @@ export class FSService extends PuterService {
                 afterId = page[page.length - 1]!.id;
                 const files = page.filter((entry) => !entry.isDir);
                 const undeleted = await this.#removeDescendantsStorage(files);
+                for (const uuid of await this.#discardThumbnails(
+                    files.filter((entry) => !undeleted.has(entry.uuid)),
+                )) {
+                    undeleted.add(uuid);
+                }
                 kept += undeleted.size;
                 removed += files.length - undeleted.size;
                 await fsEntry.deleteEntries(
@@ -5529,6 +5580,38 @@ export class FSService extends PuterService {
             if (kept === 0 || removed === 0) break;
         }
         if (kept > 0) throw storageRemovalFailed(kept);
+    }
+
+    /**
+     * Delete the thumbnails of entries removed without `fs.remove.node`, which
+     * is what deletes them otherwise. Returns the uuids whose thumbnail may
+     * still be stored.
+     */
+    async #discardThumbnails(entries: FSEntry[]): Promise<Set<string>> {
+        const failed = new Set<string>();
+        const withThumbnails = entries.filter(
+            (entry) => !entry.isDir && entry.thumbnail,
+        );
+        if (
+            withThumbnails.length === 0 ||
+            !this.clients.event.hasListeners('thumbnail.discarded')
+        ) {
+            return failed;
+        }
+        await runWithConcurrencyLimit(
+            withThumbnails,
+            THUMBNAIL_DISCARD_CONCURRENCY,
+            async (entry) => {
+                const meta: EventMetadata = {};
+                await this.clients.event.emitAndWaitConcurrently(
+                    'thumbnail.discarded',
+                    { uuid: entry.uuid, url: entry.thumbnail! },
+                    meta,
+                );
+                if (meta.listener_failed) failed.add(entry.uuid);
+            },
+        );
+        return failed;
     }
 
     /**

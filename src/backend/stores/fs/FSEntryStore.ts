@@ -195,6 +195,9 @@ export const ENTRY_BROADCAST_CAP = 10_000;
 /** `fsentries.path` holds this many characters. */
 const PATH_COLUMN_MAX = 4096;
 const PURGE_ROOT_NAME_PATTERN = `${escapeLike(PURGE_ROOT_PREFIX)}%`;
+/** Entries waiting in a purge root are deleted to their owner and not counted. */
+const NOT_PURGED_SQL = "(path IS NULL OR path NOT LIKE ? ESCAPE '!')";
+const NOT_PURGED_PARAM = `/${PURGE_ROOT_NAME_PATTERN}`;
 /** A top-level directory holding entries on their way to being removed. */
 export const isPurgeRoot = (
     entry: Pick<FSEntry, 'isDir' | 'parentUid' | 'name'>,
@@ -224,6 +227,12 @@ const storedChildPath = (parent: FSEntry, name: string): string =>
  * system KV store. Constructed by the store registry; depends on `kv`.
  */
 export class FSEntryStore extends PuterStore {
+    /**
+     * Rows one statement of an Empty Trash move rewrites, so a large Trash
+     * doesn't hold the primary in one statement. Static so tests can shrink it.
+     */
+    static PURGE_MOVE_BATCH = 1000;
+
     declare protected stores: LayerInstances<typeof puterStores>;
 
     #broadcastWindowStart = 0;
@@ -4187,6 +4196,7 @@ export class FSEntryStore extends PuterStore {
         likePattern: string,
         setClause: string,
         setParams: unknown[],
+        rowsPerStatement?: number,
     ): Promise<number> {
         let affected = 0;
         const seen = new Set([rootUuid]);
@@ -4200,13 +4210,23 @@ export class FSEntryStore extends PuterStore {
                      WHERE parent_uid IN (${marks}) AND is_dir = ${this.clients.db.booleanLiteral(true)}`,
                     batch,
                 )) as Array<{ uuid: string }>;
-                const result = await this.clients.db.write(
-                    `UPDATE fsentries
-                     SET ${setClause}
-                     WHERE parent_uid IN (${marks}) AND path LIKE ? ESCAPE '!'`,
-                    [...setParams, ...batch, likePattern],
-                );
-                affected += this.#affectedRows(result);
+                if (rowsPerStatement) {
+                    affected += await this.#rewriteInBatches(
+                        `parent_uid IN (${marks}) AND path LIKE ? ESCAPE '!'`,
+                        [...batch, likePattern],
+                        setClause,
+                        setParams,
+                        rowsPerStatement,
+                    );
+                } else {
+                    const result = await this.clients.db.write(
+                        `UPDATE fsentries
+                         SET ${setClause}
+                         WHERE parent_uid IN (${marks}) AND path LIKE ? ESCAPE '!'`,
+                        [...setParams, ...batch, likePattern],
+                    );
+                    affected += this.#affectedRows(result);
+                }
                 for (const { uuid } of dirs) {
                     if (seen.has(uuid)) continue;
                     seen.add(uuid);
@@ -4216,6 +4236,36 @@ export class FSEntryStore extends PuterStore {
             parents = next;
         }
         return affected;
+    }
+
+    /**
+     * Apply `setClause` to the rows matching `where`, `rows` at a time by id.
+     * Each statement re-checks `where`, so a row changed in between is left.
+     */
+    async #rewriteInBatches(
+        where: string,
+        whereParams: unknown[],
+        setClause: string,
+        setParams: unknown[],
+        rows: number,
+    ): Promise<number> {
+        let affected = 0;
+        let afterId = 0;
+        for (;;) {
+            const page = (await this.clients.db.pread(
+                `SELECT id FROM fsentries WHERE ${where} AND id > ? ORDER BY id LIMIT ?`,
+                [...whereParams, afterId, rows],
+            )) as Array<{ id: number }>;
+            if (page.length === 0) return affected;
+            afterId = Number(page[page.length - 1]!.id);
+            const result = await this.clients.db.write(
+                `UPDATE fsentries SET ${setClause}
+                 WHERE id IN (${page.map(() => '?').join(', ')}) AND ${where}`,
+                [...setParams, ...page.map((row) => row.id), ...whereParams],
+            );
+            affected += this.#affectedRows(result);
+            if (page.length < rows) return affected;
+        }
     }
 
     /**
@@ -4332,20 +4382,21 @@ export class FSEntryStore extends PuterStore {
         ];
 
         // Only while the root still exists: its purge deletes an empty root.
-        const moved = await db.write(
-            `UPDATE fsentries
-             SET parent_id = ?, parent_uid = ?,
-                 path = CASE WHEN path LIKE ? ESCAPE '!' THEN ${fitted} ELSE NULL END
-             WHERE parent_uid = ?
-               AND EXISTS (SELECT 1 FROM (SELECT id FROM fsentries WHERE id = ?) AS live)`,
-            [root.id, root.uuid, under, ...pathParams, directory.uuid, root.id],
+        const moved = await this.#rewriteInBatches(
+            'parent_uid = ? AND EXISTS (SELECT 1 FROM (SELECT id FROM fsentries WHERE id = ?) AS live)',
+            [directory.uuid, root.id],
+            `parent_id = ?, parent_uid = ?,
+             path = CASE WHEN path LIKE ? ESCAPE '!' THEN ${fitted} ELSE NULL END`,
+            [root.id, root.uuid, under, ...pathParams],
+            FSEntryStore.PURGE_MOVE_BATCH,
         );
-        if (!moved.anyRowsAffected) return;
+        if (moved === 0) return;
         await this.#rebaseByParentLinks(
             root.uuid,
             under,
             `path = ${fitted}`,
             pathParams,
+            FSEntryStore.PURGE_MOVE_BATCH,
         );
         await this.#invalidateRebasedSubtree(from, root.path, [[under]]);
     }
@@ -4375,6 +4426,28 @@ export class FSEntryStore extends PuterStore {
             [userId, options.afterId, Math.max(1, options.limit)],
         )) as unknown as FSEntryRow[];
         return rows.map((row) => this.#mapFSEntryRow(row));
+    }
+
+    /**
+     * Link the rows that point at one of `directories` only by `parent_id` to
+     * it by `parent_uid` too, so a listing, and a walk, finds them. Returns
+     * how many were linked.
+     */
+    async adoptUnlinkedChildren(directories: FSEntry[]): Promise<number> {
+        let linked = 0;
+        for (const batch of chunk(directories, BULK_QUERY_CHUNK_SIZE)) {
+            const result = await this.clients.db.write(
+                `UPDATE fsentries
+                 SET parent_uid = CASE parent_id ${batch.map(() => 'WHEN ? THEN ?').join(' ')} END
+                 WHERE parent_id IN (${batch.map(() => '?').join(', ')}) AND parent_uid IS NULL`,
+                [
+                    ...batch.flatMap((entry) => [entry.id, entry.uuid]),
+                    ...batch.map((entry) => entry.id),
+                ],
+            );
+            linked += this.#affectedRows(result);
+        }
+        return linked;
     }
 
     /**
@@ -4455,8 +4528,8 @@ export class FSEntryStore extends PuterStore {
     /** Bytes held, with no allowance or quota-bonus reckoning attached. */
     async getHeldBytes(userId: number): Promise<number> {
         const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ?`,
-            [userId],
+            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
+            [userId, NOT_PURGED_PARAM],
         )) as { totalUsage: number }[];
         return Number(rows[0]?.totalUsage ?? 0);
     }
@@ -4501,8 +4574,8 @@ export class FSEntryStore extends PuterStore {
             const placeholders = batch.map(() => '?').join(', ');
             const rows = (await this.clients.db.read(
                 `SELECT user_id, COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} ` +
-                    `FROM fsentries WHERE user_id IN (${placeholders}) GROUP BY user_id`,
-                batch,
+                    `FROM fsentries WHERE user_id IN (${placeholders}) AND ${NOT_PURGED_SQL} GROUP BY user_id`,
+                [...batch, NOT_PURGED_PARAM],
             )) as { user_id: number; totalUsage: number }[];
             for (const row of rows) {
                 out.set(Number(row.user_id), Number(row.totalUsage ?? 0));
@@ -4524,8 +4597,8 @@ export class FSEntryStore extends PuterStore {
             ? this.clients.db.pread.bind(this.clients.db)
             : this.clients.db.read.bind(this.clients.db);
         const usageRowsPromise = read(
-            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ?`,
-            [userId],
+            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
+            [userId, NOT_PURGED_PARAM],
         ) as Promise<{ totalUsage: number }[]>;
         const userPromise = this.stores.user.getById(userId, {
             force: opts.consistentRead,

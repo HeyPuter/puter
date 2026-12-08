@@ -36,6 +36,7 @@ import { HttpError } from '../../core/http/HttpError.js';
 import { appDataPermission } from '../permission/appDataScopes.js';
 import { PuterServer } from '../../server.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
+import { FSEntryStore } from '../../stores/fs/FSEntryStore.js';
 import {
     toPendingUploadSessionKey,
     toPendingUploadSessionPartition,
@@ -8698,6 +8699,70 @@ describe('FSService Empty Trash', () => {
         expect(await entryAt(user, '/Trash')).not.toBeNull();
     });
 
+    it('stops counting emptied entries toward storage at once', async () => {
+        const user = await makeUser();
+        await trashed(user);
+        const used = async () =>
+            (
+                await server.stores.fsEntry.getUserStorageAllowance(
+                    user.userId,
+                    { consistentRead: true },
+                )
+            ).curr;
+        const before = await used();
+        const heldBefore = await server.stores.fsEntry.getHeldBytes(
+            user.userId,
+        );
+
+        await emptyTrash(user);
+
+        expect(await purgeRoots(user.userId)).toHaveLength(1);
+        expect(await used()).toBe(before - 'pixels'.length - 'note'.length);
+        expect(await server.stores.fsEntry.getHeldBytes(user.userId)).toBe(
+            heldBefore - 'pixels'.length - 'note'.length,
+        );
+        await server.services.backgroundTasks.sweep();
+    });
+
+    it('moves a large Trash a batch of rows per statement', async () => {
+        const user = await makeUser();
+        const files = [];
+        for (let i = 0; i < 5; i++) {
+            files.push(
+                await writeFile(user, `${user.home}/Trash/f${i}.txt`, 'x', {
+                    createMissingParents: true,
+                }),
+            );
+            files.push(
+                await writeFile(user, `${user.home}/Trash/dir/g${i}.txt`, 'y', {
+                    createMissingParents: true,
+                }),
+            );
+        }
+        const trash = (await entryAt(user, '/Trash'))!;
+        const batch = FSEntryStore.PURGE_MOVE_BATCH;
+        FSEntryStore.PURGE_MOVE_BATCH = 2;
+        try {
+            await emptyTrash(user);
+        } finally {
+            FSEntryStore.PURGE_MOVE_BATCH = batch;
+        }
+
+        expect(await server.stores.fsEntry.hasChildren(trash)).toBe(false);
+        const [root] = await purgeRoots(user.userId);
+        for (const file of files) {
+            const moved =
+                await server.stores.fsEntry.getEntryByUuidFromPrimary(
+                    file.uuid,
+                );
+            expect(moved?.path).toBe(
+                `${root!.path}${file.path.slice(`${user.home}/Trash`.length)}`,
+            );
+        }
+        await server.services.backgroundTasks.sweep();
+        expect(await purgeRoots(user.userId)).toEqual([]);
+    });
+
     it('keeps the home findable and the waiting entries out of search', async () => {
         const user = await makeUser();
         await trashed(user);
@@ -8935,7 +9000,16 @@ describe('FSService entries linked only by parent_id', () => {
             entry.bucketRegion!,
         );
 
-    it('keeps a folder, and the file in it, that a listing cannot see', async () => {
+    const emptyTrash = async (user: TestUser) =>
+        fs.remove(user.userId, {
+            entry: (await entryAt(user, '/Trash'))!,
+            recursive: true,
+            descendantsOnly: true,
+        });
+    const rowOf = (entry: FSEntry) =>
+        server.stores.fsEntry.getEntryByUuidFromPrimary(entry.uuid);
+
+    it('deletes a folder, and the file in it, that a listing cannot see', async () => {
         const user = await makeUser();
         const file = await writeFile(
             user,
@@ -8946,13 +9020,50 @@ describe('FSService entries linked only by parent_id', () => {
         await unlinkUid(file);
         const folder = (await entryAt(user, '/Documents/old'))!;
 
-        const error = await caught(() =>
-            fs.remove(user.userId, { entry: folder, recursive: true }),
-        );
+        await fs.remove(user.userId, { entry: folder, recursive: true });
 
-        expect(error.statusCode).toBe(500);
-        expect(await entryAt(user, '/Documents/old')).not.toBeNull();
-        await expect(objectOf(file)).resolves.toBeDefined();
+        expect(await rowOf(folder)).toBeNull();
+        expect(await rowOf(file)).toBeNull();
+        await expect(objectOf(file)).rejects.toMatchObject({
+            name: 'NoSuchKey',
+        });
+    });
+
+    it('purges such a file from a folder emptied out of Trash', async () => {
+        const user = await makeUser();
+        const file = await writeFile(
+            user,
+            `${user.home}/Trash/old/legacy.txt`,
+            'l',
+            { createMissingParents: true },
+        );
+        await unlinkUid(file);
+
+        await emptyTrash(user);
+        await server.services.backgroundTasks.sweep();
+
+        expect(await rowOf(file)).toBeNull();
+        await expect(objectOf(file)).rejects.toMatchObject({
+            name: 'NoSuchKey',
+        });
+    });
+
+    it('takes such a file straight inside Trash along with the rest', async () => {
+        const user = await makeUser();
+        const file = await writeFile(user, `${user.home}/Trash/legacy.txt`, 'l', {
+            createMissingParents: true,
+        });
+        await unlinkUid(file);
+        const trash = (await entryAt(user, '/Trash'))!;
+
+        await emptyTrash(user);
+
+        expect(await server.stores.fsEntry.hasChildren(trash)).toBe(false);
+        await server.services.backgroundTasks.sweep();
+        expect(await rowOf(file)).toBeNull();
+        await expect(objectOf(file)).rejects.toMatchObject({
+            name: 'NoSuchKey',
+        });
     });
 
     it('wipes an account whose files and folders are linked that way', async () => {

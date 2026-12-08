@@ -47,6 +47,8 @@ interface Teardown {
     issuedRefs: FlatPermRef[];
     granted: GroupMember[];
     holderUuids: string[];
+    /** Billing was stopped before the files went; not again after the row. */
+    billingStopped?: boolean;
 }
 
 /** Apps read per page when listing the ones an account owns. */
@@ -123,6 +125,7 @@ export class UserAccountService extends PuterService {
         let stripeCustomerId: string | null = null;
         // Cache keys the row answers under, captured while it still exists.
         let cachedIdentity: UserRow | null = null;
+        let billingStopped = false;
         // A stopped task goes no further; the steps below tolerate a rerun.
         const stopIfAborted = () => task?.signal.throwIfAborted();
         try {
@@ -136,9 +139,10 @@ export class UserAccountService extends PuterService {
             stripeCustomerId =
                 (cachedIdentity?.stripe_customer_id as string | null) ?? null;
             // An earlier attempt deleted the row and stopped short.
-            const saved = (task?.state ?? null) as Teardown | null;
-            if (!cachedIdentity && saved) {
-                await this.#afterRowDeleted(userId, saved, true);
+            const saved = (task?.state ?? null) as Partial<Teardown> | null;
+            billingStopped = saved?.billingStopped === true;
+            if (!cachedIdentity && Array.isArray(saved?.issuedRefs)) {
+                await this.#afterRowDeleted(userId, saved as Teardown, true);
                 return;
             }
             // The request that queued this may not have got as far.
@@ -157,6 +161,14 @@ export class UserAccountService extends PuterService {
         // Same reason, one table over: the membership row cascades on delete.
         const seat =
             (await this.services.team?.captureSeatForBilling(userId)) ?? null;
+
+        // Before the files: a file that can't be deleted holds the account back,
+        // and it must not keep being charged meanwhile.
+        if (task && cachedIdentity && !billingStopped) {
+            await this.#stopBilling(userId, userUuid, stripeCustomerId, seat);
+            await task.saveState({ billingStopped: true });
+            billingStopped = true;
+        }
 
         // The SQL rows cascade with the user; the flat entries are keyed on the
         // holder, so without this the access outlives the issuer.
@@ -249,11 +261,38 @@ export class UserAccountService extends PuterService {
             issuedRefs,
             granted,
             holderUuids,
+            billingStopped,
         };
         stopIfAborted();
         if (task) await this.#saveTeardown(task, teardown);
         await this.stores.user.deleteById(userId, cachedIdentity);
         await this.#afterRowDeleted(userId, teardown, Boolean(task));
+    }
+
+    /**
+     * Cancel the account's subscriptions and close its team seat. Throws if a
+     * `user.deleting` listener failed, so the task retries.
+     */
+    async #stopBilling(
+        userId: number,
+        userUuid: string | undefined,
+        stripeCustomerId: string | null,
+        seat: unknown,
+    ): Promise<void> {
+        const meta: EventMetadata = {};
+        await this.clients.event.emitAndWaitConcurrently(
+            'user.deleting',
+            {
+                user_id: userId,
+                user_uuid: userUuid,
+                stripe_customer_id: stripeCustomerId,
+            },
+            meta,
+        );
+        if (meta.listener_failed) {
+            throw new Error('a user.deleting listener failed');
+        }
+        this.services.team?.emitSeatDeleted(seat);
     }
 
     /** Falls back to the identifiers alone if the lists are too large to save. */
@@ -352,7 +391,7 @@ export class UserAccountService extends PuterService {
             }
         }
         // Tells prod to stop charging the owner for this seat.
-        this.services.team?.emitSeatDeleted(seat);
+        if (!teardown.billingStopped) this.services.team?.emitSeatDeleted(seat);
         // The membership row cascaded away, so anything keyed on it is stale.
         if (seat) {
             try {
