@@ -346,6 +346,61 @@ describe('ShareService: deleting a shared item', () => {
         expect(await server.stores.share.listByFsentry(file.id)).toEqual([]);
     });
 
+    it('withdraws both shares when the replica has seen only one of them', async () => {
+        const owner = await makeUser();
+        const seen = await makeUser();
+        const unseen = await makeUser();
+        const file = await makeFile(owner.user);
+        // As another node writes a share: the grant and its row, but no mark
+        // on this node that the owner shared just now.
+        const shareFromAnotherNode = async (recipient: typeof seen) => {
+            await runWithContext({ actor: owner.actor }, () =>
+                server.services.permission.grantUserUserPermission(
+                    owner.actor,
+                    recipient.user.username,
+                    `fs:${file.uuid}:read`,
+                ),
+            );
+            await server.stores.share.upsertActive({
+                issuerUserId: owner.user.id,
+                holderUserId: recipient.user.id,
+                fsentryId: file.id,
+                mode: 'read',
+            });
+        };
+        await shareFromAnotherNode(seen);
+        const trash = await dirAt(`/${owner.user.username}/Trash`);
+
+        const replica = await lagReadReplica(
+            server,
+            /FROM `user_to_user_permissions`/u,
+            { mode: 'frozen' },
+        );
+        let moved;
+        try {
+            await shareFromAnotherNode(unseen);
+            moved = await move(owner, file, trash);
+        } finally {
+            replica.catchUp();
+        }
+
+        for (const recipient of [seen, unseen]) {
+            expect(await canRead(recipient.actor, moved.path)).toBe(false);
+        }
+        expect(
+            await server.clients.db.pread(
+                'SELECT `permission` FROM `user_to_user_permissions` WHERE `holder_user_id` IN (?, ?)',
+                [seen.user.id, unseen.user.id],
+            ),
+        ).toEqual([]);
+
+        const home = await dirAt(`/${owner.user.username}`);
+        const restored = await move(owner, moved, home);
+        for (const recipient of [seen, unseen]) {
+            expect(await canRead(recipient.actor, restored.path)).toBe(false);
+        }
+    });
+
     it("does not honour a lagging replica's copy of a link the delete removed", async () => {
         const owner = await makeUser();
         const stranger = await makeUser();
@@ -441,7 +496,7 @@ describe('ShareService: deleting a shared item', () => {
         }
     });
 
-    it('does not answer whether a name is already in the owner\'s Trash', async () => {
+    it("does not answer whether a name is already in the owner's Trash", async () => {
         const owner = await makeUser();
         const recipient = await makeUser();
         const trash = await dirAt(`/${owner.user.username}/Trash`);

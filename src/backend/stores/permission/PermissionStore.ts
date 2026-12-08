@@ -809,21 +809,23 @@ export class PermissionStore extends PuterStore {
         )) as Array<{ group_id: number; permission: string }>;
         if (rows.length === 0) return { rows, members: [] };
 
-        const { members } = await this.#deleteGroupGrants(
-            rows.map((row) => row.group_id),
-            () =>
-                this.clients.db.write(
-                    `DELETE FROM \`user_to_group_permissions\` WHERE ${where}`,
-                    params,
-                ),
+        // Only the groups read, whose members are the ones invalidated. A
+        // group a replica missed keeps its rows for a primary sweep to find.
+        const groupIds = [...new Set(rows.map((row) => Number(row.group_id)))];
+        const { members } = await this.#deleteGroupGrants(groupIds, () =>
+            this.clients.db.write(
+                'DELETE FROM `user_to_group_permissions` WHERE `group_id` IN ' +
+                    `(${groupIds.map(() => '?').join(', ')}) AND (${where})`,
+                [...groupIds, ...params],
+            ),
         );
         return { rows, members };
     }
 
     /**
-     * Delete every user-to-user grant at or beneath any of `permissions`, in
-     * one scan, clearing the flat KV view too, and return the rows removed so
-     * the caller can audit them and bust caches.
+     * Delete the user-to-user grants at or beneath any of `permissions` that
+     * one scan returns, clearing the flat KV view too, and return the rows
+     * removed so the caller can audit them and bust caches.
      *
      * The subject lives in the permission text rather than a column, so no
      * foreign key can cascade it — this is how a deleted fsentry's grants get
@@ -854,10 +856,28 @@ export class PermissionStore extends PuterStore {
         }>;
         if (rows.length === 0) return [];
 
-        await this.clients.db.write(
-            `DELETE FROM \`user_to_user_permissions\` WHERE ${where}`,
-            params,
-        );
+        // Only the holder/permission pairs read, whose flat entries are the
+        // ones cleared below. A grant a replica missed keeps its row for a
+        // primary sweep to find.
+        const pairs = [
+            ...new Map(
+                rows.map((row) => [
+                    `${row.holder_user_id}:${row.permission}`,
+                    [Number(row.holder_user_id), row.permission] as const,
+                ]),
+            ).values(),
+        ];
+        for (const batch of chunk(pairs, U2U_EXACT_DELETE_CHUNK)) {
+            await this.clients.db.write(
+                'DELETE FROM `user_to_user_permissions` WHERE ' +
+                    batch
+                        .map(
+                            () => '(`holder_user_id` = ? AND `permission` = ?)',
+                        )
+                        .join(' OR '),
+                batch.flat(),
+            );
+        }
 
         // One batched invalidation, so retiring a busy directory doesn't put a
         // row-sized fan-out on the cross-region path.

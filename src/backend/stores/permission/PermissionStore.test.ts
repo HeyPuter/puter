@@ -323,7 +323,11 @@ describe('PermissionStore', () => {
             );
             await server.stores.kv.batchPut({
                 items: perms.map((permission) => ({
-                    key: PermissionUtil.join('perm', String(holder.id), permission),
+                    key: PermissionUtil.join(
+                        'perm',
+                        String(holder.id),
+                        permission,
+                    ),
                     value: { permission },
                 })),
             });
@@ -1399,6 +1403,57 @@ describe('PermissionStore', () => {
             expect(
                 await store.queryIssuerGroupPermsByPrefixes(
                     [{ issuerUserId: issuer.id, groupId }],
+                    [`fs:${node}`],
+                ),
+            ).toEqual([]);
+        });
+
+        it("leaves a group's grant the replica did not return for the primary sweep, and reports only the members it removed access from", async () => {
+            const issuer = await makeUser();
+            const seenMember = await makeUser();
+            const unseenMember = await makeUser();
+            const seenGroup = await seedGroup(issuer.id);
+            const unseenGroup = await seedGroup(issuer.id);
+            for (const [member, groupId] of [
+                [seenMember, seenGroup],
+                [unseenMember, unseenGroup],
+            ] as const) {
+                await server.clients.db.write(
+                    'INSERT INTO `jct_user_group` (`user_id`, `group_id`) VALUES (?, ?)',
+                    [member.id, groupId],
+                );
+            }
+            const node = uuidv4();
+            await seedGroupPerm(issuer.id, seenGroup, `fs:${node}:read`);
+            await seedGroupPerm(issuer.id, unseenGroup, `fs:${node}:read`);
+
+            const restore = lagReplica('user_to_group_permissions', () => [
+                { group_id: seenGroup, permission: `fs:${node}:read` },
+            ]);
+            let first;
+            try {
+                first = await store.deleteUserGroupPermsByPermissionPrefixes([
+                    `fs:${node}`,
+                ]);
+            } finally {
+                restore();
+            }
+            expect(first?.members.map((m) => m.id)).toEqual([seenMember.id]);
+            expect(
+                await store.queryIssuerGroupPermsByPrefixes(
+                    [{ issuerUserId: issuer.id, groupId: unseenGroup }],
+                    [`fs:${node}`],
+                ),
+            ).toHaveLength(1);
+
+            const second = await store.deleteUserGroupPermsByPermissionPrefixes(
+                [`fs:${node}`],
+                { primary: true },
+            );
+            expect(second.members.map((m) => m.id)).toEqual([unseenMember.id]);
+            expect(
+                await store.queryIssuerGroupPermsByPrefixes(
+                    [{ issuerUserId: issuer.id, groupId: unseenGroup }],
                     [`fs:${node}`],
                 ),
             ).toEqual([]);
@@ -2586,6 +2641,53 @@ describe('PermissionStore', () => {
                     `fs:${node}:read`,
                 ]),
             ).toEqual([]);
+        });
+
+        it('leaves a grant the replica did not return, with its flat entry, for the primary sweep', async () => {
+            const issuer = await makeUser();
+            const seen = await makeUser();
+            const unseen = await makeUser();
+            const perm = `fs:${uuidv4()}:read`;
+            for (const holder of [seen, unseen]) {
+                await store.upsertUserUserPerm(holder.id, issuer.id, perm, {});
+                await store.setFlatUserPerm(holder.id, perm, {
+                    permission: perm,
+                    deleted: false,
+                } as never);
+            }
+
+            const restore = lagReplica('user_to_user_permissions', () => [
+                {
+                    holder_user_id: seen.id,
+                    issuer_user_id: issuer.id,
+                    permission: perm,
+                },
+            ]);
+            let removed;
+            try {
+                removed = await store.deleteUserUserPermsByPermissionPrefixes([
+                    perm,
+                ]);
+            } finally {
+                restore();
+            }
+            expect(removed).toHaveLength(1);
+            expect(await store.getFlatUserPerms(seen.id, [perm])).toEqual([]);
+            expect(
+                await store.readLinkedUserUserPermsFromPrimary(unseen.id, [
+                    perm,
+                ]),
+            ).toHaveLength(1);
+            expect(
+                await store.getFlatUserPerms(unseen.id, [perm]),
+            ).toHaveLength(1);
+
+            expect(
+                await store.deleteUserUserPermsByPermissionPrefixes([perm], {
+                    primary: true,
+                }),
+            ).toEqual([expect.objectContaining({ holder_user_id: unseen.id })]);
+            expect(await store.getFlatUserPerms(unseen.id, [perm])).toEqual([]);
         });
 
         it('does not let a wildcard in the prefix widen the match', async () => {
