@@ -32,6 +32,9 @@ workflows:
     '.github/workflows/docs-build.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
+    '.github/workflows/mysql-migrations.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.1.0'
     '.github/workflows/notify-dev.yaml': []
     '.github/workflows/notify-prod.yaml': []
     '.github/workflows/puterjs-tests.yaml':

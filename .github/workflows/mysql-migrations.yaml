@@ -1,0 +1,55 @@
+name: MySQL Migrations
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'src/backend/clients/database/**'
+      - '.github/workflows/mysql-migrations.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/backend/clients/database/**'
+      - '.github/workflows/mysql-migrations.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  mariadb:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: puter-ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply and replay every MySQL migration
+        run: >-
+          npx vitest run --config src/backend/vitest.config.ts
+          src/backend/clients/database/MySQLDatabaseClient.integration.test.ts
+        env:
+          CI: 'true'
+          PUTER_TEST_MYSQL_URL: mysql://root:puter-ci@127.0.0.1:3306
