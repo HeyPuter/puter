@@ -8857,8 +8857,8 @@ describe('FSService Empty Trash', () => {
             );
         }
         const trash = (await entryAt(user, '/Trash'))!;
-        const batch = FSEntryStore.ROWS_PER_UPDATE;
-        FSEntryStore.ROWS_PER_UPDATE = 2;
+        const batch = FSEntryStore.PURGE_MOVE_BATCH;
+        FSEntryStore.PURGE_MOVE_BATCH = 2;
         const write = vi.spyOn(server.clients.db, 'write');
         let rowsPerUpdate: number[];
         try {
@@ -8871,7 +8871,7 @@ describe('FSService Empty Trash', () => {
             });
         } finally {
             write.mockRestore();
-            FSEntryStore.ROWS_PER_UPDATE = batch;
+            FSEntryStore.PURGE_MOVE_BATCH = batch;
         }
 
         // Six children of Trash moved, then five paths below `dir` rewritten.
@@ -8889,6 +8889,44 @@ describe('FSService Empty Trash', () => {
         }
         await server.services.backgroundTasks.sweep();
         expect(await purgeRoots(user.userId)).toEqual([]);
+    });
+
+    it('starts the purge once an entry trashed during the move has moved too', async () => {
+        const user = await makeUser();
+        await writeFile(user, `${user.home}/Trash/a.txt`, 'a', {
+            createMissingParents: true,
+        });
+        const trash = (await entryAt(user, '/Trash'))!;
+        const store = server.stores.fsEntry;
+        const move = store.moveChildrenToPurgeRoot.bind(store);
+        let late: FSEntry | undefined;
+        const moving = vi
+            .spyOn(store, 'moveChildrenToPurgeRoot')
+            .mockImplementation(async (directory, root) => {
+                await move(directory, root);
+                late ??= await writeFile(user, `${user.home}/Trash/late.txt`, 'l');
+            });
+        const tasks = server.services.backgroundTasks;
+        const invoke = tasks.invoke.bind(tasks);
+        const leftWhenPurgeStarted: boolean[] = [];
+        const invoking = vi
+            .spyOn(tasks, 'invoke')
+            .mockImplementation(async (kind, subject, payload, options) => {
+                if (!options?.delayMs) {
+                    leftWhenPurgeStarted.push(await store.hasChildren(trash));
+                }
+                return invoke(kind, subject, payload, options);
+            });
+        try {
+            await emptyTrash(user);
+        } finally {
+            moving.mockRestore();
+            invoking.mockRestore();
+        }
+
+        expect(leftWhenPurgeStarted).toEqual([false]);
+        await tasks.sweep();
+        expect(await store.getEntryByUuidFromPrimary(late!.uuid)).toBeNull();
     });
 
     it('keeps the home findable and the waiting entries out of search', async () => {
@@ -9128,16 +9166,7 @@ describe('FSService entries linked only by parent_id', () => {
             entry.bucketRegion!,
         );
 
-    const emptyTrash = async (user: TestUser) =>
-        fs.remove(user.userId, {
-            entry: (await entryAt(user, '/Trash'))!,
-            recursive: true,
-            descendantsOnly: true,
-        });
-    const rowOf = (entry: FSEntry) =>
-        server.stores.fsEntry.getEntryByUuidFromPrimary(entry.uuid);
-
-    it('deletes a folder, and the file in it, that a listing cannot see', async () => {
+    it('keeps a folder, and the file in it, that a listing cannot see', async () => {
         const user = await makeUser();
         const file = await writeFile(
             user,
@@ -9147,143 +9176,14 @@ describe('FSService entries linked only by parent_id', () => {
         );
         await unlinkUid(file);
         const folder = (await entryAt(user, '/Documents/old'))!;
-        const removed: string[] = [];
-        const listener = (_key: string, data: { node?: FSEntry }) => {
-            if (data.node?.uuid) removed.push(data.node.uuid);
-        };
-        server.clients.event.on('fs.remove.node', listener as never);
-        try {
-            await fs.remove(user.userId, { entry: folder, recursive: true });
-        } finally {
-            server.clients.event.off('fs.remove.node', listener as never);
-        }
 
-        expect(removed).toEqual(
-            expect.arrayContaining([file.uuid, folder.uuid]),
+        const error = await caught(() =>
+            fs.remove(user.userId, { entry: folder, recursive: true }),
         );
-        expect(await rowOf(folder)).toBeNull();
-        expect(await rowOf(file)).toBeNull();
-        await expect(objectOf(file)).rejects.toMatchObject({
-            name: 'NoSuchKey',
-        });
-    });
 
-    it('reads the rows it linked from the primary, ahead of a replica', async () => {
-        const user = await makeUser();
-        const file = await writeFile(
-            user,
-            `${user.home}/Documents/old/sub/legacy.txt`,
-            'l',
-            { createMissingParents: true },
-        );
-        await unlinkUid(file);
-        const folder = (await entryAt(user, '/Documents/old'))!;
-        const store = server.stores.fsEntry;
-        const list = store.listChildrenOfParents.bind(store);
-        // A replica that hasn't seen the row linked yet.
-        const lagging = vi
-            .spyOn(store, 'listChildrenOfParents')
-            .mockImplementation(async (parents, options) => {
-                const page = await list(parents, options);
-                return options.primary
-                    ? page
-                    : page.filter((entry) => entry.uuid !== file.uuid);
-            });
-        try {
-            await fs.remove(user.userId, { entry: folder, recursive: true });
-        } finally {
-            lagging.mockRestore();
-        }
-
-        expect(await rowOf(folder)).toBeNull();
-        expect(await rowOf(file)).toBeNull();
-    });
-
-    it('purges such a file from a folder emptied out of Trash', async () => {
-        const user = await makeUser();
-        const file = await writeFile(
-            user,
-            `${user.home}/Trash/old/legacy.txt`,
-            'l',
-            { createMissingParents: true },
-        );
-        await unlinkUid(file);
-
-        await emptyTrash(user);
-        await server.services.backgroundTasks.sweep();
-
-        expect(await rowOf(file)).toBeNull();
-        await expect(objectOf(file)).rejects.toMatchObject({
-            name: 'NoSuchKey',
-        });
-    });
-
-    it('takes such a file straight inside Trash along with the rest', async () => {
-        const user = await makeUser();
-        const file = await writeFile(user, `${user.home}/Trash/legacy.txt`, 'l', {
-            createMissingParents: true,
-        });
-        await unlinkUid(file);
-        const trash = (await entryAt(user, '/Trash'))!;
-        const tasks = server.services.backgroundTasks;
-        const invoke = tasks.invoke.bind(tasks);
-        const leftWhenPurgeStarted: boolean[] = [];
-        const spy = vi
-            .spyOn(tasks, 'invoke')
-            .mockImplementation(async (kind, subject, payload, options) => {
-                if (!options?.delayMs) {
-                    leftWhenPurgeStarted.push(
-                        await server.stores.fsEntry.hasChildren(trash),
-                    );
-                }
-                return invoke(kind, subject, payload, options);
-            });
-        try {
-            await emptyTrash(user);
-        } finally {
-            spy.mockRestore();
-        }
-
-        expect(leftWhenPurgeStarted).toEqual([false]);
-        expect(await server.stores.fsEntry.hasChildren(trash)).toBe(false);
-        await server.services.backgroundTasks.sweep();
-        expect(await rowOf(file)).toBeNull();
-        await expect(objectOf(file)).rejects.toMatchObject({
-            name: 'NoSuchKey',
-        });
-    });
-
-    it('links such rows a batch of rows per statement', async () => {
-        const user = await makeUser();
-        const files = [];
-        for (let i = 0; i < 3; i++) {
-            const file = await writeFile(user, `${user.home}/Trash/l${i}.txt`, 'l', {
-                createMissingParents: true,
-            });
-            await unlinkUid(file);
-            files.push(file);
-        }
-        const batch = FSEntryStore.ROWS_PER_UPDATE;
-        FSEntryStore.ROWS_PER_UPDATE = 2;
-        const write = vi.spyOn(server.clients.db, 'write');
-        let rowsPerLink: number[];
-        try {
-            await emptyTrash(user);
-            rowsPerLink = write.mock.calls.flatMap(([sql]) => {
-                const ids =
-                    /SET parent_uid = CASE parent_id[\s\S]*WHERE id IN \(([?, ]+)\)/.exec(
-                        String(sql),
-                    );
-                return ids ? [ids[1]!.split('?').length - 1] : [];
-            });
-        } finally {
-            write.mockRestore();
-            FSEntryStore.ROWS_PER_UPDATE = batch;
-        }
-
-        expect(rowsPerLink).toEqual([2, 1]);
-        await server.services.backgroundTasks.sweep();
-        for (const file of files) expect(await rowOf(file)).toBeNull();
+        expect(error.statusCode).toBe(500);
+        expect(await entryAt(user, '/Documents/old')).not.toBeNull();
+        await expect(objectOf(file)).resolves.toBeDefined();
     });
 
     it('wipes an account whose files and folders are linked that way', async () => {
