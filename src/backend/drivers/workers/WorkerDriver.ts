@@ -122,6 +122,27 @@ export const INTERNAL_DEPLOY_TARGET = Symbol('workers.internalDeployTarget');
 export const INTERNAL_ADMIN_DESTROY = Symbol('workers.internalAdminDestroy');
 
 /**
+ * Key for `create()` that only redeploys the row with this uuid, while it still
+ * has this app binding, under that binding: it never inserts a row, and answers
+ * 404 once the row or its binding is gone. `Symbol.for` so a caller can name it
+ * without importing it; parsed JSON still can't produce it.
+ */
+export const INTERNAL_REDEPLOY_ONLY = Symbol.for('puter.workers.redeployOnly');
+
+export interface RedeployOnly {
+    uuid: string;
+    appOwner: number | null;
+}
+
+const appOwnerOf = (row: SubdomainRow): number | null =>
+    row.app_owner === null || row.app_owner === undefined
+        ? null
+        : Number(row.app_owner);
+
+const workerNotFound = () =>
+    new HttpError(404, 'Worker not found', { legacyCode: 'not_found' });
+
+/**
  * Set on a failed `create()` result when the deploy backend rejected the script
  * itself, so deploying the same source again fails the same way. A symbol so it
  * stays out of the JSON response.
@@ -446,11 +467,16 @@ export class WorkerDriver extends PuterDriver {
         authorization?: string;
         [INTERNAL_ADMISSION_BYPASS]?: boolean;
         [INTERNAL_DEPLOY_TARGET]?: InternalDeployTarget;
+        [INTERNAL_REDEPLOY_ONLY]?: RedeployOnly;
     }): Promise<unknown> {
         const actor = requireContextUserActor();
         const skipAdmission = args[INTERNAL_ADMISSION_BYPASS] === true;
         const deployTarget = this.#validateDeployTarget(
             args[INTERNAL_DEPLOY_TARGET],
+        );
+        const redeployOnly = this.#validateRedeployOnly(
+            args[INTERNAL_REDEPLOY_ONLY],
+            deployTarget,
         );
         if (!skipAdmission) assertActorEmailVerified(actor, this.config);
         const workerName = String(args.workerName ?? '').toLowerCase();
@@ -510,7 +536,9 @@ export class WorkerDriver extends PuterDriver {
                       WORKER_SUBDOMAIN_PREFIX,
                   ),
         );
-        const boundApp = await this.#resolveWorkerAppBinding(actor, appId);
+        const requestedApp = redeployOnly
+            ? null
+            : await this.#resolveWorkerAppBinding(actor, appId);
         const existingSub = await pendingExistingSub;
         if (existingSub) {
             await this.#checkWorkerWriteAccess(
@@ -521,19 +549,27 @@ export class WorkerDriver extends PuterDriver {
                 'conflict',
             );
         }
-        // A row whose app is gone is going with it. Deployed with no app, the
-        // app's code would get a token with the whole account's reach.
         if (
-            existingSub &&
-            !boundApp &&
-            existingSub.app_owner !== null &&
-            existingSub.app_owner !== undefined &&
-            !(await this.stores.app.getById(Number(existingSub.app_owner)))
+            redeployOnly &&
+            (!existingSub ||
+                String(existingSub.uuid) !== redeployOnly.uuid ||
+                appOwnerOf(existingSub) !== redeployOnly.appOwner)
         ) {
-            throw new HttpError(404, 'Worker not found', {
-                legacyCode: 'not_found',
-            });
+            throw workerNotFound();
         }
+        // A redeploy-only create keeps the row's binding, so the code never
+        // gets a token wider than the one it had. A row whose app is gone is
+        // going with it.
+        const rowAppOwner = existingSub ? appOwnerOf(existingSub) : null;
+        let boundApp = requestedApp;
+        if (redeployOnly && rowAppOwner !== null) {
+            const app = await this.#liveApp(rowAppOwner);
+            if (!app) throw workerNotFound();
+            boundApp = { uid: app.uid, id: app.id, name: app.name ?? null };
+        }
+        // The owner redeploying with no app moves the worker to the account.
+        const unbinds =
+            !!existingSub && !redeployOnly && !boundApp && rowAppOwner !== null;
 
         this.#requireCfConfig();
 
@@ -584,6 +620,40 @@ export class WorkerDriver extends PuterDriver {
                 'A worker can only be deployed from a file you own',
                 { legacyCode: 'forbidden' },
             );
+        }
+
+        // Before any token is minted: the row, and the binding the deploy
+        // keeps or leaves, must still be there. Leaving an app happens on the
+        // primary, so a row its app's delete already took is never redeployed
+        // with an account token.
+        if (existingSub) {
+            if (
+                unbinds &&
+                !(await this.stores.subdomain.setAppOwner(
+                    String(existingSub.uuid),
+                    null,
+                    { userId: actor.user.id, from: rowAppOwner },
+                ))
+            ) {
+                throw workerNotFound();
+            }
+            const updated = await this.stores.subdomain.update(
+                String(existingSub.uuid),
+                {
+                    root_dir_id: loaded?.fsEntry?.sqlId ?? null,
+                    preamble_version: preambleVersion,
+                },
+                {
+                    userId: actor.user.id,
+                    ...(redeployOnly ? { appOwner: rowAppOwner } : {}),
+                },
+            );
+            if (!updated && redeployOnly) throw workerNotFound();
+            if (!updated) {
+                throw new HttpError(409, 'Worker name is already in use', {
+                    legacyCode: 'conflict',
+                });
+            }
         }
 
         // If tied to an app, get an app-scoped worker token. Worker tokens
@@ -646,20 +716,7 @@ export class WorkerDriver extends PuterDriver {
             // a second copy of that identity to keep in sync with the source
             // file, which is the thing this path exists to avoid.
         } else if (existingSub) {
-            // Update root_dir if worker already exists
-            const updated = await this.stores.subdomain.update(
-                String(existingSub.uuid),
-                {
-                    root_dir_id: loaded?.fsEntry?.sqlId ?? null,
-                    preamble_version: preambleVersion,
-                },
-                { userId: actor.user.id },
-            );
-            if (!updated) {
-                throw new HttpError(409, 'Worker name is already in use', {
-                    legacyCode: 'conflict',
-                });
-            }
+            // Updated above, before the token.
         } else {
             if (!loaded?.fsEntry?.sqlId)
                 throw new HttpError(400, `Invalid file recieved!`, {
@@ -715,17 +772,51 @@ export class WorkerDriver extends PuterDriver {
                 `Worker runtime '${runtime}' is not built`,
                 { legacyCode: 'response_timeout' },
             );
-        const cfResult = await this.#cfDeploy(
-            deployTarget?.scriptName ?? workerName,
-            authorization,
-            runtimePreamble.source + sourceCode,
-            deployTarget,
-        );
-        if (existingSub && cfResult.success === true)
+        let cfResult: Record<string, unknown>;
+        try {
+            cfResult = await this.#cfDeploy(
+                deployTarget?.scriptName ?? workerName,
+                authorization,
+                runtimePreamble.source + sourceCode,
+                deployTarget,
+            );
+        } catch (err) {
+            if (unbinds)
+                await this.#undoUnbind(
+                    existingSub!,
+                    rowAppOwner!,
+                    workerName,
+                    actor.user.id,
+                );
+            throw err;
+        }
+        if (unbinds && cfResult.success !== true)
+            await this.#undoUnbind(
+                existingSub!,
+                rowAppOwner!,
+                workerName,
+                actor.user.id,
+            );
+        if (redeployOnly && existingSub && cfResult.success === true)
+            await this.#undoRedeployOfDeletedRow(
+                existingSub,
+                workerName,
+                actor.user.id,
+            );
+        if (unbinds && cfResult.success === true) {
+            // The row left its app before the token; revoke that app's
+            // session now that the account one is live.
+            await this.services.auth.deleteWorkerSessionsByName(
+                workerName,
+                actor.user.id,
+                { exceptAppUid: null },
+            );
+        } else if (existingSub && cfResult.success === true) {
             await this.#rebindAfterDeploy(existingSub, actor, workerName, {
                 appOwner: appOwnerId ?? null,
                 appUid: boundApp?.uid ?? null,
             });
+        }
         // The app the worker's token acts as: its KV, AppData, notifications
         // and pushes are that app's.
         return {
@@ -840,6 +931,16 @@ export class WorkerDriver extends PuterDriver {
         );
         await this.stores.subdomain.deleteByUuid(row.uuid, { userId });
         this.#tornDown.set(row.uuid, true);
+        // A redeploy that read the row before it went may have uploaded the
+        // script again since the first delete.
+        try {
+            await this.#takeDownScript(workerName);
+        } catch (err) {
+            console.warn(
+                `[workers] second delete of ${workerName} failed`,
+                err instanceof Error ? err.message : err,
+            );
+        }
         try {
             this.clients.event.emit(
                 'subdomain.delete',
@@ -1230,6 +1331,91 @@ export class WorkerDriver extends PuterDriver {
      * space into a name that is about to be interpolated into a request URL,
      * where it would silently address something other than what was meant.
      */
+    #validateRedeployOnly(
+        redeploy: RedeployOnly | undefined,
+        deployTarget: InternalDeployTarget | undefined,
+    ): RedeployOnly | undefined {
+        if (redeploy === undefined) return undefined;
+        const valid =
+            !deployTarget &&
+            typeof redeploy?.uuid === 'string' &&
+            (redeploy.appOwner === null || Number.isInteger(redeploy.appOwner));
+        if (!valid) {
+            throw new HttpError(500, 'Invalid internal redeploy', {
+                legacyCode: 'internal_error',
+            });
+        }
+        return redeploy;
+    }
+
+    /**
+     * A deploy that was to move a worker off its app failed: the old script
+     * still runs on its app token, so the account session goes and the row gets
+     * its app back, unless the app is gone too.
+     */
+    async #undoUnbind(
+        row: SubdomainRow,
+        appOwner: number,
+        workerName: string,
+        userId: number,
+    ): Promise<void> {
+        const app = await this.#liveApp(appOwner);
+        await this.services.auth.deleteWorkerSessionsByName(
+            workerName,
+            userId,
+            { exceptAppUid: app?.uid },
+        );
+        if (!app) return;
+        try {
+            await this.stores.subdomain.setAppOwner(
+                String(row.uuid),
+                appOwner,
+                {
+                    userId,
+                    from: null,
+                },
+            );
+        } catch (err) {
+            console.warn(
+                `[workers] could not give ${workerName} its app back`,
+                err instanceof Error ? err.message : err,
+            );
+        }
+    }
+
+    /** The app with this id, unless the primary agrees it's gone. */
+    async #liveApp(appId: number) {
+        return (
+            (await this.stores.app.getById(appId)) ??
+            (await this.stores.app.getByIdOnPrimary(appId))
+        );
+    }
+
+    /**
+     * A redeploy that raced a teardown can upload after the row is deleted.
+     * Takes that script and its sessions down again and answers 404. A row
+     * someone has since created under the name is left alone.
+     */
+    async #undoRedeployOfDeletedRow(
+        row: SubdomainRow,
+        workerName: string,
+        userId: number,
+    ): Promise<void> {
+        const now = await this.stores.subdomain.getBySubdomain(
+            String(row.subdomain),
+            { primary: true },
+        );
+        if (now && String(now.uuid) === String(row.uuid)) return;
+        if (!now) {
+            await this.#takeDownScript(workerName);
+            await this.services.auth.deleteWorkerSessionsByName(
+                workerName,
+                userId,
+            );
+        }
+        throw workerNotFound();
+    }
+
     #validateDeployTarget(
         target: InternalDeployTarget | undefined,
     ): InternalDeployTarget | undefined {
