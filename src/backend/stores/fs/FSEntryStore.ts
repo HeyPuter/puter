@@ -2289,11 +2289,15 @@ export class FSEntryStore extends PuterStore {
                 );
                 if (existingEntry) {
                     if (!entry.input.overwrite) {
-                        throw new HttpError(
-                            409,
-                            `An entry named \`${pathPosix.basename(entry.targetPath)}\` already exists`,
-                            { legacyCode: 'conflict' },
-                        );
+                        if (existingEntry.uuid !== entry.input.uuid) {
+                            throw new HttpError(
+                                409,
+                                `An entry named \`${pathPosix.basename(entry.targetPath)}\` already exists`,
+                                { legacyCode: 'conflict' },
+                            );
+                        }
+                        updatedResultsByIndex.set(entry.index, existingEntry);
+                        continue;
                     }
                     if (existingEntry.isDir) {
                         throw new HttpError(
