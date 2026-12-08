@@ -714,6 +714,49 @@ describe('AzureResponsesProvider usage accounting', () => {
         expect(overrides.web_search_calls).toBe(1_400_000);
     });
 
+    it('returns a reply without usage and meters only its web search', async () => {
+        const provider = makeProvider();
+        responsesCreateMock.mockResolvedValueOnce({
+            status: 'completed',
+            output: [
+                {
+                    type: 'web_search_call',
+                    id: 'ws_1',
+                    status: 'completed',
+                    action: { type: 'search', query: 'weather' },
+                },
+                {
+                    type: 'message',
+                    id: 'msg_1',
+                    role: 'assistant',
+                    status: 'completed',
+                    content: [
+                        {
+                            type: 'output_text',
+                            text: 'found it',
+                            annotations: [],
+                        },
+                    ],
+                },
+            ],
+            output_text: 'found it',
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'gpt-5.3-codex',
+                messages: [{ role: 'user', content: 'search' }],
+                tools: [{ type: 'web_search' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('found it');
+        expect(result.usage).toBeUndefined();
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage.web_search_calls).toBe(1);
+        expect(overrides.web_search_calls).toBe(1_400_000);
+    });
+
     it('bills num_requests from tool_usage over a counted web_search_call item', async () => {
         const provider = makeProvider();
         responsesCreateMock.mockResolvedValueOnce({

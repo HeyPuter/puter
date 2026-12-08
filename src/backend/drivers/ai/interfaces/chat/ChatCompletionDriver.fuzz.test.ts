@@ -1100,3 +1100,174 @@ describe('ChatCompletionDriver seeded fuzzing', () => {
         findings.assertNone();
     }, 1_800_000);
 });
+
+describe('Responses replies without usage', () => {
+    const webSearchCall = {
+        type: 'web_search_call',
+        id: 'ws_1',
+        status: 'completed',
+        action: { type: 'search', query: 'weather in Paris' },
+    };
+
+    type Charge = { usageType: string; usageAmount: number; cost: number };
+
+    const runWithoutUsage = async (
+        args: Record<string, unknown>,
+        { usage, webSearch }: { usage: null | undefined; webSearch: boolean },
+    ) => {
+        const reply = {
+            ...responsesBody,
+            output: webSearch
+                ? [webSearchCall, ...responsesBody.output]
+                : responsesBody.output,
+            usage,
+        };
+        const hosts: string[] = [];
+        upstream.respond = (request) => {
+            if (!request.url.pathname.endsWith('/responses'))
+                return healthyUpstream(request);
+            hosts.push(request.url.hostname);
+            if (!(request.json as { stream?: boolean })?.stream)
+                return { body: reply };
+            const events = [
+                {
+                    type: 'response.created',
+                    response: { ...reply, status: 'in_progress', output: [] },
+                },
+                {
+                    type: 'response.output_text.delta',
+                    item_id: responsesMessage.id,
+                    output_index: reply.output.length - 1,
+                    content_index: 0,
+                    delta: TEXT,
+                },
+                ...reply.output.map((item, output_index) => ({
+                    type: 'response.output_item.done',
+                    output_index,
+                    item,
+                })),
+                { type: 'response.completed', response: reply },
+            ];
+            return {
+                sse: events.map((data) => ({ event: data.type, data })),
+            };
+        };
+        const metering = vi.spyOn(
+            server.services.metering,
+            'batchIncrementUsages',
+        );
+        clearUnhealthyRoutes();
+        try {
+            const error = await complete({
+                messages: [{ role: 'user', content: 'What is the weather?' }],
+                ...(webSearch ? { tools: [{ type: 'web_search' }] } : {}),
+                ...args,
+            });
+            const charges: Charge[] = metering.mock.calls
+                .flatMap(([, usages]) => usages)
+                .filter(({ usageAmount }) => usageAmount)
+                .map(({ usageType, usageAmount, costOverride }) => ({
+                    usageType,
+                    usageAmount,
+                    cost: costOverride ?? 0,
+                }));
+            return { error, hosts, charges };
+        } finally {
+            metering.mockRestore();
+            upstream.respond = healthyUpstream;
+        }
+    };
+
+    const estimated = (charges: Charge[], prefix: string) =>
+        charges.filter(
+            (charge) =>
+                charge.usageType.startsWith(prefix) &&
+                charge.usageType.includes(':estimated_') &&
+                charge.cost > 0,
+        );
+
+    it.each([undefined, null])(
+        'charges an OpenAI reply with usage %s an estimate',
+        async (usage) => {
+            const { error, hosts, charges } = await runWithoutUsage(
+                { provider: 'openai-responses', model: 'gpt-6-luna' },
+                { usage, webSearch: false },
+            );
+
+            expect(error).toBeUndefined();
+            expect(hosts).toEqual(['api.openai.com']);
+            expect(
+                estimated(charges, 'openai:gpt-6-luna:').map(
+                    (charge) => charge.usageType,
+                ),
+            ).toEqual([
+                'openai:gpt-6-luna:estimated_prompt_tokens',
+                'openai:gpt-6-luna:estimated_completion_tokens',
+            ]);
+        },
+    );
+
+    it.each([undefined, null])(
+        'answers an Azure reply with usage %s from Azure alone and charges it there',
+        async (usage) => {
+            const { error, hosts, charges } = await runWithoutUsage(
+                {
+                    provider: 'azure-openai-responses',
+                    model: 'gpt-5.3-codex',
+                    fallback: true,
+                },
+                { usage, webSearch: false },
+            );
+
+            expect(error).toBeUndefined();
+            expect(hosts).toEqual(['azure.upstream.test']);
+            expect(estimated(charges, 'azure-openai:')).toHaveLength(2);
+            expect(
+                charges.filter((charge) =>
+                    charge.usageType.startsWith('openai:'),
+                ),
+            ).toEqual([]);
+        },
+    );
+
+    const openai = {
+        provider: 'openai-responses',
+        model: 'gpt-6-luna',
+        prefix: 'openai:',
+        searchCost: 1_000_000,
+    };
+    const azure = {
+        provider: 'azure-openai-responses',
+        model: 'gpt-5.3-codex',
+        prefix: 'azure-openai:',
+        searchCost: 1_400_000,
+    };
+    it.each([
+        { ...openai, stream: false },
+        { ...openai, stream: true },
+        { ...azure, stream: false },
+        { ...azure, stream: true },
+    ])(
+        'bills the web search call of a $provider reply without usage (stream: $stream)',
+        async ({ provider, model, prefix, searchCost, stream }) => {
+            const { error, charges } = await runWithoutUsage(
+                { provider, model, stream, fallback: false },
+                { usage: undefined, webSearch: true },
+            );
+
+            expect(error).toBeUndefined();
+            expect(
+                charges.filter((charge) =>
+                    charge.usageType.endsWith(':web_search_calls'),
+                ),
+            ).toEqual([
+                {
+                    usageType: `${prefix}${model}:web_search_calls`,
+                    usageAmount: 1,
+                    cost: searchCost,
+                },
+            ]);
+            expect(estimated(charges, prefix)).toHaveLength(2);
+        },
+    );
+});

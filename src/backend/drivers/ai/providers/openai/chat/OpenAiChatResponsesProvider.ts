@@ -337,6 +337,7 @@ export class OpenAiResponsesChatProvider implements IChatProvider {
                 setUsageCosts,
                 setUsageDetails,
             }) => {
+                if (!usage && !webSearchCalls) return undefined;
                 // GPT-5.6 and later report cache writes inside `input_tokens`,
                 // like cached reads, split by lifetime (30m and 12h entries
                 // cost 1.25x and 2.5x input to write).
@@ -374,6 +375,7 @@ export class OpenAiResponsesChatProvider implements IChatProvider {
                             : {}),
                     },
                 );
+                if (!usage) return undefined;
                 warnUnreadUsageFields(
                     this.meteringModelKey(modelUsed.id),
                     usage,

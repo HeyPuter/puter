@@ -539,6 +539,7 @@ export const OPENAI_USAGE_FIELDS = new Set([
  *           output_tokens?: number;
  *           input_tokens_details?: OpenAiCacheDetails | null;
  *       }
+ *     | null
  *     | undefined} usage
  */
 export const splitCachedPrompt = (usage) => {
@@ -584,8 +585,7 @@ export const splitCachedPrompt = (usage) => {
  * @param {{ writeTtl?: '5m' | '30m' }} [opts] The lifetime `cache_write_tokens`
  *   were written with: 5m unless the provider says otherwise (OpenAI's default
  *   entries live 30m).
- * @returns {import('../../interfaces/chat/types.js').UsageDetails
- *     | undefined}
+ * @returns {import('../../interfaces/chat/types.js').UsageDetails | undefined}
  */
 export const usageDetailsFromTrackedUsage = (
     trackedUsage,
@@ -1013,22 +1013,17 @@ export const create_chat_stream_handler_responses_api =
         }
 
         // TODO DS: this is a bit too abstracted... this is basically just doing the metering now
-        // Missing usage is left undefined rather than fed to the calculator —
-        // see the sibling handler above, including why usage is reported
-        // before the block flushes.
         let usageDetails;
-        const usage = last_usage
-            ? usage_calculator({
-                  usage: last_usage,
-                  service_tier: serviceTier,
-                  webSearchCalls,
-                  tool_usage: toolUsage,
-                  setUsageCosts: (c) => chatStream.setUsageCosts(c),
-                  setUsageDetails: (d) => {
-                      usageDetails = d;
-                  },
-              })
-            : undefined;
+        const usage = usage_calculator({
+            usage: last_usage,
+            service_tier: serviceTier,
+            webSearchCalls,
+            tool_usage: toolUsage,
+            setUsageCosts: (c) => chatStream.setUsageCosts(c),
+            setUsageDetails: (d) => {
+                usageDetails = d;
+            },
+        });
         chatStream.reportUsage(usage);
         chatStream.setStop({
             reason:
@@ -1171,7 +1166,10 @@ export const handle_completion_output = async (
  * @param {any} params.completion
  * @param {((text: string) => Promise<{ flagged: boolean }>) | undefined} [params.moderate]
  * @param {(args: {
- *     usage: import('openai/resources/responses/responses.mjs').ResponseUsage;
+ *     usage:
+ *         | import('openai/resources/responses/responses.mjs').ResponseUsage
+ *         | null
+ *         | undefined;
  *     service_tier?: string;
  *     webSearchCalls?: number;
  *     tool_usage?: Record<string, unknown>;
@@ -1316,7 +1314,7 @@ export const handle_completion_output_responses_api = async ({
                   ret.usageDetails = d;
               },
           })
-        : {
+        : completion.usage && {
               input_tokens: completion.usage.input_tokens,
               output_tokens: completion.usage.output_tokens,
           };

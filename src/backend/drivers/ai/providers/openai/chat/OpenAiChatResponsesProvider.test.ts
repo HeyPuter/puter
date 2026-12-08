@@ -1544,6 +1544,93 @@ describe('OpenAiResponsesChatProvider web_search metering', () => {
         expect(harness.chatStream.usageCosts?.web_search_calls).toBe(1_000_000);
     });
 
+    it('meters only the web search of a reply without usage (non-stream)', async () => {
+        const { provider } = makeProvider();
+        responsesCreateMock.mockResolvedValueOnce({
+            status: 'completed',
+            output: [
+                {
+                    type: 'web_search_call',
+                    id: 'ws_1',
+                    status: 'completed',
+                    action: { type: 'search', query: 'weather' },
+                },
+                {
+                    type: 'message',
+                    id: 'msg_1',
+                    role: 'assistant',
+                    status: 'completed',
+                    content: [
+                        {
+                            type: 'output_text',
+                            text: 'found it',
+                            annotations: [],
+                        },
+                    ],
+                },
+            ],
+            output_text: 'found it',
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'gpt-5.6-sol',
+                messages: [{ role: 'user', content: 'search' }],
+                tools: [{ type: 'web_search' }],
+            }),
+        )) as { usage?: unknown; usageDetails?: unknown };
+
+        expect(result.usage).toBeUndefined();
+        expect(result.usageDetails).toBeUndefined();
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage.web_search_calls).toBe(1);
+        expect(overrides.web_search_calls).toBe(1_000_000);
+    });
+
+    it('meters only the web search of a reply without usage (stream)', async () => {
+        const { provider } = makeProvider();
+        responsesCreateMock.mockReturnValueOnce(
+            asAsyncIterable([
+                {
+                    type: 'response.output_item.done',
+                    output_index: 0,
+                    item: {
+                        type: 'web_search_call',
+                        id: 'ws_1',
+                        status: 'completed',
+                        action: { type: 'search', query: 'weather' },
+                    },
+                },
+                { type: 'response.output_text.delta', delta: 'hi' },
+                {
+                    type: 'response.completed',
+                    response: { status: 'completed', output: [] },
+                },
+            ]),
+        );
+
+        const result = await withTestActor(() =>
+            provider.complete({
+                model: 'gpt-5.6-sol',
+                messages: [{ role: 'user', content: 'search' }],
+                tools: [{ type: 'web_search' }],
+                stream: true,
+            }),
+        );
+        const harness = makeCapturingChatStream();
+        await (
+            result as {
+                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
+            }
+        ).init_chat_stream({ chatStream: harness.chatStream });
+
+        expect(harness.chatStream.reportedUsage).toBeFalsy();
+        expect(harness.chatStream.usageDetails).toBeFalsy();
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage.web_search_calls).toBe(1);
+        expect(overrides.web_search_calls).toBe(1_000_000);
+    });
+
     it('does not bill an open_page action inside a web_search_call (non-stream)', async () => {
         const { provider } = makeProvider();
         responsesCreateMock.mockResolvedValueOnce({
