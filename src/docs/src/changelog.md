@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 8, 2026
+
+- Fixed [`me.puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) whose first request finished without waiting for it. Deploy the worker again to get the fix.
+
 ## December 4, 2026
 
 - Fixed [`puter.ai.chat()`](/AI/chat/) dropping the `top_p` and `service_tier` options. Both are now sent with the request, and an explicit `serviceSpeed` takes precedence over `service_tier`.

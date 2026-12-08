@@ -102,7 +102,16 @@ describe('the router runtime, per authed request', () => {
             'caller-a',
             'caller-b',
         ]);
-        expect(builds[0].options).toBeUndefined();
+    });
+
+    it('opens no socket and starts no boot lookup for me', async () => {
+        loadRouter();
+
+        await request();
+
+        expect(builds).toHaveLength(1);
+        expect(builds[0].auth).toBe('worker-token');
+        expect(builds[0].options).toEqual({ socket: false });
     });
 
     it('builds nothing for the caller when no token was sent', async () => {
