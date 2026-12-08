@@ -495,6 +495,22 @@ describe('toolsToWire', () => {
         expect(toolsToWire(tools, 'responses')).toEqual(tools);
     });
 
+    it.each(['chat', 'openrouter'] as const)(
+        'keeps OpenAI web_search tools on the %s dialect only when asked to',
+        (dialect) => {
+            const fn = { type: 'function', function: { name: 'lookup' } };
+            const search = { type: 'web_search', web_search: { enable: true } };
+            const tools = [fn, search, { type: 'web_search_preview' }];
+            expect(toolsToWire(tools, dialect)).toEqual([fn]);
+            expect(toolsToWire(tools, dialect, { webSearch: false })).toEqual([
+                fn,
+            ]);
+            expect(toolsToWire(tools, dialect, { webSearch: true })).toEqual(
+                tools,
+            );
+        },
+    );
+
     it('drops other Anthropic typed/server tools (advisor, bash, …)', () => {
         const tools = [
             { type: 'advisor_20260301', model: 'claude-haiku-4-5' },

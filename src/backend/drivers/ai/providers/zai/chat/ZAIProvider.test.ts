@@ -329,6 +329,39 @@ describe('ZAIProvider.complete request shape', () => {
         expect(args.tool_choice).toBe('auto');
     });
 
+    it('drops a web_search tool and keeps function tools', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+        createMock.mockResolvedValueOnce(baseCompletion);
+        const fn = { type: 'function', function: { name: 'lookup' } };
+        const search = {
+            type: 'web_search',
+            web_search: { enable: true, search_engine: 'search_pro' },
+        };
+
+        await withTestActor(async () => {
+            await provider.complete({
+                model: 'glm-4.6',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [fn, search],
+                tool_choice: { type: 'auto' },
+            } as never);
+            await provider.complete({
+                model: 'glm-4.6',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [search],
+                tool_choice: { type: 'auto' },
+            } as never);
+        });
+
+        const [withFunction] = createMock.mock.calls[0]!;
+        expect(withFunction.tools).toEqual([fn]);
+        expect(withFunction.tool_choice).toBe('auto');
+        const [searchOnly] = createMock.mock.calls[1]!;
+        expect('tools' in searchOnly).toBe(false);
+        expect('tool_choice' in searchOnly).toBe(false);
+    });
+
     it('omits tool_choice entirely for a non-auto value, and nothing else out of the compat mapper', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);

@@ -92,7 +92,6 @@ export const toolChoiceFromWire = (
 
 // -- tools ------------------------------------------------------------------
 
-// OpenAI's own tool conventions pass through untouched.
 const OPENAI_NATIVE_WEB_SEARCH = new Set(['web_search', 'web_search_preview']);
 const isAnthropicWebSearch = (type: unknown): boolean =>
     type === 'web_search_20250305' ||
@@ -105,10 +104,15 @@ const isAnthropicWebSearch = (type: unknown): boolean =>
  * server tool is dropped, since OpenAI recognizes none of them, except that the
  * Responses dialect gets OpenAI's own `web_search` for an Anthropic web-search
  * tool.
+ *
+ * OpenAI's `web_search`/`web_search_preview` tools pass through verbatim on the
+ * Responses dialect. Elsewhere they are dropped unless `opts.webSearch` is set,
+ * which a provider sets only when what it bills covers the searches.
  */
 export const toolsToWire = (
     tools: unknown[],
     dialect: OpenAIDialect,
+    opts: { webSearch?: boolean } = {},
 ): Record<string, unknown>[] => {
     const out: Record<string, unknown>[] = [];
     for (const entry of tools) {
@@ -124,7 +128,7 @@ export const toolsToWire = (
             continue;
         }
         if (OPENAI_NATIVE_WEB_SEARCH.has(tool.type as string)) {
-            out.push(tool);
+            if (dialect === 'responses' || opts.webSearch) out.push(tool);
             continue;
         }
         if (dialect === 'responses' && isAnthropicWebSearch(tool.type)) {

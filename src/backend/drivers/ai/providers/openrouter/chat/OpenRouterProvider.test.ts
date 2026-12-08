@@ -539,6 +539,30 @@ describe('OpenRouterProvider.complete request shape', () => {
         expect(args.tools).toBeUndefined();
     });
 
+    it('forwards an OpenAI web_search tool, billed at the reported cost', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            ...baseCompletion,
+            usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.02 },
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'openrouter:openai/gpt-6-luna',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'web_search' }],
+            } as never),
+        )) as { usage: Record<string, number> };
+
+        const [args] = createMock.mock.calls[0]!;
+        expect(args.tools).toEqual([{ type: 'web_search' }]);
+        expect(args.usage).toEqual({ include: true });
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage.billedUsage).toBe(1);
+        expect(overrides.billedUsage).toBe(0.02 * 100_000_000);
+        expect(result.usage.usd_cents).toBe(2);
+    });
+
     it('only sets stream_options.include_usage when streaming', async () => {
         const { provider } = makeProvider();
 
