@@ -935,7 +935,10 @@ export class WebDAVController extends PuterController {
         });
         this.#emitGuiEvent('outer.gui.item.added', entry);
         res.status(201)
-            .set({ 'Content-Length': '0', Location: `${davPath}/` })
+            .set({
+                'Content-Length': '0',
+                Location: `${maskPathForRequest(davPath)}/`,
+            })
             .end();
     }
 
@@ -1582,7 +1585,7 @@ function lockResponseXml(
       <D:owner><D:href>webdav-user</D:href></D:owner>
       <D:timeout>Second-${timeoutSeconds}</D:timeout>
       <D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken>
-      <D:lockroot><D:href>${escapeXml(encodeURI(path))}</D:href></D:lockroot>
+      <D:lockroot><D:href>${escapeXml(encodeURI(maskPathForRequest(path)))}</D:href></D:lockroot>
     </D:activelock>
   </D:lockdiscovery>
 </D:prop>`;
