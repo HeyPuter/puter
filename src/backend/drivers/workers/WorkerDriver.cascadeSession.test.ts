@@ -194,6 +194,33 @@ describe('WorkerDriver on an app delete cascade', () => {
         ).toBeNull();
     });
 
+    it('refuses to redeploy a row whose app is gone while the cache and replica still hold it', async () => {
+        const { fetchSpy, created, app, workerName, redeployWithNoApp } =
+            await deployedForApp();
+        const stale = await server.stores.subdomain.getBySubdomain(
+            `${WORKER_SUBDOMAIN_PREFIX}${workerName}`,
+        );
+        const staleApp = await server.stores.app.getById(app.id);
+        expect(staleApp).toBeTruthy();
+
+        expect(await server.stores.app.delete(app.id)).toBe(true);
+        vi.spyOn(server.stores.subdomain, 'getBySubdomain').mockResolvedValueOnce(
+            stale,
+        );
+        vi.spyOn(server.stores.app, 'getById').mockResolvedValue(staleApp);
+        fetchSpy.mockClear();
+        await expect(redeployWithNoApp()).rejects.toMatchObject({
+            statusCode: 404,
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(
+            await server.stores.session.getWorker(created.id, {
+                appUid: null,
+                workerName,
+            }),
+        ).toBeNull();
+    });
+
     it('redeploys a row whose app the cache and replica have not caught up on', async () => {
         const { fetchSpy, app, redeployWithNoApp } = await deployedForApp();
         vi.spyOn(server.stores.app, 'getById').mockResolvedValue(null);

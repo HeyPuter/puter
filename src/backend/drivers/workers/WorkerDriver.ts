@@ -522,18 +522,17 @@ export class WorkerDriver extends PuterDriver {
             );
         }
         // A row whose app is gone is going with it. Deployed with no app, the
-        // app's code would get a token with the whole account's reach. A miss
-        // in the cache and replica is confirmed on the primary.
+        // app's code would get a token with the whole account's reach. Asked
+        // of the primary: a cache or replica can still hold a deleted app.
         if (
             existingSub &&
             !boundApp &&
             existingSub.app_owner !== null &&
             existingSub.app_owner !== undefined
         ) {
-            const appOwner = Number(existingSub.app_owner);
-            const appExists =
-                !!(await this.stores.app.getById(appOwner)) ||
-                (await this.stores.app.existsOnPrimary(appOwner));
+            const appExists = await this.stores.app.existsOnPrimary(
+                Number(existingSub.app_owner),
+            );
             if (!appExists) {
                 throw new HttpError(404, 'Worker not found', {
                     legacyCode: 'not_found',
