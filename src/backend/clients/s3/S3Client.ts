@@ -32,6 +32,7 @@ import { NodeHttpHandler } from '@smithy/node-http-handler';
 import type { FauxqsServer } from 'fauxqs';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { IncomingMessage } from 'node:http';
 import type { AgentOptions } from 'node:https';
 import path from 'node:path';
 import type { IConfig } from '../../types';
@@ -65,9 +66,30 @@ const AGENT_OPTIONS: AgentOptions = {
     timeout: S3_IDLE_SOCKET_TIMEOUT_MS,
 };
 
+/**
+ * How long a response body may go without data once it is streaming. A
+ * download stalls whenever its reader pauses, so this is far longer than the
+ * handler's socket timeout, which still covers connect and first byte.
+ */
+export const S3_BODY_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+
+class ObjectStoreHttpHandler extends NodeHttpHandler {
+    override async handle(
+        ...args: Parameters<NodeHttpHandler['handle']>
+    ): ReturnType<NodeHttpHandler['handle']> {
+        const result = await super.handle(...args);
+        const body: unknown = result.response.body;
+        // The pool puts its idle timeout back when the connection is released.
+        if (body instanceof IncomingMessage && !body.complete) {
+            body.socket?.setTimeout(S3_BODY_IDLE_TIMEOUT_MS);
+        }
+        return result;
+    }
+}
+
 /** One connection pool per client; plain-HTTP endpoints get the same limits. */
 const createRequestHandler = () =>
-    new NodeHttpHandler({
+    new ObjectStoreHttpHandler({
         socketTimeout: 5000,
         httpAgent: AGENT_OPTIONS,
         httpsAgent: AGENT_OPTIONS,
