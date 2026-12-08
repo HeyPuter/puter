@@ -182,8 +182,10 @@ export const isDeploymentRedirect = (
     const ownHosts = guiOrigins.map(hostnameOf).filter(Boolean);
     if ( ownHosts.includes(host) ) return true;
 
+    // Read like the backend's `normalizeHost`: no leading dot, no port.
     const ownDomain = typeof domain === 'string'
-        ? domain.toLowerCase().replace(/\.+$/, '')
+        ? domain.trim().toLowerCase().replace(/^\./, '').split(':')[0]
+            .replace(/\.+$/, '')
         : '';
     return !!ownDomain && (host === ownDomain || host.endsWith(`.${ownDomain}`));
 };
