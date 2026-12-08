@@ -334,17 +334,11 @@ export class AzureResponsesProvider implements IChatProvider {
                 if (!usage && !numWebSearches) return undefined;
                 const trackedUsage: Record<string, number> = {
                     prompt_tokens:
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        ((usage as any)?.input_tokens ?? 0) -
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        ((usage as any)?.input_tokens_details?.cached_tokens ??
-                            0),
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    completion_tokens: (usage as any)?.output_tokens ?? 0,
+                        (usage?.input_tokens ?? 0) -
+                        (usage?.input_tokens_details?.cached_tokens ?? 0),
+                    completion_tokens: usage?.output_tokens ?? 0,
                     cached_tokens:
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        (usage as any)?.input_tokens_details?.cached_tokens ??
-                        0,
+                        usage?.input_tokens_details?.cached_tokens ?? 0,
                     ...(numWebSearches
                         ? { web_search_calls: numWebSearches }
                         : {}),
