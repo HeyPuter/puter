@@ -1506,8 +1506,8 @@ export class UIModule extends EventListener {
     };
 
     /**
-     * Shows a dialog for sharing a link to social platforms. `callback` is
-     * vestigial and never invoked.
+     * Shows a dialog for sharing a link to social platforms, resolving once it
+     * is open. `callback` is vestigial and never invoked.
      *
      * @param {string} url
      * @param {string} [message] prefilled post text, where the platform supports it
