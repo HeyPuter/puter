@@ -346,29 +346,36 @@ describe('ShareService: deleting a shared item', () => {
         expect(await server.stores.share.listByFsentry(file.id)).toEqual([]);
     });
 
+    /**
+     * Shares `file` as another node does: the grant and its row, but no mark on
+     * this node that the owner shared just now.
+     */
+    const shareFromAnotherNode = async (
+        owner: { user: { id: number }; actor: Actor },
+        recipient: { user: { id: number; username: string } },
+        file: FSEntry,
+    ) => {
+        await runWithContext({ actor: owner.actor }, () =>
+            server.services.permission.grantUserUserPermission(
+                owner.actor,
+                recipient.user.username,
+                `fs:${file.uuid}:read`,
+            ),
+        );
+        await server.stores.share.upsertActive({
+            issuerUserId: owner.user.id,
+            holderUserId: recipient.user.id,
+            fsentryId: file.id,
+            mode: 'read',
+        });
+    };
+
     it('withdraws both shares when the replica has seen only one of them', async () => {
         const owner = await makeUser();
         const seen = await makeUser();
         const unseen = await makeUser();
         const file = await makeFile(owner.user);
-        // As another node writes a share: the grant and its row, but no mark
-        // on this node that the owner shared just now.
-        const shareFromAnotherNode = async (recipient: typeof seen) => {
-            await runWithContext({ actor: owner.actor }, () =>
-                server.services.permission.grantUserUserPermission(
-                    owner.actor,
-                    recipient.user.username,
-                    `fs:${file.uuid}:read`,
-                ),
-            );
-            await server.stores.share.upsertActive({
-                issuerUserId: owner.user.id,
-                holderUserId: recipient.user.id,
-                fsentryId: file.id,
-                mode: 'read',
-            });
-        };
-        await shareFromAnotherNode(seen);
+        await shareFromAnotherNode(owner, seen, file);
         const trash = await dirAt(`/${owner.user.username}/Trash`);
 
         const replica = await lagReadReplica(
@@ -378,7 +385,7 @@ describe('ShareService: deleting a shared item', () => {
         );
         let moved;
         try {
-            await shareFromAnotherNode(unseen);
+            await shareFromAnotherNode(owner, unseen, file);
             moved = await move(owner, file, trash);
         } finally {
             replica.catchUp();
@@ -399,6 +406,37 @@ describe('ShareService: deleting a shared item', () => {
         for (const recipient of [seen, unseen]) {
             expect(await canRead(recipient.actor, restored.path)).toBe(false);
         }
+    });
+
+    it('removes both grant rows on a permanent delete when the replica has seen only one of them', async () => {
+        const owner = await makeUser();
+        const seen = await makeUser();
+        const unseen = await makeUser();
+        const file = await makeFile(owner.user);
+        await shareFromAnotherNode(owner, seen, file);
+
+        const replica = await lagReadReplica(
+            server,
+            /FROM `user_to_user_permissions`/u,
+            { mode: 'frozen' },
+        );
+        try {
+            await shareFromAnotherNode(owner, unseen, file);
+            await server.clients.event.emitAndWait(
+                'fs.remove.node',
+                { node: file },
+                {},
+            );
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(
+            await server.clients.db.pread(
+                'SELECT `permission` FROM `user_to_user_permissions` WHERE `permission` LIKE ?',
+                [`fs:${file.uuid}:%`],
+            ),
+        ).toEqual([]);
     });
 
     it("does not honour a lagging replica's copy of a link the delete removed", async () => {

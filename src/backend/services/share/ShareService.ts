@@ -1826,11 +1826,15 @@ export class ShareService extends PuterService {
      * Retire the grants pointing at a node that no longer exists. Returns the
      * rows removed, which is the only record of who had access — the index rows
      * cascade away with the fsentry. Reads a replica unless `primary` says a
-     * grant may be too new for one.
+     * grant may be too new for one. `onlyRowsRead` leaves the grants that read
+     * missed for a primary sweep that follows.
      */
     async onEntryDeleted(
         entryUids: string | string[],
-        { primary = false }: { primary?: boolean } = {},
+        {
+            primary = false,
+            onlyRowsRead = false,
+        }: { primary?: boolean; onlyRowsRead?: boolean } = {},
     ): Promise<
         Array<{
             holder_user_id: number;
@@ -1847,11 +1851,11 @@ export class ShareService extends PuterService {
         const [removed, { members }] = await Promise.all([
             this.stores.permission.deleteUserUserPermsByPermissionPrefixes(
                 prefixes,
-                { primary },
+                { primary, onlyRowsRead },
             ),
             this.stores.permission.deleteUserGroupPermsByPermissionPrefixes(
                 prefixes,
-                { primary },
+                { primary, onlyRowsRead },
             ),
         ]);
 
@@ -1946,7 +1950,10 @@ export class ShareService extends PuterService {
             uuids = [...nodes.values()].map((node) => node.uuid);
         }
 
-        if (uuids.length > 0) await this.onEntryDeleted(uuids, { primary });
+        // Each sweep deletes only the grants it read, so the flat entries and
+        // caches it clears match, and a grant a replica missed stays findable.
+        if (uuids.length > 0)
+            await this.onEntryDeleted(uuids, { primary, onlyRowsRead: true });
         const indexed = await this.stores.share.deleteByFsentryIds(
             fsentryIds,
             uuids,
@@ -1954,7 +1961,10 @@ export class ShareService extends PuterService {
         // Share rows mean grants a replica may not have yet, so sweep again
         // on the primary for any the read above missed.
         if (!primary && indexed > 0 && uuids.length > 0) {
-            await this.onEntryDeleted(uuids, { primary: true });
+            await this.onEntryDeleted(uuids, {
+                primary: true,
+                onlyRowsRead: true,
+            });
         }
     }
 
