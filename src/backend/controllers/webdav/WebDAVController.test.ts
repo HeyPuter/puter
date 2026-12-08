@@ -3028,6 +3028,74 @@ describe('WebDAVController verbs', () => {
             expect(xml).not.toContain('/Documents/Secrets');
         });
 
+        it('reports a collection made in a writable share at its masked path', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+
+            const masked = `/${owner.username}/${dirUuid}/Secrets`;
+            const captured = await davRequest(
+                'MKCOL',
+                `${masked}/child`,
+                recipient.actor,
+            );
+
+            expect(captured.statusCode).toBe(201);
+            expect(captured.headers.location).toBe(`${masked}/child/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/child`),
+            ).toBeTruthy();
+        });
+
+        it('names the lock root in a writable share by its masked path', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid } = await shareFolder(owner, recipient, 'write');
+
+            const masked = `/${owner.username}/${dirUuid}/Secrets/plan.txt`;
+            const captured = await davRequest('LOCK', masked, recipient.actor);
+
+            expect(captured.statusCode).toBe(200);
+            const xml = String(captured.body);
+            expect(xml).toContain(
+                `<D:lockroot><D:href>${masked}</D:href></D:lockroot>`,
+            );
+            expect(xml).not.toContain('/Documents/Secrets');
+        });
+
+        it('percent-encodes each segment of a Location or lock root', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+            const name = '東京 #1?';
+            const href = `/${owner.username}/${dirUuid}/Secrets/%E6%9D%B1%E4%BA%AC%20%231%3F`;
+
+            const made = await davRequest('MKCOL', href, recipient.actor);
+            expect(made.statusCode).toBe(201);
+            expect(made.headers.location).toBe(`${href}/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/${name}`),
+            ).toBeTruthy();
+
+            const locked = await davRequest(
+                'LOCK',
+                `${href}/note.txt`,
+                recipient.actor,
+            );
+            expect(locked.statusCode).toBe(200);
+            expect(String(locked.body)).toContain(
+                `<D:lockroot><D:href>${href}/note.txt</D:href></D:lockroot>`,
+            );
+        });
+
         it('lists each sharer as a collection under the root', async () => {
             const owner = await makeUser();
             const recipient = await makeUser();

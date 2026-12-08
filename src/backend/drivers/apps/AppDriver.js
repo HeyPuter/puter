@@ -236,6 +236,7 @@ export class AppDriver extends PuterDriver {
         );
         const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
             object,
+            indexUrl: fields.index_url,
             options,
             user: actor.user,
             customSite,
@@ -458,6 +459,7 @@ export class AppDriver extends PuterDriver {
             );
             const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
                 object,
+                indexUrl: fields.index_url,
                 options: undefined,
                 user: actor.user,
                 sourceAppUid: app.uid,
@@ -646,7 +648,11 @@ export class AppDriver extends PuterDriver {
                 required: isCreate,
                 protocols: WEB_AND_EXTENSION_PROTOCOLS,
             });
-            if (out.index_url) out.index_url = new URL(out.index_url).href;
+            if (out.index_url) {
+                out.index_url = await this.#withoutHostedTrailingDot(
+                    new URL(out.index_url).href,
+                );
+            }
             // A value equal to the stored one after normalization is
             // unchanged: drop it so legacy spellings stay as stored and
             // skip the host checks (migration-seeded builtins carry
@@ -901,6 +907,23 @@ export class AppDriver extends PuterDriver {
     }
 
     /**
+     * `indexUrl` without a trailing dot on its host when it is hosted by us
+     * (custom domains included), so it is stored in the spelling lookups use.
+     * Any other URL is returned as given.
+     */
+    async #withoutHostedTrailingDot(indexUrl) {
+        const parsed = URL.parse(indexUrl);
+        const host = parsed?.hostname.replace(/\.+$/, '');
+        if (!host || host === parsed.hostname) return indexUrl;
+        parsed.hostname = host;
+        const undotted = parsed.href;
+        const hosted =
+            this.#isPuterHostedIndexUrl(undotted) ||
+            !!(await this.#customSiteForIndexUrl(undotted));
+        return hosted ? undotted : indexUrl;
+    }
+
+    /**
      * `{ host, subdomain }` when `indexUrl` is on a custom domain that serves
      * one of our sites, else null. Such a host gets the hosted-subdomain rules:
      * owner-only, one app per URL, bootstrap rows merged.
@@ -1152,13 +1175,13 @@ export class AppDriver extends PuterDriver {
      */
     async #maybeJoinOwnedHostedIndexUrlApp({
         object,
+        indexUrl,
         options,
         user,
         sourceAppUid,
         excludeAppId,
         customSite,
     } = {}) {
-        const indexUrl = object?.index_url;
         // Puter-hosted subdomains, alias-group hosts (`app_origin_aliases`) and
         // custom domains; any other URL finds no conflict row.
         const conflictRow = await this.#findIndexUrlConflictRow({
