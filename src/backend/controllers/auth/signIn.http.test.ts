@@ -1443,6 +1443,69 @@ describe('sign-in pipeline', () => {
                 ).toEqual([true, false]);
             });
 
+            describe('of a card on file', () => {
+                const cardGatedAccount = async () => {
+                    const { username, user } = await account();
+                    await env.server.stores.user.update(user.id, {
+                        card_fingerprint: 'fp_on_file',
+                        requires_card_verification: 1,
+                    });
+                    return { username, user };
+                };
+                const provesCard = async (
+                    signedIn: Awaited<ReturnType<typeof login>>,
+                ) => {
+                    listen('puter.card-verification.confirm', (event) => {
+                        event.enabled = true;
+                        event.verified = true;
+                        event.card_entered = true;
+                        event.fingerprint = event.required_fingerprint;
+                    });
+                    const response = await fetch(
+                        new URL('/card-verification/confirm', env.apiOrigin),
+                        {
+                            method: 'POST',
+                            headers: {
+                                'content-type': 'application/json',
+                                authorization: `Bearer ${String(signedIn.body.token)}`,
+                            },
+                            body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                        },
+                    );
+                    expect(await response.json()).toMatchObject({
+                        card_verified: true,
+                    });
+                };
+
+                it('does not remember it while the card is owed', async () => {
+                    const { username, user } = await cardGatedAccount();
+                    const other = await login(username);
+                    expect(other.body.user?.requires_card_verification).toBe(
+                        true,
+                    );
+                    await loadDesktop(other);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            other.deviceCookie,
+                        ]),
+                    ).toEqual([false]);
+                });
+
+                it('remembers only the device that then proves the card', async () => {
+                    const { username, user } = await cardGatedAccount();
+                    const other = await login(username);
+                    const owner = await login(username);
+                    await loadDesktop(other);
+                    await provesCard(owner);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            owner.deviceCookie,
+                            other.deviceCookie,
+                        ]),
+                    ).toEqual([true, false]);
+                });
+            });
+
             it('does not remember it from a session opened before sessions were marked', async () => {
                 const { username, user } = await gatedAccount();
                 const other = await login(username);
