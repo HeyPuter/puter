@@ -1256,6 +1256,96 @@ describe('sign-in pipeline', () => {
             expect(seen).toEqual([true, false]);
         });
 
+        describe('when the browser that has not proved it loads the desktop', () => {
+            const loadDesktop = async (
+                signedIn: Awaited<ReturnType<typeof login>>,
+            ) => {
+                const page = await fetch(new URL('/', env.origin), {
+                    headers: {
+                        cookie: [
+                            ...signedIn.sessionCookies.map(
+                                (c) => c.split(';')[0],
+                            ),
+                            signedIn.deviceCookie,
+                        ].join('; '),
+                        'sec-fetch-dest': 'document',
+                    },
+                });
+                expect(page.status).toBe(200);
+                await afterResponseWork();
+            };
+            const gatedAccount = async () => {
+                stubSms();
+                const { username, user } = await account();
+                await env.server.stores.user.update(user.id, {
+                    phone: ON_FILE,
+                    requires_phone_verification: 1,
+                });
+                return { username, user };
+            };
+
+            it('remembers only the device that then proves it', async () => {
+                const { username, user } = await gatedAccount();
+                const other = await login(username);
+                const owner = await login(username);
+                await loadDesktop(other);
+                const proved = await confirmPhone(owner.body.token);
+                expect(await proved.json()).toMatchObject({
+                    phone_verified: true,
+                });
+
+                const seen: boolean[] = [];
+                listen('puter.signin.validate', (event) => {
+                    if (event.user.uuid === user.uuid)
+                        seen.push(event.known_device);
+                });
+                await login(username, { cookie: owner.deviceCookie });
+                await login(username, { cookie: other.deviceCookie });
+                expect(seen).toEqual([true, false]);
+            });
+
+            it('keeps that browser in the wrong-password lock', async () => {
+                const { username } = await gatedAccount();
+                const other = await login(username);
+                const owner = await login(username);
+                await loadDesktop(other);
+                const proved = await confirmPhone(owner.body.token);
+                expect(await proved.json()).toMatchObject({
+                    phone_verified: true,
+                });
+
+                for (let i = 0; i < 20; i++) {
+                    const guess = await login(username, {
+                        body: { password: `guess-${i}` },
+                    });
+                    expect(guess.status).toBe(401);
+                }
+                const fromOther = await login(username, {
+                    cookie: other.deviceCookie,
+                    body: { password: 'another-guess' },
+                });
+                expect(fromOther.status).toBe(429);
+            });
+
+            it('remembers that browser once it proves it itself', async () => {
+                const { username, user } = await gatedAccount();
+                const signedIn = await login(username);
+                await loadDesktop(signedIn);
+                const proved = await confirmPhone(signedIn.body.token);
+                expect(await proved.json()).toMatchObject({
+                    phone_verified: true,
+                });
+
+                const seen: boolean[] = [];
+                listen('puter.signin.validate', (event) => {
+                    if (event.user.uuid === user.uuid)
+                        seen.push(event.known_device);
+                });
+                await login(username, { cookie: signedIn.deviceCookie });
+                expect(seen).toEqual([true]);
+            });
+        });
+
         it('signs the other sessions out before the gate clears', async () => {
             stubSms();
             const { username, user } = await account();
