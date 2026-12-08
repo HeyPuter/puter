@@ -3067,6 +3067,35 @@ describe('WebDAVController verbs', () => {
             expect(xml).not.toContain('/Documents/Secrets');
         });
 
+        it('percent-encodes each segment of a Location or lock root', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+            const name = '東京 #1?';
+            const href = `/${owner.username}/${dirUuid}/Secrets/%E6%9D%B1%E4%BA%AC%20%231%3F`;
+
+            const made = await davRequest('MKCOL', href, recipient.actor);
+            expect(made.statusCode).toBe(201);
+            expect(made.headers.location).toBe(`${href}/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/${name}`),
+            ).toBeTruthy();
+
+            const locked = await davRequest(
+                'LOCK',
+                `${href}/note.txt`,
+                recipient.actor,
+            );
+            expect(locked.statusCode).toBe(200);
+            expect(String(locked.body)).toContain(
+                `<D:lockroot><D:href>${href}/note.txt</D:href></D:lockroot>`,
+            );
+        });
+
         it('lists each sharer as a collection under the root', async () => {
             const owner = await makeUser();
             const recipient = await makeUser();

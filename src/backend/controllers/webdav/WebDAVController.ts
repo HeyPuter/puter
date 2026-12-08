@@ -937,7 +937,7 @@ export class WebDAVController extends PuterController {
         res.status(201)
             .set({
                 'Content-Length': '0',
-                Location: `${maskPathForRequest(davPath)}/`,
+                Location: `${encodePathSegments(maskPathForRequest(davPath))}/`,
             })
             .end();
     }
@@ -1477,6 +1477,11 @@ function davNotFound(): HttpError {
 
 // -- XML helpers ------------------------------------------------------
 
+/** A path as a URL path: every segment percent-encoded, slashes kept. */
+function encodePathSegments(path: string): string {
+    return path.split('/').map(encodeURIComponent).join('/');
+}
+
 function escapeXml(text: string): string {
     return text
         .replace(/&/g, '&amp;')
@@ -1585,7 +1590,7 @@ function lockResponseXml(
       <D:owner><D:href>webdav-user</D:href></D:owner>
       <D:timeout>Second-${timeoutSeconds}</D:timeout>
       <D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken>
-      <D:lockroot><D:href>${escapeXml(encodeURI(maskPathForRequest(path)))}</D:href></D:lockroot>
+      <D:lockroot><D:href>${escapeXml(encodePathSegments(maskPathForRequest(path)))}</D:href></D:lockroot>
     </D:activelock>
   </D:lockdiscovery>
 </D:prop>`;
