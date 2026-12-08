@@ -42,12 +42,16 @@ const MEDIA_USAGE_KEYS = [
     'video_tokens',
 ] as const;
 
+type AlibabaPromptTokensDetails = NonNullable<
+    UsageSource['usage']['prompt_tokens_details']
+> & { cache_creation_input_tokens?: number; cache_write_tokens?: number };
+
 const withCacheWriteTokens = (
     source: UsageSource,
     model: IChatModel,
 ): UsageSource => {
-    const details = source.usage?.prompt_tokens_details as
-        Record<string, unknown> | undefined;
+    const details: AlibabaPromptTokensDetails | undefined =
+        source.usage?.prompt_tokens_details;
     const written = details?.cache_creation_input_tokens;
     if (
         model.costs.cache_write_tokens === undefined ||
@@ -55,12 +59,13 @@ const withCacheWriteTokens = (
         !(written > 0)
     )
         return source;
+    const promptTokensDetails: AlibabaPromptTokensDetails = {
+        ...details,
+        cache_write_tokens: written,
+    };
     return {
         ...source,
-        usage: {
-            ...source.usage,
-            prompt_tokens_details: { ...details, cache_write_tokens: written },
-        },
+        usage: { ...source.usage, prompt_tokens_details: promptTokensDetails },
     };
 };
 
