@@ -4031,7 +4031,12 @@ export class FSService extends PuterService {
                         bucket,
                         session.objectKey,
                     );
-                } else if (session.objectKey !== session.overwriteTargetUid) {
+                } else if (
+                    session.objectKey !== session.overwriteTargetUid &&
+                    !(await this.stores.fsEntry.getEntryByUuidFromPrimary(
+                        session.objectKey,
+                    ))
+                ) {
                     // Never the live key, unless the session predates staging.
                     await this.stores.s3Object.deleteObject(
                         bucket,
