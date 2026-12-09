@@ -2,6 +2,12 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 9, 2026
+
+- Changed the default model of [`puter.ai.chat()`](/AI/chat/) from `gpt-5.4-nano` to `gpt-6-luna`. To keep the earlier model, pass `model: 'gpt-5.4-nano'`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with `Model not found: undefined` when called without a `model`.
+- Removed the Azure OpenAI provider from [`puter.ai.chat()`](/AI/chat/). A call that names an `azure:` model, such as `azure:openai/gpt-5.4`, or sets `provider: 'azure-openai'` is answered by another provider that serves the model.
+
 ## December 8, 2026
 
 - Fixed [`puter.ui.showOpenFilePicker()`](/UI/showOpenFilePicker/), [`puter.ui.showDirectoryPicker()`](/UI/showDirectoryPicker/), [`puter.ui.showSaveFilePicker()`](/UI/showSaveFilePicker/), [`puter.ui.showFontPicker()`](/UI/showFontPicker/), and [`puter.ui.showColorPicker()`](/UI/showColorPicker/) never settling in a Puter window when the user closed the sign-up prompt the picker showed first. Closing the prompt counts as cancelling the picker.

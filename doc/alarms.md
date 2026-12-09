@@ -254,7 +254,7 @@ doesn't report all of its models as removed.
 
 | Providers | Monitoring |
 | --- | --- |
-| OpenAI, Azure, Claude, Gemini, Groq, DeepSeek, Mistral, Moonshot, MiniMax, Z.ai, BytePlus, Hoonify, Meta, ElevenLabs, Replicate | Model-listing API, including configured OpenAI and Gemini media keys |
+| OpenAI, Claude, Gemini, Groq, DeepSeek, Mistral, Moonshot, MiniMax, Z.ai, BytePlus, Hoonify, Meta, ElevenLabs, Replicate | Model-listing API, including configured OpenAI and Gemini media keys |
 | Alibaba, Infron, Neuralwatt, Ollama, OpenRouter, Together, xAI, Cloudflare | Excluded because their upstream catalogs already refresh automatically |
 | AWS Polly and Textract, Kling, Speechify | No supported model-listing endpoint in this monitor |
 | Fake | Test provider with no upstream endpoint |
