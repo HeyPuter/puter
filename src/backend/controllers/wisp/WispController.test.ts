@@ -199,22 +199,8 @@ describe('WispController', () => {
 
             expect(captured.body).toMatchObject({
                 allow: true,
-                user: `${row.uuid}:${sessionActor.session!.uid}`,
+                user: row.uuid,
             });
-        });
-
-        it('names only the account for a token with no session claim', async () => {
-            const { row } = await freshUser();
-            const token = server.services.token.sign(
-                'wisp',
-                { $: 'token:wisp', $v: '0.0.0', user_uid: row.uuid },
-                { expiresIn: '1d' },
-            );
-
-            const { res, captured } = makeRes();
-            await verifyHandler(makeReq({ body: { token } }), res);
-
-            expect(captured.body).toMatchObject({ user: row.uuid });
         });
 
         it('rejects a token once the account is suspended', async () => {
@@ -616,68 +602,34 @@ describe('WispController relay usage', () => {
         }
     });
 
-    it('charges an account once for the traffic of all its sessions', async () => {
+    it('charges an account once when a batch names it twice', async () => {
         const user = await makeUser();
         const reply = await push(
-            batch([
-                entry(`${user.uuid}:${uuidv4()}`, 100, 10),
-                entry(`${user.uuid}:${uuidv4()}`, 200, 20),
-                entry(user.uuid, 300, 30),
-            ]),
+            batch([entry(user.uuid, 100, 10), entry(user.uuid, 200, 20)]),
         );
         expect(reply.statusCode).toBe(200);
 
         const { up, down } = await wispUsage(user);
-        expect(up?.units).toBe(600);
-        expect(down?.units).toBe(60);
+        expect(up?.units).toBe(300);
+        expect(down?.units).toBe(30);
     });
 
-    it('disconnects only the relay users whose session has ended', async () => {
+    it('charges a suspended account and disconnects it', async () => {
         const user = await makeUser();
-        const sessionOf = async () =>
-            (await server.services.auth.createSessionToken(user, {})).session
-                .uuid;
-        const live = await sessionOf();
-        const ended = await sessionOf();
-        await server.services.auth.revokeSession(ended);
+        await server.stores.user.update(user.id, { suspended: 1 });
 
-        const reply = await push(
-            batch([
-                entry(`${user.uuid}:${live}`, 10, 10),
-                entry(`${user.uuid}:${ended}`, 10, 10),
-                entry(user.uuid, 10, 10),
-            ]),
-        );
+        const reply = await push(batch([entry(user.uuid, 100, 0)]));
 
         expect(reply.body).toEqual({
             disconnect: [
                 {
-                    user: `user:${user.uuid}:${ended}`,
+                    user: `user:${user.uuid}`,
                     reason: 'forbidden',
                     cache_secs: 60,
                 },
             ],
         });
-    });
-
-    it('charges a suspended account and disconnects all of it', async () => {
-        const user = await makeUser();
-        await server.stores.user.update(user.id, { suspended: 1 });
-        const session = `${user.uuid}:${uuidv4()}`;
-
-        const reply = await push(
-            batch([entry(user.uuid, 100, 0), entry(session, 100, 0)]),
-        );
-
-        const forbidden = (name: string) => ({
-            user: `user:${name}`,
-            reason: 'forbidden',
-            cache_secs: 60,
-        });
-        expect(reply.body).toEqual({
-            disconnect: [forbidden(user.uuid), forbidden(session)],
-        });
-        expect((await wispUsage(user)).up?.units).toBe(200);
+        expect((await wispUsage(user)).up?.units).toBe(100);
     });
 
     it('disconnects an account that no longer exists', async () => {
@@ -777,13 +729,6 @@ describe('WispController relay usage', () => {
         it('lets in an account with credit', async () => {
             const user = await makeUser();
             expect(await check(request(user.uuid))).toEqual({ blocked: false });
-        });
-
-        it('lets in an account named with its session', async () => {
-            const user = await makeUser();
-            expect(await check(request(`${user.uuid}:${uuidv4()}`))).toEqual({
-                blocked: false,
-            });
         });
 
         it('turns away an account without credit, unless the relay is free', async () => {

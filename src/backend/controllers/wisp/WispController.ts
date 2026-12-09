@@ -53,56 +53,31 @@ interface Disconnect {
     cache_secs: number;
 }
 
-/**
- * A relay user that is a Puter account. The relay knows it by the name verify
- * returned: the account's uuid, followed by `:` and the session's uid when the
- * token names one, so one session's connections can be closed on their own.
- */
-interface RelayUser {
-    name: string;
-    uuid: string;
-    sessionUid?: string;
-}
-
-/** One account's traffic in a batch, summed over its relay users. */
+/** What one account relayed in a batch. The relay names it by its uuid. */
 interface AccountUsage {
     uuid: string;
     up: number;
     down: number;
-    relayUsers: RelayUser[];
 }
 
 const badRequest = (message: string) =>
     new HttpError(400, message, { legacyCode: 'bad_request' });
 
-const relayUserName = (uuid: string, sessionUid: unknown): string =>
-    typeof sessionUid === 'string' && validateUuid(sessionUid)
-        ? `${uuid}:${sessionUid}`
-        : uuid;
-
 /**
  * The account a relay names. The other kinds it reports (addresses, anonymous
  * clients) have no account to bill.
  */
-const parseRelayUser = (entry: unknown): RelayUser | null => {
+const accountUuidOf = (entry: unknown): string | null => {
     if (!entry || typeof entry !== 'object') return null;
     const { type, name } = entry as Record<string, unknown>;
-    if (type !== 'password' || typeof name !== 'string') return null;
-    const [uuid, sessionUid, ...rest] = name.split(':');
-    if (rest.length > 0 || !validateUuid(uuid)) return null;
-    if (sessionUid === undefined) return { name, uuid };
-    return validateUuid(sessionUid) ? { name, uuid, sessionUid } : null;
+    return type === 'password' && typeof name === 'string' && validateUuid(name)
+        ? name
+        : null;
 };
 
-const disconnect = (
-    relayUsers: RelayUser[],
-    reason: DisconnectReason,
-): Disconnect[] =>
-    relayUsers.map(({ name }) => ({
-        user: `user:${name}`,
-        reason,
-        cache_secs: BLOCKED_CACHE_SECONDS,
-    }));
+const disconnect = (uuid: string, reason: DisconnectReason): Disconnect[] => [
+    { user: `user:${uuid}`, reason, cache_secs: BLOCKED_CACHE_SECONDS },
+];
 
 const byteCount = (value: unknown): number =>
     typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -140,22 +115,16 @@ const parseUsageBatch = (
         const down = byteCount(downRaw);
         if (up === 0 && down === 0) continue;
 
-        const relayUser = parseRelayUser(entry);
-        if (!relayUser) {
+        const uuid = accountUuidOf(entry);
+        if (!uuid) {
             unbilled.users += 1;
             unbilled.bytes += up + down;
             continue;
         }
-        const account = accounts.get(relayUser.uuid) ?? {
-            uuid: relayUser.uuid,
-            up: 0,
-            down: 0,
-            relayUsers: [],
-        };
+        const account = accounts.get(uuid) ?? { uuid, up: 0, down: 0 };
         account.up += up;
         account.down += down;
-        account.relayUsers.push(relayUser);
-        accounts.set(relayUser.uuid, account);
+        accounts.set(uuid, account);
     }
     return { batchId, accounts: [...accounts.values()], unbilled };
 };
@@ -243,12 +212,12 @@ export class WispController extends PuterController {
             {
                 subdomain: 'api',
                 internalAuth: (config) => config.wisp?.internal_auth_secret,
-                // Per relay address. A relay asks once per connecting user
-                // it holds no answer for and keeps each answer a minute, so
-                // this is that many users arriving at one relay in a minute.
+                // Per relay address. A relay asks once per connecting account
+                // it holds no answer for, and lets the account in when it
+                // gets no answer.
                 rateLimit: {
                     scope: 'wisp-check',
-                    limit: 1200,
+                    limit: 6000,
                     window: 60_000,
                     key: 'ip',
                 },
@@ -350,17 +319,14 @@ export class WispController extends PuterController {
 
         res.json({
             ...(event.policy as Record<string, unknown>),
-            user: user
-                ? relayUserName(String(user.uuid), decoded.session_uid)
-                : null,
+            user: user ? String(user.uuid) : null,
         });
     };
 
     /**
      * POST /wisp/usage — charge each account for the traffic a relay reports in
-     * one batch, and name the relay users it should disconnect: those out of
-     * credit, suspended or deleted, and those whose session has ended. Each
-     * batch id is charged once.
+     * one batch, and name the accounts it should disconnect: those out of
+     * credit, suspended or deleted. Each batch id is charged once.
      */
     #usage = async (req: Request, res: Response): Promise<void> => {
         let batch: ReturnType<typeof parseUsageBatch>;
@@ -478,57 +444,38 @@ export class WispController extends PuterController {
         );
     }
 
-    /** Charges one account and returns the relay users of it to disconnect. */
+    /** Charges one account and says whether the relay should disconnect it. */
     async #settleAccount(
         account: AccountUsage,
         user: UserRow | undefined,
         price: RelayPrice,
     ): Promise<Disconnect[]> {
         // Deleted since it connected: there is no one left to charge.
-        if (!user) return disconnect(account.relayUsers, 'forbidden');
+        if (!user) return disconnect(account.uuid, 'forbidden');
 
         const actor = this.#actorFor(user);
         // Metering reports its own failures and never throws.
-        const [, ended] = await Promise.all([
-            this.services.metering.batchIncrementUsages(actor, [
-                {
-                    usageType: 'wisp:upload-bytes',
-                    usageAmount: account.up,
-                    costOverride: account.up * price.up,
-                },
-                {
-                    usageType: 'wisp:download-bytes',
-                    usageAmount: account.down,
-                    costOverride: account.down * price.down,
-                },
-            ]),
-            this.#endedSessions(account.relayUsers),
+        await this.services.metering.batchIncrementUsages(actor, [
+            {
+                usageType: 'wisp:upload-bytes',
+                usageAmount: account.up,
+                costOverride: account.up * price.up,
+            },
+            {
+                usageType: 'wisp:download-bytes',
+                usageAmount: account.down,
+                costOverride: account.down * price.down,
+            },
         ]);
 
-        if (user.suspended) return disconnect(account.relayUsers, 'forbidden');
+        if (user.suspended) return disconnect(account.uuid, 'forbidden');
         if (
             isPriced(price) &&
             !(await this.services.metering.hasAnyUsageCached(actor))
         ) {
-            return disconnect(account.relayUsers, 'insufficient_funds');
+            return disconnect(account.uuid, 'insufficient_funds');
         }
-        return disconnect(ended, 'forbidden');
-    }
-
-    /** The relay users whose session was revoked or has lapsed. */
-    async #endedSessions(relayUsers: RelayUser[]): Promise<RelayUser[]> {
-        const scoped = relayUsers.filter((x) => x.sessionUid);
-        if (scoped.length === 0) return [];
-        try {
-            const sessions = await Promise.all(
-                scoped.map((x) => this.stores.session.getByUuid(x.sessionUid)),
-            );
-            return scoped.filter((_, i) => !sessions[i]);
-        } catch (e) {
-            // Their next batch asks again.
-            console.warn('[wisp] session check failed:', e);
-            return [];
-        }
+        return [];
     }
 
     /**
@@ -558,8 +505,8 @@ export class WispController extends PuterController {
         if (typeof req.body?.type !== 'string') {
             throw badRequest('Missing `type`');
         }
-        const relayUser = parseRelayUser(req.body);
-        if (!relayUser) {
+        const uuid = accountUuidOf(req.body);
+        if (!uuid) {
             res.json({ blocked: false });
             return;
         }
@@ -571,7 +518,7 @@ export class WispController extends PuterController {
                 cache_secs: BLOCKED_CACHE_SECONDS,
             });
         const [user, price] = await Promise.all([
-            this.stores.user.getByUuid(relayUser.uuid),
+            this.stores.user.getByUuid(uuid),
             this.#pricePerByte(),
         ]);
         if (!user || user.suspended) {
