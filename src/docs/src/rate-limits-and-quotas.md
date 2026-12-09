@@ -966,7 +966,9 @@ When the holder's balance runs out, deliveries stop and persistent subscriptions
 
 The relay checks a token with Puter each time it opens a connection, at most **300 checks/min** per account. Every token an account creates counts toward that one limit. A connection over the limit is refused the same way as one with an invalid token.
 
-Traffic through the relay costs $0.10 per GB in each direction and is billed to the user the token belongs to. When that user's balance runs out, the relay closes their sockets within about a minute and refuses new ones. After a top-up, new sockets connect again within about a minute.
+Traffic through the relay costs $0.25 per GiB in each direction and is billed to the user the token belongs to. When that user's balance runs out, the relay closes their sockets within about a minute and refuses new ones. After a top-up, new sockets connect again within about a minute.
+
+The relay also closes sockets that are still sending or receiving data after the session that created their token ends, or after the account is suspended or deleted. It closes them within about a minute.
 
 ### Peer connections
 

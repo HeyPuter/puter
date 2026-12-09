@@ -220,8 +220,22 @@ describe('WispController', () => {
 
             expect(captured.body).toMatchObject({
                 allow: true,
-                user: row.uuid,
+                user: `${row.uuid}:${sessionActor.session!.uid}`,
             });
+        });
+
+        it('names only the account for a token with no session claim', async () => {
+            const { row } = await freshUser();
+            const token = server.services.token.sign(
+                'wisp',
+                { $: 'token:wisp', $v: '0.0.0', user_uid: row.uuid },
+                { expiresIn: '1d' },
+            );
+
+            const { res, captured } = makeRes();
+            await verifyHandler(makeReq({ body: { token } }), res);
+
+            expect(captured.body).toMatchObject({ user: row.uuid });
         });
 
         it('rejects a token once the account is suspended', async () => {
@@ -509,6 +523,14 @@ describe('WispController relay usage', () => {
         }
     };
 
+    const priced = (event: {
+        uploadPerByte: unknown;
+        downloadPerByte: unknown;
+    }) => {
+        event.uploadPerByte = 1;
+        event.downloadPerByte = 1;
+    };
+
     it('charges each account for both directions at the hooked price', async () => {
         const user = await makeUser();
         await withPrice(
@@ -575,8 +597,9 @@ describe('WispController relay usage', () => {
         expect(down?.units).toBe(500);
     });
 
-    it('skips users that are not Puter accounts', async () => {
+    it('skips users that are not Puter accounts and raises an alarm', async () => {
         const spy = vi.spyOn(server.services.metering, 'batchIncrementUsages');
+        const alarm = vi.spyOn(server.clients.alarm, 'create');
         try {
             const reply = await push(
                 batch([
@@ -596,36 +619,124 @@ describe('WispController relay usage', () => {
                         down: 10,
                     },
                     entry('not-a-uuid', 10, 10),
-                    entry(uuidv4(), 10, 10),
                 ]),
             );
             expect(reply.statusCode).toBe(200);
             expect(reply.body).toEqual({ disconnect: [] });
             expect(spy).not.toHaveBeenCalled();
+            expect(alarm).toHaveBeenCalledWith(
+                'wisp_usage_unbilled',
+                expect.any(String),
+                expect.objectContaining({ users: 3, bytes: 60 }),
+                'info',
+                { channel: 'billing' },
+            );
         } finally {
             spy.mockRestore();
+            alarm.mockRestore();
         }
+    });
+
+    it('charges an account once for the traffic of all its sessions', async () => {
+        const user = await makeUser();
+        const reply = await push(
+            batch([
+                entry(`${user.uuid}:${uuidv4()}`, 100, 10),
+                entry(`${user.uuid}:${uuidv4()}`, 200, 20),
+                entry(user.uuid, 300, 30),
+            ]),
+        );
+        expect(reply.statusCode).toBe(200);
+
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(600);
+        expect(down?.units).toBe(60);
+    });
+
+    it('disconnects only the relay users whose session has ended', async () => {
+        const user = await makeUser();
+        const sessionOf = async () =>
+            (await server.services.auth.createSessionToken(user, {})).session
+                .uuid;
+        const live = await sessionOf();
+        const ended = await sessionOf();
+        await server.services.auth.revokeSession(ended);
+
+        const reply = await push(
+            batch([
+                entry(`${user.uuid}:${live}`, 10, 10),
+                entry(`${user.uuid}:${ended}`, 10, 10),
+                entry(user.uuid, 10, 10),
+            ]),
+        );
+
+        expect(reply.body).toEqual({
+            disconnect: [
+                {
+                    user: `user:${user.uuid}:${ended}`,
+                    reason: 'forbidden',
+                    cache_secs: 60,
+                },
+            ],
+        });
+    });
+
+    it('charges a suspended account and disconnects all of it', async () => {
+        const user = await makeUser();
+        await server.stores.user.update(user.id, { suspended: 1 });
+        const session = `${user.uuid}:${uuidv4()}`;
+
+        const reply = await push(
+            batch([entry(user.uuid, 100, 0), entry(session, 100, 0)]),
+        );
+
+        const forbidden = (name: string) => ({
+            user: `user:${name}`,
+            reason: 'forbidden',
+            cache_secs: 60,
+        });
+        expect(reply.body).toEqual({
+            disconnect: [forbidden(user.uuid), forbidden(session)],
+        });
+        expect((await wispUsage(user)).up?.units).toBe(200);
+    });
+
+    it('disconnects an account that no longer exists', async () => {
+        const gone = uuidv4();
+        const reply = await push(batch([entry(gone, 10, 10)]));
+        expect(reply.body).toEqual({
+            disconnect: [
+                {
+                    user: `user:${gone}`,
+                    reason: 'forbidden',
+                    cache_secs: 60,
+                },
+            ],
+        });
     });
 
     it('names accounts left without credit for disconnection', async () => {
         const broke = await makeUser();
         const funded = await makeUser();
         await exhaust(broke);
+        const body = () =>
+            batch([entry(broke.uuid, 100, 100), entry(funded.uuid, 100, 100)]);
 
-        const reply = await push(
-            batch([entry(broke.uuid, 100, 100), entry(funded.uuid, 100, 100)]),
-        );
-
-        expect(reply.body).toEqual({
-            disconnect: [
-                {
-                    user: `user:${broke.uuid}`,
-                    reason: 'insufficient_funds',
-                    cache_secs: 60,
-                },
-            ],
+        await withPrice(priced, async () => {
+            expect((await push(body())).body).toEqual({
+                disconnect: [
+                    {
+                        user: `user:${broke.uuid}`,
+                        reason: 'insufficient_funds',
+                        cache_secs: 60,
+                    },
+                ],
+            });
         });
         expect((await wispUsage(broke)).up?.units).toBe(100);
+
+        // A free relay turns no one away for lack of credit.
+        expect((await push(body())).body).toEqual({ disconnect: [] });
     });
 
     it('frees the batch id when charging fails, so a resend is charged', async () => {
@@ -644,14 +755,29 @@ describe('WispController relay usage', () => {
         expect((await wispUsage(user)).up?.units).toBe(700);
     });
 
-    it('rejects malformed batches', async () => {
-        for (const body of [
-            undefined,
-            { ...batch([]), version: 2 },
-            { ...batch([]), batch_id: 'nope' },
-            { ...batch([]), users: 'nope' },
-        ]) {
-            await expect(push(body)).rejects.toMatchObject({ statusCode: 400 });
+    it('rejects malformed batches and raises an alarm', async () => {
+        const alarm = vi.spyOn(server.clients.alarm, 'create');
+        try {
+            for (const body of [
+                undefined,
+                { ...batch([]), version: 2 },
+                { ...batch([]), batch_id: 'nope' },
+                { ...batch([]), users: 'nope' },
+            ]) {
+                await expect(push(body)).rejects.toMatchObject({
+                    statusCode: 400,
+                });
+            }
+            expect(alarm).toHaveBeenCalledTimes(4);
+            expect(alarm).toHaveBeenLastCalledWith(
+                'wisp_usage_batch_refused',
+                expect.stringContaining('`users`'),
+                expect.objectContaining({ server: 'test-relay' }),
+                'info',
+                { channel: 'billing' },
+            );
+        } finally {
+            alarm.mockRestore();
         }
     });
 
@@ -674,12 +800,32 @@ describe('WispController relay usage', () => {
             expect(await check(request(user.uuid))).toEqual({ blocked: false });
         });
 
-        it('turns away an account without credit', async () => {
+        it('lets in an account named with its session', async () => {
+            const user = await makeUser();
+            expect(await check(request(`${user.uuid}:${uuidv4()}`))).toEqual({
+                blocked: false,
+            });
+        });
+
+        it('turns away an account without credit, unless the relay is free', async () => {
             const user = await makeUser();
             await exhaust(user);
+            await withPrice(priced, async () => {
+                expect(await check(request(user.uuid))).toEqual({
+                    blocked: true,
+                    reason: 'insufficient_funds',
+                    cache_secs: 60,
+                });
+            });
+            expect(await check(request(user.uuid))).toEqual({ blocked: false });
+        });
+
+        it('turns away a suspended account', async () => {
+            const user = await makeUser();
+            await server.stores.user.update(user.id, { suspended: 1 });
             expect(await check(request(user.uuid))).toEqual({
                 blocked: true,
-                reason: 'insufficient_funds',
+                reason: 'forbidden',
                 cache_secs: 60,
             });
         });
