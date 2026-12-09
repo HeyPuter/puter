@@ -331,27 +331,36 @@ describe('BackgroundTaskService', () => {
 
     it('gives up the task and the slot of a run that ignores its stop', async () => {
         let calls = 0;
+        const stop = new AbortController();
         const kind = registerKind(
-            async () => {
+            async (_payload, ctx) => {
                 calls += 1;
-                if (calls === 1) await new Promise(() => {});
+                if (calls === 1) {
+                    ctx.signal.addEventListener('abort', () => stop.abort(), { once: true });
+                    await new Promise(() => {});
+                }
             },
             { runBudgetMs: 20, leaseMs: 60 },
         );
         const errors = quietErrors();
 
-        await tasks.invoke(kind, 'a', null);
-        await tasks.sweep(kind, { budgetMs: 250 });
-        expect(calls).toBe(1);
-        expect(errors).toHaveBeenCalledWith(
-            expect.stringContaining('did not stop when told to'),
-        );
-        errors.mockRestore();
+        try {
+            await tasks.invoke(kind, 'a', null);
+            await tasks.sweep(kind, { signal: stop.signal });
+            expect(calls).toBe(1);
+            await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
+                expect.stringContaining('did not stop when told to'),
+            ));
+            await vi.waitFor(async () => expect(
+                await server.stores.backgroundTask.listDue(tasks.namespace, [kind], 1),
+            ).toEqual([{ kind, subject: 'a' }]));
 
-        // Its lease has run out, so the task can be taken again.
-        await tasks.sweep(kind);
-        expect(calls).toBe(2);
-        expect(await rowOf(kind, 'a')).toBeUndefined();
+            await tasks.sweep(kind);
+            expect(calls).toBe(2);
+            expect(await rowOf(kind, 'a')).toBeUndefined();
+        } finally {
+            errors.mockRestore();
+        }
     });
 
     it('starts only the invoked task on a node that runs jobs, and leaves the queue to the sweep', async () => {
