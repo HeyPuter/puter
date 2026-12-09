@@ -504,14 +504,62 @@ describe('ChatCompletionDriver.complete auth and model resolution', () => {
         },
     );
 
-    it('falls back to the provider default model when neither model nor provider is given (azure-openai is the hard-coded default provider)', async () => {
-        // Without `azure-openai` in providers config, the driver tries
-        // `azure-openai` as the default provider but it isn't registered, so
-        // `args.model` stays undefined and `#resolveModel` returns null
-        // — surfaces as 400.
+    it('serves the first provider default when no model or provider is named and no default model is in the catalog', async () => {
+        const complete = vi.spyOn(FakeChatProvider.prototype, 'complete');
+        await withTestActor(() =>
+            driver.complete({
+                messages: [{ role: 'user', content: 'hi' }],
+            } as ICompleteArguments),
+        );
+        expect(complete.mock.calls[0]![0].model).toBe('fake');
+    });
+
+    it.each([
+        {
+            listed: ['fake', 'claude-haiku-5-5', 'gpt-6-luna'],
+            served: 'gpt-6-luna',
+        },
+        { listed: ['fake', 'claude-haiku-5-5'], served: 'claude-haiku-5-5' },
+    ])(
+        'serves $served when no model or provider is named and the catalog lists $listed',
+        async ({ listed, served }) => {
+            vi.spyOn(
+                FakeChatProvider.prototype,
+                'models',
+            ).mockResolvedValueOnce(
+                listed.map((id) => ({
+                    id,
+                    aliases: [],
+                    costs_currency: 'usd-cents',
+                    costs: { 'input-tokens': 0, 'output-tokens': 0 },
+                    max_tokens: 8192,
+                })),
+            );
+            const d = await makeDriver();
+            const complete = vi.spyOn(FakeChatProvider.prototype, 'complete');
+            complete.mockResolvedValueOnce({
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'text', text: 'ok' }],
+                },
+                usage: {},
+                finish_reason: 'stop',
+            } as never);
+
+            await withTestActor(() =>
+                d.complete({
+                    messages: [{ role: 'user', content: 'hi' }],
+                } as ICompleteArguments),
+            );
+            expect(complete.mock.calls[0]![0].model).toBe(served);
+        },
+    );
+
+    it('throws 400 when only a provider that is not configured is named', async () => {
         await expect(
             withTestActor(() =>
                 driver.complete({
+                    provider: 'claude',
                     messages: [{ role: 'user', content: 'hi' }],
                 } as ICompleteArguments),
             ),

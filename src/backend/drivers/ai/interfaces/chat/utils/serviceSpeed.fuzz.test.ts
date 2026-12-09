@@ -20,7 +20,6 @@
 import { describe, expect, it } from 'vitest';
 import type { IChatModel, ServiceSpeed } from '../types.js';
 import { ALIBABA_MODELS } from '../../../providers/alibaba/chat/models.js';
-import { AZURE_MODELS } from '../../../providers/azure/chat/models.js';
 import { BYTEPLUS_MODELS } from '../../../providers/byteplus/chat/models.js';
 import { CLAUDE_MODELS } from '../../../providers/claude/chat/models.js';
 import { DEEPSEEK_MODELS } from '../../../providers/deepseek/chat/models.js';
@@ -45,7 +44,6 @@ import {
 
 const catalogs: Array<[string, IChatModel[]]> = [
     ['alibaba', ALIBABA_MODELS],
-    ['azure-openai', AZURE_MODELS],
     ['byteplus', BYTEPLUS_MODELS],
     ['claude', CLAUDE_MODELS],
     ['deepseek', DEEPSEEK_MODELS],

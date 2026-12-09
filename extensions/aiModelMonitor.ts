@@ -43,12 +43,6 @@ const ENDPOINTS: ModelEndpoint[] = [
         baseUrl: 'https://api.openai.com/v1',
     },
     {
-        provider: 'azure',
-        name: 'Azure',
-        configKeys: ['azure-openai'],
-        baseUrl: '',
-    },
-    {
         provider: 'claude',
         name: 'Anthropic',
         configKeys: ['claude'],
@@ -163,9 +157,7 @@ export class AIModelMonitorService extends PuterService {
             const config = this.config.providers[endpoint.configKey];
             const apiKey = readProviderKey(config);
             if (!apiKey || config?.enabled === false) return;
-            const baseUrl =
-                config?.apiURL ?? config?.apiBaseUrl ?? endpoint.baseUrl;
-            if (!baseUrl) return;
+            const baseUrl = config?.apiBaseUrl ?? endpoint.baseUrl;
             const format =
                 endpoint.format === 'gemini' && config?.apiBaseUrl
                     ? 'openai'

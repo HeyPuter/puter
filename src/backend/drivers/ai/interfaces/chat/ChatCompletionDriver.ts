@@ -56,8 +56,6 @@ import {
     UpstreamDeadlineError,
 } from '../../../util/upstreamErrors.js';
 import { AlibabaProvider } from '../../providers/alibaba/chat/AlibabaProvider.js';
-import { AzureChatProvider } from '../../providers/azure/chat/AzureChatProvider.js';
-import { AzureResponsesProvider } from '../../providers/azure/chat/AzureResponsesProvider.js';
 import { BytePlusProvider } from '../../providers/byteplus/chat/BytePlusProvider.js';
 import { ClaudeProvider } from '../../providers/claude/chat/ClaudeProvider.js';
 import { DeepSeekProvider } from '../../providers/deepseek/chat/DeepSeekProvider.js';
@@ -149,6 +147,10 @@ import {
     estimatePrompt,
     type PromptEstimate,
 } from './utils/usageEstimate.js';
+
+// Serve a call that names neither a model nor a provider: the first one in
+// the catalog, cheapest first.
+const DEFAULT_MODELS = ['gpt-6-luna', 'claude-haiku-5-5'];
 
 // The first attempt plus two fallbacks, not counting rate-limited attempts.
 const MAX_ATTEMPTS = 3;
@@ -2042,25 +2044,20 @@ export class ChatCompletionDriver extends PuterDriver {
 
     /**
      * The model a call names. With neither a model nor a provider named, the
-     * default provider's default model, which is written into `args.model`. A
-     * `puterId` names its provider's route, which then serves first, as if
-     * `provider` were set; with fallback on, a route marked by a recent failure
-     * is passed over like any other, and an unserved one resolves without its
-     * service prefix.
+     * default model, and with only a provider named, that provider's default;
+     * either is written into `args.model`. A `puterId` names its provider's
+     * route, which then serves first, as if `provider` were set; with fallback
+     * on, a route marked by a recent failure is passed over like any other, and
+     * an unserved one resolves without its service prefix.
      */
     async #resolveRequestedModel(
         args: ICompleteArguments,
     ): Promise<{ model: IChatModel; intendedProvider: string }> {
-        let intendedProvider = args.provider || '';
-        if (!args.model && !intendedProvider) {
-            intendedProvider = 'azure-openai'; // default provider
-        }
-        if (
-            !args.model &&
-            intendedProvider &&
-            this.#providers[intendedProvider]
-        ) {
-            args.model = this.#providers[intendedProvider].getDefaultModel();
+        const intendedProvider = args.provider || '';
+        if (!args.model) {
+            args.model = intendedProvider
+                ? this.#providers[intendedProvider]?.getDefaultModel()
+                : await this.#defaultModel();
         }
 
         let model = await this.#resolveLoadedModel(
@@ -2098,6 +2095,21 @@ export class ChatCompletionDriver extends PuterDriver {
             }
         }
         return { model, intendedProvider };
+    }
+
+    /**
+     * The first of `DEFAULT_MODELS` in the catalog, from whichever provider
+     * serves it; with none, the first provider's own default that is.
+     */
+    async #defaultModel(): Promise<string | undefined> {
+        for (const id of DEFAULT_MODELS) {
+            if (await this.#resolveLoadedModel(id)) return id;
+        }
+        for (const [name, provider] of Object.entries(this.#providers)) {
+            const id = provider.getDefaultModel();
+            if (this.#resolveModel(id, name)?.provider === name) return id;
+        }
+        return undefined;
     }
 
     /** The route whose `puterId` is exactly `modelId`, if any. */
@@ -2752,32 +2764,6 @@ export class ChatCompletionDriver extends PuterDriver {
             );
         }
 
-        // Azure AI Foundry (OpenAI + xAI Grok). Its costs mirror the vendors'
-        // and it is preferred for us; `PREFERRED_PROVIDERS` in modelRouting
-        // puts it ahead of them in the per-model bucket.
-        const azureOpenai = providers['azure-openai'];
-        const azureOpenaiKey = readProviderKey(azureOpenai);
-        const azureOpenaiURL = azureOpenai?.apiURL as string | undefined;
-        let azureResponses: AzureResponsesProvider | undefined;
-        if (azureOpenaiKey && azureOpenaiURL) {
-            const azureConfig = {
-                apiKey: azureOpenaiKey,
-                apiURL: azureOpenaiURL,
-            };
-            const azureCompletions = new AzureChatProvider(
-                metering,
-                azureConfig,
-            );
-            // Codex / Responses-API-only models can't use Chat Completions, so
-            // they route through a sibling Responses provider pointed at the
-            // same Azure endpoint. web_search (also Responses-only) delegates
-            // here too.
-            azureResponses = new AzureResponsesProvider(metering, azureConfig);
-            azureCompletions.setResponsesProvider(azureResponses);
-            this.#providers['azure-openai'] = azureCompletions;
-            this.#providers['azure-openai-responses'] = azureResponses;
-        }
-
         const openaiKey = readProviderKey(providers['openai-completion']);
         if (openaiKey) {
             const openaiCompletions = new OpenAiChatProvider(
@@ -2791,8 +2777,6 @@ export class ChatCompletionDriver extends PuterDriver {
             // web_search is Responses-only; let the Completions path delegate
             // to its sibling when users request it.
             openaiCompletions.setResponsesProvider(openaiResponses);
-            // Azure serves no moderation endpoint; its routes check here.
-            azureResponses?.setModerationProvider(openaiCompletions);
             this.#providers['openai-completion'] = openaiCompletions;
             this.#providers['openai-responses'] = openaiResponses;
         }

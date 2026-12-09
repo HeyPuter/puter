@@ -48,7 +48,6 @@ import { PuterServer } from '../../../../server.js';
 import { setupTestServer } from '../../../../testUtil.js';
 import { withTestActor } from '../../shared/integrationTestUtil.js';
 import { ChatCompletionDriver } from './ChatCompletionDriver.js';
-import { AzureChatProvider } from '../../providers/azure/chat/AzureChatProvider.js';
 import { FakeChatProvider } from '../../providers/fake/chat/FakeChatProvider.js';
 import { InfronProvider } from '../../providers/infron/chat/InfronProvider.js';
 import { NeuralwattProvider } from '../../providers/neuralwatt/chat/NeuralwattProvider.js';
@@ -66,7 +65,6 @@ let server: PuterServer;
 const FULL_PROVIDER_CONFIG = {
     providers: {
         claude: { apiKey: 'k' },
-        'azure-openai': { apiKey: 'k', apiURL: 'https://azure.test/openai/v1' },
         'openai-completion': { apiKey: 'k' },
         gemini: { apiKey: 'k' },
         meta: { apiKey: 'k' },
@@ -120,9 +118,15 @@ beforeAll(async () => {
     vi.spyOn(TogetherAIProvider.prototype, 'models').mockResolvedValue(
         aggregatorCatalog('together-only-model') as never,
     );
-    vi.spyOn(OpenRouterProvider.prototype, 'models').mockResolvedValue(
-        aggregatorCatalog('openrouter-only-model') as never,
-    );
+    // OpenRouter also resells gpt-4o, the second route the fallback tests
+    // climb to.
+    vi.spyOn(OpenRouterProvider.prototype, 'models').mockResolvedValue([
+        ...aggregatorCatalog('openrouter-only-model'),
+        {
+            ...aggregatorCatalog('openrouter:openai/gpt-4o')[0],
+            aliases: ['gpt-4o'],
+        },
+    ] as never);
     vi.spyOn(InfronProvider.prototype, 'models').mockResolvedValue(
         aggregatorCatalog('infron-only-model') as never,
     );
@@ -173,13 +177,13 @@ const errorFor = async (
 
 describe('ChatCompletionDriver provider registration', () => {
     it('routes test mode to fake-chat without calling the selected upstream provider', async () => {
-        const upstream = vi.spyOn(AzureChatProvider.prototype, 'complete');
+        const upstream = vi.spyOn(OpenAiChatProvider.prototype, 'complete');
         const fake = vi.spyOn(FakeChatProvider.prototype, 'complete');
 
         const result = await withTestActor(() =>
             fullDriver.complete({
                 model: 'gpt-4o',
-                provider: 'azure-openai',
+                provider: 'openai-completion',
                 messages: [{ role: 'user', content: 'hi' }],
                 test_mode: true,
             }),
@@ -197,7 +201,6 @@ describe('ChatCompletionDriver provider registration', () => {
 
         for (const expected of [
             'claude',
-            'azure-openai',
             'openai-completion',
             'gemini',
             'meta',
@@ -223,13 +226,12 @@ describe('ChatCompletionDriver provider registration', () => {
         expect(providers).not.toContain('ollama');
     });
 
-    it('registers the Responses siblings alongside the Chat Completions providers', async () => {
+    it('registers the Responses sibling alongside the Chat Completions provider', async () => {
         const providers = new Set(
             (await fullDriver.models()).map((m) => m.provider),
         );
         // Codex-family models are Responses-only, so they can only appear
-        // via the sibling providers wired during registration.
-        expect(providers).toContain('azure-openai-responses');
+        // via the sibling provider wired during registration.
         expect(providers).toContain('openai-responses');
     });
 
@@ -767,7 +769,7 @@ describe('ChatCompletionDriver exhausted-chain classification', () => {
 // -- Cross-provider fallback -----------------------------------------
 
 describe('ChatCompletionDriver cross-provider fallback', () => {
-    // gpt-4o is served by both the Azure and OpenAI providers, so the
+    // gpt-4o is served by both the OpenAI and OpenRouter providers, so the
     // fallback loop has somewhere to go. Route-health marks persist across
     // tests (a short-lived but real TTL in a shared store), so each test
     // starts with a clean slate instead of inheriting a mark that would
@@ -798,10 +800,10 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
         const warn = vi
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
-            Object.assign(new Error('azure down'), { status: 503 }),
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+            Object.assign(new Error('openai down'), { status: 503 }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockResolvedValue({
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockResolvedValue({
             message: { role: 'assistant', content: 'from the fallback' },
             usage: { prompt_tokens: 1, completion_tokens: 1 },
         } as never);
@@ -816,35 +818,37 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
         const line = warn.mock.calls
             .map((c) => String(c[0]))
             .find((l) => l.startsWith('[ai-chat] fallback served'));
-        expect(line).toContain('azure-openai:gpt-4o -> openai-completion:gpt-4o');
+        expect(line).toContain(
+            'openai-completion:gpt-4o -> openrouter:openrouter:openai/gpt-4o',
+        );
         expect(line).toContain('503');
     });
 
     it('stops without trying a fallback when the first failure is request-level, under the Anthropic route', async () => {
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('unsupported parameter: frobnicate'), {
                 status: 422,
             }),
         );
-        const openai = vi.spyOn(OpenAiChatProvider.prototype, 'complete');
+        const openrouter = vi.spyOn(OpenRouterProvider.prototype, 'complete');
 
         const err = (await completeSharedStrict().catch((e) => e)) as HttpError;
         expect(err.statusCode).toBe(400);
         expect(err).toMatchObject({ legacyCode: 'upstream_bad_request' });
         expect(err.message).toBe('unsupported parameter: frobnicate');
-        expect(openai).not.toHaveBeenCalled();
+        expect(openrouter).not.toHaveBeenCalled();
     });
 
     it('falls back past a request-level 4xx outside the Anthropic route, and the route is not marked unhealthy', async () => {
         const warn = vi
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('unsupported parameter: frobnicate'), {
                 status: 422,
             }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockResolvedValue({
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockResolvedValue({
             message: { role: 'assistant', content: 'from the fallback' },
             usage: { prompt_tokens: 1, completion_tokens: 1 },
         } as never);
@@ -853,7 +857,7 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
             message: { content: string };
         };
         expect(result.message.content).toBe('from the fallback');
-        expect(isRouteUnhealthy('azure-openai', SHARED_MODEL)).toBe(false);
+        expect(isRouteUnhealthy('openai-completion', SHARED_MODEL)).toBe(false);
         const line = warn.mock.calls
             .map((c) => String(c[0]))
             .find((l) => l.startsWith('[ai-chat] fallback served'));
@@ -862,13 +866,13 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
 
     it('falls back past a gateway 4xx with no upstream error body and marks the route unhealthy', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('400 bad response status code 400'), {
                 status: 400,
                 error: { type: 'upstream_error' },
             }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockResolvedValue({
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockResolvedValue({
             message: { role: 'assistant', content: 'from the fallback' },
             usage: { prompt_tokens: 1, completion_tokens: 1 },
         } as never);
@@ -877,16 +881,16 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
             message: { content: string };
         };
         expect(result.message.content).toBe('from the fallback');
-        expect(isRouteUnhealthy('azure-openai', SHARED_MODEL)).toBe(true);
+        expect(isRouteUnhealthy('openai-completion', SHARED_MODEL)).toBe(true);
     });
 
     it('surfaces the primary route-level 4xx after a non-strict fallback also fails', async () => {
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('unsupported parameter: frobnicate'), {
                 status: 422,
             }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('fallback unreachable'), { status: 503 }),
         );
 
@@ -897,10 +901,10 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
     });
 
     it('reports every attempt when the whole chain fails, and classifies a mixed route-level chain as 400 upstream_failed', async () => {
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
-            Object.assign(new Error('azure is unreachable'), { status: 503 }),
-        );
         vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+            Object.assign(new Error('openai is unreachable'), { status: 503 }),
+        );
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockRejectedValue(
             new Error('something we cannot classify'),
         );
 
@@ -918,15 +922,15 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
         ).fields.attempts;
         expect(attempts.length).toBeGreaterThanOrEqual(2);
         expect(attempts.map((a) => a.provider)).toEqual(
-            expect.arrayContaining(['azure-openai', 'openai-completion']),
+            expect.arrayContaining(['openai-completion', 'openrouter']),
         );
     });
 
     it('classifies an all-529 chain as 400 upstream_provider_unavailable, carrying upstreamStatus 529', async () => {
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('overloaded'), { status: 529 }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('overloaded too'), { status: 529 }),
         );
 
@@ -942,10 +946,10 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
         const warn = vi
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('overloaded'), { status: 529 }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('rejected by the fallback'), {
                 status: 422,
             }),
@@ -962,15 +966,15 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
         const line = warn.mock.calls
             .map((c) => String(c[0]))
             .find((l) => l.startsWith('[ai-chat] fallback rejected request'));
-        expect(line).toContain('openai-completion');
+        expect(line).toContain('openrouter');
         expect(line).toContain('422');
     });
 
     it('keeps climbing past a fallback 4xx outside the Anthropic route, and classifies the exhausted route-level chain', async () => {
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('overloaded'), { status: 529 }),
         );
-        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+        vi.spyOn(OpenRouterProvider.prototype, 'complete').mockRejectedValue(
             Object.assign(new Error('rejected by the fallback'), {
                 status: 422,
             }),
@@ -987,10 +991,10 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
     });
 
     it('aborts the chain with 402 when credits run out mid-fallback', async () => {
-        vi.spyOn(AzureChatProvider.prototype, 'complete').mockRejectedValue(
-            Object.assign(new Error('azure down'), { status: 503 }),
+        vi.spyOn(OpenAiChatProvider.prototype, 'complete').mockRejectedValue(
+            Object.assign(new Error('openai down'), { status: 503 }),
         );
-        const openai = vi.spyOn(OpenAiChatProvider.prototype, 'complete');
+        const openrouter = vi.spyOn(OpenRouterProvider.prototype, 'complete');
         vi.spyOn(server.services.metering, 'getUsageHeadroom')
             .mockResolvedValueOnce({ balance: 1_000_000, held: 0 }) // pre-flight
             .mockResolvedValue({ balance: 0, held: 0 }); // drained by a parallel request
@@ -1000,7 +1004,7 @@ describe('ChatCompletionDriver cross-provider fallback', () => {
             legacyCode: 'insufficient_funds',
         });
         // The wallet check runs *before* the second upstream hit.
-        expect(openai).not.toHaveBeenCalled();
+        expect(openrouter).not.toHaveBeenCalled();
     });
 });
 
@@ -1019,7 +1023,7 @@ const moderationScores = (score: number) => ({
     results: [{ category_scores: { violence: score, hate: 0 } }],
 });
 
-describe('ChatCompletionDriver moderation on the Azure route', () => {
+describe('ChatCompletionDriver moderation on the OpenAI route', () => {
     beforeEach(() => clearUnhealthyRoutes());
     const SHARED_MODEL = 'gpt-4o';
 
@@ -1033,10 +1037,10 @@ describe('ChatCompletionDriver moderation on the Azure route', () => {
             }),
         );
 
-    it('serves a clean completion from Azure, checked by the OpenAI moderation call', async () => {
+    it('serves a clean completion checked by the moderation call', async () => {
         const create = vi
             .spyOn(OpenAI.Chat.Completions.prototype, 'create')
-            .mockResolvedValue(chatCompletion('from azure') as never);
+            .mockResolvedValue(chatCompletion('from openai') as never);
         vi.spyOn(OpenAI.Moderations.prototype, 'create').mockResolvedValue(
             moderationScores(0.1) as never,
         );
@@ -1049,10 +1053,10 @@ describe('ChatCompletionDriver moderation on the Azure route', () => {
             message: { content: string };
         };
 
-        expect(result.message.content).toBe('from azure');
+        expect(result.message.content).toBe('from openai');
         expect(create).toHaveBeenCalledTimes(1);
-        expect(moderation).toHaveBeenCalledWith('from azure');
-        expect(isRouteUnhealthy('azure-openai', SHARED_MODEL)).toBe(false);
+        expect(moderation).toHaveBeenCalledWith('from openai');
+        expect(isRouteUnhealthy('openai-completion', SHARED_MODEL)).toBe(false);
     });
 
     it('refuses flagged output with moderation_flagged and no fallback attempt', async () => {
@@ -1068,14 +1072,14 @@ describe('ChatCompletionDriver moderation on the Azure route', () => {
             code: 'moderation_flagged',
         });
         expect(create).toHaveBeenCalledTimes(1);
-        expect(isRouteUnhealthy('azure-openai', SHARED_MODEL)).toBe(false);
+        expect(isRouteUnhealthy('openai-completion', SHARED_MODEL)).toBe(false);
     });
 
     it('withholds the completion without a fallback when the moderation check fails', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const create = vi
             .spyOn(OpenAI.Chat.Completions.prototype, 'create')
-            .mockResolvedValue(chatCompletion('from azure') as never);
+            .mockResolvedValue(chatCompletion('from openai') as never);
         vi.spyOn(OpenAI.Moderations.prototype, 'create').mockRejectedValue(
             Object.assign(new Error('moderation down'), { status: 503 }),
         );
@@ -1085,10 +1089,10 @@ describe('ChatCompletionDriver moderation on the Azure route', () => {
             code: 'moderation_unavailable',
         });
         expect(create).toHaveBeenCalledTimes(1);
-        expect(isRouteUnhealthy('azure-openai', SHARED_MODEL)).toBe(false);
+        expect(isRouteUnhealthy('openai-completion', SHARED_MODEL)).toBe(false);
     });
 
-    it('streams from Azure with moderation requested, without a fallback', async () => {
+    it('streams with moderation requested, without a fallback', async () => {
         const create = vi
             .spyOn(OpenAI.Chat.Completions.prototype, 'create')
             .mockResolvedValue(
@@ -1111,7 +1115,7 @@ describe('ChatCompletionDriver moderation on the Azure route', () => {
 
         expect(body).toContain('streamed');
         expect(create).toHaveBeenCalledTimes(1);
-        expect(isRouteUnhealthy('azure-openai', SHARED_MODEL)).toBe(false);
+        expect(isRouteUnhealthy('openai-completion', SHARED_MODEL)).toBe(false);
     });
 });
 

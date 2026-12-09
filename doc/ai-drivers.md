@@ -66,7 +66,7 @@ A provider whose vendor has its own API, such as `ClaudeProvider` or `ElevenLabs
 - `providers/` and `protocols/` import an interface's `types.ts` and helpers. They never import a driver class. Their tests can, to drive a provider through the real driver.
 - Only an interface's driver file imports providers, to register them. The interface's helpers don't.
 - An interface doesn't import another interface. When a second interface needs a helper, move the helper to `shared/`, or to `providers/<vendor>/` when it belongs to one vendor.
-- A vendor folder imports another vendor's folder only when it serves that vendor's models. `providers/azure/` reads the OpenAI and xAI catalogs for that reason.
+- A vendor folder imports another vendor's folder only when it serves that vendor's models.
 
 ## Where a file goes
 

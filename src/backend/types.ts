@@ -326,11 +326,6 @@ export interface IAIProviderConfig {
      * ElevenLabs, Ollama).
      */
     apiBaseUrl?: string;
-    /**
-     * Azure AI Foundry deployment endpoint (azure-openai). Required alongside
-     * `apiKey`.
-     */
-    apiURL?: string;
     /** Cloudflare account id. */
     accountId?: string;
     /** ElevenLabs default voice id. */
