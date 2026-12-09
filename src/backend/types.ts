@@ -483,6 +483,11 @@ export interface ISecureCorsProxyConfig {
 export interface IWispConfig {
     /** WISP relay server address returned to clients on token create. */
     server?: string;
+    /**
+     * Shared secret relays send to report usage and check quotas. Unset refuses
+     * those requests.
+     */
+    internal_auth_secret?: string;
     [key: string]: unknown;
 }
 
