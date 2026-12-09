@@ -3104,6 +3104,103 @@ export const ADDITIONAL_REPLICATE_IMAGE_MODELS: ReplicateImageModel[] = [
         requiredInputs: [],
     },
     {
+        id: 'google/nano-banana-3',
+        replicateId: 'google/nano-banana-3',
+        puterId: 'replicate:google/nano-banana-3',
+        name: 'Nano Banana 3',
+        costs_currency: 'usd-cents',
+        index_cost_key: 'output',
+        costs: {
+            output: 3.36,
+            'output:1K': 3.36,
+            'output:2K': 5.04,
+            'output:4K': 11.34,
+            'output:8K': 34.02,
+        },
+        billingScheme: 'metered',
+        billingRates: [
+            {
+                when: {
+                    resolution: '1K',
+                },
+                costs: {
+                    output: 3.36,
+                },
+            },
+            {
+                when: {
+                    resolution: '2K',
+                },
+                costs: {
+                    output: 5.04,
+                },
+            },
+            {
+                when: {
+                    resolution: '4K',
+                },
+                costs: {
+                    output: 11.34,
+                },
+            },
+            {
+                when: {
+                    resolution: '8K',
+                },
+                costs: {
+                    output: 34.02,
+                },
+            },
+        ],
+        priceSource: 'https://replicate.com/google/nano-banana-3#pricing',
+        inputSchema: {
+            prompt: {
+                type: 'string',
+            },
+            resolution: {
+                enum: ['1K', '2K', '4K', '8K'],
+                type: 'string',
+                default: '1K',
+            },
+            image_input: {
+                type: 'array',
+                default: [],
+            },
+            aspect_ratio: {
+                enum: [
+                    'match_input_image',
+                    '1:1',
+                    '2:3',
+                    '3:2',
+                    '3:4',
+                    '4:3',
+                    '4:5',
+                    '5:4',
+                    '9:16',
+                    '16:9',
+                    '21:9',
+                ],
+                type: 'string',
+                default: 'match_input_image',
+            },
+            output_format: {
+                enum: ['jpg', 'png'],
+                type: 'string',
+                default: 'jpg',
+            },
+            thinking_level: {
+                enum: ['high', 'minimal'],
+                type: 'string',
+                default: 'high',
+            },
+            transparent_background: {
+                type: 'boolean',
+                default: false,
+            },
+        },
+        requiredInputs: ['prompt'],
+    },
+    {
         id: 'google/nano-banana-2',
         replicateId: 'google/nano-banana-2',
         puterId: 'replicate:google/nano-banana-2',

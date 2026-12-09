@@ -38,7 +38,7 @@ export class MiniMaxProvider extends OpenAICompatProvider {
                 baseURL: config.apiBaseUrl ?? 'https://api.minimax.io/v1',
                 ...sdkClientOptions(),
             }),
-            defaultModel: 'minimax-m2.7',
+            defaultModel: 'minimax-m3.1-flash',
             models: () => MINIMAX_MODELS,
             meteringPrefix: 'minimax',
             passthrough: ['temperature', 'top_p'],

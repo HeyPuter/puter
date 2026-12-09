@@ -196,6 +196,22 @@ describe('MoonshotProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('kimi-k2.6');
     });
 
+    it('omits the unavailable K3.1 highspeed model and its speed route', async () => {
+        const { provider } = makeProvider();
+        const models = await provider.models();
+        const names = modelLookupNames(models);
+        for (const name of [
+            'kimi-k3.1-pro-highspeed',
+            'moonshotai/kimi-k3.1-pro-highspeed',
+            'moonshot/kimi-k3.1-pro-highspeed',
+        ]) {
+            expect(names).not.toContain(name);
+        }
+        expect(models.find(
+            (model) => model.id === 'kimi-k3.1-pro',
+        )?.serviceSpeedVariants).toBeUndefined();
+    });
+
     it('list() flattens canonical ids and aliases (returned via async)', async () => {
         const { provider } = makeProvider();
         const names = modelLookupNames(await provider.models());
@@ -656,12 +672,8 @@ describe('MoonshotProvider.complete error mapping', () => {
 });
 
 describe('Kimi K3.1 Pro', () => {
-    const models = ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'];
-    /** Catalog rates in µ¢ per token: $2/$10 for Pro, $4/$20 for Highspeed. */
-    const rates = (model: string) =>
-        model.endsWith('highspeed')
-            ? { input: 400, output: 2000 }
-            : { input: 200, output: 1000 };
+    const models = ['kimi-k3.1-pro'];
+    const rates = { input: 200, output: 1000 };
     const usage = {
         prompt_tokens: 100,
         completion_tokens: 10,
@@ -869,7 +881,7 @@ describe('Kimi K3.1 Pro', () => {
             const result = await withTestActor(() =>
                 provider.complete({ model, messages: user('hi') }),
             );
-            const { input, output } = rates(model);
+            const { input, output } = rates;
             expect(recordSpy).toHaveBeenCalledWith(
                 {
                     prompt_tokens: 30,
@@ -991,7 +1003,7 @@ describe('Kimi K3.1 Pro', () => {
     it.each(models)(
         'reserves the prompt at the input rate for %s',
         async (model) => {
-            const { input, output } = rates(model);
+            const { input, output } = rates;
             fund(2_000_000_000);
             const reserve = vi.spyOn(
                 server.services.metering,
@@ -1219,7 +1231,7 @@ describe('Kimi K3.1 Pro', () => {
             ];
             const tokens =
                 estimatePromptTokens(messages) + estimateTextTokens(text);
-            const { input, output } = rates(model);
+            const { input, output } = rates;
             const headroom = fund(2_000_000_000);
             const reserve = vi.spyOn(
                 server.services.metering,

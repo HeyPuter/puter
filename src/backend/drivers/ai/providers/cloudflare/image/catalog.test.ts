@@ -47,7 +47,6 @@ const config = {
 };
 const PHOENIX = '@cf/leonardo/phoenix-1.0';
 const LUCID = '@cf/leonardo/lucid-origin';
-const SDXL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
 const FLUX_2_DEV = '@cf/black-forest-labs/flux-2-dev';
 
 let fetchSpy: MockInstance<typeof fetch>;
@@ -113,7 +112,22 @@ const lastGood = CLOUDFLARE_IMAGE_GENERATION_MODELS.map((model) =>
 );
 
 describe('fetchCloudflareImageCatalog', () => {
-    it('reprices the five supported models from the live response and keeps unpriced FLUX entries', async () => {
+    it('omits retired diffusion models even when a stale upstream lists them', async () => {
+        fetchSpy.mockResolvedValueOnce(json(modelSearchFixture));
+        const models = await fetchCatalog();
+        for (const id of [
+            '@cf/bytedance/stable-diffusion-xl-lightning',
+            '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+            '@cf/runwayml/stable-diffusion-v1-5-inpainting',
+        ]) {
+            expect(models.some((model) => model.id === id)).toBe(false);
+            expect(CLOUDFLARE_IMAGE_GENERATION_MODELS.some(
+                (model) => model.id === id,
+            )).toBe(false);
+        }
+    });
+
+    it('reprices the supported models from the live response and keeps unpriced FLUX entries', async () => {
         fetchSpy.mockResolvedValueOnce(json(modelSearchFixture));
         const previous = CLOUDFLARE_IMAGE_GENERATION_MODELS.map((model) => ({
             ...model,
@@ -132,12 +146,6 @@ describe('fetchCloudflareImageCatalog', () => {
             tile_512: 700000,
             step: 13200,
         });
-        for (const id of [
-            '@cf/bytedance/stable-diffusion-xl-lightning',
-            SDXL,
-            '@cf/runwayml/stable-diffusion-v1-5-inpainting',
-        ])
-            expect(costsOf(models, id)).toEqual({ step: 0 });
         for (const id of [
             '@cf/black-forest-labs/flux-1-schnell',
             FLUX_2_DEV,
@@ -260,27 +268,6 @@ describe('fetchCloudflareImageCatalog', () => {
         });
     });
 
-    it('keeps a step-only model when the response adds a tile price it cannot bill', async () => {
-        const previous = CLOUDFLARE_IMAGE_GENERATION_MODELS.map((model) =>
-            model.id === SDXL ? { ...model, costs: { step: 7 } } : model,
-        );
-        fetchSpy.mockResolvedValueOnce(
-            json(
-                withPrice(SDXL, [
-                    {
-                        unit: 'per 512 by 512 tile',
-                        price: 0.005,
-                        currency: 'USD',
-                    },
-                    { unit: 'per step', price: 0, currency: 'USD' },
-                ]),
-            ),
-        );
-        expect(costsOf(await fetchCatalog(previous), SDXL)).toEqual({
-            step: 7,
-        });
-    });
-
     it('keeps curated rates when a model is listed twice or carries two price properties', async () => {
         const twice = structuredClone(modelSearchFixture);
         twice.result.push(
@@ -399,18 +386,19 @@ describe('fetchCloudflareImageCatalog', () => {
             .mockResolvedValueOnce(
                 json(
                     page([
-                        priced(SDXL, [
+                        priced(PHOENIX, [
                             {
-                                unit: 'per step',
-                                price: 0.00001,
+                                unit: 'per 512 by 512 tile',
+                                price: 0.001,
                                 currency: 'USD',
                             },
+                            { unit: 'per step', price: 0.00001, currency: 'USD' },
                         ]),
                     ]),
                 ),
             );
 
-        expect(costsOf(await fetchCatalog(), SDXL)).toEqual({ step: 1000 });
+        expect(costsOf(await fetchCatalog(), PHOENIX)).toEqual({ tile_512: 100000, step: 1000 });
         expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
 
@@ -522,7 +510,7 @@ describe('fetchCloudflareImageCatalog', () => {
         ['an empty listing', () => json(page([]))],
         [
             'a mismatched page number',
-            () => json(page([{ name: SDXL }], { page: 2 })),
+            () => json(page([{ name: PHOENIX }], { page: 2 })),
         ],
         ['malformed JSON', () => new Response('{not json')],
         [

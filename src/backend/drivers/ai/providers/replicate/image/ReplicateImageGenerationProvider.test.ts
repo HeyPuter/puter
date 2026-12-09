@@ -1568,7 +1568,11 @@ describe('Replicate expanded catalog billing', () => {
         );
     });
 
-    it('extracts structured image output and uses the chosen resolution tariff', async () => {
+    it.each([['google/nano-banana-2', '2k', 10100000], ['google/nano-banana-3', '8k', 34020000]])('bills the chosen resolution for %s', async (model, quality, costOverride) => {
+        const actor = makeActor({
+            user: { id: 96, uuid: `replicate-nano-${quality}`, username: 'nano-test' },
+        });
+        await server.services.metering.updateAddonCredit(actor.user!.uuid!, 100_000_000);
         createPredictionMock.mockResolvedValueOnce({
             id: 'tier',
             status: 'succeeded',
@@ -1579,19 +1583,20 @@ describe('Replicate expanded catalog billing', () => {
         });
         const result = await withTestActor(() =>
             makeProvider().generate({
-                model: 'google/nano-banana-2',
+                model,
                 prompt: 'A cup',
-                quality: '2k',
+                quality,
             }),
+            actor,
         );
         expect(result).toBe('https://r.example/output.svg');
         expect(batchIncrementUsagesSpy).toHaveBeenCalledWith(
             expect.anything(),
             [
                 {
-                    usageType: 'replicate:google/nano-banana-2:output',
+                    usageType: `replicate:${model}:output`,
                     usageAmount: 1,
-                    costOverride: 10100000,
+                    costOverride,
                 },
             ],
         );

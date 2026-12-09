@@ -22,6 +22,25 @@ import type { IChatModel } from '../../../interfaces/chat/types.js';
 // Standard rates: https://docs.mistral.ai/inference/pricing
 export const MISTRAL_MODELS: IChatModel[] = [
     {
+        puterId: 'mistralai:mistralai/zai-glm-5-4',
+        id: 'zai-glm-5-4',
+        name: 'Z.ai GLM 5.4',
+        aliases: ['mistralai/zai-glm-5-4'],
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        tool_call: true,
+        context: 1_000_000,
+        max_tokens: 128_000,
+        costs_currency: 'usd-cents',
+        input_cost_key: 'prompt_tokens',
+        output_cost_key: 'completion_tokens',
+        costs: {
+            tokens: 1_000_000,
+            prompt_tokens: 140,
+            completion_tokens: 440,
+            cached_tokens: 14,
+        },
+    },
+    {
         puterId: 'mistralai:mistralai/zai-glm-5-3-flash',
         id: 'zai-glm-5-3-flash',
         name: 'Z.ai GLM 5.3 Flash',

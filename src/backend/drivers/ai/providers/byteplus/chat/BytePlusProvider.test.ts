@@ -431,22 +431,22 @@ describe('BytePlusProvider model resolution', () => {
         usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
 
-    it('resolves an exact canonical id', async () => {
+    it.each(['glm-5-2-260617', 'glm-5-4-261123'])('resolves canonical id %s', async (model) => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);
 
         await withTestActor(() =>
             provider.complete({
-                model: 'glm-5-2-260617',
+                model,
                 messages: [{ role: 'user', content: 'hi' }],
             }),
         );
 
-        expect(createMock.mock.calls[0]![0].model).toBe('glm-5-2-260617');
+        expect(createMock.mock.calls[0]![0].model).toBe(model);
         expect(recordSpy).toHaveBeenCalledWith(
             expect.any(Object),
             expect.anything(),
-            'byteplus:glm-5-2-260617',
+            `byteplus:${model}`,
             expect.any(Object),
         );
     });
