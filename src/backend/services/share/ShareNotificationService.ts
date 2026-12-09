@@ -728,7 +728,7 @@ export class ShareNotificationService extends PuterService {
                 ? {
                       ...item,
                       link: shareDeepLink(
-                          this.#appLink(),
+                          this.config.origin,
                           item.path,
                           app?.match,
                           holder.uuid,
@@ -802,7 +802,7 @@ export class ShareNotificationService extends PuterService {
         if (!path) return { name: share.name };
         return {
             name: share.name,
-            link: shareDeepLink(this.#appLink(), path, app?.match),
+            link: shareDeepLink(this.config.origin, path, app?.match),
             path,
         };
     }
@@ -1061,7 +1061,7 @@ export class ShareNotificationService extends PuterService {
                             // "Open Puter" lands on Shared with everything
                             // in this mail picked out, not just one item.
                             link: sharedViewLink(
-                                this.#appLink(),
+                                this.config.origin,
                                 digestItemPaths(entries),
                                 linkApp,
                                 first.recipientUuid,
@@ -1070,7 +1070,7 @@ export class ShareNotificationService extends PuterService {
                             unsubscribe_url:
                                 first.recipientUuid && this.config.jwt_secret_v2
                                     ? unsubscribeUrl(
-                                          this.#appLink(),
+                                          this.config.origin,
                                           first.recipientUuid,
                                           this.config.jwt_secret_v2,
                                       )
@@ -1088,7 +1088,7 @@ export class ShareNotificationService extends PuterService {
                                 suffix: 'on Puter',
                             }),
                             shares: digestLines(entries),
-                            link: this.#appLink(),
+                            link: this.config.origin,
                         },
                         { stream: 'notify' },
                     );
@@ -1217,17 +1217,5 @@ export class ShareNotificationService extends PuterService {
         } catch {
             // Best-effort by design; see the class comment.
         }
-    }
-
-    /**
-     * `config.origin` is what every other email link uses, and it carries the
-     * port — re-deriving from protocol and domain sent self-hosters' "Open it
-     * on Puter" links to an address nothing answers on.
-     */
-    #appLink(): string {
-        return (
-            this.config.origin ??
-            `${this.config.protocol ?? 'http'}://${this.config.domain ?? 'puter.com'}`
-        );
     }
 }

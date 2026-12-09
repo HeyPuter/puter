@@ -77,7 +77,6 @@ function signupOptionsFromState(
  * `https://puter.com.evil.com` against `https://puter.com`.
  */
 function isSameOrigin(target: string, origin: string): boolean {
-    if (!origin) return true;
     try {
         return new URL(target).origin === new URL(origin).origin;
     } catch {
@@ -147,15 +146,15 @@ export class OIDCController extends PuterController {
                     });
                 }
                 const flow = String(req.query.flow ?? 'login');
-                const origin = (this.config.origin ?? '').replace(/\/$/, '');
+                const origin = this.config.origin;
 
                 const flowRedirects: Record<string, string> = {
-                    login: origin || '/',
-                    signup: origin || '/',
+                    login: origin,
+                    signup: origin,
                     revalidate: `${origin}/auth/revalidate-done`,
                 };
 
-                let appRedirectUri = flowRedirects[flow] ?? (origin || '/');
+                let appRedirectUri = flowRedirects[flow] ?? origin;
 
                 // Optional GUI return path so login started from /dashboard,
                 // an /app/<name> landing, or a share link lands back there.
@@ -286,7 +285,7 @@ export class OIDCController extends PuterController {
         };
 
         const loginCb = async (req: Request, res: Response) => {
-            const origin = this.config.origin ?? '';
+            const origin = this.config.origin;
             const result = await this.#processCallback(req, res, 'login');
             if ('error' in result) {
                 console.warn(`OIDC login callback error: ${result.error}`);
@@ -360,7 +359,7 @@ export class OIDCController extends PuterController {
         // -- /auth/oidc/callback/signup (GET + POST) ----------------
 
         const signupCb = async (req: Request, res: Response) => {
-            const origin = this.config.origin ?? '';
+            const origin = this.config.origin;
             const result = await this.#processCallback(req, res, 'signup');
             if ('error' in result) {
                 console.warn(`OIDC signup callback error: ${result.error}`);
@@ -470,7 +469,7 @@ export class OIDCController extends PuterController {
                 token: this.services.token,
             });
 
-            const origin = (this.config.origin ?? '').replace(/\/$/, '');
+            const origin = this.config.origin;
             const requested =
                 (stateDecoded.redirect_uri as string) ||
                 `${origin}/auth/revalidate-done`;
@@ -582,13 +581,13 @@ export class OIDCController extends PuterController {
         sourceFlow: 'login' | 'signup',
         method: 'oidc' | 'signup',
     ): Promise<void> {
-        const origin = (this.config.origin ?? '').replace(/\/$/, '');
+        const origin = this.config.origin;
         const continuation: OidcLoginContinuation = {
             userUuid: user.uuid,
             redirectUri:
                 typeof stateDecoded.redirect_uri === 'string'
                     ? stateDecoded.redirect_uri
-                    : origin || '/',
+                    : origin,
             embeddedInPopup: stateDecoded.embedded_in_popup === true,
             startedInPuterSignIn: stateDecoded.startedInPuterSignIn === true,
             openerOrigin:
