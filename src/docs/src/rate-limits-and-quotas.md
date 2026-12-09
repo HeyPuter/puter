@@ -969,7 +969,7 @@ The relay checks a token with Puter each time it opens a connection, at most **3
 
 Traffic through the relay costs $0.25 per GiB in each direction and is billed to the user the token belongs to. When that user's balance runs out, the relay closes their sockets within about a minute and refuses new ones. After a top-up, new sockets connect again within about a minute.
 
-The relay also closes sockets that are still sending or receiving data after the account is suspended or deleted. It closes them within about a minute. When the session that created a token ends, the token stops opening sockets, and sockets that are already open stay open.
+The relay also closes sockets that are still sending or receiving data after the account is suspended or deleted. It closes them within about a minute. When the session that created a token ends, the token can't open a new connection to the relay. A connection that's already open keeps working, and the page can keep opening sockets on it.
 
 ### Peer connections
 
