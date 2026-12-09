@@ -716,6 +716,46 @@ describe('SubdomainStore app_owner filtering', () => {
         );
     });
 
+    it('announces no delete for a name another site has taken since', async () => {
+        const first = await makeUser();
+        const second = await makeUser();
+        const name = `sds-retaken-${Math.random().toString(36).slice(2, 8)}`;
+        const gone = await store.create({ userId: first, subdomain: name });
+        const stillGone = await store.create({
+            userId: first,
+            subdomain: `${name}-b`,
+        });
+        await server.clients.db.write(
+            'DELETE FROM `subdomains` WHERE `uuid` IN (?, ?)',
+            [gone.uuid, stillGone.uuid],
+        );
+        const retaken = await store.create({ userId: second, subdomain: name });
+
+        const events: Array<{ subdomain: string }> = [];
+        const listener = (_key: string, data: { subdomain: string }) => {
+            events.push(data);
+        };
+        server.clients.event.on('subdomain.delete', listener);
+        try {
+            // As a teardown replayed long after the rows cascaded away.
+            await store.forgetCascadeDeleted(
+                [gone, stillGone].map((row) => ({
+                    uuid: row.uuid,
+                    subdomain: row.subdomain,
+                    root_dir_id: null,
+                    user_id: first,
+                })),
+            );
+        } finally {
+            server.clients.event.off('subdomain.delete', listener);
+        }
+
+        expect(events.map((event) => event.subdomain)).toEqual([
+            stillGone.subdomain,
+        ]);
+        expect((await store.getBySubdomain(name))?.uuid).toBe(retaken.uuid);
+    });
+
     it('lists an app cascade past one page', async () => {
         const userId = await makeUser();
         const app = await makeApp(userId);

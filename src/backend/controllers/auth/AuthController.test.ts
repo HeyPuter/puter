@@ -9756,13 +9756,21 @@ describe('AuthController.handleGetGuiToken + handleSessionSyncCookie', () => {
 // ── Delete own user ────────────────────────────────────────────────
 
 describe('AuthController.handleDeleteOwnUser', () => {
-    it('cascade-deletes the user row and clears the session cookie', async () => {
+    it('retires the account, clears the session cookie, and deletes the row in the background', async () => {
         const { user, actor } = await makeUserAndActor();
         const res = makeRes();
         await controller.handleDeleteOwnUser(makeReq({}, { actor }), res);
         expect(res.body).toEqual({ success: true });
         expect(res.clearedCookies).toContain('puter_auth_token');
         expect(res.clearedCookies).toContain('puter_revalidation');
+        // Unusable as soon as the request returns.
+        const retired = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(retired?.suspended).toBeTruthy();
+        expect(retired?.suspended_reason).toBe('pending_deletion');
+
+        await server.services.backgroundTasks.sweep();
         // Row is gone.
         const after = await server.stores.user.getById(user.id, {
             force: true,
@@ -9807,6 +9815,9 @@ describe('AuthController.handleDeleteOwnUser', () => {
 
         heardUserDelete.length = 0;
         await controller.handleDeleteOwnUser(makeReq({}, { actor }), makeRes());
+        // Announced once the background teardown has deleted the row.
+        expect(heardUserDelete).toEqual([]);
+        await server.services.backgroundTasks.sweep();
 
         const evt = heardUserDelete.find((e) => e.user_id === user.id);
         expect(evt).toMatchObject({

@@ -22,7 +22,11 @@ import { posix as pathPosix } from 'node:path';
 import type { TransformCallback } from 'node:stream';
 import { finished, Readable, Transform } from 'node:stream';
 import { v4 as uuidv4 } from 'uuid';
-import type { EventKey, EventMap } from '../../clients/event/types.js';
+import type {
+    EventKey,
+    EventMap,
+    EventMetadata,
+} from '../../clients/event/types.js';
 import {
     Actor,
     handlerDepthOf,
@@ -56,6 +60,7 @@ import type {
     SignedUploadResult,
 } from '../../stores/fs/s3Types.js';
 import {
+    isPurgeRoot,
     type FSEntryStore,
     writeTargetChanged,
 } from '../../stores/fs/FSEntryStore.js';
@@ -63,6 +68,7 @@ import type { puterStores } from '../../stores/index.js';
 import type { LayerInstances } from '../../types.js';
 import {
     awaitLater,
+    runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
@@ -259,6 +265,28 @@ const isAppDataRootPath = (path: string): boolean => {
 /** Ends a subtree removal whose `proceed` check said to stop. */
 class RemovalStopped extends Error {}
 
+/** Background task that deletes what Empty Trash moved into a purge root. */
+const PURGE_TASK = 'fs.purge';
+/**
+ * How long a purge waits for the request that queued it to finish moving
+ * entries in. The request brings it forward when done; if it died, the purge
+ * still runs and removes what did move. Longer than any move takes: a purge
+ * that deletes the root mid-move cascades over what moves in after.
+ */
+const PURGE_HOLD_MS = 60 * 60_000;
+/** Thumbnail deletes in flight at once for a removal that emits no events. */
+const THUMBNAIL_DISCARD_CONCURRENCY = 16;
+
+/**
+ * Some objects could not be deleted, so their entries were kept along with the
+ * directories above them: a row is the only record of where its object is.
+ */
+const storageRemovalFailed = (kept: number) =>
+    new HttpError(500, 'Some files could not be deleted', {
+        legacyCode: 'internal_error',
+        fields: { kept },
+    });
+
 const isInvalidRangeError = (err: unknown): boolean => {
     if (!err || typeof err !== 'object') return false;
     const e = err as { name?: unknown; Code?: unknown };
@@ -425,6 +453,10 @@ export class FSService extends PuterService {
         this.clients.event.on('app.uninstalled', async (_key, data) => {
             if (!data?.deleteData) return;
             void this.#removeUninstalledAppData(data.userId, data.appUid);
+        });
+        this.services.backgroundTasks.register(PURGE_TASK, {
+            run: (payload, { signal }) =>
+                this.#purge((payload as { rootUid: string }).rootUid, signal),
         });
     }
 
@@ -5212,12 +5244,16 @@ export class FSService extends PuterService {
                         legacyCode: 'conflict',
                     });
                 }
+            } else if (input.descendantsOnly && this.#isOwnTrash(entry)) {
+                await this.#emptyTrash(entry);
             } else {
-                await this.#removeDescendants(entry, survivors);
+                await this.#removeDescendants(entry, { survivors });
             }
 
             if (!input.descendantsOnly) {
-                await this.stores.fsEntry.deleteEntry(entry);
+                // Checked above when not recursive.
+                if (input.recursive) await this.#deleteEmptied(entry);
+                else await this.stores.fsEntry.deleteEntry(entry);
                 this.#emitRemoveEvents([entry], survivors);
             }
             return;
@@ -5236,13 +5272,69 @@ export class FSService extends PuterService {
                     entry.uuid,
                     entry.bucketRegion,
                 );
-            } catch {
-                // Best effort — DB row is the source of truth. Extensions
-                // will get the `fs.remove.node` event regardless.
+            } catch (err) {
+                console.warn(`[fs] could not delete object ${entry.uuid}`, err);
+                throw storageRemovalFailed(1);
             }
         }
         await this.stores.fsEntry.deleteEntry(entry);
         this.#emitRemoveEvents([entry], survivors);
+    }
+
+    /** Whether `entry` is its owner's top-level Trash. */
+    #isOwnTrash(entry: FSEntry): boolean {
+        return isOwnersTrash(entry, entry);
+    }
+
+    /**
+     * Empty a Trash without deleting its contents in the request: they move
+     * into a purge root, out of every listing, and a background task deletes
+     * them from there.
+     */
+    async #emptyTrash(trash: FSEntry): Promise<void> {
+        const { fsEntry } = this.stores;
+        const tasks = this.services.backgroundTasks;
+        if (!(await fsEntry.hasChildren(trash))) return;
+        const root = await fsEntry.createPurgeRoot(trash.userId);
+        const purge = { rootUid: root.uuid };
+        // Queued before anything moves, so nothing moved is left without a
+        // purge if this request dies part-way.
+        await tasks.invoke(PURGE_TASK, root.uuid, purge, {
+            delayMs: PURGE_HOLD_MS,
+        });
+        await fsEntry.moveChildrenToPurgeRoot(trash, root);
+        // An entry trashed during the move stayed behind. It moves before the
+        // purge starts, which deletes an empty root.
+        if (await fsEntry.hasChildren(trash)) {
+            await fsEntry.moveChildrenToPurgeRoot(trash, root);
+        }
+        await tasks.invoke(PURGE_TASK, root.uuid, purge);
+    }
+
+    /** Delete a purge root and everything in it. Done if it is already gone. */
+    async #purge(rootUid: string, signal: AbortSignal): Promise<void> {
+        const root =
+            await this.stores.fsEntry.getEntryByUuidFromPrimary(rootUid);
+        if (!root || !isPurgeRoot(root)) return;
+        const emptied = await this.#removeDescendants(root, {
+            survivors: this.#memoizedChain(root.path),
+            proceed: async () => !signal.aborted,
+            fromPrimary: true,
+        });
+        if (!emptied) signal.throwIfAborted();
+        await this.#deleteEmptied(root);
+    }
+
+    /**
+     * Delete a directory whose contents were just removed. Refuses while it
+     * holds anything: the row delete would cascade over entries whose objects
+     * are still stored.
+     */
+    async #deleteEmptied(directory: FSEntry): Promise<void> {
+        if (await this.stores.fsEntry.hasChildren(directory)) {
+            throw storageRemovalFailed(1);
+        }
+        await this.stores.fsEntry.deleteEntry(directory);
     }
 
     /**
@@ -5250,19 +5342,57 @@ export class FSService extends PuterService {
      * memory nor a single statement grows with the subtree: a page's files go
      * as it is read, a directory once everything under it has. With `proceed`,
      * each batch is deleted only while it answers true; false if it stopped.
+     * Without `survivors`, no `fs.remove.node` is emitted.
+     *
+     * An entry whose object could not be deleted is kept, as is every directory
+     * above it, and the call throws once the walk is done.
      */
     async #removeDescendants(
         root: FSEntry,
-        survivors: () => Promise<AncestorChain>,
-        proceed?: () => Promise<boolean>,
+        options: {
+            survivors?: () => Promise<AncestorChain>;
+            proceed?: () => Promise<boolean>;
+            fromPrimary?: boolean;
+        } = {},
     ): Promise<boolean> {
+        const { survivors, proceed } = options;
+        // Directories that still hold something, by uuid.
+        const occupied = new Set<string>();
+        let kept = 0;
         const removeEntries = async (entries: FSEntry[]) => {
             if (entries.length === 0) return;
             if (proceed && !(await proceed())) throw new RemovalStopped();
             // S3 objects are batched per bucket+region.
-            await this.#removeDescendantsStorage(entries);
-            await this.stores.fsEntry.deleteEntries(entries);
-            this.#emitRemoveEvents(entries, survivors);
+            const undeleted = await this.#removeDescendantsStorage(entries);
+            // Without events, nothing else deletes their thumbnails.
+            if (!survivors) {
+                for (const uuid of await this.#discardThumbnails(
+                    entries.filter((entry) => !undeleted.has(entry.uuid)),
+                )) {
+                    undeleted.add(uuid);
+                }
+            }
+            // A directory the walk emptied can still hold a row linked only
+            // the other way, which deleting it would cascade over.
+            const held = await this.stores.fsEntry.withChildren(
+                entries.filter((entry) => entry.isDir),
+                root,
+            );
+            const removable: FSEntry[] = [];
+            for (const entry of entries) {
+                if (
+                    undeleted.has(entry.uuid) ||
+                    occupied.has(entry.uuid) ||
+                    held.has(entry.id)
+                ) {
+                    kept += 1;
+                    if (entry.parentUid) occupied.add(entry.parentUid);
+                } else {
+                    removable.push(entry);
+                }
+            }
+            await this.stores.fsEntry.deleteEntries(removable);
+            if (survivors) this.#emitRemoveEvents(removable, survivors);
         };
         try {
             await this.#walkSubtree(
@@ -5272,11 +5402,13 @@ export class FSService extends PuterService {
                     return page.filter((entry) => entry.isDir);
                 },
                 removeEntries,
+                options.fromPrimary,
             );
         } catch (err) {
             if (err instanceof RemovalStopped) return false;
             throw err;
         }
+        if (kept > 0) throw storageRemovalFailed(kept);
         return true;
     }
 
@@ -5321,13 +5453,12 @@ export class FSService extends PuterService {
             if (!(await stillUninstalled())) return;
 
             const survivors = this.#memoizedChain(pathPosix.dirname(path));
-            const emptied = await this.#removeDescendants(
-                root,
+            const emptied = await this.#removeDescendants(root, {
                 survivors,
-                stillUninstalled,
-            );
+                proceed: stillUninstalled,
+            });
             if (!emptied || !(await stillUninstalled())) return;
-            await this.stores.fsEntry.deleteEntry(root);
+            await this.#deleteEmptied(root);
             this.#emitRemoveEvents([root], survivors);
         } catch (err) {
             console.warn('[fs] uninstalled app data removal failed', err);
@@ -5366,6 +5497,7 @@ export class FSService extends PuterService {
         root: FSEntry,
         visit: (page: FSEntry[]) => Promise<FSEntry[]>,
         leave: (dirs: FSEntry[]) => Promise<void>,
+        fromPrimary = false,
     ): Promise<void> {
         const limit = FSService.SUBTREE_PAGE_SIZE;
         const batchSize = FSService.SUBTREE_WALK_PARENTS;
@@ -5386,7 +5518,7 @@ export class FSService extends PuterService {
             }
             const listed = await this.stores.fsEntry.listChildrenOfParents(
                 frame.dirs,
-                { limit, after: frame.after },
+                { limit, after: frame.after, primary: fromPrimary },
             );
             frame.done = listed.length < limit;
             frame.after = listed[listed.length - 1];
@@ -5404,6 +5536,7 @@ export class FSService extends PuterService {
                     batches.map((batch) =>
                         this.stores.fsEntry.listChildrenOfParents(batch, {
                             limit: 1,
+                            primary: fromPrimary,
                         }),
                     ),
                 );
@@ -5419,73 +5552,125 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Hard-delete every FS entry owned by `userId`: S3 objects first, then
-     * every `fsentries` row. Used by account deletion. Paginates through files
-     * (5k at a time) so large users don't blow the heap, batches S3 deletes per
-     * bucket+region, and finishes with one bulk DELETE to sweep
-     * dirs/shortcuts/symlinks that don't have backing objects.
+     * Hard-delete every FS entry owned by `userId`: first every file it owns,
+     * objects before rows, then its directories, leaves before the directories
+     * holding them, so no row delete cascades. Used by account deletion; emits
+     * no `fs.remove.node`.
      *
-     * Safe to call concurrently with other ops on the same user only in the
-     * sense that orphaned S3 objects may linger if a write races us; the DB
-     * state always converges to "user has no entries".
+     * An entry whose object could not be deleted is kept, with the directories
+     * above it, and the call throws once everything else is gone. Safe to run
+     * again.
      */
-    async removeAllForUser(userId: number): Promise<void> {
-        const pageSize = 5000;
-        const falseLiteral = this.clients.db.booleanLiteral(false);
-        // Files-first loop: delete backing S3 objects in batches, then DB rows.
-        for (;;) {
-            const files = (await this.clients.db.read(
-                `SELECT uuid, bucket, bucket_region FROM fsentries
-                 WHERE user_id = ? AND is_dir = ${falseLiteral} AND (is_shortcut = ${falseLiteral} OR is_shortcut IS NULL) AND (is_symlink = ${falseLiteral} OR is_symlink IS NULL)
-                 LIMIT ${pageSize}`,
-                [userId],
-            )) as Array<{
-                uuid: string;
-                bucket: string | null;
-                bucket_region: string | null;
-            }>;
-
-            if (files.length === 0) break;
-
-            // Group by bucket+region so one S3 DeleteObjects call covers each.
-            const grouped = new Map<
-                string,
-                { bucket: string; region: string; keys: string[] }
-            >();
-            for (const f of files) {
-                if (!f.bucket || !f.bucket_region) continue;
-                const groupKey = `${f.bucket_region}::${f.bucket}`;
-                const group = grouped.get(groupKey) ?? {
-                    bucket: f.bucket,
-                    region: f.bucket_region,
-                    keys: [],
-                };
-                group.keys.push(f.uuid);
-                grouped.set(groupKey, group);
+    async removeAllForUser(
+        userId: number,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        const limit = FSService.SUBTREE_PAGE_SIZE;
+        const { fsEntry } = this.stores;
+        let kept = 0;
+        let removed = 0;
+        const removeTree = async (directory: FSEntry) => {
+            try {
+                const emptied = await this.#removeDescendants(directory, {
+                    proceed: async () => !signal?.aborted,
+                    fromPrimary: true,
+                });
+                if (!emptied) signal?.throwIfAborted();
+                await this.#deleteEmptied(directory);
+                removed += 1;
+            } catch (err) {
+                if (!(err instanceof HttpError)) throw err;
+                kept += 1;
             }
-            await Promise.allSettled(
-                Array.from(grouped.values()).map((g) =>
-                    this.stores.s3Object.deleteObjects(
-                        { bucket: g.bucket, objectKeys: g.keys },
-                        g.region,
-                    ),
-                ),
-            );
-
-            const uuidPlaceholders = files.map(() => '?').join(', ');
-            await this.clients.db.write(
-                `DELETE FROM fsentries WHERE user_id = ? AND uuid IN (${uuidPlaceholders})`,
-                [userId, ...files.map((f) => f.uuid)],
-            );
+        };
+        // Rows at or below `afterId` were visited; any still there were kept.
+        const drain = async (only: { roots?: boolean; files?: boolean }) => {
+            let afterId = 0;
+            for (;;) {
+                signal?.throwIfAborted();
+                const page = await fsEntry.listOwnedFromPrimary(userId, {
+                    afterId,
+                    limit,
+                    ...only,
+                });
+                if (page.length === 0) return;
+                afterId = page[page.length - 1]!.id;
+                const files = page.filter((entry) => !entry.isDir);
+                const undeleted = await this.#removeDescendantsStorage(files);
+                for (const uuid of await this.#discardThumbnails(
+                    files.filter((entry) => !undeleted.has(entry.uuid)),
+                )) {
+                    undeleted.add(uuid);
+                }
+                kept += undeleted.size;
+                removed += files.length - undeleted.size;
+                await fsEntry.deleteEntries(
+                    files.filter((entry) => !undeleted.has(entry.uuid)),
+                );
+                // Deepest first, so a directory goes before one that holds it.
+                const directories = page
+                    .filter((entry) => entry.isDir)
+                    .sort((a, b) => b.path.length - a.path.length);
+                for (const directory of directories) {
+                    await removeTree(directory);
+                }
+            }
+        };
+        for (;;) {
+            kept = 0;
+            removed = 0;
+            // By owner, however a file is linked to its directory: a walk
+            // down the tree misses one linked only by `parent_id`.
+            await drain({ files: true });
+            // The home and purge roots hold nearly everything else; what is
+            // left sits in other users' directories.
+            await drain({ roots: true });
+            await drain({});
+            // A directory kept for one this pass then removed goes next pass.
+            if (kept === 0 || removed === 0) break;
         }
-
-        // Sweep remaining non-file rows (dirs, shortcuts, symlinks).
-        await this.clients.db.write('DELETE FROM fsentries WHERE user_id = ?', [
-            userId,
-        ]);
+        if (kept > 0) throw storageRemovalFailed(kept);
     }
 
-    async #removeDescendantsStorage(descendants: FSEntry[]): Promise<void> {
+    /**
+     * Delete the thumbnails of entries removed without `fs.remove.node`, which
+     * is what deletes them otherwise. Returns the uuids whose thumbnail may
+     * still be stored.
+     */
+    async #discardThumbnails(entries: FSEntry[]): Promise<Set<string>> {
+        const failed = new Set<string>();
+        const withThumbnails = entries.filter(
+            (entry) => !entry.isDir && entry.thumbnail,
+        );
+        if (
+            withThumbnails.length === 0 ||
+            !this.clients.event.hasListeners('thumbnail.discarded')
+        ) {
+            return failed;
+        }
+        await runWithConcurrencyLimit(
+            withThumbnails,
+            THUMBNAIL_DISCARD_CONCURRENCY,
+            async (entry) => {
+                const meta: EventMetadata = {};
+                await this.clients.event.emitAndWaitConcurrently(
+                    'thumbnail.discarded',
+                    { uuid: entry.uuid, url: entry.thumbnail! },
+                    meta,
+                );
+                if (meta.listener_failed) failed.add(entry.uuid);
+            },
+        );
+        return failed;
+    }
+
+    /**
+     * Delete the objects behind `descendants`. Returns the uuids of the ones
+     * whose object is still stored.
+     */
+    async #removeDescendantsStorage(
+        descendants: FSEntry[],
+    ): Promise<Set<string>> {
         // Group file descendants by bucket+region for batch delete.
         const grouped = new Map<
             string,
@@ -5503,7 +5688,7 @@ export class FSService extends PuterService {
             group.keys.push(child.uuid);
             grouped.set(groupKey, group);
         }
-        await Promise.allSettled(
+        const undeleted = await Promise.all(
             Array.from(grouped.values()).map((group) =>
                 this.stores.s3Object.deleteObjects(
                     { bucket: group.bucket, objectKeys: group.keys },
@@ -5511,6 +5696,7 @@ export class FSService extends PuterService {
                 ),
             ),
         );
+        return new Set(undeleted.flat());
     }
 
     /**

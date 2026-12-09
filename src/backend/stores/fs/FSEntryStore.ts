@@ -40,6 +40,7 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
+import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
 import { escapeLike } from '../../util/sqlLike.js';
 import {
     keysetPage,
@@ -190,6 +191,20 @@ const THUMBNAIL_BATCH_CHARS = 4 * 1024 * 1024;
 // window (~200 bytes an entry); past the cap, invalidations stay local and
 // peers wait out ENTRY_CACHE_TTL_SECONDS.
 export const ENTRY_BROADCAST_CAP = 10_000;
+
+/** `fsentries.path` holds this many characters. */
+const PATH_COLUMN_MAX = 4096;
+const PURGE_ROOT_NAME_PATTERN = `${escapeLike(PURGE_ROOT_PREFIX)}%`;
+/** Entries waiting in a purge root are deleted to their owner and not counted. */
+const NOT_PURGED_SQL = "(path IS NULL OR path NOT LIKE ? ESCAPE '!')";
+const NOT_PURGED_PARAM = `/${PURGE_ROOT_NAME_PATTERN}`;
+/** A top-level directory holding entries on their way to being removed. */
+export const isPurgeRoot = (
+    entry: Pick<FSEntry, 'isDir' | 'parentUid' | 'name'>,
+): boolean =>
+    entry.isDir &&
+    entry.parentUid === null &&
+    entry.name.startsWith(PURGE_ROOT_PREFIX);
 // BroadcastService's default `broadcast.outbound_flush_ms`.
 const DEFAULT_BROADCAST_FLUSH_MS = 2_000;
 // Most moved descendants a prefix rewrite invalidates by key; past it, the
@@ -212,6 +227,13 @@ const storedChildPath = (parent: FSEntry, name: string): string =>
  * system KV store. Constructed by the store registry; depends on `kv`.
  */
 export class FSEntryStore extends PuterStore {
+    /**
+     * Rows one statement of an Empty Trash move rewrites, so a large Trash
+     * doesn't hold the primary in one statement. Static so tests can shrink
+     * it.
+     */
+    static PURGE_MOVE_BATCH = 1000;
+
     declare protected stores: LayerInstances<typeof puterStores>;
 
     #broadcastWindowStart = 0;
@@ -3646,13 +3668,15 @@ export class FSEntryStore extends PuterStore {
         const likePattern = `%${escapeLike(q)}%`;
         const capped = Math.max(1, Math.min(1000, Math.floor(limit)));
         const params: unknown[] = [userId, likePattern];
-        let scopeClause = '';
+        // Entries waiting to be purged are already deleted to their owner.
+        let scopeClause = " AND (path IS NULL OR path NOT LIKE ? ESCAPE '!')";
+        params.push(`/${PURGE_ROOT_NAME_PATTERN}`);
         if (pathScope) {
             const [patterns] = await this.#subtreePatterns(
                 pathScope,
                 `${escapeLike(pathScope)}/%`,
             );
-            scopeClause = ` AND (path = ? OR ${this.#pathLikeAny(patterns)})`;
+            scopeClause += ` AND (path = ? OR ${this.#pathLikeAny(patterns)})`;
             params.push(pathScope, ...patterns);
         }
         const rows = (await this.clients.db.read(
@@ -3800,8 +3824,9 @@ export class FSEntryStore extends PuterStore {
         const rows = (await this.clients.db.read(
             `SELECT ${this.#selectFsentriesColumns()} FROM fsentries
              WHERE user_id = ? AND parent_uid IS NULL AND is_dir = ${this.clients.db.booleanLiteral(true)}
+               AND name NOT LIKE ? ESCAPE '!'
              ORDER BY id ASC LIMIT 1`,
-            [userId],
+            [userId, PURGE_ROOT_NAME_PATTERN],
         )) as unknown as FSEntryRow[];
         const row = rows[0];
         if (!row) return null;
@@ -4170,6 +4195,7 @@ export class FSEntryStore extends PuterStore {
         likePattern: string,
         setClause: string,
         setParams: unknown[],
+        rowsPerStatement?: number,
     ): Promise<number> {
         let affected = 0;
         const seen = new Set([rootUuid]);
@@ -4183,13 +4209,23 @@ export class FSEntryStore extends PuterStore {
                      WHERE parent_uid IN (${marks}) AND is_dir = ${this.clients.db.booleanLiteral(true)}`,
                     batch,
                 )) as Array<{ uuid: string }>;
-                const result = await this.clients.db.write(
-                    `UPDATE fsentries
-                     SET ${setClause}
-                     WHERE parent_uid IN (${marks}) AND path LIKE ? ESCAPE '!'`,
-                    [...setParams, ...batch, likePattern],
-                );
-                affected += this.#affectedRows(result);
+                if (rowsPerStatement) {
+                    affected += await this.#rewriteInBatches(
+                        `parent_uid IN (${marks}) AND path LIKE ? ESCAPE '!'`,
+                        [...batch, likePattern],
+                        setClause,
+                        setParams,
+                        rowsPerStatement,
+                    );
+                } else {
+                    const result = await this.clients.db.write(
+                        `UPDATE fsentries
+                         SET ${setClause}
+                         WHERE parent_uid IN (${marks}) AND path LIKE ? ESCAPE '!'`,
+                        [...setParams, ...batch, likePattern],
+                    );
+                    affected += this.#affectedRows(result);
+                }
                 for (const { uuid } of dirs) {
                     if (seen.has(uuid)) continue;
                     seen.add(uuid);
@@ -4199,6 +4235,49 @@ export class FSEntryStore extends PuterStore {
             parents = next;
         }
         return affected;
+    }
+
+    /**
+     * Apply `setClause` to the rows matching `where`, `rows` at a time, by
+     * parent and then id: `where` must limit `parent_uid`, whose index ends in
+     * the id. Each statement re-checks `where`, so a row changed in between is
+     * left.
+     */
+    async #rewriteInBatches(
+        where: string,
+        whereParams: unknown[],
+        setClause: string,
+        setParams: unknown[],
+        rows: number,
+    ): Promise<number> {
+        let affected = 0;
+        let after: { parentUid: string; id: number } | null = null;
+        for (;;) {
+            const seek = after
+                ? ' AND (parent_uid > ? OR (parent_uid = ? AND id > ?))'
+                : '';
+            const page = (await this.clients.db.pread(
+                `SELECT id, parent_uid FROM fsentries WHERE ${where}${seek}
+                 ORDER BY parent_uid, id LIMIT ?`,
+                [
+                    ...whereParams,
+                    ...(after
+                        ? [after.parentUid, after.parentUid, after.id]
+                        : []),
+                    rows,
+                ],
+            )) as Array<{ id: number; parent_uid: string }>;
+            if (page.length === 0) return affected;
+            const last = page[page.length - 1]!;
+            after = { parentUid: last.parent_uid, id: Number(last.id) };
+            const result = await this.clients.db.write(
+                `UPDATE fsentries SET ${setClause}
+                 WHERE id IN (${page.map(() => '?').join(', ')}) AND ${where}`,
+                [...setParams, ...page.map((row) => row.id), ...whereParams],
+            );
+            affected += this.#affectedRows(result);
+            if (page.length < rows) return affected;
+        }
     }
 
     /**
@@ -4257,6 +4336,152 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
+    /** A new, empty purge root owned by `userId`. */
+    async createPurgeRoot(userId: number): Promise<FSEntry> {
+        const db = this.clients.db;
+        const uuid = uuidv4();
+        const name = `${PURGE_ROOT_PREFIX}${uuid}`;
+        const now = Math.floor(Date.now() / 1000);
+        await db.write(
+            `INSERT INTO fsentries (uuid, user_id, name, path, is_dir, created, modified, accessed, size)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+            [
+                uuid,
+                userId,
+                name,
+                `/${name}`,
+                db.booleanValue(true),
+                now,
+                now,
+                now,
+            ],
+        );
+        const root = await this.getEntryByUuidFromPrimary(uuid);
+        if (!root) throw new Error('purge root was not created');
+        return root;
+    }
+
+    /**
+     * Move everything in `directory` out of sight into purge root `root`. The
+     * children are re-parented in one statement, then paths are rewritten down
+     * the parent links a batch of directories at a time, so no statement grows
+     * with the subtree and no other directory's entries are touched, however
+     * its path compares. A path too long for the column once rewritten is
+     * dropped; the parent links still place the entry.
+     */
+    async moveChildrenToPurgeRoot(
+        directory: FSEntry,
+        root: FSEntry,
+    ): Promise<void> {
+        const db = this.clients.db;
+        const from = this.#normalizePath(directory.path);
+        const under = `${escapeLike(from)}/%`;
+        const length = db.case({
+            sqlite: 'LENGTH(path)',
+            otherwise: 'CHAR_LENGTH(path)',
+        });
+        const rewritten = db.case({
+            postgres: '? || SUBSTR(path, ?)',
+            otherwise: 'CONCAT(?, SUBSTR(path, ?))',
+        });
+        const fitted = `CASE WHEN ${length} + ? > ${PATH_COLUMN_MAX} THEN NULL ELSE ${rewritten} END`;
+        // SUBSTR counts characters, not UTF-16 code units.
+        const fromLength = [...from].length;
+        const pathParams = [
+            [...root.path].length - fromLength,
+            root.path,
+            fromLength + 1,
+        ];
+
+        // Only while the root still exists: its purge deletes an empty root.
+        const moved = await this.#rewriteInBatches(
+            'parent_uid = ? AND EXISTS (SELECT 1 FROM (SELECT id FROM fsentries WHERE id = ?) AS live)',
+            [directory.uuid, root.id],
+            `parent_id = ?, parent_uid = ?,
+             path = CASE WHEN path LIKE ? ESCAPE '!' THEN ${fitted} ELSE NULL END`,
+            [root.id, root.uuid, under, ...pathParams],
+            FSEntryStore.PURGE_MOVE_BATCH,
+        );
+        if (moved === 0) return;
+        await this.#rebaseByParentLinks(
+            root.uuid,
+            under,
+            `path = ${fitted}`,
+            pathParams,
+            FSEntryStore.PURGE_MOVE_BATCH,
+        );
+        await this.#invalidateRebasedSubtree(from, root.path, [[under]]);
+    }
+
+    /**
+     * A page of the entries `userId` owns, by id, from the primary. With
+     * `roots`, only the top-level ones: the home and any purge roots.
+     */
+    async listOwnedFromPrimary(
+        userId: number,
+        options: {
+            afterId: number;
+            limit: number;
+            roots?: boolean;
+            /** Everything but directories. */
+            files?: boolean;
+        },
+    ): Promise<FSEntry[]> {
+        const db = this.clients.db;
+        const only =
+            (options.roots ? ' AND parent_uid IS NULL' : '') +
+            (options.files ? ` AND is_dir = ${db.booleanLiteral(false)}` : '');
+        const rows = (await db.pread(
+            `SELECT ${this.#selectFsentriesColumns()} FROM fsentries
+             WHERE user_id = ? AND id > ?${only}
+             ORDER BY id LIMIT ?`,
+            [userId, options.afterId, Math.max(1, options.limit)],
+        )) as unknown as FSEntryRow[];
+        return rows.map((row) => this.#mapFSEntryRow(row));
+    }
+
+    /**
+     * Which of `directories` something still points at, by either parent
+     * column, read from the primary. The delete cascade follows `parent_id` and
+     * a listing follows `parent_uid`, and a row may carry only one. `except`
+     * does not count as a child: the directory being removed, which a parent
+     * loop can put under one of its own descendants.
+     */
+    async withChildren(
+        directories: FSEntry[],
+        except: FSEntry,
+    ): Promise<Set<number>> {
+        const db = this.clients.db;
+        const held = new Set<number>();
+        await runWithConcurrencyLimit(
+            chunk(directories, BULK_QUERY_CHUNK_SIZE),
+            DEFAULT_DB_CHUNK_CONCURRENCY,
+            async (batch) => {
+                const marks = batch.map(() => '?').join(', ');
+                const idByUuid = new Map(
+                    batch.map((entry) => [entry.uuid, entry.id]),
+                );
+                // Two lookups, not an OR, which MySQL may answer with a scan.
+                const [byUid, byId] = await Promise.all([
+                    db.pread(
+                        `SELECT DISTINCT parent_uid AS parent FROM fsentries WHERE parent_uid IN (${marks}) AND id <> ?`,
+                        [...batch.map((entry) => entry.uuid), except.id],
+                    ),
+                    db.pread(
+                        `SELECT DISTINCT parent_id AS parent FROM fsentries WHERE parent_id IN (${marks}) AND id <> ?`,
+                        [...batch.map((entry) => entry.id), except.id],
+                    ),
+                ]);
+                for (const row of byUid) {
+                    const id = idByUuid.get(String(row.parent));
+                    if (id !== undefined) held.add(id);
+                }
+                for (const row of byId) held.add(Number(row.parent));
+            },
+        );
+        return held;
+    }
+
     async deleteEntry(entry: FSEntry): Promise<void> {
         await this.clients.db.write('DELETE FROM fsentries WHERE id = ?', [
             entry.id,
@@ -4293,8 +4518,8 @@ export class FSEntryStore extends PuterStore {
     /** Bytes held, with no allowance or quota-bonus reckoning attached. */
     async getHeldBytes(userId: number): Promise<number> {
         const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ?`,
-            [userId],
+            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
+            [userId, NOT_PURGED_PARAM],
         )) as { totalUsage: number }[];
         return Number(rows[0]?.totalUsage ?? 0);
     }
@@ -4339,8 +4564,8 @@ export class FSEntryStore extends PuterStore {
             const placeholders = batch.map(() => '?').join(', ');
             const rows = (await this.clients.db.read(
                 `SELECT user_id, COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} ` +
-                    `FROM fsentries WHERE user_id IN (${placeholders}) GROUP BY user_id`,
-                batch,
+                    `FROM fsentries WHERE user_id IN (${placeholders}) AND ${NOT_PURGED_SQL} GROUP BY user_id`,
+                [...batch, NOT_PURGED_PARAM],
             )) as { user_id: number; totalUsage: number }[];
             for (const row of rows) {
                 out.set(Number(row.user_id), Number(row.totalUsage ?? 0));
@@ -4362,8 +4587,8 @@ export class FSEntryStore extends PuterStore {
             ? this.clients.db.pread.bind(this.clients.db)
             : this.clients.db.read.bind(this.clients.db);
         const usageRowsPromise = read(
-            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ?`,
-            [userId],
+            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
+            [userId, NOT_PURGED_PARAM],
         ) as Promise<{ totalUsage: number }[]>;
         const userPromise = this.stores.user.getById(userId, {
             force: opts.consistentRead,
