@@ -289,7 +289,17 @@ export class UserStore extends PuterStore {
             (id): id is number => typeof id === 'number',
         );
         return this.#cache.getMany('id', numericIds, (missing, primary) =>
-            this.#readByIds(missing, primary),
+            this.#readBy('id', missing, primary),
+        );
+    }
+
+    /** {@link getByIds}, by uuid. */
+    async getByUuids(uuids: string[]): Promise<Map<string, UserRow>> {
+        const stringUuids = (Array.isArray(uuids) ? uuids : []).filter(
+            (uuid): uuid is string => typeof uuid === 'string',
+        );
+        return this.#cache.getMany('uuid', stringUuids, (missing, primary) =>
+            this.#readBy('uuid', missing, primary),
         );
     }
 
@@ -305,15 +315,19 @@ export class UserStore extends PuterStore {
 
     /** `getByIds` from the primary, uncached: for a row a replica may lack. */
     async getByIdsFromPrimary(ids: number[]): Promise<Map<number, UserRow>> {
-        const users = await this.#readByIds([...new Set(ids)], true);
+        const users = await this.#readBy('id', [...new Set(ids)], true);
         return new Map(users.map((user) => [Number(user.id), user]));
     }
 
-    async #readByIds(ids: number[], primary: boolean): Promise<UserRow[]> {
+    async #readBy(
+        column: 'id' | 'uuid',
+        values: Array<number | string>,
+        primary: boolean,
+    ): Promise<UserRow[]> {
         const users: UserRow[] = [];
-        for (const batch of chunk(ids, BULK_QUERY_CHUNK_SIZE)) {
+        for (const batch of chunk(values, BULK_QUERY_CHUNK_SIZE)) {
             const placeholders = batch.map(() => '?').join(', ');
-            const sql = `SELECT * FROM \`user\` WHERE \`id\` IN (${placeholders})`;
+            const sql = `SELECT * FROM \`user\` WHERE \`${column}\` IN (${placeholders})`;
             const rows = (
                 primary
                     ? await this.clients.db.pread(sql, batch)

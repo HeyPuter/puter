@@ -1203,6 +1203,8 @@ export type EventMap = {
         allow: boolean;
         policy?: unknown;
     };
+    /** Microcents per byte relayed in each direction; 0 leaves it free. */
+    'wisp.get-price': { uploadPerByte: number; downloadPerByte: number };
     'ip.validate': { allow: boolean; ip: string };
 } & {
     // SocketService re-emits each fanout-eligible event under
