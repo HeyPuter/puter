@@ -5,6 +5,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 10, 2026
 
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
+- Fixed the types of [`puter.kv.incr()`](/KV/incr/) and [`puter.kv.decr()`](/KV/decr/) accepting `{ handle }` in place of the amount, which the SDK sends as a path map on your own key, so `incr(key, { handle })` fails to compile and `incr(key, 1, { handle })` is the form to use. The types of [`puter.kv.list()`](/KV/list/) accept `appUuid` and `handle` in the options object, and `list(pattern, false, optConfig)`, as the SDK already did.
 
 ## December 9, 2026
 

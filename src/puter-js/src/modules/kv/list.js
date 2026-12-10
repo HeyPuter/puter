@@ -65,6 +65,7 @@ const failList = (stream, error) =>
  * @overload
  * @param {string} [pattern]
  * @param {false} [returnValues]
+ * @param {KVOptConfig} [optConfig]
  * @returns {Promise<string[]>}
  */
 /**

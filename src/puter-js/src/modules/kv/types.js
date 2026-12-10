@@ -98,6 +98,13 @@
  * @property {boolean} [fetchUntilFull] A page can come back with fewer than `limit` items even when
  * more exist (for example when expired keys are excluded). When `true`, the page is filled up to
  * `limit` items when possible. Requires `limit`.
+ * @property {string} [appUuid] Address another app's namespace instead of this app's own. Requires
+ * access to that app's data, which `puter.perms.request('appData', { app, scopes })` asks the user for.
+ * Ignored when `optConfig` is set.
+ * @property {string} [handle] Address a region another user shared with you, by the `handle` from
+ * `listShared()`. Keys and list patterns are then relative to the shared prefix. `watch` access is
+ * enough to list keys without values, and `read` adds listing with values. Rejected when combined
+ * with `appUuid`. Ignored when `optConfig` is set.
  * @property {KVOptConfig} [optConfig]
  */
 
@@ -157,6 +164,13 @@
  *
  * Use it for anything another app should never read, such as a cached OAuth token, since a user
  * granting access cannot see what a namespace holds.
+ */
+
+/**
+ * The `optConfig` that `add()`, `incr()` and `decr()` accept in place of the value or amount. Only
+ * an object with `appUuid` is read this way. Any other plain object there is a path map.
+ *
+ * @typedef {KVOptConfig & { appUuid: string }} KVAppOptConfig
  */
 
 /**
