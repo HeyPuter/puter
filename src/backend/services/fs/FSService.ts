@@ -3332,16 +3332,7 @@ export class FSService extends PuterService {
     ): Promise<void> {
         const liveKey = session.overwriteTargetUid;
         if (!liveKey || liveKey === session.objectKey) return;
-        // The completion was allowed against a path, so that is where the
-        // entry has to still be; a move since would put the bytes elsewhere.
-        // The upload may spell the entry's name in another case or form.
-        const target =
-            await this.stores.fsEntry.getEntryByUuidFromPrimary(liveKey);
-        if (!target || !entryNamesMatch(target.path, session.targetPath)) {
-            throw new HttpError(409, 'Upload target has moved', {
-                legacyCode: 'conflict',
-            });
-        }
+        await this.#assertStillAtPath(liveKey, session.targetPath);
         const at = { bucket, region, size };
         await this.#copyObjectOntoKey(
             session.objectKey,
@@ -3521,7 +3512,9 @@ export class FSService extends PuterService {
             moves,
             8,
             async ({ input, liveKey }) => {
-                if (checkTarget) await this.#assertStillAtPath(liveKey, input);
+                if (checkTarget) {
+                    await this.#assertStillAtPath(liveKey, input.path);
+                }
                 await this.#copyObjectOntoKey(
                     input.uuid,
                     liveKey,
@@ -3550,20 +3543,13 @@ export class FSService extends PuterService {
         }
     }
 
-    /**
-     * A cached row at the path is enough to go on: one that has moved since is
-     * refused by the replace itself. Anything else is confirmed on the
-     * primary.
-     */
-    async #assertStillAtPath(
-        uuid: string,
-        input: FSEntryCreateInput,
-    ): Promise<void> {
-        const atPath = (entry: FSEntry | null) =>
-            entry !== null && entryNamesMatch(entry.path, input.path);
-        if (atPath(await this.stores.fsEntry.getEntryByUuid(uuid))) return;
-        if (atPath(await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid)))
-            return;
+    async #entryStillAt(uuid: string, path: string): Promise<FSEntry | null> {
+        const entry = await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid);
+        return entry && entryNamesMatch(entry.path, path) ? entry : null;
+    }
+
+    async #assertStillAtPath(uuid: string, path: string): Promise<void> {
+        if (await this.#entryStillAt(uuid, path)) return;
         throw new HttpError(409, 'Upload target has moved', {
             legacyCode: 'conflict',
         });
@@ -4723,11 +4709,16 @@ export class FSService extends PuterService {
                     return existing;
                 }
             } else if (input.overwrite) {
-                // Remove the non-directory occupant then create the dir.
-                await this.remove(userId, {
-                    entry: existing,
-                    recursive: false,
-                });
+                const occupant = await this.#entryStillAt(
+                    existing.uuid,
+                    childPath(parent.path, name),
+                );
+                if (occupant) {
+                    await this.remove(userId, {
+                        entry: occupant,
+                        recursive: false,
+                    });
+                }
             } else if (input.dedupeName) {
                 name = await this.#findDedupedName(parent, name);
             } else {
@@ -6030,7 +6021,7 @@ export class FSService extends PuterService {
                 { intoRestrictedTrash },
             );
             name = plan.name;
-            if (plan.replace) replaced = collision;
+            replaced = plan.replacing;
         }
 
         // Moving your entry into another tree hands it over, bytes included,
@@ -6094,9 +6085,9 @@ export class FSService extends PuterService {
                     input,
                     { intoRestrictedTrash },
                 );
-                if (plan.replace) {
+                if (plan.replacing) {
                     await this.remove(userId, {
-                        entry: raced,
+                        entry: plan.replacing,
                         recursive: true,
                     });
                 }
@@ -6159,11 +6150,6 @@ export class FSService extends PuterService {
         return updated;
     }
 
-    /**
-     * Decide a move whose name is held by `occupant`: replace it, pick a
-     * deduped name, or refuse. Writes nothing; with `replace`, the caller
-     * removes `occupant` before moving to `name`.
-     */
     async #planMoveCollision(
         source: FSEntry,
         occupant: FSEntry,
@@ -6171,26 +6157,27 @@ export class FSService extends PuterService {
         name: string,
         input: { overwrite?: boolean; dedupeName?: boolean },
         opts: { intoRestrictedTrash?: boolean } = {},
-    ): Promise<{ name: string; replace: boolean }> {
-        // Ahead of `overwrite`, so a collision there destroys nothing.
+    ): Promise<{ name: string; replacing: FSEntry | null }> {
         if (opts.intoRestrictedTrash) {
             return {
                 name: await this.#findDedupedName(destinationParent, name),
-                replace: false,
+                replacing: null,
             };
         }
-        const folded = holdsFoldedName(
-            occupant,
-            childPath(destinationParent.path, name),
-        );
+        const targetPath = childPath(destinationParent.path, name);
+        const folded = holdsFoldedName(occupant, targetPath);
         if (input.overwrite && !folded) {
-            this.#assertNotReplacingAncestor(source, occupant);
-            return { name, replace: true };
+            const replacing = await this.#entryStillAt(
+                occupant.uuid,
+                targetPath,
+            );
+            if (replacing) this.#assertNotReplacingAncestor(source, replacing);
+            return { name, replacing };
         }
         if (input.dedupeName) {
             return {
                 name: await this.#findDedupedName(destinationParent, name),
-                replace: false,
+                replacing: null,
             };
         }
         if (folded && input.overwrite) throw foldedNameConflict(name);
@@ -6289,22 +6276,28 @@ export class FSService extends PuterService {
                 input.storageAllowanceMax,
             ),
         };
+        const [incomingSize, replaced] = await Promise.all([
+            this.#entryStorageSize(source),
+            collision && replacesCollision
+                ? this.#entryStillAt(collision.uuid, targetPath)
+                : null,
+        ]);
         await this.#assertStorageAllowance(
             allowance.ownerId,
-            await this.#entryStorageSize(source),
-            collision && replacesCollision
-                ? await this.#entryStorageSize(collision)
-                : 0,
+            incomingSize,
+            replaced ? await this.#entryStorageSize(replaced) : 0,
             allowance.max,
         );
 
         if (collision) {
             if (replacesCollision) {
-                this.#assertNotReplacingAncestor(source, collision);
-                await this.remove(userId, {
-                    entry: collision,
-                    recursive: true,
-                });
+                if (replaced) {
+                    this.#assertNotReplacingAncestor(source, replaced);
+                    await this.remove(userId, {
+                        entry: replaced,
+                        recursive: true,
+                    });
+                }
             } else if (input.dedupeName) {
                 name = await this.#findDedupedName(destinationParent, name);
             } else if (input.overwrite && !replacesSource) {
