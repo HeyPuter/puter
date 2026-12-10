@@ -552,6 +552,12 @@ const examples = [
                 source: '/playground/examples/kv-incr-nested.html',
             },
             {
+                title: 'Increment with a TTL',
+                description: 'Count within a time window with Puter.js key-value API. Run and experiment with this example in the playground.',
+                slug: 'kv-incr-ttl',
+                source: '/playground/examples/kv-incr-ttl.html',
+            },
+            {
                 title: 'Decrement',
                 description: 'Decrement numeric values with Puter.js key-value API. Run and modify this code example instantly in your browser.',
                 slug: 'kv-decr',

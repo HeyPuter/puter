@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 10, 2026
 
+- Added a `ttl` argument to [`puter.kv.incr()`](/KV/incr/) and [`puter.kv.decr()`](/KV/decr/). The TTL is set in the same write as the change, and only on a key that has no TTL yet, so a counter's TTL counts from its first change.
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
 
 ## December 9, 2026

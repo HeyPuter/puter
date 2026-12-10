@@ -62,11 +62,8 @@ count, so two tabs that try at once get different numbers. This allows three
 free exports a day:
 
 ```js
-const key = `freeExports:${ today }`;
-const used = await puter.kv.incr(key);
-if ( used === 1 ) {
-    await puter.kv.expire(key, 2 * 24 * 60 * 60);   // delete it after 2 days
-}
+const twoDays = 2 * 24 * 60 * 60;
+const used = await puter.kv.incr(`freeExports:${ today }`, 1, twoDays);
 
 if ( used <= 3 ) {
     await exportFile();
@@ -75,8 +72,9 @@ if ( used <= 3 ) {
 }
 ```
 
-Since [`puter.kv.incr()`](/KV/incr/) takes no expiry, the first try sets one
-with [`puter.kv.expire()`](/KV/expire/). Tries that get turned down still count,
+The third argument is a TTL in seconds. The first try of the day creates the
+counter with it, in the same write, so the counter is deleted two days later.
+Later tries keep that TTL. Tries that get turned down still count,
 so the number can go past 3, and anything over 3 is turned down anyway.
 [Add Counters](/recipes/add-counters/) covers counting in more detail.
 
