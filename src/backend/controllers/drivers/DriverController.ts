@@ -74,7 +74,7 @@ export const DRIVERS_CALL_LIMIT = {
     limit: 8000,
     window: 60_000,
     key: 'user' as const,
-    // Scaled with the per-driver budgets, or it would cap them for a worker.
+    // Doubled for a worker along with the per-driver budgets beneath it.
     workerScale: true,
 };
 

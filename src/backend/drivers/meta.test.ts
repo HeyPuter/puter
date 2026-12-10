@@ -258,6 +258,16 @@ describe('validatePerMethod: concurrent', () => {
         expect(validatePerMethod(cfg, 't', 'concurrent')).toBe(cfg);
     });
 
+    it('rejects a `workerScale` that is not a boolean', () => {
+        expect(() =>
+            validatePerMethod(
+                { default: { limit: 1, workerScale: 'yes' } },
+                't',
+                'concurrent',
+            ),
+        ).toThrow(/workerScale: expected a boolean/);
+    });
+
     it('rejects non-positive / non-numeric limit', () => {
         expect(() =>
             validatePerMethod({ default: { limit: 0 } }, 't', 'concurrent'),

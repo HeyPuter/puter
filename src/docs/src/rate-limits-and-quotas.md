@@ -36,14 +36,14 @@ A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors f
 
 A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
 
-- [AI](#ai) requests per 10 s and concurrent requests.
+- [AI](#ai) requests per 10 s and concurrent requests, except on the OpenAI- and Anthropic-compatible endpoints.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
 - [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
 - [All driver calls](#all-driver-calls).
 
 Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
 
-Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget in the app, at the listed limits.
+Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget in the app, at the listed limits. Calls an [events worker](/Events/workers/) handler makes through `user` use the listed limits too.
 
 ## Usage credit
 
@@ -1012,7 +1012,7 @@ An account can also hold at most **150** open connections from one origin, so a 
 
 ### All driver calls
 
-Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping.
+Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. For a [worker](#workers) it's 16,000 calls/min.
 
 JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
 

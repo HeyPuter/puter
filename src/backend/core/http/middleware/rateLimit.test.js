@@ -524,11 +524,15 @@ describe('workerScale', () => {
     /** How many hits the gate admits for one actor before it refuses. */
     const admitted = async (opts, actor) => {
         const gate = rateLimitGate(opts);
-        for (let n = 0; ; n++) {
+        for (let n = 0; n < 50; n++) {
             const next = vi.fn();
             await gate({ actor, headers: {} }, {}, next);
-            if (next.mock.calls[0][0]) return n;
+            const err = next.mock.calls[0][0];
+            if (!err) continue;
+            expect(err.statusCode).toBe(429);
+            return n;
         }
+        throw new Error('the gate never refused');
     };
 
     const spec = (scope, extra = {}) => ({
@@ -561,6 +565,12 @@ describe('workerScale', () => {
         configureRateLimit();
         const opts = spec('ws-nometering');
         expect(await admitted(opts, actorOn('paid'))).toBe(6);
+    });
+
+    it('leaves the token an events handler runs with at the plain limit', async () => {
+        const opts = spec('ws-handler');
+        const handler = { ...actorOn('paid'), handlerDepth: 1 };
+        expect(await admitted(opts, handler)).toBe(3);
     });
 
     it('counts a worker apart from its app', async () => {

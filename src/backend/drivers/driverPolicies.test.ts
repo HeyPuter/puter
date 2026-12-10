@@ -115,7 +115,11 @@ describe('KVStoreDriver — rate-limit policy', () => {
                 [DEFAULT_TEMP_SUBSCRIPTION]: 8,
             },
         });
-        expect(m.concurrent?.methods?.list?.limit).toBe(5);
+        expect(m.concurrent?.methods?.list).toMatchObject({
+            limit: 5,
+            workerScale: true,
+        });
+        expect(m.rateLimit?.methods?.list?.workerScale).toBe(true);
     });
 });
 

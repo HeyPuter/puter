@@ -24,6 +24,7 @@ import {
     sendAsUndo,
 } from '../../../clients/redis/commandTimeout.js';
 import { withSpan } from '../../../util/span.js';
+import { handlerDepthOf } from '../../actor.js';
 import { Context } from '../../context.js';
 import { CallSlot } from '../callSlot.js';
 import { HttpError } from '../HttpError.js';
@@ -1210,7 +1211,7 @@ export const CONCURRENT_SLOT_TTL_MS = ORPHAN_SAFETY_TTL_MS;
 
 // -- Subscription-aware limit resolution -----------------------------
 
-/** How many times over a `workerScale` limit applies to a worker session. */
+/** How many times over a `workerScale` limit applies to a worker's session. */
 const WORKER_LIMIT_MULTIPLIER = 2;
 
 /**
@@ -1221,13 +1222,15 @@ const WORKER_LIMIT_MULTIPLIER = 2;
  * metering throws) falls through to the base — rate / concurrency limiting
  * should never _amplify_ a request failure path.
  *
- * A `workerScale` spec is then multiplied for a worker session, whose one
- * bucket serves every visitor of the worker.
+ * A `workerScale` spec is then multiplied for a worker's own session. A token
+ * an events handler runs with acts for one user, so it keeps the plain limit.
  */
 async function resolveSubscriptionLimit(req, opts) {
     const actor = req?.actor;
     const factor =
-        opts.workerScale === true && actor?.session?.kind === 'worker'
+        opts.workerScale === true &&
+        actor?.session?.kind === 'worker' &&
+        handlerDepthOf(actor) === 0
             ? WORKER_LIMIT_MULTIPLIER
             : 1;
     const base = opts.limit * factor;
