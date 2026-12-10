@@ -355,3 +355,94 @@ describe('FSService replace while a read replica lags behind a rename', () => {
         expect(await contentOf(occupant)).toBe('NEW');
     });
 });
+
+describe('FSService remove while a read replica lags', () => {
+    const deleteAt = async (path: string) => {
+        const entry = await server.stores.fsEntry.getEntryByPath(path);
+        await fs.remove(userId, { entry: entry!, recursive: true });
+    };
+
+    it('a delete of the old path keeps the renamed file', async () => {
+        const folder = await newFolder();
+        const renamed = await writeFile(`${folder.path}/a.txt`, 'OLD');
+
+        const remove = whileReplicaLags(async () => {
+            await fs.rename(userId, renamed, 'b.txt');
+            await deleteAt(`${folder.path}/a.txt`);
+        });
+
+        await expect(remove).rejects.toMatchObject({ statusCode: 409 });
+        expect(await pathOf(renamed)).toBe(`${folder.path}/b.txt`);
+        expect(await contentOf(renamed)).toBe('OLD');
+    });
+
+    it('a delete by path still removes a file that has not moved', async () => {
+        const folder = await newFolder();
+        const file = await writeFile(`${folder.path}/a.txt`, 'OLD');
+
+        await whileReplicaLags(() => deleteAt(`${folder.path}/a.txt`));
+
+        expect(await pathOf(file)).toBeNull();
+    });
+
+    it('a second delete of the same path still succeeds', async () => {
+        const folder = await newFolder();
+        const file = await writeFile(`${folder.path}/a.txt`, 'OLD');
+
+        await whileReplicaLags(async () => {
+            await deleteAt(`${folder.path}/a.txt`);
+            await deleteAt(`${folder.path}/a.txt`);
+        });
+
+        expect(await pathOf(file)).toBeNull();
+    });
+
+    it('a recursive delete keeps a child moved out of the folder', async () => {
+        const folder = await newFolder();
+        const removed = await fs.mkdir(userId, { path: `${folder.path}/d` });
+        const movedOut = await writeFile(`${folder.path}/d/keep.txt`, 'KEEP');
+        const stayed = await writeFile(`${folder.path}/d/other.txt`, 'GONE');
+
+        await whileReplicaLags(async () => {
+            await fs.move(userId, {
+                source: movedOut,
+                destinationParent: folder,
+            });
+            await fs.remove(userId, { entry: removed, recursive: true });
+        });
+
+        expect(await pathOf(removed)).toBeNull();
+        expect(await pathOf(stayed)).toBeNull();
+        expect(await pathOf(movedOut)).toBe(`${folder.path}/keep.txt`);
+        expect(await contentOf(movedOut)).toBe('KEEP');
+    });
+
+    it('a folder move with overwrite keeps a child moved out of the replaced folder', async () => {
+        const folder = await newFolder();
+        const replaced = await fs.mkdir(userId, { path: `${folder.path}/d` });
+        const movedOut = await writeFile(`${folder.path}/d/keep.txt`, 'KEEP');
+        const stayed = await writeFile(`${folder.path}/d/other.txt`, 'GONE');
+        const staging = await fs.mkdir(userId, {
+            path: `${folder.path}/staging`,
+        });
+
+        await whileReplicaLags(async () => {
+            await fs.move(userId, {
+                source: movedOut,
+                destinationParent: folder,
+            });
+            await fs.move(userId, {
+                source: staging,
+                destinationParent: folder,
+                newName: 'd',
+                overwrite: true,
+            });
+        });
+
+        expect(await pathOf(replaced)).toBeNull();
+        expect(await pathOf(stayed)).toBeNull();
+        expect(await pathOf(staging)).toBe(`${folder.path}/d`);
+        expect(await pathOf(movedOut)).toBe(`${folder.path}/keep.txt`);
+        expect(await contentOf(movedOut)).toBe('KEEP');
+    });
+});
