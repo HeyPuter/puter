@@ -496,10 +496,10 @@ describe('rateLimitGate — bySubscription overrides', () => {
     });
 });
 
-// -- workerScale: an app's worker gets a multiple of the limit --
+// -- workerScale: a worker session gets double the limit --
 
 describe('workerScale', () => {
-    const PLANS = { free: 'user_free', paid: 'pro', guest: 'temp_free' };
+    const PLANS = { free: 'user_free', paid: 'pro' };
     beforeEach(() =>
         configureRateLimit({
             metering: {
@@ -540,21 +540,35 @@ describe('workerScale', () => {
         ...extra,
     });
 
-    it("multiplies by the deployer's plan: 4 paid, 2 free, 1 guest", async () => {
+    it('doubles the limit on every plan', async () => {
         const opts = spec('ws-plans');
-        expect(await admitted(opts, actorOn('paid'))).toBe(12);
+        expect(await admitted(opts, actorOn('paid'))).toBe(6);
         expect(await admitted(opts, actorOn('free'))).toBe(6);
-        expect(await admitted(opts, actorOn('guest'))).toBe(3);
     });
 
-    it('multiplies the per-plan limit, not the base', async () => {
+    it('doubles the per-plan limit, not the base', async () => {
         const opts = spec('ws-override', { bySubscription: { user_free: 2 } });
         expect(await admitted(opts, actorOn('free'))).toBe(4);
+        expect(await admitted(opts, actorOn('paid'))).toBe(6);
     });
 
-    it('leaves a worker bound to no app at the plain limit', async () => {
+    it('doubles the limit for a worker bound to no app', async () => {
         const opts = spec('ws-appless');
-        expect(await admitted(opts, actorOn('paid', { app: false }))).toBe(3);
+        expect(await admitted(opts, actorOn('paid', { app: false }))).toBe(6);
+    });
+
+    it('doubles the limit when no metering service is configured', async () => {
+        configureRateLimit();
+        const opts = spec('ws-nometering');
+        expect(await admitted(opts, actorOn('paid'))).toBe(6);
+    });
+
+    it('counts a worker apart from its app', async () => {
+        const opts = spec('ws-detached');
+        const worker = actorOn('paid');
+        const app = { ...worker, session: { kind: 'app' } };
+        expect(await admitted(opts, worker)).toBe(6);
+        expect(await admitted(opts, app)).toBe(3);
     });
 
     it('leaves a caller that is not a worker at the plain limit', async () => {

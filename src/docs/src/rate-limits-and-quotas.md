@@ -30,15 +30,11 @@ When a quota has both a per-app and an all-apps number, both apply: one app can 
 
 Where a table shows three numbers, they are **paid / free / anonymous**. Paid is any subscription tier. Anonymous is a temporary (guest) account.
 
-### Workers that run as an app
+### Workers
 
-A [worker](/Workers/) that runs as an app, including its own sandbox app, makes its calls for all of its visitors from one budget. For the calls such a worker makes as itself (`me.puter`), these limits are multiplied by the plan of the account that deployed it:
+A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors from one budget. That budget belongs to the worker. It's separate from the budget of the app the worker runs as and from the budgets of the account's other workers.
 
-| Deployer's plan | Limit     |
-| --------------- | --------- |
-| Paid            | 4 times   |
-| Free            | 2 times   |
-| Anonymous       | No change |
+A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
 
 - [AI](#ai) requests per 10 s and concurrent requests.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
@@ -47,7 +43,7 @@ A [worker](/Workers/) that runs as an app, including its own sandbox app, makes 
 
 Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
 
-A worker that doesn't run as an app (deployed with a user token and `sandbox: false`) keeps the listed limits. Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget and aren't multiplied.
+Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget in the app, at the listed limits.
 
 ## Usage credit
 

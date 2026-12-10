@@ -82,8 +82,8 @@ const userConcurrent = (
 });
 
 /**
- * Marks a limit an app's worker gets a multiple of (`workerScale`): the reads
- * and writes a worker makes for all of its visitors out of one bucket.
+ * Marks a limit a worker gets double of (`workerScale`): the reads and writes a
+ * worker makes for all of its visitors out of one bucket.
  */
 const workerScaled = <T extends object>(spec: T): T => ({
     ...spec,

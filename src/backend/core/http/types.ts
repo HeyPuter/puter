@@ -106,9 +106,9 @@ export interface RouteRateLimit {
      */
     bySubscription?: Record<string, number>;
     /**
-     * Multiply the limit for an app's worker, whose one bucket serves every
-     * visitor of the worker; see `workerLimitMultiplier`. For capacity limits
-     * only, never one that bounds abuse (sends, shares, deploys).
+     * Double the limit for a worker session, whose one bucket serves every
+     * visitor of the worker. For capacity limits only, never one that bounds
+     * abuse (sends, shares, deploys).
      */
     workerScale?: boolean;
     key?: 'fingerprint' | 'ip' | 'user' | ((req: Request) => string);

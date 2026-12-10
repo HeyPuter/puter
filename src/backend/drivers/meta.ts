@@ -77,7 +77,7 @@ export interface DriverRateLimitSpec {
     window: number;
     /** Per-`SubscriptionPolicy.id` overrides for `limit`. */
     bySubscription?: Record<string, number>;
-    /** Multiply the limit for an app's worker; see `workerLimitMultiplier`. */
+    /** Double the limit for a worker session. */
     workerScale?: boolean;
     /** Defaults to `config.rate_limit.backend`. */
     backend?: RateLimitBackend;
@@ -88,7 +88,7 @@ export interface DriverConcurrentSpec {
     limit: number;
     /** Per-`SubscriptionPolicy.id` overrides for `limit`. */
     bySubscription?: Record<string, number>;
-    /** Multiply the limit for an app's worker; see `workerLimitMultiplier`. */
+    /** Double the limit for a worker session. */
     workerScale?: boolean;
     /** `memory` is per-process; use `redis` on multi-node deployments. */
     backend?: RateLimitBackend;
