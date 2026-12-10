@@ -1215,15 +1215,11 @@ export const CONCURRENT_SLOT_TTL_MS = ORPHAN_SAFETY_TTL_MS;
 const WORKER_LIMIT_MULTIPLIER = 2;
 
 /**
- * Per-request limit resolution shared by every entry point. The base value is
- * `opts.limit`; if `bySubscription` is set and we have an authenticated actor
- * plus a metering service, we look up the actor's subscription policy and
- * prefer the matching entry. Failure to resolve (no actor, no metering,
- * metering throws) falls through to the base — rate / concurrency limiting
- * should never _amplify_ a request failure path.
- *
- * A `workerScale` spec is then multiplied for a worker's own session. A token
- * an events handler runs with acts for one user, so it keeps the plain limit.
+ * Per-request limit resolution shared by every entry point: `opts.limit`, or
+ * the actor's `bySubscription` entry when metering can name their plan. Any
+ * failure to resolve falls back to the base, so limiting never amplifies a
+ * request failure. A `workerScale` spec is doubled for a worker's own session;
+ * an events handler's token acts for one user and keeps the plain limit.
  */
 async function resolveSubscriptionLimit(req, opts) {
     const actor = req?.actor;

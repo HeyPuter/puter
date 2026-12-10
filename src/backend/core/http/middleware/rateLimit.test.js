@@ -1036,6 +1036,21 @@ describe('concurrencyGate — memory backend', () => {
         expect((await runGate(opts, baseReq())).err).toBeUndefined();
     });
 
+    it('doubles a `workerScale` limit for a worker session', async () => {
+        const opts = {
+            limit: 1,
+            key: 'user',
+            scope: 'cg-worker',
+            workerScale: true,
+        };
+        const req = baseReq({
+            actor: { user: { id: 7 }, session: { kind: 'worker', uid: 'w' } },
+        });
+        expect((await runGate(opts, req)).err).toBeUndefined();
+        expect((await runGate(opts, req)).err).toBeUndefined();
+        expect((await runGate(opts, req)).err.statusCode).toBe(429);
+    });
+
     it('admits up to `limit` in-flight requests and 429s the next one', async () => {
         const opts = { limit: 2, key: 'ip', scope: 'cg-basic' };
         // Two outstanding admits.

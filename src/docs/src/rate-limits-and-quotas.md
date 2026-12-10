@@ -36,12 +36,14 @@ A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors f
 
 A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
 
-- [AI](#ai) requests per 10 s and concurrent requests, except on the OpenAI- and Anthropic-compatible endpoints.
+- [AI](#ai) requests per 10 s and concurrent requests.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
 - [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
 - [All driver calls](#all-driver-calls).
 
 Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
+
+The OpenAI- and Anthropic-compatible endpoints are the exception. A worker's requests to them count against the account's budget, at the listed limits.
 
 Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget in the app, at the listed limits. Calls an [events worker](/Events/workers/) handler makes through `user` use the listed limits too.
 
