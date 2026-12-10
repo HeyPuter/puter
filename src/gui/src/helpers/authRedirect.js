@@ -26,8 +26,8 @@ import parse_shared_path, {
 /**
  * Where to send the user after a successful login/signup started from the
  * current page. Keeps the user on the page they authenticated from — most
- * importantly direct app landings (`/app/<name>`), so they end up in the app
- * they came for instead of the dashboard.
+ * importantly app links (`/app/<name>?file=`), so they end up at the file
+ * the link names.
  *
  * Standalone auth pages (`/action/login`, `/action/signup`, ...) have no page
  * to return to, so they go to the root dashboard. Auth-flow query params
@@ -104,8 +104,8 @@ const oidc_return_path = () => {
  * The `return_to` to send along when starting an OIDC flow, or null if the
  * current page isn't one the backend will return to. The backend strictly
  * whitelists these (never a client-supplied URL): `/dashboard` and direct app
- * landings (`/app/<name>`), so OIDC login started from an app landing comes
- * back to the app.
+ * landings (`/app/<name>`), so OIDC login started from an app link comes
+ * back to it.
  *
  * A share link (`?shared=`, from an email) is carried along with the path: the
  * recipient usually has to sign in before they can see what was shared, and an
@@ -137,6 +137,18 @@ export const get_oidc_return_to = () => {
 };
 
 
+/**
+ * Pages the backend sends a popup's sign-in retry to, with `action=login`
+ * (`buildErrorRedirectUrl`).
+ *
+ * @param {string} pathname
+ * @returns {boolean}
+ */
+const isLoginRetryPage = (pathname) =>
+    pathname === '/' ||
+    pathname === '/dashboard' ||
+    /^\/app\/[a-zA-Z0-9_-]{1,100}$/.test(pathname);
+
 /** Capture a provider challenge before boot code can retain its URL. */
 export const takeOidcLoginChallenge = () => {
     const url = new URL(window.location.href);
@@ -151,9 +163,13 @@ export const takeOidcLoginChallenge = () => {
     let retryUrl = '/action/login';
     try {
         const retry = new URL(fragment.get('retryUrl'), url.origin);
-        if (retry.origin === url.origin && (
-            retry.pathname === '/action/login' || retry.searchParams.get('action') === 'login'
-        )) retryUrl = retry.href;
+        const sameOrigin = retry.origin === url.origin;
+        // The backend sends /action/login bare, so anything after it is dropped.
+        if (sameOrigin && retry.pathname === '/action/login') {
+            retryUrl = `${url.origin}/action/login`;
+        } else if (sameOrigin && isLoginRetryPage(retry.pathname) && retry.searchParams.get('action') === 'login') {
+            retryUrl = retry.href;
+        }
     } catch { /* Missing or malformed retry context returns to ordinary login. */ }
     return { token: fragment.get('token'), retryUrl };
 };

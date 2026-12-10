@@ -108,6 +108,7 @@ export class NeuralwattProvider extends OpenAICompatProvider {
             // Billed at the gateway's reported cost, which covers usage
             // fields the catalog prices don't.
             usageFields: null,
+            webSearch: true,
         });
         this.#apiKey = config.apiKey;
         this.#apiBaseUrl = apiBaseUrl;
@@ -199,7 +200,8 @@ export class NeuralwattProvider extends OpenAICompatProvider {
     protected override meteredUsage(source: UsageSource) {
         // Non-streaming spreads the full completion into the source;
         // streaming merges top-level cost/energy onto `usage`.
-        const usage = source.usage as NeuralwattUsage;
+        const usage = source.usage as NeuralwattUsage | undefined;
+        if (!usage) return undefined;
         const cost = source.cost as NeuralwattCost | undefined;
         const requestCostUsd =
             typeof cost?.request_cost_usd === 'number'

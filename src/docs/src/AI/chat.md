@@ -29,7 +29,7 @@ An object containing the following properties:
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `model` | `String` | The model you want to use for the completion. If not specified, defaults to `gpt-5.4-nano`. More than 500 models are available from providers including OpenAI, Anthropic, Google, Alibaba Cloud, xAI, Mistral, OpenRouter, Infron, and others. For a full list, see the [AI models list](https://developer.puter.com/ai/models/) page. |
+| `model` | `String` | The model you want to use for the completion. If not specified, defaults to `gpt-6-luna`. More than 500 models are available from providers including OpenAI, Anthropic, Google, Alibaba Cloud, xAI, Mistral, OpenRouter, Infron, and others. For a full list, see the [AI models list](https://developer.puter.com/ai/models/) page. |
 | `serviceSpeed` | `String` | Preferred service speed, `"standard"`, `"fast"`, or `"ultrafast"`. Unavailable speeds fall back from ultrafast to fast, then standard. Omitting it preserves the model's default service. Faster service may cost more. See [Service speed](#service-speed) and [Model-specific features](#model-specific-features). |
 | `stream` | `Boolean` | A boolean indicating whether you want to stream the completion. Defaults to `false`. |
 | `max_tokens` | `Number` | The maximum number of tokens to generate in the completion. By default, the specific model's maximum is used. |
@@ -358,9 +358,11 @@ Streaming is unaffected by normalization: streamed [`ChatResponseChunk`](/Object
 
 ## Providers
 
-We use different providers for different models and try to use the best provider available at the time of the request. Providers currently include Alibaba Cloud, Anthropic, Azure OpenAI, DeepSeek, Google, Infron, Meta, MiniMax, Mistral, Moonshot AI, OpenAI, OpenRouter, Together AI, xAI, and Z.AI. Call [`puter.ai.listModelProviders()`](/AI/listModelProviders) for the current list, or pass `provider` in the options object to pin a request to one of them.
+We use different providers for different models and try to use the best provider available at the time of the request. Providers currently include Alibaba Cloud, Anthropic, DeepSeek, Google, Infron, Meta, MiniMax, Mistral, Moonshot AI, OpenAI, OpenRouter, Together AI, xAI, and Z.AI. Call [`puter.ai.listModelProviders()`](/AI/listModelProviders) for the current list, or pass `provider` in the options object to pin a request to one of them.
 
-When the provider serving a request fails, Puter retries the request on the next provider that serves the same model (up to three attempts), and you are billed for the attempt that answers. Pass `fallback: false` to turn this off, so that a failure from the first provider tried is returned to you instead:
+A model's `puterId` from [`puter.ai.listModels()`](/AI/listModels/), such as `openrouter:meta/muse-spark-1.2`, also picks its provider, the same way `provider` does. Other model names, such as `muse-spark-1.2` or `meta/muse-spark-1.2`, let Puter choose. With `fallback` on, a `puterId` request can start on another provider while its own provider is failing. If its provider is unavailable or doesn't list the model, the request goes to the other providers that serve the model, as if you had passed the name without the provider prefix, such as `meta/muse-spark-1.2`.
+
+When the provider serving a request fails, Puter retries the request on the next provider that serves the same model, and you are billed for the attempt that answers. A request tries up to three providers. Providers that turn it away with a rate limit don't count toward the three, so a rate-limited request keeps moving down the list while providers remain. A streamed response that fails before it sends any output moves to the next provider the same way. If every provider turns the request away with a rate limit, Puter waits as long as the provider asks, up to 10 seconds, and tries them once more, starting with the provider it tried first. A longer wait returns `429 upstream_rate_limited` with the provider's wait, rounded up to whole seconds, in `retryAfter`. A rate limit that ends a stream after it has started arrives as an `error` event without `retryAfter`. Pass `fallback: false` to turn this off, so that a failure from the first provider tried is returned to you instead:
 
 ```js
 // Answered by Anthropic directly, or an error. Never sent to another provider.
@@ -371,7 +373,7 @@ const response = await puter.ai.chat('Hello', {
 });
 ```
 
-With `provider` set as well, the request is answered by that provider or fails. If that provider does not serve the model, the request fails with a `400` instead of going to another provider. The error is the same one you would get if every provider had failed, for example `400 upstream_provider_unavailable` or `429 upstream_rate_limited`.
+With `provider` set as well, or a `puterId` as the model, the request is answered by that provider or fails. If that provider does not serve the model, the request fails with `400 bad_request` instead of going to another provider. If that provider fails, the error is the same one you would get if every provider had failed, for example `400 upstream_provider_unavailable` or `429 upstream_rate_limited`.
 
 ## Service speed
 

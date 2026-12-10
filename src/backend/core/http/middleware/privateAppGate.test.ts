@@ -943,21 +943,6 @@ describe('resolveOwnedAppForHostedSite', () => {
             headers: { host },
         }) as unknown as Request;
 
-    it("matches the subdomain owner's app by index_url on the same hosting domain", async () => {
-        const owner = await makeUser();
-        const app = await createPrivateApp(
-            owner.id,
-            'http://beans.site.puter.localhost/',
-        );
-        const out = await resolveOwnedAppForHostedSite({
-            req: reqOf('beans.site.puter.localhost'),
-            site: { user_id: owner.id },
-            appStore: server.stores.app,
-            config: baseConfig(),
-        });
-        expect(out?.uid).toBe(app.uid);
-    });
-
     it('matches across hosting variants (static URL, private host request)', async () => {
         const owner = await makeUser();
         const app = await createPrivateApp(

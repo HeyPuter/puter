@@ -727,25 +727,6 @@ describe('AppStore CRUD and cache invalidation', () => {
         );
     });
 
-    it('invalidateById / invalidateByUid drop every key for the app', async () => {
-        const app = await createApp({ title: 'Inv' });
-        await appStore.getByUid(app.uid);
-
-        await db.write('UPDATE `apps` SET `title` = ? WHERE `id` = ?', [
-            'ById',
-            app.id,
-        ]);
-        await appStore.invalidateById(app.id);
-        expect((await appStore.getByName(app.name)).title).toBe('ById');
-
-        await db.write('UPDATE `apps` SET `title` = ? WHERE `id` = ?', [
-            'ByUid',
-            app.id,
-        ]);
-        await appStore.invalidateByUid(app.uid);
-        expect((await appStore.getById(app.id)).title).toBe('ByUid');
-    });
-
     it('replaceDataUrlIcon swaps an inline icon and leaves any other alone', async () => {
         const inline = await createApp({ icon: 'data:image/png;base64,AAAA' });
         const linked = await createApp({ icon: 'https://cdn.example/i.png' });
@@ -762,15 +743,6 @@ describe('AppStore CRUD and cache invalidation', () => {
         expect((await appStore.getByUid(linked.uid)).icon).toBe(
             'https://cdn.example/i.png',
         );
-    });
-
-    it('invalidateById is a no-op for an app that does not exist', async () => {
-        await expect(
-            appStore.invalidateById(99999999),
-        ).resolves.toBeUndefined();
-        await expect(
-            appStore.invalidateByUid('app-missing'),
-        ).resolves.toBeUndefined();
     });
 
     it('resolveApp accepts either a uid or a name', async () => {

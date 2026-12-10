@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: '26'
           cache: 'npm'
@@ -84,7 +84,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: '26'
           cache: 'npm'
@@ -146,7 +146,7 @@ jobs:
 
       - name: Set up Node.js
         if: needs.changes.outputs.puterjs == 'true'
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: '26'
           cache: 'npm'

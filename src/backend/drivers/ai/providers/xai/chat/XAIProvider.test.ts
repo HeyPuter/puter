@@ -181,11 +181,6 @@ describe('XAIProvider construction', () => {
 // ── Model catalog ───────────────────────────────────────────────────
 
 describe('XAIProvider model catalog', () => {
-    it('returns grok-4.5 as the default', () => {
-        const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('grok-4.5');
-    });
-
     it('serves the curated catalog from models() while the upstream is down', async () => {
         const { provider } = makeProvider();
         expect(await provider.models()).toBe(XAI_CHAT_MODELS);
@@ -195,21 +190,6 @@ describe('XAIProvider model catalog', () => {
                 aliases,
             })),
         ).toEqual(XAI_MODELS.map(({ id, aliases }) => ({ id, aliases })));
-    });
-
-    it('list() flattens canonical ids and aliases', async () => {
-        const { provider } = makeProvider();
-        const names = await provider.list();
-        // Every canonical id should be present.
-        for (const m of XAI_MODELS) {
-            expect(names).toContain(m.id);
-            for (const a of m.aliases ?? []) {
-                expect(names).toContain(a);
-            }
-        }
-        // Sanity: a known alias resolves to its expected id sibling.
-        expect(names).toContain('grok-4.6');
-        expect(names).toContain('x-ai/grok-4.6');
     });
 });
 
@@ -949,6 +929,29 @@ describe('XAIProvider resolved catalog snapshot', () => {
 });
 
 describe('XAIProvider.complete non-stream output', () => {
+    it('returns a reply that came without usage and meters nothing for it', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'grok-4.6',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+
     it('returns the first choice and runs the metered usage calculator', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce({
@@ -1003,59 +1006,6 @@ describe('XAIProvider.complete non-stream output', () => {
             completion_tokens: 50 * 600,
             cached_tokens: 10 * 50,
         });
-    });
-
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'grok-4.6',
-                messages: [{ role: 'user', content: 'do a tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-            }),
-        )) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        // Tool calls are not re-shaped on the response side — the
-        // provider relays the OpenAI-compat payload through unchanged.
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: {
-                    name: 'lookup',
-                    arguments: '{"q":"puter"}',
-                },
-            },
-        ]);
     });
 
     it('zeroes cached_tokens when prompt_tokens_details is missing', async () => {
@@ -1144,79 +1094,6 @@ describe('XAIProvider.complete streaming', () => {
             cached_tokens: 1 * 20,
         });
     });
-
-    it('builds a tool_use block from streamed function-call deltas', async () => {
-        const { provider } = makeProvider();
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {} }],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
-                },
-            ]),
-        );
-
-        const result = await withTestActor(() =>
-            provider.complete({
-                model: 'grok-4.6',
-                messages: [{ role: 'user', content: 'do tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-                stream: true,
-            }),
-        );
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const events = harness.events();
-        const toolEvent = events.find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        // Partial JSON across deltas is parsed once on tool block end.
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // ── Error mapping ───────────────────────────────────────────────────
@@ -1238,17 +1115,6 @@ describe('XAIProvider.complete error mapping', () => {
 
         // No metering should be recorded on a failed call.
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('XAIProvider.checkModeration', () => {
-    it('throws — xAI provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });
 

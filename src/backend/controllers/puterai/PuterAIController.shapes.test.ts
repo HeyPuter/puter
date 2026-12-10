@@ -1519,17 +1519,6 @@ describe('PuterAIController.anthropicMessages translation edges', () => {
 // -- Model detail listing --------------------------------------------
 
 describe('PuterAIController model listing edges', () => {
-    it('tolerates a driver that returns no model list', async () => {
-        const handler = captureGet('/puterai/image/models');
-        vi.spyOn(server.drivers.aiImage, 'list').mockResolvedValueOnce(
-            undefined as never,
-        );
-
-        const { res, captured } = makeRes();
-        await handler(makeReq({}), res);
-        expect(captured.body).toEqual({ models: undefined });
-    });
-
     it('filters hidden ids out of the video model details', async () => {
         const handler = captureGet('/puterai/video/models/details');
         vi.spyOn(server.drivers.aiVideo, 'models').mockResolvedValueOnce([

@@ -81,6 +81,20 @@ describe('perms appRootDir', () => {
         expect(mockReq).toHaveBeenCalledTimes(1);
     });
 
+    it('resolves undefined without prompting for a root dir only its own app may claim', async () => {
+        mockReq.mockResolvedValue({
+            error: true,
+            code: 'forbidden',
+            reason: 'app_mismatch',
+        });
+        const mod = makeModule(() => true);
+
+        expect(await requestReadAppRootDir.call(mod, 'app-other')).toBeUndefined();
+        expect(await requestWriteAppRootDir.call(mod, 'app-other')).toBeUndefined();
+        expect(mod.puter.ui.requestPermission).not.toHaveBeenCalled();
+        expect(mockReq).toHaveBeenCalledTimes(2);
+    });
+
     it('rejects a non-string, non-object app uid with a coded error', async () => {
         expect(() => appUidOf(42)).toThrow(PuterJSError);
         expect(() => appUidOf(42)).toThrow(/app_uid must be a string/);

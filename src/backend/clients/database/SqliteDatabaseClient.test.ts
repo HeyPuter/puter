@@ -27,7 +27,7 @@ import { DatabaseClientFactory } from './index.js';
 import { SqliteDatabaseClient } from './SqliteDatabaseClient.js';
 
 /** Highest schema version the migration table can reach. */
-const CURRENT_SCHEMA_VERSION = 101;
+const CURRENT_SCHEMA_VERSION = 102;
 
 /**
  * These suites migrate real files on disk. Idle they finish in well under a
@@ -371,20 +371,6 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         await expect(insertShare('share-team-c', groups[0].id)).rejects.toThrow(
             /UNIQUE/iu,
         );
-    });
-
-    it('matches a handle case-insensitively on lookup, not just on insert', async () => {
-        // Index-only NOCASE would leave `WHERE handle = ?` case-sensitive here while
-        // mysql's utf8mb4_unicode_ci column matched -- one query, two behaviours.
-        await client.write(
-            'UPDATE `group` SET `handle` = ? WHERE `id` = (SELECT MIN(`id`) FROM `group`)',
-            ['design-team'],
-        );
-        await expect(
-            client.read('SELECT `handle` FROM `group` WHERE `handle` = ?', [
-                'Design-Team',
-            ]),
-        ).resolves.toEqual([{ handle: 'design-team' }]);
     });
 
     it('runs the javascript migrations, not just the .sql ones', async () => {

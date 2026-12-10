@@ -234,8 +234,15 @@ export class AppStore extends PuterStore {
 
     // -- Reads --------------------------------------------------------
 
-    async getByUid(uid) {
-        return this.#getByProperty('uid', uid);
+    /**
+     * `primary` reads past the cache and replica, for a caller that must not
+     * act on their miss; the row it finds is cached.
+     *
+     * @param {string} uid
+     * @param {{ primary?: boolean }} [options]
+     */
+    async getByUid(uid, { primary = false } = {}) {
+        return this.#getByProperty('uid', uid, { primary });
     }
     async getById(id) {
         return this.#getByProperty('id', id);
@@ -1434,7 +1441,7 @@ export class AppStore extends PuterStore {
 
     // -- Internals ----------------------------------------------------
 
-    async #getByProperty(prop, value) {
+    async #getByProperty(prop, value, { primary = false } = {}) {
         // A text column compared with a number casts the column, so only `id`
         // takes a number.
         if (
@@ -1445,11 +1452,16 @@ export class AppStore extends PuterStore {
         if (prop === 'uid' && !isStorableUid(value)) return null;
         return this.#cache.get(
             this.#cache.key(prop, value),
-            async (primary) => {
-                const app = await this.#readFromDb(prop, value, { primary });
+            async (fromPrimary) => {
+                const app = await this.#readFromDb(prop, value, {
+                    primary: fromPrimary,
+                });
                 if (!app) return null;
-                return (await this.#withFiletypes([app], { primary }))[0];
+                return (
+                    await this.#withFiletypes([app], { primary: fromPrimary })
+                )[0];
             },
+            { primary },
         );
     }
 

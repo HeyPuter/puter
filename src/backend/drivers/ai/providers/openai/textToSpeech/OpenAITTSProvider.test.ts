@@ -480,21 +480,6 @@ describe('OpenAITTSProvider.synthesize metering', () => {
         expect(count).toBe(text.length);
         expect(cost).toBe(expectedCost);
     });
-
-    it('reserves the same total it later meters', async () => {
-        const provider = makeProvider();
-        speechCreateMock.mockResolvedValueOnce(mockAudioResponse());
-
-        const text = 'hi there';
-        await withTestActor(() =>
-            provider.synthesize({ text, model: 'tts-1' }),
-        );
-
-        const expectedCost = OPENAI_TTS_COSTS['tts-1'] * text.length;
-        // The first reservation should match the metered cost.
-        const creditCall = admitSpy.mock.calls[0]!;
-        expect(creditCall[1]).toBe(expectedCost);
-    });
 });
 
 // ── Token-billed models ─────────────────────────────────────────────

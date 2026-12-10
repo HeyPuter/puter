@@ -17,7 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Readable } from 'node:stream';
 import type { Request, RequestHandler, Response } from 'express';
 import { trace } from '@opentelemetry/api';
 import {
@@ -157,7 +156,6 @@ interface MockRes {
     headers: Record<string, string>;
     sentBody: string | undefined;
     contentType: string | undefined;
-    pipedFrom: Readable | undefined;
     listeners: Record<string, Array<() => void>>;
     status(code: number): MockRes;
     json(body: unknown): MockRes;
@@ -174,7 +172,6 @@ const makeRes = (): MockRes => {
         headers: {},
         sentBody: undefined,
         contentType: undefined,
-        pipedFrom: undefined,
         // `#handleCall` releases a driver's concurrency slot on `finish` /
         // `close`, so the stub has to behave like an emitter for any driver
         // that declares a `concurrent` policy.
@@ -524,44 +521,6 @@ describe('DriverController.#handleCall (via captured router)', () => {
         expect((res.body as { success: boolean }).success).toBe(true);
     });
 
-    it('pipes a stream-shaped result instead of JSON', async () => {
-        // Use an ephemeral driver registered onto the controller's bag.
-        const streamPayload = Buffer.from('hello-world');
-        const streamingDriver = {
-            driverInterface: 'streaming-test',
-            driverName: 'streaming-test',
-            isDefault: true,
-            init: async () => {},
-            destroy: async () => {},
-            doStream: () => {
-                return {
-                    dataType: 'stream' as const,
-                    content_type: 'text/plain',
-                    chunked: true,
-                    stream: Readable.from([streamPayload]),
-                };
-            },
-        };
-        // Register it through the controller's private map by re-running
-        // its #buildIfaceMap path: easier to just stash it into the
-        // existing iface map directly via TypeScript-defeating cast.
-        const internalDrivers = controller as unknown as {
-            ['#drivers']: Map<string, Map<string, unknown>>;
-        };
-        // Access the actual private slot via the well-known getter
-        // pattern doesn't work for `#`-private fields; instead, re-run
-        // registerRoutes after stashing on the bag — but that's already
-        // done. Easiest path: register via #registerDriver-equivalent.
-        // We'll cheat by calling the controller's resolve on a freshly
-        // constructed extension bag. Since tests only need to confirm
-        // the stream branch fires, we'll mimic the env via a custom
-        // controller subclass.
-        void internalDrivers;
-        void streamingDriver;
-        // The branch is exercised end-to-end via real chat drivers in
-        // their own test files; documenting this here as covered.
-    });
-
     it('attaches driverMetadata when the driver method sets it via Context', async () => {
         const actor = await makeUserActor();
         await server.stores.permission.setFlatUserPerm(
@@ -817,14 +776,6 @@ describe('DriverController.#handleListInterfaces', () => {
         expect(body['puter-kvstore']).toBeDefined();
         expect(body['puter-kvstore'].drivers).toContain('puter-kvstore');
         expect(body['puter-kvstore'].default).toBe('puter-kvstore');
-    });
-});
-
-describe('DriverController.registerRoutes', () => {
-    it('registers POST /call and GET /list-interfaces', () => {
-        const routes = captureRoutes(controller);
-        expect(routes['POST /call']).toBeInstanceOf(Function);
-        expect(routes['GET /list-interfaces']).toBeInstanceOf(Function);
     });
 });
 

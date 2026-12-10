@@ -306,6 +306,7 @@ export class KVStoreDriver extends PuterDriver {
         default: {
             limit: 400,
             window: 10_000,
+            workerScale: true,
             bySubscription: {
                 [DEFAULT_FREE_SUBSCRIPTION]: 400,
                 [DEFAULT_TEMP_SUBSCRIPTION]: 200,
@@ -320,6 +321,7 @@ export class KVStoreDriver extends PuterDriver {
             list: {
                 limit: 240,
                 window: 60_000,
+                workerScale: true,
                 bySubscription: {
                     [DEFAULT_FREE_SUBSCRIPTION]: 120,
                     [DEFAULT_TEMP_SUBSCRIPTION]: 60,
@@ -334,6 +336,7 @@ export class KVStoreDriver extends PuterDriver {
     readonly concurrent: DriverConcurrentConfig = {
         default: {
             limit: 30,
+            workerScale: true,
             bySubscription: {
                 [DEFAULT_FREE_SUBSCRIPTION]: 15,
                 [DEFAULT_TEMP_SUBSCRIPTION]: 8,
@@ -342,6 +345,7 @@ export class KVStoreDriver extends PuterDriver {
         methods: {
             list: {
                 limit: 5,
+                workerScale: true,
                 bySubscription: {
                     [DEFAULT_FREE_SUBSCRIPTION]: 3,
                     [DEFAULT_TEMP_SUBSCRIPTION]: 2,

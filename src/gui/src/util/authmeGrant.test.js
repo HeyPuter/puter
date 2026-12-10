@@ -273,6 +273,28 @@ describe('isDeploymentRedirect', () => {
         expect(isDeploymentRedirect('https://mcp.puter.com/oauth/callback', { ...PROD, relayOrigins: [] })).toBe(true);
     });
 
+    it('judges a configured relay by the host it forwards to', () => {
+        const relay = (host) => `https://mcp.puter.com/oauth/callback?flow=x&forwards_to=${host}`;
+        expect(isDeploymentRedirect(relay('api.puter.com'), PROD)).toBe(true);
+        expect(isDeploymentRedirect(relay('puter.com'), PROD)).toBe(true);
+        expect(isDeploymentRedirect(relay('dav.puter.com:443'), PROD)).toBe(true);
+        expect(isDeploymentRedirect(relay('API.puter.com.'), PROD)).toBe(true);
+        expect(isDeploymentRedirect(relay('client.example'), PROD)).toBe(false);
+        expect(isDeploymentRedirect(relay('127.0.0.1:33418'), PROD)).toBe(false);
+        expect(isDeploymentRedirect(relay('someone.puter.site'), PROD)).toBe(false);
+    });
+
+    it('refuses a relay forwarding to a loopback GUI under either scheme', () => {
+        const local = {
+            domain: 'puter.localhost',
+            guiOrigins: ['http://puter.localhost:4100'],
+            relayOrigins: ['http://localhost:8787'],
+        };
+        const relay = (host) => `http://localhost:8787/oauth/callback?flow=x&forwards_to=${host}`;
+        expect(isDeploymentRedirect(relay('puter.localhost:4100'), local)).toBe(true);
+        expect(isDeploymentRedirect(relay('localhost:33418'), local)).toBe(false);
+    });
+
     it('is false for loopback and for other sites', () => {
         expect(isDeploymentRedirect('http://localhost:4100/', PROD)).toBe(false);
         expect(isDeploymentRedirect('http://127.0.0.1:33418/callback', PROD)).toBe(false);
@@ -285,6 +307,57 @@ describe('isDeploymentRedirect', () => {
         const local = { domain: 'puter.localhost', guiOrigins: ['http://puter.localhost:4100'] };
         expect(isDeploymentRedirect('http://puter.localhost:4100/app/x', local)).toBe(true);
         expect(isDeploymentRedirect('http://localhost:4000/', local)).toBe(false);
+    });
+
+    it('treats a loopback host the same with or without a trailing dot', () => {
+        const local = {
+            guiOrigins: ['http://localhost:4100'],
+            relayOrigins: ['https://mcp.puter.com'],
+        };
+        const relay = (host) => `https://mcp.puter.com/oauth/callback?flow=x&forwards_to=${host}`;
+        for ( const host of ['localhost:33418', 'localhost.:33418'] ) {
+            expect(isDeploymentRedirect(`http://${host}/cb`, local)).toBe(false);
+            expect(isDeploymentRedirect(relay(host), local)).toBe(false);
+        }
+        for ( const host of ['localhost:4100', 'localhost.:4100'] ) {
+            expect(isDeploymentRedirect(`http://${host}/app/x`, local)).toBe(true);
+            expect(isDeploymentRedirect(relay(host), local)).toBe(true);
+        }
+    });
+
+    it('refuses hosts under a loopback deployment domain, with or without a trailing dot', () => {
+        const local = {
+            domain: 'puter.localhost',
+            guiOrigins: ['http://puter.localhost:4100'],
+            relayOrigins: ['https://mcp.puter.com'],
+        };
+        const relay = (host) => `https://mcp.puter.com/oauth/callback?flow=x&forwards_to=${host}`;
+        for ( const host of ['api.puter.localhost', 'dav.puter.localhost', 'demo.site.puter.localhost'] ) {
+            for ( const named of [`${host}:4100`, `${host}.:4100`] ) {
+                expect(isDeploymentRedirect(`http://${named}/x`, local)).toBe(true);
+                expect(isDeploymentRedirect(relay(named), local)).toBe(true);
+            }
+        }
+        expect(isDeploymentRedirect('https://puter.localhost.:4100/app/x', local)).toBe(true);
+        expect(isDeploymentRedirect('http://puter.localhost:5000/app/x', local)).toBe(true);
+        for ( const host of ['localhost:33418', 'localhost.:33418', '127.0.0.1:33418'] ) {
+            expect(isDeploymentRedirect(`http://${host}/cb`, local)).toBe(false);
+            expect(isDeploymentRedirect(relay(host), local)).toBe(false);
+        }
+    });
+
+    it('reads a configured domain with a port or a leading dot', () => {
+        const relay = 'https://mcp.puter.example/oauth/callback?flow=x&forwards_to=api.puter.example:8443';
+        for ( const domain of ['puter.example:8443', '.puter.example', ' Puter.Example '] ) {
+            const deployment = {
+                domain,
+                guiOrigins: ['https://puter.example:8443'],
+                relayOrigins: ['https://mcp.puter.example'],
+            };
+            expect(isDeploymentRedirect('https://api.puter.example:8443/x', deployment)).toBe(true);
+            expect(isDeploymentRedirect(relay, deployment)).toBe(true);
+            expect(isDeploymentRedirect('https://app.example/cb', deployment)).toBe(false);
+        }
     });
 
     it('falls back to the GUI hosts when no domain is configured', () => {

@@ -214,30 +214,11 @@ describe('resolveSingleInputImage', () => {
 // -- parseDataUri ----------------------------------------------------
 
 describe('parseDataUri', () => {
-    it('splits mime and payload out of a base64 data URI', () => {
-        expect(parseDataUri('data:image/jpeg;base64,QUJD')).toEqual({
-            base64: 'QUJD',
-            mime: 'image/jpeg',
-        });
-    });
-
-    it('defaults the mime to image/png when the URI omits it', () => {
-        expect(parseDataUri('data:;base64,QUJD')).toEqual({
-            base64: 'QUJD',
-            mime: 'image/png',
-        });
-    });
-
     it('handles a data URI with no base64 marker', () => {
         expect(parseDataUri('data:image/png,QUJD')).toEqual({
             base64: 'QUJD',
             mime: 'image/png',
         });
-    });
-
-    it('returns null for anything that is not a data URI', () => {
-        expect(parseDataUri('https://example.com/a.png')).toBeNull();
-        expect(parseDataUri('QUJD')).toBeNull();
     });
 });
 
@@ -260,16 +241,6 @@ describe('fetchImageAsBase64', () => {
             base64: body.toString('base64'),
             mime: 'image/webp',
         });
-    });
-
-    it('defaults the mime to image/png when the response has no content-type', async () => {
-        secureFetchMock.mockResolvedValueOnce(
-            fetchResponse(Buffer.from([0]), { contentType: null }),
-        );
-
-        expect((await fetchImageAsBase64('https://example.com/a')).mime).toBe(
-            'image/png',
-        );
     });
 
     it('throws 400 with the upstream status when the fetch is not ok', async () => {

@@ -2,8 +2,48 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 9, 2026
+
+- Changed the default model of [`puter.ai.chat()`](/AI/chat/) from `gpt-5.4-nano` to `gpt-6-luna`. To keep the earlier model, pass `model: 'gpt-5.4-nano'`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with `Model not found: undefined` when called without a `model`.
+- Removed the Azure OpenAI provider from [`puter.ai.chat()`](/AI/chat/). A call that names an `azure:` model, such as `azure:openai/gpt-5.4`, or sets `provider: 'azure-openai'` is answered by another provider that serves the model.
+
+## December 8, 2026
+
+- Fixed [`puter.ui.showOpenFilePicker()`](/UI/showOpenFilePicker/), [`puter.ui.showDirectoryPicker()`](/UI/showDirectoryPicker/), [`puter.ui.showSaveFilePicker()`](/UI/showSaveFilePicker/), [`puter.ui.showFontPicker()`](/UI/showFontPicker/), and [`puter.ui.showColorPicker()`](/UI/showColorPicker/) never settling in a Puter window when the user closed the sign-up prompt the picker showed first. Closing the prompt counts as cancelling the picker.
+- Fixed [`puter.ui.setMenubar()`](/UI/setMenubar/) in a Puter window keeping the first menubar an app set. Each call replaces the menubar.
+- Fixed [`puter.ui.socialShare()`](/UI/socialShare/) in a Puter window opening no dialog when called without `options`, and never settling. It resolves once the dialog is open.
+- Fixed puter.js throwing while it loads on a website whose URL has a `puter.parent_instance_id` parameter, which also left the page unable to take the token a sign-in popup sends back. Outside a Puter window, [`puter.ui.parentApp()`](/UI/parentApp/) returns `null`.
+- Fixed the deprecated `puter.perms.requestReadAppRootDir()` and `puter.perms.requestWriteAppRootDir()` prompting the user for another app's root directory, which an app can never get. They resolve `undefined` without a prompt, as [`puter.perms.request('appRootDir')`](/Perms/request/) refuses it.
+- Fixed [`puter.kv.list()`](/KV/list/) trimming whitespace from the start and end of `pattern`, which made `todo ` also match `todos` and kept keys that start with a space out of prefix listings. Whitespace is part of the prefix, so a space followed by `*` lists only keys that start with a space, and only a pattern made of spaces matches every key.
+- Fixed [`me.puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) whose first request finished without waiting for it. Deploy the worker again to get the fix.
+- Fixed [`puter.ai.listModels()`](/AI/listModels/), [`puter.fs.stat()`](/FS/stat/), [`puter.fs.readdir()`](/FS/readdir/), and [`puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) or another Cloudflare Worker when an earlier request ended before the same call finished. Deploy the worker again to get the fix.
+
+## December 4, 2026
+
+- Fixed [`puter.ai.chat()`](/AI/chat/) dropping the `top_p` and `service_tier` options. Both are now sent with the request, and an explicit `serviceSpeed` takes precedence over `service_tier`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when a model answered without reporting its token usage on a call that set `serviceSpeed`, or when an xAI or Azure-hosted model did so on any call. The call returns the response.
+
+## December 3, 2026
+
+- Changed [`puter.ai.chat()`](/AI/chat/) so a request that every provider turns away with a rate limit waits as long as the provider asks, up to 10 seconds, and tries once more instead of failing. See [Providers](/AI/chat/#providers).
+- Changed [`puter.ai.chat()`](/AI/chat/) so providers that turn a request away with a rate limit don't count toward its three attempts, and a streamed response that fails before it sends any output moves to the next provider that serves the model instead of ending with an error. See [Providers](/AI/chat/#providers).
+- Changed [`puter.ai.chat()`](/AI/chat/) so a `puterId` from [`puter.ai.listModels()`](/AI/listModels/), such as `openrouter:meta/muse-spark-1.2`, runs on that provider first, as if `provider` were set. If that provider doesn't serve the model, the other providers that do serve it answer instead. Other model names let Puter choose the provider. See [Providers](/AI/chat/#providers).
+- Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.
+- Fixed [`puter.hosting`](/Hosting/) methods rejecting a full host whose subdomain contains a hyphen, such as `my-site.puter.site`. The host is reduced to the subdomain label like any other full host.
+
+## December 2, 2026
+
+- Fixed streamed responses from the OpenAI-compatible `/puterai/openai/v1/chat/completions` endpoint leaving out the assistant `role` in the first chunk. The official OpenAI SDK's stream helpers, such as `chat.completions.stream()` and `finalChatCompletion()`, failed with `missing role for choice 0`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when an OpenRouter model, such as `openrouter:perplexity/sonar-reasoning-pro`, answered without reporting its token usage. The call returns the response.
+- Fixed the OpenAI-compatible Responses endpoint, `/puterai/openai/v1/responses`, reporting a reply that `max_output_tokens` cut off as `completed`. The response has `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`, and a streamed one ends with a `response.incomplete` event.
+- Fixed the OpenAI-compatible Responses endpoint leaving `reasoning` items out of `output` when you ask for `include: ["reasoning.encrypted_content"]`, and sending a `reasoning` item you pass back in `input` to the model inside a user message. It reaches the model as a `reasoning` input item, so `encrypted_content` carries the model's reasoning to the next turn.
+- Removed `openrouter:openai/gpt-5.2-chat`, which OpenRouter no longer serves. Use `openrouter:openai/gpt-5.2` instead.
+- Added limits on Puter files attached to one [`puter.ai.chat()`](/AI/chat/) request. A request can attach at most 1,500 files and 128 MiB of files combined. A request with more files fails with `400 bad_request`, and one whose files are larger combined fails with `413 input_too_large`. Neither request reaches the model. See [Rate Limits and Quotas](/rate-limits-and-quotas/#ai).
+
 ## December 1, 2026
 
+- Changed links from [`puter.fs.getShareLink()`](/FS/getShareLink/) to open Files on Puter with the file selected, instead of opening the app with the file. A `https://puter.com/app/<name>` link opens the Puter dashboard without opening the app.
 - Fixed calls such as [`puter.kv.set()`](/KV/set/) and [`puter.ai.chat()`](/AI/chat/) rejecting with a `ReferenceError` instead of asking the user to complete a pending account verification when the call is rejected with `phone_verification_required` or `card_verification_required`.
 
 ## November 30, 2026

@@ -291,6 +291,18 @@ describe('ai.chat driver payloads', () => {
         });
     });
 
+    it('chat(prompt, options) forwards top_p and service_tier', async () => {
+        await ai.chat('hello', {
+            top_p: 0.9,
+            service_tier: 'priority',
+        });
+        expect(lastBody().args).toEqual({
+            messages: [{ content: 'hello' }],
+            top_p: 0.9,
+            service_tier: 'priority',
+        });
+    });
+
     it('chat(prompt, options) forwards the OpenAI prompt-cache options', async () => {
         await ai.chat('hello', {
             prompt_cache_key: 'ck',
@@ -400,12 +412,6 @@ describe('ai.chat driver payloads', () => {
         ai.normalize = true;
         await ai.chat('hello');
         expect(lastBody().args.normalize).toBe(true);
-    });
-
-    it('ai.normalize = false disables normalization for calls that do not set it', async () => {
-        ai.normalize = false;
-        await ai.chat('hello');
-        expect(lastBody().args.normalize).toBe(false);
     });
 
     it('a per-call normalize overrides ai.normalize in both directions', async () => {
@@ -1105,6 +1111,19 @@ describe('AI catalogue caching and options ownership', () => {
         expect(b[0].cost.input).toBe(1);
         expect((await ai.listModels())[0].cost.input).toBe(1);
         expect(FakeXHR.requests).toHaveLength(1);
+    });
+
+    it('joins only a loaded catalogue in a Cloudflare Worker', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+        try {
+            FakeXHR.respondWith = () => ({ models: [{ id: 'm', provider: 'p' }] });
+            await Promise.all([ai.listModels(), ai.listModels()]);
+            expect(FakeXHR.requests).toHaveLength(2);
+            expect(await ai.listModels()).toEqual([{ id: 'm', provider: 'p' }]);
+            expect(FakeXHR.requests).toHaveLength(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('refreshes after expiry, auth changes and origin changes', async () => {

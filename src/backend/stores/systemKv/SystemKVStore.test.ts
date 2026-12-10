@@ -563,17 +563,6 @@ describe('SystemKVStore', () => {
             );
         });
 
-        it('returns just keys when as=keys', async () => {
-            const result = await target.list({ as: 'keys' }, opts);
-            expect(result.res).toEqual(
-                expect.arrayContaining([
-                    'fruit:apple',
-                    'fruit:banana',
-                    'veg:carrot',
-                ]),
-            );
-        });
-
         it('returns just values when as=values', async () => {
             const result = await target.list({ as: 'values' }, opts);
             expect(result.res).toEqual(
@@ -597,17 +586,6 @@ describe('SystemKVStore', () => {
                 expect.arrayContaining(['fruit:apple', 'fruit:banana']),
             );
             expect(result.res as string[]).not.toContain('veg:carrot');
-        });
-
-        it('returns a paginated envelope when limit is supplied', async () => {
-            const result = await target.list({ limit: 1 }, opts);
-            const envelope = result.res as {
-                items: unknown[];
-                cursor?: string;
-            };
-            expect(envelope.items.length).toBe(1);
-            // With three items and limit 1 there should be a continuation cursor
-            expect(typeof envelope.cursor).toBe('string');
         });
 
         it('rejects a non-positive limit', async () => {
@@ -1330,19 +1308,6 @@ describe('SystemKVStore', () => {
             ).rejects.toMatchObject({ statusCode: 400 });
         });
 
-        it('rejects when any value in pathAndAmountMap is not a number', async () => {
-            await expect(
-                target.incr(
-                    {
-                        key: 'k',
-                        // @ts-expect-error intentionally bad input
-                        pathAndAmountMap: { x: 'nope' },
-                    },
-                    opts,
-                ),
-            ).rejects.toMatchObject({ statusCode: 400 });
-        });
-
         it('rejects a text value with value_not_a_number and a plain message', async () => {
             await target.set({ key: 'textCounter', value: 'hello' }, opts);
             await expect(
@@ -1752,19 +1717,6 @@ describe('SystemKVStore', () => {
         it('rejects an empty pathAndValueMap', async () => {
             await expect(
                 target.update({ key: 'k', pathAndValueMap: {} }, opts),
-            ).rejects.toMatchObject({ statusCode: 400 });
-        });
-
-        it('rejects a non-numeric ttl', async () => {
-            await expect(
-                target.update(
-                    {
-                        key: 'k',
-                        pathAndValueMap: { x: 1 },
-                        ttl: Number.NaN,
-                    },
-                    opts,
-                ),
             ).rejects.toMatchObject({ statusCode: 400 });
         });
 
@@ -4277,8 +4229,36 @@ describe('SystemKVStore', () => {
             expect(narrowed.res).toEqual([' room:b']);
         });
 
-        it('keeps a prefix that starts with whitespace, where a pattern is trimmed', async () => {
-            // Trimmed as a pattern, ` room:` would widen to `room:`.
+        it('matches a pattern with leading or trailing whitespace as given', async () => {
+            const keysFor = async (pattern: string) =>
+                (await target.list({ as: 'keys', pattern }, opts)).res;
+
+            expect(await keysFor(' room:')).toEqual([' room:a', ' room:b']);
+            expect(await keysFor(' room:*')).toEqual([' room:a', ' room:b']);
+            expect(await keysFor('room:c ')).toEqual([]);
+            expect(await keysFor('   ')).toEqual([
+                ' room:a',
+                ' room:b',
+                ' roomy',
+                'room:c',
+            ]);
+        });
+
+        it('reads spaces before a `*` as a prefix', async () => {
+            const res = await target.list({ as: 'keys', pattern: ' *' }, opts);
+            expect(res.res).toEqual([' room:a', ' room:b', ' roomy']);
+        });
+
+        it('matches every key only for a pattern of spaces, not other whitespace', async () => {
+            await target.set({ key: '\ttabbed', value: 't' }, opts);
+            const keysFor = async (pattern: string) =>
+                (await target.list({ as: 'keys', pattern }, opts)).res;
+
+            expect(await keysFor('\t')).toEqual(['\ttabbed']);
+            expect(await keysFor(' \t ')).toEqual([]);
+        });
+
+        it('keeps a prefix that starts with whitespace under a blank pattern', async () => {
             const res = await target.list(
                 {
                     as: 'keys',

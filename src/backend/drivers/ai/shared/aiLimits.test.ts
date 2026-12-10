@@ -34,6 +34,7 @@ describe('AI_RATE_LIMIT', () => {
         expect(AI_RATE_LIMIT.default).toEqual({
             limit: 200,
             window: 10_000,
+            workerScale: true,
             bySubscription: {
                 [DEFAULT_FREE_SUBSCRIPTION]: 30,
                 [DEFAULT_TEMP_SUBSCRIPTION]: 20,
@@ -71,6 +72,7 @@ describe('AI_CONCURRENT', () => {
     it('pins the documented tier values', () => {
         expect(AI_CONCURRENT.default).toEqual({
             limit: 20,
+            workerScale: true,
             bySubscription: {
                 [DEFAULT_FREE_SUBSCRIPTION]: 3,
                 [DEFAULT_TEMP_SUBSCRIPTION]: 2,

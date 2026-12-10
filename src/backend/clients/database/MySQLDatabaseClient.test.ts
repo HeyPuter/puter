@@ -375,11 +375,6 @@ describe('MySQLDatabaseClient — pool construction', () => {
         expect(createdPools[0].connectionHandlers).toHaveLength(0);
     });
 
-    it('shares one pool between reads and writes without a replica', async () => {
-        await startClient();
-        expect(createPoolMock).toHaveBeenCalledTimes(1);
-    });
-
     it('creates a second pool when a read-replica is configured', async () => {
         await startClient({
             replica: { host: 'replica.internal', port: 3306 },

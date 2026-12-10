@@ -36,6 +36,7 @@ import { createAuthProbe } from './core/http/middleware/authProbe';
 import { createRequestContextMiddleware } from './core/http/middleware/requestContext';
 import { createFingerprintMiddleware } from './core/http/middleware/fingerprint';
 import { createErrorHandler } from './core/http/middleware/errorHandler';
+import { parseQueryString } from './core/http/requestQuery';
 import { createJsonBodyParser } from './core/http/middleware/jsonBody';
 import {
     createLargeJsonBodyParser,
@@ -293,6 +294,9 @@ export class PuterServer {
             'subdomain offset',
             subdomainOffsetForDomain(this.#config.domain),
         );
+        // Express re-parses `req.query` on every read, so dropping repeated
+        // keys has to happen in the parser itself.
+        this.#app.set('query parser', parseQueryString);
         this.#installGlobalMiddleware();
 
         // Instantiate drivers BEFORE controllers so controllers can receive
@@ -465,23 +469,6 @@ export class PuterServer {
         // until the hosting layer lands — it requires UA + context gating.
         this.#app.use((_req, res, next) => {
             res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-            next();
-        });
-
-        // -- Query param sanitization --------------------------------
-        // Strip non-primitive query values. Express 5's default simple
-        // parser mostly avoids these, but when `extended` qs is enabled
-        // (or a client tricks the parser) arrays/objects can sneak in.
-        this.#app.use((req, _res, next) => {
-            if (req.query) {
-                const allowed = ['string', 'number', 'boolean'];
-                for (const k of Object.keys(req.query)) {
-                    const v = req.query[k];
-                    if (v != null && !allowed.includes(typeof v)) {
-                        delete req.query[k];
-                    }
-                }
-            }
             next();
         });
 
@@ -915,12 +902,11 @@ export class PuterServer {
         this.#app.use(
             createErrorHandler({
                 onError: (err, req) => {
-                    // Page on 5xx only — skip 4xx HttpErrors, which are
+                    // Alarm on 5xx only — skip 4xx HttpErrors, which are
                     // expected client-caused failures. Non-HttpError values
-                    // are treated as unexpected 500s. De-dupe alarms by
-                    // route + error signature so a hot loop of the same
-                    // crash lands as a single alarm with N occurrences
-                    // instead of N pages.
+                    // are treated as unexpected 500s. The alarm id is route +
+                    // error signature, so a hot loop of the same crash lands
+                    // as a single alarm with N occurrences.
                     //
                     // FORCED_ALERT_CODES override the 5xx-only rule: a
                     // status < 500 still alarms if its legacyCode is in
@@ -928,7 +914,7 @@ export class PuterServer {
                     // even though we expose them as 4xx to users (e.g.
                     // sustained upstream provider rate limits). They are
                     // not our own crashes, so each maps to the severity and
-                    // chat channel it deserves rather than paging.
+                    // chat channel it deserves rather than `critical`.
                     //
                     // SKIP_ALERT_PREFIXES override the 5xx rule the other
                     // direction: an error tagged as caused by an upstream
@@ -1020,13 +1006,8 @@ export class PuterServer {
                                 ? actorUid(alarmActor)
                                 : undefined,
                         },
-                        // An unhandled server error is the one thing that
-                        // still pages on-call.
                         forcedSeverity ?? 'critical',
-                        // The id pins route + error signature, so repeats are
-                        // the same fault and belong on one incident.
                         {
-                            dedup: true,
                             ...(channel ? { channel } : {}),
                             ...(isHttp
                                 ? { summary: upstreamAlarmSummary(err) }

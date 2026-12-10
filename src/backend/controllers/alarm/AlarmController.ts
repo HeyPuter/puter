@@ -21,6 +21,7 @@ import type { Request, Response } from 'express';
 import { CALL_GROUP_PATTERN } from '../../clients/alarm/severity.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import { Controller, Get } from '../../core/http/decorators.js';
+import { isQueryKeyRepeated } from '../../core/http/requestQuery.js';
 import type { ActiveCall } from '../../services/alarm/AlarmCallService.js';
 import { PuterController } from '../types.js';
 
@@ -48,6 +49,11 @@ export class AlarmController extends PuterController {
         },
     })
     async listCalls(req: Request, res: Response): Promise<void> {
+        if (isQueryKeyRepeated(req, 'group')) {
+            throw new HttpError(400, 'Invalid `group`', {
+                legacyCode: 'bad_request',
+            });
+        }
         const { calls, complete } = await this.services.alarmCalls.listActive(
             parseGroup(req.query.group),
         );

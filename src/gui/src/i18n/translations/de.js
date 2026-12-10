@@ -69,7 +69,6 @@ const de = {
         delete_account: 'Konto löschen',
         delete_permanently: 'Dauerhaft löschen',
         deleting_file: 'Löschen von %%',
-        deploy_as_app: 'Als App bereitstellen',
         descending: 'Absteigend',
         desktop: 'Desktop',
         developers: 'Entwickler',

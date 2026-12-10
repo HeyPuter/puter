@@ -405,36 +405,7 @@ describe('LegacyFSController inline routes', () => {
     });
 });
 
-// -- readdir-subdomains + thumbnails ----------------------------------
-
-describe('LegacyFSController.readdirSubdomains', () => {
-    it('returns the caller-owned subdomain rows', async () => {
-        const { actor, userId } = await makeUser();
-        await server.clients.db.write(
-            'INSERT INTO `subdomains` (`uuid`, `subdomain`, `user_id`) VALUES (?, ?, ?)',
-            [uuidv4(), `sd-${Math.random().toString(36).slice(2, 8)}`, userId],
-        );
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.readdirSubdomains(makeReq({ actor }), res),
-        );
-        expect((captured.body as unknown[]).length).toBe(1);
-    });
-
-    it('returns nothing for an app-under-user actor', async () => {
-        const { actor, userId } = await makeUser();
-        await server.clients.db.write(
-            'INSERT INTO `subdomains` (`uuid`, `subdomain`, `user_id`) VALUES (?, ?, ?)',
-            [uuidv4(), `sd-${Math.random().toString(36).slice(2, 8)}`, userId],
-        );
-        const appActor = makeActor({ ...actor, app: { uid: `app-${uuidv4()}` } });
-        const { res, captured } = makeRes();
-        await withActor(appActor, () =>
-            controller.readdirSubdomains(makeReq({ actor: appActor }), res),
-        );
-        expect(captured.body).toEqual([]);
-    });
-});
+// -- thumbnails -------------------------------------------------------
 
 describe('LegacyFSController.updateFsentryThumbnail', () => {
     it('rejects a missing uid', async () => {
@@ -919,17 +890,6 @@ describe('LegacyFSController.updateFsentryThumbnail', () => {
 // -- suggest_apps / touch / readdir edges ------------------------------
 
 describe('LegacyFSController.suggestApps', () => {
-    it('returns suggestions for a resolvable entry', async () => {
-        const { actor, username } = await makeUser();
-        const path = `/${username}/Documents/suggest.txt`;
-        await writeFileEntry(actor, path, 'x');
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.suggestApps(makeReq({ body: { path }, actor }), res),
-        );
-        expect(Array.isArray(captured.body)).toBe(true);
-    });
-
     it('swallows an unresolvable selector and still answers', async () => {
         const { actor } = await makeUser();
         const { res, captured } = makeRes();
@@ -1682,34 +1642,252 @@ describe('LegacyFSController.writeFile operations', () => {
         });
     });
 
-    it('writes only the first file part of a multipart write', async () => {
-        const { actor, username } = await makeUser();
-        const path = `/${username}/Documents/first-part.txt`;
-        await writeFileEntry(actor, path, 'x');
-        const { query } = await signedFor(path);
-        const filePart = (content: string): MultipartPart => ({
-            kind: 'file',
-            name: 'file',
-            filename: 'part.txt',
-            content,
-        });
-
-        await withActor(actor, () =>
-            controller.writeFile(
-                multipartReq([filePart('first'), filePart('second-ignored')], {
-                    actor,
-                    query: { ...query, operation: 'write' },
-                }),
-                makeRes().res,
-            ),
-        );
-
+    const readStored = async (path: string): Promise<string> => {
         const stored = (await server.stores.fsEntry.getEntryByPath(path))!;
         const { body } = await server.services.fs.readContent(stored);
         const chunks: Buffer[] = [];
         for await (const chunk of body) chunks.push(Buffer.from(chunk));
-        expect(Buffer.concat(chunks).toString()).toBe('first');
+        return Buffer.concat(chunks).toString();
+    };
+
+    const filePart = (content: string): MultipartPart => ({
+        kind: 'file',
+        name: 'file',
+        filename: 'part.txt',
+        content,
     });
+
+    it('overwrites the signed file with the uploaded part', async () => {
+        const { actor, username } = await makeUser();
+        const path = `/${username}/Documents/overwrite.txt`;
+        await writeFileEntry(actor, path, 'x');
+        const { query } = await signedFor(path);
+        const { res, captured } = makeRes();
+        await withActor(actor, () =>
+            controller.writeFile(
+                multipartReq(
+                    [
+                        filePart('new-bytes'),
+                        { kind: 'field', name: 'name', value: 'ignored' },
+                    ],
+                    { actor, query: { ...query, operation: 'write' } },
+                ),
+                res,
+            ),
+        );
+        expect((captured.body as { path: string }).path).toBe(path);
+        expect(await readStored(path)).toBe('new-bytes');
+    });
+
+    it('streams a file larger than one buffered chunk intact', async () => {
+        const { actor, username } = await makeUser();
+        const path = `/${username}/Documents/streamed.bin`;
+        await writeFileEntry(actor, path, 'x');
+        const { query } = await signedFor(path);
+        const boundary = '----legacyFsStreamBoundary';
+        const chunk = Buffer.alloc(64 * 1024, 'z');
+        const chunkCount = 64; // 4 MiB, far past any stream buffer
+        async function* body() {
+            yield Buffer.from(
+                `--${boundary}\r\n` +
+                    'Content-Disposition: form-data; name="file"; filename="big.bin"\r\n' +
+                    'Content-Type: application/octet-stream\r\n\r\n',
+            );
+            for (let i = 0; i < chunkCount; i++) yield chunk;
+            yield Buffer.from(`\r\n--${boundary}--\r\n`);
+        }
+        const req = Readable.from(body()) as unknown as Request;
+        Object.assign(req, {
+            headers: {
+                'content-type': `multipart/form-data; boundary=${boundary}`,
+            },
+            query: { ...query, operation: 'write' },
+            body: {},
+            actor,
+        });
+        await withActor(actor, () =>
+            controller.writeFile(req, makeRes().res),
+        );
+        const stored = (await server.stores.fsEntry.getEntryByPath(path))!;
+        expect(stored.size).toBe(chunk.length * chunkCount);
+    });
+
+    it('refuses a write with a second file part and keeps the file unchanged', async () => {
+        const { actor, username } = await makeUser();
+        const path = `/${username}/Documents/two-files.txt`;
+        await writeFileEntry(actor, path, 'x');
+        const { query } = await signedFor(path);
+        await expect(
+            withActor(actor, () =>
+                controller.writeFile(
+                    multipartReq([filePart('first'), filePart('second')], {
+                        actor,
+                        query: { ...query, operation: 'write' },
+                    }),
+                    makeRes().res,
+                ),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 413,
+            message: 'Only one file per upload',
+        });
+        expect(await readStored(path)).toBe('x');
+    });
+
+    it('fails a write whose client disconnects mid-file and keeps the file unchanged', async () => {
+        const { actor, username } = await makeUser();
+        const path = `/${username}/Documents/disconnect.txt`;
+        await writeFileEntry(actor, path, 'x');
+        const { query } = await signedFor(path);
+        const boundary = '----legacyFsDisconnectBoundary';
+        async function* body() {
+            yield Buffer.from(
+                `--${boundary}\r\n` +
+                    'Content-Disposition: form-data; name="file"; filename="cut.bin"\r\n' +
+                    'Content-Type: application/octet-stream\r\n\r\n' +
+                    'partial',
+            );
+            throw new Error('socket hang up');
+        }
+        const req = Readable.from(body()) as unknown as Request;
+        Object.assign(req, {
+            headers: {
+                'content-type': `multipart/form-data; boundary=${boundary}`,
+            },
+            query: { ...query, operation: 'write' },
+            body: {},
+            actor,
+        });
+        await expect(
+            withActor(actor, () => controller.writeFile(req, makeRes().res)),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(await readStored(path)).toBe('x');
+    });
+
+    it('refuses a write with too many fields', async () => {
+        const { actor, username } = await makeUser();
+        const path = `/${username}/Documents/many-fields.txt`;
+        await writeFileEntry(actor, path, 'x');
+        const { query } = await signedFor(path);
+        const fields: MultipartPart[] = Array.from({ length: 17 }, (_, i) => ({
+            kind: 'field',
+            name: `f${i}`,
+            value: 'v',
+        }));
+        await expect(
+            withActor(actor, () =>
+                controller.writeFile(
+                    multipartReq([filePart('bytes'), ...fields], {
+                        actor,
+                        query: { ...query, operation: 'write' },
+                    }),
+                    makeRes().res,
+                ),
+            ),
+        ).rejects.toMatchObject({ statusCode: 413 });
+        expect(await readStored(path)).toBe('x');
+    });
+
+    it('refuses a write with a field over the size cap', async () => {
+        const { actor, username } = await makeUser();
+        const path = `/${username}/Documents/big-field.txt`;
+        await writeFileEntry(actor, path, 'x');
+        const { query } = await signedFor(path);
+        await expect(
+            withActor(actor, () =>
+                controller.writeFile(
+                    multipartReq(
+                        [
+                            {
+                                kind: 'field',
+                                name: 'name',
+                                value: 'a'.repeat(64 * 1024 + 1),
+                            },
+                            filePart('bytes'),
+                        ],
+                        { actor, query: { ...query, operation: 'write' } },
+                    ),
+                    makeRes().res,
+                ),
+            ),
+        ).rejects.toMatchObject({ statusCode: 413 });
+        expect(await readStored(path)).toBe('x');
+    });
+
+    const nonChildNames = ['nested/child.txt', '/abs', '..', '.', ''];
+
+    it.each(nonChildNames)(
+        'refuses a write into a directory named `%s`',
+        async (name) => {
+            const { actor, username } = await makeUser();
+            const dir = `/${username}/Documents`;
+            await server.services.fs.mkdir(actor.user!.id!, {
+                path: `${dir}/nested`,
+            });
+            const { query } = await signedFor(dir);
+            await expect(
+                withActor(actor, () =>
+                    controller.writeFile(
+                        multipartReq([filePart('bytes')], {
+                            actor,
+                            query: { ...query, operation: 'write' },
+                            body: { name },
+                        }),
+                        makeRes().res,
+                    ),
+                ),
+            ).rejects.toMatchObject({ statusCode: 400 });
+            expect(
+                await server.stores.fsEntry.getEntryByPath(
+                    `${dir}/nested/child.txt`,
+                ),
+            ).toBeNull();
+        },
+    );
+
+    it.each(nonChildNames)('refuses `mkdir` named `%s`', async (name) => {
+        const { actor, username } = await makeUser();
+        const dir = `/${username}/Documents`;
+        await server.services.fs.mkdir(actor.user!.id!, {
+            path: `${dir}/nested`,
+        });
+        await expect(
+            runOperation(actor, dir, 'mkdir', { name }),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(
+            await server.stores.fsEntry.getEntryByPath(
+                `${dir}/nested/child.txt`,
+            ),
+        ).toBeNull();
+    });
+
+    it.each([
+        ['rename', {}],
+        ['copy', { destination: 'Desktop' }],
+        ['move', { destination: 'Desktop' }],
+    ] as const)(
+        'refuses `%s` with a nested new_name',
+        async (operation, extra) => {
+            const { actor, username } = await makeUser();
+            const path = `/${username}/Documents/${operation}-nested.txt`;
+            await writeFileEntry(actor, path, 'x');
+            const body: Record<string, unknown> = {
+                new_name: 'sub/renamed.txt',
+            };
+            if ('destination' in extra) {
+                body.destination = `/${username}/${extra.destination}`;
+            }
+            await expect(
+                runOperation(actor, path, operation, body),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                message: 'Name cannot contain a slash',
+            });
+            expect(
+                await server.stores.fsEntry.getEntryByPath(path),
+            ).not.toBeNull();
+        },
+    );
 
     it('rejects a signed write when the owning account is suspended', async () => {
         const { actor, userId, username } = await makeUser();
@@ -1886,58 +2064,6 @@ describe('LegacyFSController.batch (multipart)', () => {
         ).toBe('write op missing `name`');
     });
 
-    it('creates a directory for a multipart mkdir op', async () => {
-        const { actor, username } = await makeUser();
-        const { res, captured } = makeRes();
-        await withActor(actor, () =>
-            controller.batch(
-                multipartReq(
-                    [
-                        {
-                            kind: 'field',
-                            name: 'operation',
-                            value: JSON.stringify({
-                                op: 'mkdir',
-                                path: `/${username}/Documents`,
-                                name: 'batch-dir',
-                            }),
-                        },
-                    ],
-                    { actor },
-                ),
-                res,
-            ),
-        );
-        expect(captured.statusCode).toBe(200);
-        expect(
-            await server.stores.fsEntry.getEntryByPath(
-                `/${username}/Documents/batch-dir`,
-            ),
-        ).not.toBeNull();
-    });
-
-    it('rejects the whole request when an operation field is not JSON', async () => {
-        const { actor } = await makeUser();
-        const { res } = makeRes();
-        await expect(
-            withActor(actor, () =>
-                controller.batch(
-                    multipartReq(
-                        [
-                            {
-                                kind: 'field',
-                                name: 'operation',
-                                value: '{nope',
-                            },
-                        ],
-                        { actor },
-                    ),
-                    res,
-                ),
-            ),
-        ).rejects.toBeInstanceOf(Error);
-    });
-
     it('refuses a multipart batch with more files or parts than it buffers', async () => {
         const { actor, username } = await makeUser();
         const files: MultipartPart[] = Array.from({ length: 65 }, (_, i) => ({
@@ -1975,6 +2101,40 @@ describe('LegacyFSController.batch (multipart)', () => {
                 `/${username}/Documents/too-many-0`,
             ),
         ).toBeNull();
+    });
+
+    it('accepts a multipart batch of exactly its part limit', async () => {
+        const { actor, username } = await makeUser();
+        const filler: MultipartPart[] = Array.from({ length: 255 }, () => ({
+            kind: 'field',
+            name: 'socket_id',
+            value: 'sock-1',
+        }));
+        await withActor(actor, () =>
+            controller.batch(
+                multipartReq(
+                    [
+                        ...filler,
+                        {
+                            kind: 'field',
+                            name: 'operation',
+                            value: JSON.stringify({
+                                op: 'mkdir',
+                                path: `/${username}/Documents`,
+                                name: 'at-part-limit',
+                            }),
+                        },
+                    ],
+                    { actor },
+                ),
+                makeRes().res,
+            ),
+        );
+        expect(
+            await server.stores.fsEntry.getEntryByPath(
+                `/${username}/Documents/at-part-limit`,
+            ),
+        ).not.toBeNull();
     });
 
     it('ignores unrelated multipart fields', async () => {

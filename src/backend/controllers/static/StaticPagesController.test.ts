@@ -23,6 +23,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { PuterRouter } from '../../core/http/PuterRouter.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
+import type { IConfig } from '../../types.js';
+import { unsubscribeUrl } from '../../util/unsubscribeLink.js';
 
 // ── Test harness ────────────────────────────────────────────────────
 //
@@ -228,55 +230,118 @@ describe('StaticPagesController GET /sitemap.xml', () => {
 
 // ── /unsubscribe ────────────────────────────────────────────────────
 
-describe('StaticPagesController GET /unsubscribe', () => {
-    it('renders an error when user_uuid is missing', async () => {
-        const { res, captured } = makeRes();
-        await callRoute('get', '/unsubscribe', makeReq({}), res);
-        expect(String(captured.body)).toContain('user_uuid is required');
-    });
+/** The query a signed unsubscribe link carries for `uuid`. */
+const signedQuery = (uuid: string) => {
+    const secret = (
+        server.controllers.staticPages as unknown as { config: IConfig }
+    ).config.jwt_secret_v2;
+    const url = new URL(unsubscribeUrl('https://test.local', uuid, secret));
+    return Object.fromEntries(url.searchParams) as {
+        user_uuid: string;
+        token: string;
+    };
+};
 
-    it('renders an error when the user does not exist', async () => {
+const isUnsubscribed = async (id: number) =>
+    Boolean((await server.stores.user.getById(id))?.unsubscribed);
+
+describe('StaticPagesController /unsubscribe', () => {
+    it('asks on GET and leaves the account subscribed', async () => {
+        const user = await makeUser({ unsubscribed: 0 });
+        const query = signedQuery(user.uuid);
         const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/unsubscribe',
-            makeReq({
-                query: { user_uuid: '00000000-0000-0000-0000-000000000000' },
-            }),
-            res,
+        await callRoute('get', '/unsubscribe', makeReq({ query }), res);
+
+        const body = String(captured.body);
+        expect(body).toContain('<form method="post"');
+        expect(body).toContain(
+            `action="/unsubscribe?user_uuid=${user.uuid}&amp;token=${query.token}"`,
         );
-        expect(String(captured.body)).toContain('User not found');
+        expect(await isUnsubscribed(user.id)).toBe(false);
     });
 
-    it('flips unsubscribed=1 on the real user row', async () => {
+    it('unsubscribes on POST with a valid token', async () => {
         const user = await makeUser({ unsubscribed: 0 });
         const { res, captured } = makeRes();
         await callRoute(
-            'get',
+            'post',
             '/unsubscribe',
-            makeReq({ query: { user_uuid: user.uuid } }),
+            makeReq({ query: signedQuery(user.uuid) }),
             res,
         );
         expect(String(captured.body)).toContain(
             'You have successfully unsubscribed from notification and marketing emails',
         );
         expect(String(captured.body)).toContain('/dashboard#account');
-        const refreshed = await server.stores.user.getById(user.id);
-        // User store stores booleans as 1/0 in sqlite; both forms are accepted.
-        expect(Boolean(refreshed?.unsubscribed)).toBe(true);
+        expect(await isUnsubscribed(user.id)).toBe(true);
     });
 
-    it('reports already-unsubscribed without re-writing', async () => {
+    it('reports already-unsubscribed on GET', async () => {
         const user = await makeUser({ unsubscribed: 1 });
         const { res, captured } = makeRes();
         await callRoute(
             'get',
             '/unsubscribe',
-            makeReq({ query: { user_uuid: user.uuid } }),
+            makeReq({ query: signedQuery(user.uuid) }),
             res,
         );
         expect(String(captured.body)).toContain('already unsubscribed');
-        expect(String(captured.body)).toContain('/dashboard#account');
+        expect(String(captured.body)).not.toContain('<form');
+    });
+
+    it('renders an error for a valid token whose user is gone', async () => {
+        const { res, captured } = makeRes();
+        await callRoute(
+            'post',
+            '/unsubscribe',
+            makeReq({ query: signedQuery(uuidv4()) }),
+            res,
+        );
+        expect(String(captured.body)).toContain('User not found');
+    });
+
+    const refused: [string, (uuid: string) => Record<string, string>][] = [
+        ['a uuid-only link', (uuid) => ({ user_uuid: uuid })],
+        [
+            'a tampered token',
+            (uuid) => {
+                const query = signedQuery(uuid);
+                const flipped = query.token[0] === 'A' ? 'B' : 'A';
+                return { ...query, token: flipped + query.token.slice(1) };
+            },
+        ],
+        [
+            "another account's token",
+            (uuid) => ({
+                user_uuid: uuid,
+                token: signedQuery(uuidv4()).token,
+            }),
+        ],
+        ['an empty token', (uuid) => ({ user_uuid: uuid, token: '' })],
+        ['no user_uuid', (uuid) => ({ token: signedQuery(uuid).token })],
+    ];
+
+    describe.each(['get', 'post'])('%s', (method) => {
+        it.each(refused)(
+            'changes nothing for %s and points to account settings',
+            async (_what, query) => {
+                const user = await makeUser({ unsubscribed: 0 });
+                const { res, captured } = makeRes();
+                await callRoute(
+                    method,
+                    '/unsubscribe',
+                    makeReq({ query: query(user.uuid) }),
+                    res,
+                );
+                expect(captured.statusCode).toBe(403);
+                const body = String(captured.body);
+                expect(body).toContain("This unsubscribe link isn't valid");
+                expect(body).toContain('/action/login');
+                expect(body).toContain('/dashboard#account');
+                expect(body).not.toContain('<form');
+                expect(await isUnsubscribed(user.id)).toBe(false);
+            },
+        );
     });
 });
 

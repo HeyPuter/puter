@@ -1181,6 +1181,7 @@ export class PermissionService extends PuterService {
         issuer: Actor,
         groupUid: string,
         prefixes: string[],
+        options: { primary?: boolean } = {},
     ): Promise<string[]> {
         if (!issuer.user?.id || prefixes.length === 0) return [];
         const groupId = await this.stores.permission.resolveGroupId(groupUid);
@@ -1189,6 +1190,7 @@ export class PermissionService extends PuterService {
             await this.stores.permission.queryIssuerGroupPermsByPrefixes(
                 [{ issuerUserId: issuer.user.id, groupId }],
                 prefixes,
+                options,
             );
         return rows.map((row) => row.permission);
     }

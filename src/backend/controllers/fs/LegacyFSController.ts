@@ -22,6 +22,7 @@ import Busboy from 'busboy';
 import type { NextFunction, Request, Response } from 'express';
 import { contentType as contentTypeFromMime } from 'mime-types';
 import { posix as pathPosix } from 'node:path';
+import { finished, Readable } from 'node:stream';
 import {
     assertResolvedActor,
     isAccessTokenActor,
@@ -58,6 +59,7 @@ import { APP_ICON_SIZES } from '../../util/appIcon.js';
 import { toAppSummary } from '../../util/appView.js';
 import { awaitLater, runWithConcurrencyLimit } from '../../util/concurrency.js';
 import {
+    assertChildName,
     joinChildPath,
     normalizeAbsolutePath,
     splitParentAndName,
@@ -67,6 +69,10 @@ import {
     appDataRootPath,
     appDataScopeForActor,
 } from '../../services/permission/appDataScopes.js';
+import {
+    FS_ACCESS_MODES,
+    isFsAccessMode,
+} from '../../services/permission/fsPathPermission.js';
 import { clientParentUid } from '../../services/fs/rootListing.js';
 import {
     buildHostedBackingDenial,
@@ -94,6 +100,10 @@ import {
     FS_SIGNED_CONCURRENT,
     FS_SIGNED_READ_LIMIT,
     FS_SIGNED_WRITE_LIMIT,
+    FS_SIGNED_WRITE_MAX_BODY_SIZE,
+    FS_SIGNED_WRITE_MAX_FIELD_SIZE,
+    FS_SIGNED_WRITE_MAX_FIELDS,
+    FS_SIGNED_WRITE_MAX_FILE_SIZE,
     FS_STAT_LIMIT,
     FS_THUMBNAIL_LIMIT,
 } from './limits.js';
@@ -176,6 +186,143 @@ const malformedMultipart = (err: unknown): HttpError =>
               `Malformed multipart body${err instanceof Error ? `: ${err.message}` : ''}`,
               { legacyCode: 'bad_request' },
           );
+
+const tooLarge = (message: string): HttpError =>
+    new HttpError(413, message, { legacyCode: 'too_large' });
+
+interface SignedUploadBody {
+    /** Resolves when the file part arrives. */
+    file: Promise<{ content: Readable; mimeType?: string }>;
+    /** Why the body was refused, once it has been. */
+    failure: () => Error | null;
+    /** Stops parsing and discards the rest of the body. */
+    abort: () => void;
+}
+
+/**
+ * Streams the single file part of a `/writeFile` body as it is read. `content`
+ * ends only once the whole body has parsed within the limits; a refused body
+ * makes its next read throw instead, so nothing is stored short.
+ */
+function receiveSignedUpload(req: Request): SignedUploadBody {
+    let failure: Error | null = null;
+    let bb: ReturnType<typeof Busboy> | undefined;
+    let fileStream: Readable | undefined;
+    let content: Readable | undefined;
+    let bodyBytes = 0;
+    let onFile!: (file: { content: Readable; mimeType?: string }) => void;
+    let onRefused!: (err: Error) => void;
+    const file = new Promise<{ content: Readable; mimeType?: string }>(
+        (resolve, reject) => {
+            onFile = resolve;
+            onRefused = reject;
+        },
+    );
+    let onSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+        onSettled = resolve;
+    });
+
+    const stopReading = () => {
+        req.off('data', countBodyBytes);
+        if (bb) req.unpipe(bb);
+        req.resume();
+    };
+    const abort = () => {
+        stopReading();
+        fileStream?.destroy();
+        content?.destroy();
+        // Busboy can't close once unpiped; release a read waiting on it.
+        onSettled();
+    };
+    const fail = (err: Error) => {
+        if (failure) return;
+        failure = err;
+        fileStream?.destroy(err);
+        stopReading();
+        onSettled();
+        onRefused(err);
+    };
+    const countBodyBytes = (chunk: Buffer) => {
+        bodyBytes += chunk.length;
+        if (bodyBytes > FS_SIGNED_WRITE_MAX_BODY_SIZE) {
+            fail(tooLarge('Multipart upload body is too large'));
+        }
+    };
+    const handle = () => ({ file, failure: () => failure, abort });
+
+    try {
+        bb = Busboy({
+            headers: req.headers,
+            limits: {
+                files: 1,
+                // Busboy reports truncation at the configured size.
+                fileSize: FS_SIGNED_WRITE_MAX_FILE_SIZE + 1,
+                fields: FS_SIGNED_WRITE_MAX_FIELDS,
+                fieldSize: FS_SIGNED_WRITE_MAX_FIELD_SIZE + 1,
+                parts: FS_SIGNED_WRITE_MAX_FIELDS + 2,
+            },
+        });
+    } catch (err) {
+        // Missing boundary or unparseable content-type.
+        fail(malformedMultipart(err));
+        return handle();
+    }
+
+    bb.on('file', (_fieldName, stream: Readable, info) => {
+        fileStream = stream;
+        stream.on('limit', () =>
+            fail(
+                tooLarge(`File exceeds ${FS_SIGNED_WRITE_MAX_FILE_SIZE} bytes`),
+            ),
+        );
+        stream.on('error', (err: Error) => fail(malformedMultipart(err)));
+        async function* chunks() {
+            for await (const chunk of stream) yield chunk as Buffer;
+            await settled;
+            if (failure) throw failure;
+        }
+        content = Readable.from(chunks(), { objectMode: false });
+        onFile({
+            content,
+            mimeType:
+                typeof info?.mimeType === 'string' ? info.mimeType : undefined,
+        });
+    });
+    bb.on('filesLimit', () => fail(tooLarge('Only one file per upload')));
+    bb.on('partsLimit', () => fail(tooLarge('Too many multipart parts')));
+    bb.on('fieldsLimit', () =>
+        fail(tooLarge(`Too many fields (max ${FS_SIGNED_WRITE_MAX_FIELDS})`)),
+    );
+    bb.on('field', (fieldName, _value, info) => {
+        if (info?.valueTruncated) {
+            fail(
+                tooLarge(
+                    `\`${fieldName}\` field exceeds ${FS_SIGNED_WRITE_MAX_FIELD_SIZE} bytes`,
+                ),
+            );
+        }
+    });
+    bb.on('close', () => {
+        if (failure) return;
+        onSettled();
+        // No-op once the file part has arrived.
+        onRefused(
+            new HttpError(400, 'No file uploaded', {
+                legacyCode: 'bad_request',
+            }),
+        );
+    });
+    bb.on('error', (err) => fail(malformedMultipart(err)));
+    // A client that disconnects, even before parsing starts, never lets busboy
+    // close.
+    finished(req, (err) => {
+        if (err) fail(malformedMultipart(err));
+    });
+    req.on('data', countBodyBytes);
+    req.pipe(bb);
+    return handle();
+}
 
 // -- Controller ------------------------------------------------------
 
@@ -1512,10 +1659,7 @@ export class LegacyFSController extends PuterController {
                     typeof body.name === 'string'
                         ? body.name
                         : `upload-${Date.now()}`;
-                targetPath =
-                    targetEntry.path === '/'
-                        ? `/${name}`
-                        : `${targetEntry.path}/${name}`;
+                targetPath = joinChildPath(targetEntry.path, name);
                 await assertCanCreate(
                     this.services.acl,
                     callerActor,
@@ -1554,20 +1698,21 @@ export class LegacyFSController extends PuterController {
         // ACL on the affected paths — mirroring the unsigned counterparts above.
         const record = asRecord(req.body);
         if (operation === 'mkdir') {
+            const folderName =
+                typeof record.name === 'string'
+                    ? record.name
+                    : `folder-${Date.now()}`;
+            const path = targetEntry.isDir
+                ? joinChildPath(targetEntry.path, folderName)
+                : targetEntry.path;
             await assertAccess(
                 this.services.acl,
                 callerActor,
                 targetEntry.path,
                 'write',
             );
-            const folderName =
-                typeof record.name === 'string'
-                    ? record.name
-                    : `folder-${Date.now()}`;
             const entry = await this.services.fs.mkdir(userId, {
-                path: targetEntry.isDir
-                    ? `${targetEntry.path === '/' ? '' : targetEntry.path}/${folderName}`
-                    : targetEntry.path,
+                path,
                 dedupeName: true,
             });
             await this.#emitGuiEvent('outer.gui.item.added', entry);
@@ -1586,6 +1731,7 @@ export class LegacyFSController extends PuterController {
                 throw new HttpError(400, '`new_name` required', {
                     legacyCode: 'bad_request',
                 });
+            assertChildName(newName);
             await assertAccess(
                 this.services.acl,
                 callerActor,
@@ -1632,6 +1778,11 @@ export class LegacyFSController extends PuterController {
                 throw new HttpError(400, '`destination` required', {
                     legacyCode: 'bad_request',
                 });
+            const newName =
+                typeof record.new_name === 'string'
+                    ? record.new_name
+                    : undefined;
+            if (newName !== undefined) assertChildName(newName);
             const destinationParent = await resolveV1Selector(
                 this.stores.fsEntry,
                 destRef,
@@ -1652,10 +1803,7 @@ export class LegacyFSController extends PuterController {
             const result = await this.services.fs[method](userId, {
                 source: targetEntry,
                 destinationParent,
-                newName:
-                    typeof record.new_name === 'string'
-                        ? record.new_name
-                        : undefined,
+                newName,
                 overwrite: getBoolean(record, 'overwrite') ?? false,
                 dedupeName: getBoolean(record, 'dedupe_name') ?? false,
             });
@@ -1951,15 +2099,17 @@ export class LegacyFSController extends PuterController {
 
         const subjectRef = body.subject;
         const appRef = body.app;
-        const mode = (getString(body, 'mode') ?? 'read') as
-            | 'see'
-            | 'list'
-            | 'read'
-            | 'write';
+        const mode = body.mode ?? 'read';
         if (!subjectRef || !appRef)
             throw new HttpError(400, '`subject` and `app` are required', {
                 legacyCode: 'bad_request',
             });
+        if (!isFsAccessMode(mode))
+            throw new HttpError(
+                400,
+                `\`mode\` must be one of: ${FS_ACCESS_MODES.join(', ')}`,
+                { legacyCode: 'bad_request' },
+            );
 
         // A missing subject and one the caller can't see get the same 404,
         // so this can't be used to probe for other users' entries.
@@ -2070,78 +2220,24 @@ export class LegacyFSController extends PuterController {
         userId: number,
         targetPath: string,
     ): Promise<{ fsEntry: import('../../stores/fs/FSEntry.js').FSEntry }> {
-        // Parse the first `file` part via busboy and stream it into write.
-        const { Readable: NodeReadable } = await import('node:stream');
-        return new Promise((resolve, reject) => {
-            const bb = Busboy({ headers: req.headers });
-            let dispatched = false;
-            let writePromise: Promise<unknown> | null = null;
-            let size = 0;
-
-            bb.on('field', () => {
-                // Fields are ignored — only the file stream matters here.
+        const upload = receiveSignedUpload(req);
+        const { content, mimeType } = await upload.file;
+        try {
+            const { fsEntry } = await this.services.fs.write(userId, {
+                fileMetadata: {
+                    path: targetPath,
+                    size: 0, // unknown; counted as the stream uploads
+                    ...(mimeType ? { contentType: mimeType } : {}),
+                    overwrite: true,
+                },
+                fileContent: content,
             });
-            bb.on('file', (_fieldName, fileStream, info) => {
-                if (dispatched) {
-                    fileStream.resume();
-                    return;
-                }
-                dispatched = true;
-                const passthrough = new NodeReadable({
-                    read() {
-                        // no-op; data pushed from the busboy file stream.
-                    },
-                });
-                fileStream.on('data', (chunk: Buffer) => {
-                    size += chunk.length;
-                    passthrough.push(chunk);
-                });
-                fileStream.on('end', () => passthrough.push(null));
-                fileStream.on('error', (err: Error) =>
-                    passthrough.destroy(err),
-                );
-
-                const contentType =
-                    info && typeof info.mimeType === 'string'
-                        ? info.mimeType
-                        : undefined;
-                writePromise = this.services.fs
-                    .write(userId, {
-                        fileMetadata: {
-                            path: targetPath,
-                            size: 0, // real size accumulates as stream drains
-                            ...(contentType ? { contentType } : {}),
-                            overwrite: true,
-                        },
-                        fileContent: passthrough,
-                    })
-                    .then((response) => {
-                        resolve({ fsEntry: response.fsEntry });
-                    })
-                    .catch(reject);
-            });
-            bb.on('close', () => {
-                if (!dispatched) {
-                    reject(
-                        new HttpError(400, 'No file uploaded', {
-                            legacyCode: 'bad_request',
-                        }),
-                    );
-                    return;
-                }
-                if (!writePromise) {
-                    reject(
-                        new HttpError(500, 'Write did not dispatch', {
-                            legacyCode: 'internal_error',
-                        }),
-                    );
-                }
-                // size is logged only; fsService.write handles quota/size.
-                void size;
-            });
-            bb.on('error', (err) => reject(err));
-            req.pipe(bb);
-        });
+            return { fsEntry };
+        } catch (err) {
+            upload.abort();
+            // A refused body fails the write with it; report why it was refused.
+            throw upload.failure() ?? err;
+        }
     }
 
     // -- Batch route -----------------------------------------------------
@@ -2480,10 +2576,6 @@ export class LegacyFSController extends PuterController {
                 parseError = err;
                 files.length = 0;
             };
-            const tooLarge = (message: string) =>
-                new HttpError(413, message, {
-                    legacyCode: 'too_large' as never,
-                });
             const reserve = (bytes: number): boolean => {
                 totalBufferedBytes += bytes;
                 if (totalBufferedBytes <= BATCH_MAX_TOTAL_SIZE) return true;
@@ -2499,10 +2591,12 @@ export class LegacyFSController extends PuterController {
                 bb = Busboy({
                     headers: req.headers,
                     limits: {
-                        fileSize: BATCH_MAX_FILE_SIZE,
+                        // Busboy trips `fileSize`, `parts` and `fieldSize` on
+                        // reaching them, so each is one past the published cap.
+                        fileSize: BATCH_MAX_FILE_SIZE + 1,
                         files: BATCH_MAX_FILES,
-                        parts: BATCH_MAX_PARTS,
-                        fieldSize: BATCH_MAX_FIELD_SIZE,
+                        parts: BATCH_MAX_PARTS + 1,
+                        fieldSize: BATCH_MAX_FIELD_SIZE + 1,
                     },
                 });
             } catch (err) {
@@ -2583,7 +2677,6 @@ export class LegacyFSController extends PuterController {
                     }
                     chunks.push(chunk);
                 });
-                // Busboy emits `limit` after the first byte past `fileSize`.
                 stream.on('limit', () => {
                     chunks.length = 0;
                     fail(
@@ -2632,10 +2725,8 @@ export class LegacyFSController extends PuterController {
               ? body.ops
               : [];
         if (ops.length > BATCH_MAX_OPS) {
-            throw new HttpError(
-                413,
+            throw tooLarge(
                 `Too many operations in batch (max ${BATCH_MAX_OPS})`,
-                { legacyCode: 'too_large' as never },
             );
         }
         return ops;

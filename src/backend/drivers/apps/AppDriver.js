@@ -46,6 +46,7 @@ import {
     openIdCursor,
     sealCursor,
 } from '../../util/pagination.js';
+import { isReservedAppName } from '../../util/reservedAppNames.js';
 import {
     validateArrayOfStrings,
     validateBool,
@@ -79,10 +80,6 @@ const APP_WRITE_LIMIT = {
 };
 
 const APP_NAME_REGEX = /^[a-zA-Z0-9_-]+$/;
-// The app an origin's first sign-in creates is named after its `app-<uuid>`
-// uid, so new names of that shape are refused.
-const RESERVED_APP_NAME_REGEX =
-    /^app-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APP_NAME_MAX_LEN = 100;
 const APP_TITLE_MAX_LEN = 100;
 const APP_DESCRIPTION_MAX_LEN = 7000;
@@ -239,6 +236,7 @@ export class AppDriver extends PuterDriver {
         );
         const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
             object,
+            indexUrl: fields.index_url,
             options,
             user: actor.user,
             customSite,
@@ -461,6 +459,7 @@ export class AppDriver extends PuterDriver {
             );
             const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
                 object,
+                indexUrl: fields.index_url,
                 options: undefined,
                 user: actor.user,
                 sourceAppUid: app.uid,
@@ -602,7 +601,7 @@ export class AppDriver extends PuterDriver {
             maxLen: APP_NAME_MAX_LEN,
             regex: APP_NAME_REGEX,
         });
-        if (RESERVED_APP_NAME_REGEX.test(name)) return false;
+        if (isReservedAppName(name)) return false;
         return !(await this.appStore.existsByName(name));
     }
 
@@ -620,13 +619,11 @@ export class AppDriver extends PuterDriver {
             });
             if (
                 out.name !== existing?.name &&
-                RESERVED_APP_NAME_REGEX.test(out.name ?? '')
+                isReservedAppName(out.name ?? '')
             ) {
-                throw new HttpError(
-                    400,
-                    '`name` cannot have the form of an app uid',
-                    { legacyCode: 'bad_request' },
-                );
+                throw new HttpError(400, '`name` is reserved', {
+                    legacyCode: 'bad_request',
+                });
             }
         }
         if (isCreate || object.title !== undefined) {
@@ -651,7 +648,11 @@ export class AppDriver extends PuterDriver {
                 required: isCreate,
                 protocols: WEB_AND_EXTENSION_PROTOCOLS,
             });
-            if (out.index_url) out.index_url = new URL(out.index_url).href;
+            if (out.index_url) {
+                out.index_url = await this.#withoutHostedTrailingDot(
+                    new URL(out.index_url).href,
+                );
+            }
             // A value equal to the stored one after normalization is
             // unchanged: drop it so legacy spellings stay as stored and
             // skip the host checks (migration-seeded builtins carry
@@ -906,6 +907,23 @@ export class AppDriver extends PuterDriver {
     }
 
     /**
+     * `indexUrl` without a trailing dot on its host when it is hosted by us
+     * (custom domains included), so it is stored in the spelling lookups use.
+     * Any other URL is returned as given.
+     */
+    async #withoutHostedTrailingDot(indexUrl) {
+        const parsed = URL.parse(indexUrl);
+        const host = parsed?.hostname.replace(/\.+$/, '');
+        if (!host || host === parsed.hostname) return indexUrl;
+        parsed.hostname = host;
+        const undotted = parsed.href;
+        const hosted =
+            this.#isPuterHostedIndexUrl(undotted) ||
+            !!(await this.#customSiteForIndexUrl(undotted));
+        return hosted ? undotted : indexUrl;
+    }
+
+    /**
      * `{ host, subdomain }` when `indexUrl` is on a custom domain that serves
      * one of our sites, else null. Such a host gets the hosted-subdomain rules:
      * owner-only, one app per URL, bootstrap rows merged.
@@ -1157,13 +1175,13 @@ export class AppDriver extends PuterDriver {
      */
     async #maybeJoinOwnedHostedIndexUrlApp({
         object,
+        indexUrl,
         options,
         user,
         sourceAppUid,
         excludeAppId,
         customSite,
     } = {}) {
-        const indexUrl = object?.index_url;
         // Puter-hosted subdomains, alias-group hosts (`app_origin_aliases`) and
         // custom domains; any other URL finds no conflict row.
         const conflictRow = await this.#findIndexUrlConflictRow({

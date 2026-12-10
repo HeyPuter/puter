@@ -90,29 +90,13 @@ export interface IKvCacheConfig {
 }
 
 /**
- * Alert severity. Ordered `info` < `warning` < `error` < `critical`; each alert
- * transport takes everything at or above its own `minSeverity`, so the severity
- * a call site picks is what decides where the alarm lands.
+ * Alert severity. Ordered `info` < `warning` < `error` < `critical`; Slack
+ * styles the post by it and drops anything below its `minSeverity`.
  */
 export type PagerSeverity = 'critical' | 'error' | 'warning' | 'info';
 
 /** A severity, or `mute` to drop the alarm before any transport sees it. */
 export type SeverityRule = PagerSeverity | 'mute';
-
-export interface IPagerDutyConfig {
-    enabled?: boolean;
-    routingKey?: string;
-    /**
-     * Lowest severity that reaches PagerDuty. Default `warning`, which keeps
-     * `info` alarms out of the paging system entirely.
-     */
-    minSeverity?: PagerSeverity;
-    /**
-     * REST API token (read-only is enough). Lets an alarm that calls link to
-     * the incident it opened.
-     */
-    apiToken?: string;
-}
 
 export interface ISlackAlertConfig {
     enabled?: boolean;
@@ -130,16 +114,15 @@ export interface ISlackAlertConfig {
     channel?: string;
     /** Alarm `channel` keys (e.g. `billing`) mapped to a channel name or ID. */
     channels?: Record<string, string>;
+    /**
+     * Severities mapped to a channel name or ID. A listed severity goes there
+     * whatever the alarm's `channel` key, so urgent alarms share one channel.
+     */
+    severityChannels?: Partial<Record<PagerSeverity, string>>;
     /** Display name on the post; a bot token needs `chat:write.customize`. */
     username?: string;
     /** Lowest severity posted to Slack. Default `info`. */
     minSeverity?: PagerSeverity;
-    /**
-     * Highest severity posted to Slack. Defaults to `info` when PagerDuty is
-     * configured — anything that pages belongs in the paging system, not in
-     * chat — and to `critical` (everything) when Slack is the only transport.
-     */
-    maxSeverity?: PagerSeverity;
     /**
      * Don't repost the same alarm id within this window. The first occurrence
      * always posts; repeats inside the window only bump the occurrence count
@@ -159,7 +142,6 @@ export interface IPagerConfig {
      * without a deploy.
      */
     severityOverrides?: Record<string, SeverityRule>;
-    pagerduty?: IPagerDutyConfig;
     slack?: ISlackAlertConfig;
     calls?: IAlarmCallConfig;
 }
@@ -344,11 +326,6 @@ export interface IAIProviderConfig {
      * ElevenLabs, Ollama).
      */
     apiBaseUrl?: string;
-    /**
-     * Azure AI Foundry deployment endpoint (azure-openai). Required alongside
-     * `apiKey`.
-     */
-    apiURL?: string;
     /** Cloudflare account id. */
     accountId?: string;
     /** ElevenLabs default voice id. */
@@ -506,6 +483,11 @@ export interface ISecureCorsProxyConfig {
 export interface IWispConfig {
     /** WISP relay server address returned to clients on token create. */
     server?: string;
+    /**
+     * Shared secret relays send to report usage and check quotas. Unset refuses
+     * those requests.
+     */
+    internal_auth_secret?: string;
     [key: string]: unknown;
 }
 
@@ -727,7 +709,7 @@ interface IConfigOptional {
     keep_alive_on_uncaught: boolean;
     /** Server version. Falls back to `npm_package_version`. */
     version: string;
-    /** Stable node identity. Enables pager alerts and graceful shutdown delay. */
+    /** Stable node identity, shown on alarms. Enables graceful shutdown delay. */
     serverId: string;
 
     // -- Networking / URLs -------------------------------------------
@@ -773,7 +755,9 @@ interface IConfigOptional {
     teams_allowed_email_domains?: string[];
     /**
      * Fully-qualified externally-visible URL (protocol + domain + port).
-     * Computed from `protocol`/`domain`/`pub_port` if unset.
+     * Computed from `protocol`/`domain`/`pub_port` if unset. `loadConfig`
+     * refuses to boot without a valid one and reduces it to a bare origin, so
+     * it is always set and never ends in a slash.
      */
     origin: string;
     /**
@@ -871,6 +855,11 @@ interface IConfigOptional {
      * Off by default; `timeoutMs` defaults to 2000.
      */
     pwnedPasswords?: { enabled?: boolean; timeoutMs?: number };
+    /**
+     * Refuse password sign-in over WebDAV for the built-in admin accounts,
+     * which then sign in there with an access token only. Off by default.
+     */
+    davAdminTokenOnly?: boolean;
     /** Don't launch browser when starting. */
     no_browser_launch: boolean;
     /** Disable dev-time frontend webpack watchers. */
@@ -1159,6 +1148,13 @@ interface IConfigOptional {
     // bag and no top-level `openai`/`gemini`/`mistral`/`elevenlabs`/`aws`
     // shortcut.
     providers: Record<string, IAIProviderConfig | undefined>;
+    /**
+     * A chat model on a provider with a token counter (claude, gemini) that the
+     * credit gate asks about text-only prompts for models no configured route
+     * can count. Those prompts are sent to this provider to be counted, and the
+     * count can only raise the estimate. Unset by default.
+     */
+    chatTokenCountProxy?: { provider: string; model: string };
 
     // -- Cross-node / external integrations --------------------------
 
@@ -1467,6 +1463,7 @@ export interface IExtensionConfig {
 export type IConfig = Partial<IConfigOptional> & {
     extensions: string[];
     port: number;
+    origin: string;
 } & IExtensionConfig;
 
 // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types

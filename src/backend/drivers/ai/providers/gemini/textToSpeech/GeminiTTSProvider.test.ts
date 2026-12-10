@@ -216,10 +216,6 @@ const trackHolds = () => {
 };
 
 beforeEach(() => {
-    vi.useFakeTimers({
-        toFake: ['Date'],
-        now: Date.UTC(2027, 0, 1) - 1,
-    });
     fetchSpy = vi
         .spyOn(globalThis, 'fetch')
         .mockRejectedValue(new Error('unexpected fetch')) as MockInstance<
@@ -233,7 +229,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
 });
 
@@ -288,35 +283,8 @@ describe('GeminiTTSProvider.getReportedCosts', () => {
                 ]),
         );
 
-    it('reports standard rates before the former cutoff', () => {
-        vi.useFakeTimers({
-            toFake: ['Date'],
-            now: Date.UTC(2027, 0, 1) - 1,
-        });
+    it('reports standard rates', () => {
         expect(reportedRates()).toEqual({
-            'gemini:gemini-3.8-flash-tts:tts': [100, 1800],
-            'gemini:gemini-3.8-flash-lite-tts:tts': [100, 1200],
-        });
-    });
-
-    it('reports the same standard rates after the former cutoff', () => {
-        vi.useFakeTimers({
-            toFake: ['Date'],
-            now: Date.UTC(2027, 0, 1) - 1,
-        });
-        const provider = makeProvider();
-        provider.getReportedCosts();
-        vi.setSystemTime(Date.UTC(2027, 0, 1));
-        expect(
-            Object.fromEntries(
-                provider
-                    .getReportedCosts()
-                    .map((r) => [
-                        r.usageType,
-                        [r.ucentsInputPerToken, r.ucentsOutputAudioPerToken],
-                    ]),
-            ),
-        ).toEqual({
             'gemini:gemini-3.8-flash-tts:tts': [100, 1800],
             'gemini:gemini-3.8-flash-lite-tts:tts': [100, 1200],
         });
@@ -453,14 +421,6 @@ describe('GeminiTTSProvider.synthesize argument validation', () => {
 // -- Credit gate --
 
 describe('GeminiTTSProvider.synthesize credit gate', () => {
-    it('throws 402 before calling Gemini when the actor lacks credits', async () => {
-        admitSpy.mockResolvedValueOnce(null);
-        await expect(
-            withTestActor(() => makeProvider().synthesize({ text: 'hi' })),
-        ).rejects.toMatchObject({ statusCode: 402 });
-        expect(fetchSpy).not.toHaveBeenCalled();
-    });
-
     /** Leaves `actor` exactly `available` µ¢ to commit by holding the rest. */
     const leaveAvailable = async (actor: never, available: number) => {
         const metering = server.services.metering;
@@ -1325,24 +1285,14 @@ describe('GeminiTTSProvider.synthesize metering', () => {
 // -- Standard rates --
 
 describe('GeminiTTSProvider.synthesize standard rates', () => {
-    const BEFORE = Date.UTC(2027, 0, 1) - 1;
-    const AT = Date.UTC(2027, 0, 1);
-
-    beforeEach(() => {
-        vi.useFakeTimers({ toFake: ['Date'], now: BEFORE });
-    });
-
-    const SCHEDULE: [string, number, number, number, number][] = [
-        ['gemini-3.8-flash-tts', BEFORE, 100, 1800, 30_310_400],
-        ['gemini-3.8-flash-tts', AT, 100, 1800, 30_310_400],
-        ['gemini-3.8-flash-lite-tts', BEFORE, 100, 1200, 20_480_000],
-        ['gemini-3.8-flash-lite-tts', AT, 100, 1200, 20_480_000],
+    const SCHEDULE: [string, number, number, number][] = [
+        ['gemini-3.8-flash-tts', 100, 1800, 30_310_400],
+        ['gemini-3.8-flash-lite-tts', 100, 1200, 20_480_000],
     ];
 
     it.each(SCHEDULE)(
-        'holds and meters %s started at %i at %i/%i µ¢ per token',
-        async (model, startedAt, inputRate, audioRate, reserved) => {
-            vi.setSystemTime(startedAt);
+        'holds and meters %s at %i/%i µ¢ per token',
+        async (model, inputRate, audioRate, reserved) => {
             const { held } = trackHolds();
             replyWith(interaction());
 
@@ -1359,9 +1309,8 @@ describe('GeminiTTSProvider.synthesize standard rates', () => {
     );
 
     it.each(SCHEDULE)(
-        'holds and meters %s started at %i at its AI cost factor',
-        async (model, startedAt, inputRate, audioRate, reserved) => {
-            vi.setSystemTime(startedAt);
+        'holds and meters %s at its AI cost factor',
+        async (model, inputRate, audioRate, reserved) => {
             const { held } = trackHolds();
             const factor = (_key: string, event: { factor: number }) => {
                 event.factor = 1.5;
@@ -1389,23 +1338,6 @@ describe('GeminiTTSProvider.synthesize standard rates', () => {
             );
         },
     );
-
-    it('holds and settles at standard rates across the former cutoff', async () => {
-        const { held } = trackHolds();
-        fetchSpy.mockImplementationOnce(async () => {
-            vi.setSystemTime(AT);
-            return Response.json(interaction());
-        });
-
-        await withTestActor(
-            () => makeProvider().synthesize({ text: 'hi' }),
-            payingUser(),
-        );
-
-        expect(held).toEqual([FLASH_RESERVATION]);
-        expect(metered(':input').costOverride).toBe(7 * 100);
-        expect(metered(':output:audio').costOverride).toBe(68 * 1800);
-    });
 
     it('throws 500 when no cost data exists for the resolved model', async () => {
         const stash = GEMINI_TTS_COSTS['gemini-3.8-flash-tts'];

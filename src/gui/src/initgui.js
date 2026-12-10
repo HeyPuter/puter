@@ -18,7 +18,6 @@
  */
 
 import UIDashboard from './UI/Dashboard/UIDashboard.js';
-import TabApps from './UI/Dashboard/TabApps.js';
 import UIAlert from './UI/UIAlert.js';
 import UIDesktop from './UI/UIDesktop.js';
 import UIWindow from './UI/UIWindow.js';
@@ -88,8 +87,6 @@ import { PUSH_PERMISSION, withEnableDeadline } from './helpers/pushClient.js';
 import { startPushWorker } from './helpers/pushWorker.js';
 import item_icon from './helpers/itemIcon.js';
 import { installAppIconFallback } from './helpers/appIcon.js';
-import launch_app from './helpers/launchApp.js';
-import { urlFileLaunchOptions } from './helpers/confirmUrlFileAccess.js';
 import { signInTokenForOpener } from './helpers/firstPartySession.js';
 import { readSignupBonusCode } from './helpers/signupBonusCode.js';
 import { guiTokenBootStep, pageRenderedForThisLoad, sameTokenClaims } from './helpers/guiToken.js';
@@ -98,8 +95,10 @@ import update_last_touch_coordinates from './helpers/updateLastTouchCoordinates.
 import update_mouse_position from './helpers/updateMousePosition.js';
 import update_title_based_on_uploads from './helpers/updateTitleBasedOnUploads.js';
 import {
+    asks_for_share_recipient,
+    clear_query_param,
     clear_share_recipient_param,
-    shared_link_account_step,
+    shared_link_recipient_uuid,
 } from './helpers/parseSharedPath.js';
 import path from './lib/path.js';
 import { AntiCSRFService } from './services/AntiCSRFService.js';
@@ -126,34 +125,81 @@ import {
     runsUserAppTokenExchange,
 } from './util/popupAuth.js';
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
-import { bootsDashboard } from './helpers/bootsDashboard.js';
+import { syncSessionCookie } from './util/sessionAuth.js';
+import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
+import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
+import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
+
+// Which URL parameter (if any) is carrying a token to sign in with:
+// `auth_token`, or `token` when returning from a remote backend's AuthMe.
+const page_token_param = () => urlTokenParam(
+    window.url_query_params,
+    shouldUseRemoteAuthme(window.gui_origin, window.location.origin),
+);
+
+/**
+ * Runs the page as the account its link names, when that account is saved in
+ * this browser. Before anything renders, so there is nothing to reload. A link
+ * naming any other account changes nothing, and neither does one whose account
+ * can't have the session cookie.
+ *
+ * @param {string | undefined} action
+ * @param {() => void} reset_fs_cache
+ * @returns {Promise<Record<string, unknown> | null>} its `/whoami`, after a switch
+ */
+const open_linked_account = async (action, reset_fs_cache) => {
+    if (!window.is_dashboard_mode || !window.url_query_params.has(LINKED_ACCOUNT_PARAM)) return null;
+    // A token in the URL decides the account, and asks before it does.
+    if (page_token_param()) return null;
+    const saved = linkedAccountToOpen({
+        params: window.url_query_params,
+        action,
+        embedded: window.embedded_in_popup || window.is_embedded,
+        token: window.is_auth() ? window.auth_token : null,
+        savedUsers: window.logged_in_users,
+    });
+    let user = null;
+    if (saved) {
+        const read = await readSavedAccount({ saved, apiOrigin: window.api_origin });
+        user = read.user;
+        if (read.ended) forgetSavedAccount(saved);
+    }
+    // Nothing reloads after this, so a page whose cookie stayed behind would
+    // send its account changes to the other account.
+    if (user && !await syncSessionCookie({ origin: window.gui_origin, authToken: saved.auth_token })) {
+        user = null;
+    }
+    // A share link keeps its hint, to offer signing in to the account it names.
+    if (user || shared_link_recipient_uuid(window.url_query_params) === null) {
+        clear_query_param(LINKED_ACCOUNT_PARAM);
+    }
+    if (!user) return null;
+    // What this browser cached for the account when it was last active.
+    reset_fs_cache();
+    // Already this one, so `update_auth_data` doesn't sync the cookie again.
+    window.user = user;
+    await window.update_auth_data(saved.auth_token, user);
+    return user;
+};
 
 /**
  * A share email names the account it went to. When another account is open,
- * switch to the named one if it is saved here, or offer to sign in to it.
- * The hint is dropped first, so whichever account the page lands on next
- * opens the link as itself instead of being asked again.
+ * offer to sign in to the named one. The hint is dropped first, so whichever
+ * account the page lands on next opens the link as itself instead of being
+ * asked again.
  *
  * @returns {Promise<boolean>} true when the page is navigating away
  */
 const follow_share_recipient = async (action) => {
-    const step = shared_link_account_step({
+    const asks = asks_for_share_recipient({
         params: window.url_query_params,
         action,
         embedded: window.embedded_in_popup || window.is_embedded,
         desktop: !window.is_dashboard_mode,
         current_user: window.user,
-        logged_in_users: window.logged_in_users,
     });
-    if ( ! step ) return false;
+    if ( ! asks ) return false;
     clear_share_recipient_param();
-
-    if ( step.switch_to ) {
-        await window.update_auth_data(step.switch_to.auth_token, step.switch_to);
-        window.onbeforeunload = null;
-        window.location.reload();
-        return true;
-    }
 
     const choice = await UIAlert({
         message: i18n('shared_link_other_account'),
@@ -189,7 +235,15 @@ const exchangeUserAppTokenEarly = async () => {
     early_token_exchange = { origin, authToken, data };
 };
 
-const postAuthActions = async (action) => {
+// How long a switched page waits for its account's preferences before it renders.
+const PREFERENCES_WAIT_MS = 2000;
+
+/**
+ * @param {string | undefined} action
+ * @param {{ switchedAccount?: boolean }} [options] - whether this load changed
+ *   accounts, so the preferences stored here are the previous one's
+ */
+const postAuthActions = async (action, { switchedAccount = false } = {}) => {
     if ( await follow_share_recipient(action) ) return;
     // Set when a popup's user-app token exchange fails. The exchange is what
     // bootstraps the app row a permission grant is written against, so an
@@ -307,11 +361,16 @@ const postAuthActions = async (action) => {
     else if ( window.is_dashboard_mode ) {
         // Paint in the language this browser last loaded, so the dashboard
         // doesn't wait on the saved preferences; a different saved language
-        // reloads into it.
+        // reloads into it. That reload would close the dialog a link opened,
+        // so a page that switched accounts loads the preferences first.
+        const preferences = window.load_user_preferences();
+        if ( switchedAccount ) {
+            await Promise.race([preferences.catch(() => {}), window.sleep(PREFERENCES_WAIT_MS)]);
+        }
         window.locale = window.resolve_language(window.user_preferences.language);
         const painted_language = window.locale;
         const painted_hidden = !! window.user_preferences.show_hidden_files;
-        window.load_user_preferences().then(() => {
+        preferences.then(() => {
             if ( window.locale !== painted_language ) {
                 location.reload();
             } else if ( !! window.user_preferences.show_hidden_files !== painted_hidden
@@ -319,111 +378,14 @@ const postAuthActions = async (action) => {
                 window.dashboard_object.renderDirectory(window.dashboard_object.currentPath);
             }
         });
-        const el_dashboard_promise = UIDashboard();
-        // Direct landing on /app/<name>: open the app in the dashboard the
-        // same way a tile launch does. The dashboard's route is slotted
-        // underneath first (replaceState) and the launch re-claims
-        // /app/<name> as a real history entry, so Back minimizes to the
-        // dashboard exactly like an in-dashboard launch. (`?c` suppresses
-        // the auto-launch, mirroring the desktop URL-launch flow.)
-        if ( window.url_paths[0]?.toLocaleLowerCase() === 'app'
-            && window.url_paths[1]
-            && ! window.url_query_params.has('c') ) {
-            const app_name = window.url_paths[1];
-            // any query param that doesn't start with 'puter.' is passed
-            // through to the app (mirrors the desktop URL-launch flow)
-            const app_query_params = {};
-            for ( const [key, value] of window.url_query_params ) {
-                if ( ! key.startsWith('puter.') ) {
-                    app_query_params[key] = value;
-                }
-            }
-            let posargs;
-            if ( app_query_params.posargs ) {
-                try {
-                    posargs = JSON.parse(app_query_params.posargs);
-                } catch (e) {
-                    // malformed posargs: launch without them
-                }
-            }
-            // `?file=<path or uid>` opens that file with the app, the same as
-            // double-clicking it would — but the link picked both, so the user
-            // is asked before the app is given the file.
-            const fileLaunch = urlFileLaunchOptions(window.url_query_params.get('file'));
-            // The server titles /app/<name> pages after the app, so the
-            // launch's lazy base-title capture would keep the app's name
-            // forever — preset the title to fall back to when the app's
-            // history entry is popped.
-            window.dashboard_base_title = i18n('window_title_puter');
-            // ...and make it the DOCUMENT title before the replaceState
-            // below commits the dashboard's own entry. Chrome stamps a
-            // session entry with the document title current at commit and
-            // shows that stored title in the tab strip whenever a traversal
-            // lands on the entry — so with the server's app-name title
-            // still in place, closing the app (whose close consumes the
-            // /app/<name> entry via history.back()) left the tab named
-            // after an app that was no longer on screen: the popstate
-            // handler's document.title reset updates the DOM title, but the
-            // tab strip keeps displaying the entry's stored one.
-            document.title = window.dashboard_base_title;
-            window.history.replaceState(null, '', '/');
-            // Resolve the app's info NOW, in parallel with the tile wait
-            // below, so the intro never delays the launch's own server
-            // round-trip; the result is handed to launch_app as app_obj (the
-            // same object its own fetch would produce, at the grid tiles'
-            // 128px icon size — the intro may have to DRAW a tile from it,
-            // when the landing is what installs the app). A failed prefetch
-            // hands nothing over — launch_app refetches and fails exactly
-            // the way it always did.
-            const app_info_promise = puter.apps.get(app_name, { icon_size: 128 })
-                .catch(() => null);
-            (async () => {
-                // If the app already has a tile in the Apps tab, play the
-                // whole click→morph→open sequence a real tile click plays —
-                // paced so it can be followed: the grid appears, a beat, the
-                // tile visibly acknowledges (icon ghost), a beat, and the
-                // window grows out of its slot — so the landing tells the
-                // user what is being opened and where minimize puts it back.
-                // No tile (not installed, grid too slow, apps fetch failed,
-                // animations off): the launch proceeds immediately with the
-                // plain fade, as before. The intro also steps aside on its
-                // own: user input skips its remaining beats, and once this
-                // account has watched it a few times the beats collapse for
-                // good (see beginDeepLinkLaunch).
-                let tile = null;
-                try {
-                    const el_dashboard = await el_dashboard_promise;
-                    // The app-info promise lets the intro materialize a tile
-                    // for an app the dashboard doesn't have yet — landing on
-                    // an app is what installs it (see _spliceDeepLinkApp).
-                    tile = await TabApps.beginDeepLinkLaunch(app_name, $(el_dashboard), app_info_promise);
-                } catch ( _e ) {
-                    // No dashboard window — no intro; still launch.
-                }
-                const app_obj = await app_info_promise;
-                let launched = false;
-                launch_app({
-                    name: app_name,
-                    maximized: true,
-                    params: app_query_params,
-                    readURL: window.url_query_params.get('readURL'),
-                    ...fileLaunch,
-                    ...(app_obj ? { app_obj } : {}),
-                    ...(posargs ? {
-                        args: {
-                            command_line: { args: posargs },
-                        },
-                    } : {}),
-                    window_options: { morph_from_dashboard_tile: true },
-                }).then((outcome) => {
-                    launched = outcome?.launchResult?.launched !== false;
-                }).catch((err) => {
-                    console.error(`Failed to launch ${app_name} from URL:`, err);
-                }).finally(() => {
-                    TabApps.settleDeepLinkLaunch(app_name, tile, launched);
-                });
-            })();
+        // An `/app/<name>` landing shows the dashboard, like `/`. The address is
+        // kept until now so a sign-in reload comes back to the same link.
+        if ( window.url_paths[0]?.toLocaleLowerCase() === 'app' && window.url_paths[1] ) {
+            // The server titles the page after the app.
+            document.title = i18n('window_title_puter');
+            window.history.replaceState(null, '', `/${window.location.hash}`);
         }
+        UIDashboard();
     }
     // -------------------------------------------------------------------------------------
     // If embedded in a popup, send the token to the opener and close the popup
@@ -1317,9 +1279,8 @@ if (jQuery) {
 
 // are we in dashboard mode?
 // The dashboard is the default interface at the root path; `/dashboard` is kept as an
-// alias. Direct app landings (`/app/<name>`)
-// open in the dashboard too: the app comes up maximized in-page with the dashboard
-// route slotted underneath (see postAuthActions), so Back minimizes to the dashboard.
+// alias. App landings (`/app/<name>`) show the dashboard too, without opening the
+// app; one with `?file=` (what `puter.fs.getShareLink()` builds) shows that file in Files.
 // URLs that carry a desktop-only flow keep booting the desktop: auth popups
 // (`?embedded_in_popup=`) and iframe embeds. A share link (`?shared=`,
 // from an email) lands in the dashboard: Files, on Shared, with the items it names
@@ -1350,12 +1311,20 @@ if (jQuery) {
         window.is_dashboard_mode = true;
         window.dashboard_initial_route = parseDashboardRoute();
         // A share link outranks the hash: Files, on Shared, with what it names
-        // picked out. The values go through raw — the Files tab validates them.
+        // picked out. So does an `/app/<name>?file=` link, for its one file.
+        // The values go through raw — the Files tab validates them.
+        const linkedFile = appLinkFile(pathname, search_params);
         if (search_params.has('shared')) {
             window.dashboard_initial_route = {
                 tab: 'files',
                 path: null,
                 shared: search_params.getAll('shared'),
+            };
+        } else if (linkedFile) {
+            window.dashboard_initial_route = {
+                tab: 'files',
+                path: null,
+                file: linkedFile,
             };
         }
     }
@@ -1744,12 +1713,9 @@ window.initgui = async function (options) {
     // the cookie's session.
     const boot_token = puter.authToken;
     let fs_cache_reset = false;
-    // A token for the stored token's own session differs from it only in when
-    // it was signed, so the stored one stays: nothing for other tabs or the
-    // SDK's connections to pick up.
-    const keep_stored_token = () => {
-        // A cookie boot still starts without the persisted FS cache, which
-        // can predate changes a disconnected socket never heard about.
+    // A boot whose token was used here before starts without the persisted FS
+    // cache, which can predate changes a disconnected socket never heard about.
+    const reset_fs_cache = () => {
         puter._cache.flushall();
         // Entries still loading from IndexedDB would land after the flush.
         if (puter._cache.isInitialized === false) {
@@ -1775,7 +1741,10 @@ window.initgui = async function (options) {
     } catch (e) {
         console.error('gui token boot step', e);
     }
-    if (gui_token_step === 'same-session') keep_stored_token();
+    // A token for the stored token's own session differs from it only in when
+    // it was signed, so the stored one stays: nothing for other tabs or the
+    // SDK's connections to pick up.
+    if (gui_token_step === 'same-session') reset_fs_cache();
     try {
         const r = gui_token_step === 'fetch'
             ? await fetch(`${window.gui_origin}/get-gui-token`, {
@@ -1785,7 +1754,7 @@ window.initgui = async function (options) {
         if (r?.ok) {
             const { token } = await r.json();
             if (sameTokenClaims(token, window.auth_token)) {
-                keep_stored_token();
+                reset_fs_cache();
             } else {
                 window.auth_token = token;
                 // Write the current key; drop any value under the retired one.
@@ -1807,6 +1776,9 @@ window.initgui = async function (options) {
     } catch (e) {
         console.error('get-gui-token', e);
     }
+
+    whoami = await open_linked_account(action, reset_fs_cache);
+    const switchedAccount = whoami !== null;
 
     //--------------------------------------------------------------------------------------
     // Is attempt_temp_user_creation?
@@ -2158,12 +2130,7 @@ window.initgui = async function (options) {
         opts.send_confirmation_code = true;
         await UIAuthSignup(opts);
     }
-    // Which URL parameter (if any) is carrying a token to sign in with —
-    // `auth_token`, or `token` when returning from a remote backend's AuthMe.
-    const url_token_param = urlTokenParam(
-        window.url_query_params,
-        shouldUseRemoteAuthme(window.gui_origin, window.location.origin),
-    );
+    const url_token_param = page_token_param();
 
     // -------------------------------------------------------------------------------------
     // If in embedded in a popup, it is important to check whether the opener app has a relationship with the user
@@ -2233,9 +2200,12 @@ window.initgui = async function (options) {
         try {
             whoami = await puter.os.user();
         } catch (e) {
+            // A refused link token: drop it and boot with the stored session,
+            // or the sign-in prompt. Whoever holds a token has an account, so
+            // no temporary one is made for them.
             if (e.status === 401) {
-                window.logout();
-                return;
+                puter.setAuthToken(previous_auth_token);
+                window.first_visit_ever = false;
             }
         }
 
@@ -2438,8 +2408,7 @@ window.initgui = async function (options) {
      * @returns {Promise<void>} - This function does not return anything meaningful, but it performs an asynchronous operation.
      */
     $(document).on('logout', async function (event) {
-        // is temp user?
-        if (window.user && window.user.is_temp && !window.user.deleted) {
+        if (window.isUnsavedTempUser()) {
             const alert_resp = await UIAlert({
                 message:
                     '<strong>Save account before logging out!</strong><p>You are using a temporary account and logging out will erase all your data.</p>',
@@ -2464,14 +2433,16 @@ window.initgui = async function (options) {
                     send_confirmation_code: false,
                     default_username: window.user.username,
                 });
+                // Saving stores a new token, which a second logout() clears;
+                // its own run of this listener then logs the saved account out.
                 if (saved) {
                     window.logout();
                 }
-            } else if (alert_resp === 'log_out') {
-                window.logout();
-            } else {
+                return;
+            } else if (alert_resp !== 'log_out') {
                 return;
             }
+            window.clearLocalSession();
         }
 
         // The next account to sign in here confirms this browser for pushes itself.
@@ -2707,7 +2678,7 @@ window.initgui = async function (options) {
             );
 
             await fs_cache_check;
-            await postAuthActions(action);
+            await postAuthActions(action, { switchedAccount });
             // ----------------------------------------------------------
             // Get user's sites
             // ----------------------------------------------------------

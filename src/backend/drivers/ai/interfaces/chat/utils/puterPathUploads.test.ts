@@ -33,6 +33,7 @@ import { runWithContext } from '../../../../../core/context.js';
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { generateDefaultFsentries } from '../../../../../util/userProvisioning.js';
+import { AI_CHAT_MAX_PUTER_FILE_BYTES } from '../../../shared/aiLimits.js';
 import { MAX_FILE_SIZE, processPuterPathUploads } from './puterPathUploads.js';
 
 let server: PuterServer;
@@ -165,6 +166,58 @@ describe('processPuterPathUploads media inlining', () => {
         expect(second.image_url).toEqual({
             url: `data:image/png;base64,${Buffer.from('b').toString('base64')}`,
         });
+    });
+
+    it('reads a file whose row has no size', async () => {
+        const { actor, userId } = await makeUser();
+        const username = actor.user!.username!;
+        const path = `/${username}/Documents/nosize.png`;
+        const body = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+        const { fsEntry } = await writeFile(
+            actor,
+            userId,
+            path,
+            body,
+            'image/png',
+        );
+        await server.stores.fsEntry.updateEntry(fsEntry.uuid, { size: null });
+
+        const part: Record<string, unknown> = { puter_path: path };
+        await resolve([{ content: [part] }], actor);
+
+        expect(part.image_url).toEqual({
+            url: `data:image/png;base64,${body.toString('base64')}`,
+        });
+    });
+
+    it('counts a file whose row has no size at the per-file cap toward the combined size', async () => {
+        const { actor, userId } = await makeUser();
+        const username = actor.user!.username!;
+        const count =
+            Math.floor(AI_CHAT_MAX_PUTER_FILE_BYTES / MAX_FILE_SIZE) + 1;
+        const paths = Array.from(
+            { length: count },
+            (_, i) => `/${username}/Documents/nosize-${i}.png`,
+        );
+        for (const path of paths) {
+            const { fsEntry } = await writeFile(
+                actor,
+                userId,
+                path,
+                Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+                'image/png',
+            );
+            await server.stores.fsEntry.updateEntry(fsEntry.uuid, {
+                size: null,
+            });
+        }
+
+        await expect(
+            resolve(
+                [{ content: paths.map((path) => ({ puter_path: path })) }],
+                actor,
+            ),
+        ).rejects.toMatchObject({ statusCode: 413 });
     });
 });
 

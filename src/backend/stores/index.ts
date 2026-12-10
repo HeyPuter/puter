@@ -19,6 +19,7 @@
 
 import { AppFeedbackStore } from './appFeedback/AppFeedbackStore.js';
 import { AppStore } from './app/AppStore.js';
+import { BackgroundTaskStore } from './backgroundTask/BackgroundTaskStore.js';
 import { FSEntryStore } from './fs/FSEntryStore.js';
 import { GroupStore } from './group/GroupStore.js';
 import { DurableSubscriptionStore } from './events/DurableSubscriptionStore.js';
@@ -74,6 +75,7 @@ declare module './types.js' {
         kvShareHandle: KvShareHandleStore;
         pendingDelivery: PendingDeliveryStore;
         presence: PresenceStore;
+        backgroundTask: BackgroundTaskStore;
     }
 }
 
@@ -118,4 +120,6 @@ export const puterStores = {
     kvShareHandle: KvShareHandleStore,
     // Writes presence rows through `kv`'s reserved-item path, so it follows it.
     presence: PresenceStore,
+    // A leaf: only uses clients.db.
+    backgroundTask: BackgroundTaskStore,
 } satisfies IPuterStoreRegistry;

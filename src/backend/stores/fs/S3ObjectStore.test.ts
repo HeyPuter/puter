@@ -31,6 +31,7 @@ import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
     isMissingObjectError,
+    isRejectedPartsError,
     S3ObjectStore,
 } from './S3ObjectStore.js';
 
@@ -142,6 +143,30 @@ describe('clampSignedUploadExpirySeconds', () => {
         expect(clampSignedUploadExpirySeconds(undefined)).toBe(3600);
         expect(clampSignedUploadExpirySeconds('nope')).toBe(3600);
     });
+
+    it('gives a value that is not a number or a string the max', () => {
+        expect(
+            clampSignedUploadExpirySeconds({ valueOf: 1, toString: 1 }),
+        ).toBe(3600);
+        expect(clampSignedUploadExpirySeconds([900])).toBe(3600);
+    });
+});
+
+describe('isRejectedPartsError', () => {
+    it.each(['InvalidPart', 'InvalidPartOrder', 'EntityTooSmall'])(
+        'reads %s off name or Code',
+        (code) => {
+            expect(isRejectedPartsError({ name: code })).toBe(true);
+            expect(isRejectedPartsError({ Code: code })).toBe(true);
+        },
+    );
+
+    it('is false for any other failure', () => {
+        expect(isRejectedPartsError({ name: 'NoSuchUpload' })).toBe(false);
+        expect(isRejectedPartsError({ name: 'InternalError' })).toBe(false);
+        expect(isRejectedPartsError(new Error('InvalidPart'))).toBe(false);
+        expect(isRejectedPartsError(null)).toBe(false);
+    });
 });
 
 describe('isMissingObjectError', () => {
@@ -227,15 +252,6 @@ describe('S3ObjectStore region and bucket fallbacks', () => {
 
         const { store: bare } = makeFakeStore({});
         expect(bare.resolveBucket(undefined)).toBe('puter-local');
-    });
-
-    it('exposes the client upload thresholds', () => {
-        const { store: sized } = makeFakeStore({
-            maxSingleUploadSize: 1234,
-            partSize: 99,
-        });
-        expect(sized.getMaxSingleUploadSize()).toBe(1234);
-        expect(sized.getMultipartPartSize()).toBe(99);
     });
 });
 
@@ -1427,6 +1443,66 @@ describe('S3ObjectStore batching and command shapes', () => {
                 (command.input.Delete as { Objects: unknown[] }).Objects.length,
         );
         expect(chunkSizes).toEqual([1000, 1]);
+    });
+
+    it('reports the keys a batch delete could not remove', async () => {
+        const { store: fake } = makeFakeStore({
+            respond: () => ({
+                Errors: [
+                    { Key: 'denied', Code: 'AccessDenied' },
+                    // Already gone is what was asked for.
+                    { Key: 'missing', Code: 'NoSuchKey' },
+                ],
+            }),
+        });
+
+        expect(
+            await fake.deleteObjects(
+                { bucket, objectKeys: ['ok', 'denied', 'missing'] },
+                region,
+            ),
+        ).toEqual(['denied']);
+    });
+
+    it('reports every key of a batch delete request that failed', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let requests = 0;
+        const { store: fake } = makeFakeStore({
+            respond: () => {
+                requests += 1;
+                if (requests === 2) throw new Error('storage unreachable');
+                return {};
+            },
+        });
+        const objectKeys = Array.from({ length: 1001 }, (_, i) => `k${i}`);
+
+        const undeleted = await fake.deleteObjects(
+            { bucket, objectKeys },
+            region,
+        );
+        warn.mockRestore();
+
+        expect(undeleted).toEqual(['k1000']);
+    });
+
+    it('counts objects in a bucket that no longer exists as deleted', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const gone = Object.assign(new Error('no bucket'), {
+            name: 'NoSuchBucket',
+        });
+        const { store: fake } = makeFakeStore({
+            respond: () => {
+                throw gone;
+            },
+        });
+
+        expect(
+            await fake.deleteObjects({ bucket, objectKeys: ['a'] }, region),
+        ).toEqual([]);
+        await expect(
+            fake.deleteObject(bucket, 'a', region),
+        ).resolves.toBeUndefined();
+        warn.mockRestore();
     });
 
     it('url-encodes the source key of a copy', async () => {

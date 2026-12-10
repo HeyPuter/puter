@@ -479,8 +479,7 @@ describe('EmailClient — share notification templates', () => {
             },
         ]),
         link: 'https://puter.test/?shared=%2Fbob%2Fu1%2Fnotes.md',
-        origin: 'https://puter.test',
-        unsubscribe_uuid: null,
+        unsubscribe_url: null,
     };
 
     it('sends a plain-text alternative beside the html', async () => {
@@ -588,16 +587,14 @@ describe('EmailClient — share notification templates', () => {
     });
 
     it('offers the unsubscribe link only to a recipient who has an account', async () => {
+        const unsubscribe =
+            'https://puter.test/unsubscribe?user_uuid=a-uuid&token=a-token';
         const withAccount = await renderShare('file_shared_with_you', {
             ...HOLDER,
-            unsubscribe_uuid: 'a-uuid',
+            unsubscribe_url: unsubscribe,
         });
-        expect(withAccount.html).toContain(
-            'href="https://puter.test/unsubscribe?user_uuid=a-uuid"',
-        );
-        expect(withAccount.text).toContain(
-            'https://puter.test/unsubscribe?user_uuid=a-uuid',
-        );
+        expect(withAccount.html).toContain(`href="${unsubscribe}"`);
+        expect(withAccount.text).toContain(unsubscribe);
 
         const anonymous = await renderShare('file_shared_with_you', HOLDER);
         expect(anonymous.html).not.toContain('/unsubscribe');

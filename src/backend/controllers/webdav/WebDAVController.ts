@@ -29,6 +29,7 @@ import {
     assertNotSuspended,
     assertTeam2fa,
     assertVerifiedAccount,
+    isBuiltInAdmin,
 } from '../../core/http/middleware/gates.js';
 import {
     All,
@@ -50,6 +51,7 @@ import { PREFLIGHT_MAX_AGE, type RouteOptions } from '../../core/http/types.js';
 import { verify as verifyOtp } from '../../services/auth/OTPUtil.js';
 import { expandTildePath } from '../../services/fs/resolveNode.js';
 import { rootShowsHome } from '../../services/fs/rootListing.js';
+import type { WriteResponse } from '../../services/fs/types.js';
 import {
     maskEntryPath,
     maskPathForRequest,
@@ -74,6 +76,7 @@ import {
     parseLockTimeout,
     refreshLock,
 } from './locks.js';
+import { preconditionsHold } from './preconditions.js';
 import {
     DAV_AUTH_FAILURE_IP_LIMIT,
     DAV_AUTH_FAILURE_LIMIT,
@@ -219,7 +222,7 @@ export class WebDAVController extends PuterController {
 
     @Delete(DAV_ROUTE, DAV_ROUTE_OPTIONS)
     delete(req: Request, res: Response): Promise<void> {
-        return this.#serve(req, res, (ctx) => this.#delete(res, ctx));
+        return this.#serve(req, res, (ctx) => this.#delete(req, res, ctx));
     }
 
     @Copy(DAV_ROUTE, DAV_ROUTE_OPTIONS)
@@ -320,10 +323,15 @@ export class WebDAVController extends PuterController {
         // Expand `~`/`~/...` against the authenticated actor's username.
         // WebDAV doesn't standardize `~`, but some clients do — and the
         // pre-existing behaviour silently expanded it via the FS store.
-        const davPath = await resolveSharePath(
-            this.stores.fsEntry,
-            actor,
-            expandTildePath(decodeURIComponent(req.path), actor.user.username),
+        const davPath = withoutTrailingSlash(
+            await resolveSharePath(
+                this.stores.fsEntry,
+                actor,
+                expandTildePath(
+                    decodeURIComponent(req.path),
+                    actor.user.username,
+                ),
+            ),
         );
 
         return {
@@ -454,41 +462,78 @@ export class WebDAVController extends PuterController {
             return null;
         }
 
-        // If 2FA is enabled the password MUST be suffixed with the 6-digit
-        // TOTP code — HTTP Basic has no channel for a second factor.
-        const otpEnabled = Boolean(user.otp_enabled);
-        if (otpEnabled && password.length <= 6) {
-            await this.#recordAuthFailure(req, failureAccount);
-            res.status(401)
-                .set('WWW-Authenticate', 'Basic realm="WebDAV"')
-                .send('Invalid credentials');
-            return null;
+        // Ahead of the compare, so the answer is the same for every password.
+        if (this.config.davAdminTokenOnly && isBuiltInAdmin(user.username)) {
+            this.services.signIn.logRefusedPassword(req, user, 'webdav');
+            await this.#recordAuthFailure(req, null);
+            throw new HttpError(
+                403,
+                'Password sign-in is turned off for this account on WebDAV. Sign in with an access token.',
+                { legacyCode: 'forbidden' },
+            );
         }
+
+        // If 2FA is enabled the password MUST be suffixed with the 6-digit
+        // TOTP code — HTTP Basic has no channel for a second factor. One too
+        // short to hold both leaves an empty password, which never matches.
+        const otpEnabled = Boolean(user.otp_enabled);
         const basePassword = otpEnabled ? password.slice(0, -6) : password;
         const [baseOk, client] = await Promise.all([
-            bcryptCompare(basePassword, user.password),
+            basePassword ? bcryptCompare(basePassword, user.password) : false,
             this.services.signIn.passwordClientState(req, user),
         ]);
-        const passwordOk =
-            baseOk &&
-            (!otpEnabled ||
-                (typeof user.otp_secret === 'string' &&
-                    verifyOtp(
-                        user.username,
-                        user.otp_secret,
-                        password.slice(-6),
-                    )));
+
+        // An address with no sign-in in the last day is held by the
+        // wrong-password budgets before anything the password decides, so a
+        // spent budget answers every password alike.
+        const attempt = client.recent
+            ? null
+            : await this.#reservePasswordAttempt(user, client.known);
+        if (attempt?.locked) {
+            void attempt.release();
+            this.services.signIn.logLockedPassword(req, user, 'webdav', baseOk);
+            // The address's bucket only: the account's would let refused
+            // sign-ins block the addresses the lock exempts.
+            await this.#recordAuthFailure(req, null);
+            throw passwordLockedError();
+        }
+
+        // A right password then has its code checked in the account's
+        // wrong-code budget, which answers 429 once spent, as `/login` does.
+        // Clients send the same code with every request, so a code that
+        // passed is taken again for a short while.
+        let codeOk = !otpEnabled;
+        if (otpEnabled && baseOk) {
+            const code = password.slice(-6);
+            try {
+                codeOk = await this.services.signIn.checkSecondFactor(
+                    user,
+                    () =>
+                        typeof user.otp_secret === 'string' &&
+                        verifyOtp(user.username, user.otp_secret, code),
+                    { repeatable: code },
+                );
+            } catch (e) {
+                void attempt?.release();
+                throw e;
+            }
+        }
+        const passwordOk = baseOk && codeOk;
 
         if (!passwordOk) {
             await Promise.all([
                 this.#recordAuthFailure(req, failureAccount),
-                baseOk ? null : this.#chargeWrongPassword(req, user),
+                baseOk
+                    ? attempt?.release()
+                    : this.#chargeWrongPassword(req, user, attempt),
             ]);
             res.status(401)
                 .set('WWW-Authenticate', 'Basic realm="WebDAV"')
                 .send('Invalid credentials');
             return null;
         }
+        // A right password spends nothing.
+        void attempt?.release();
 
         // An administrator-issued temporary password that was never replaced
         // dies here as it does at /login, rather than living on over DAV.
@@ -524,18 +569,6 @@ export class WebDAVController extends PuterController {
     ): Promise<UserRow> {
         this.#assertUsable(user);
         const device = Promise.resolve({ known, anyRecorded: true });
-        const attempt = await this.services.signIn.reservePasswordAttempt(
-            user,
-            device,
-        );
-        void attempt.release();
-        if (attempt.locked) {
-            throw new HttpError(
-                429,
-                'Too many incorrect passwords for this account. Reset your password, or try again later.',
-                { legacyCode: 'too_many_requests', code: 'login_locked' },
-            );
-        }
         const afterResponse = (task: () => Promise<void>) =>
             runAfterResponse(res, task);
         const credentialCheck = this.services.signIn.prepareCredentialCheck(
@@ -567,16 +600,27 @@ export class WebDAVController extends PuterController {
         return signedIn;
     }
 
-    /**
-     * A wrong password spends the account's /login budget too. The kept
-     * reservation is that budget's regional charge.
-     */
-    async #chargeWrongPassword(req: Request, user: UserRow): Promise<void> {
-        await this.services.signIn.reservePasswordAttempt(
+    /** A slot in the account's WebDAV wrong-password budget for this address. */
+    #reservePasswordAttempt(user: UserRow, known: boolean) {
+        return this.services.signIn.reservePasswordAttempt(
             user,
-            Promise.resolve(null),
+            Promise.resolve({ known, anyRecorded: true }),
+            'webdav',
         );
-        await this.services.signIn.recordPasswordFailure(req, user);
+    }
+
+    /**
+     * A wrong password spends the account's WebDAV budget. The kept reservation
+     * is that budget's regional charge; an address that signed in within the
+     * day reserves here, having skipped the lock check.
+     */
+    async #chargeWrongPassword(
+        req: Request,
+        user: UserRow,
+        attempt: { locked: boolean } | null,
+    ): Promise<void> {
+        if (!attempt) await this.#reservePasswordAttempt(user, true);
+        await this.services.signIn.recordPasswordFailure(req, user, 'webdav');
     }
 
     #assertUsable(user: UserRow): void {
@@ -915,8 +959,31 @@ export class WebDAVController extends PuterController {
         });
         this.#emitGuiEvent('outer.gui.item.added', entry);
         res.status(201)
-            .set({ 'Content-Length': '0', Location: `${davPath}/` })
+            .set({
+                'Content-Length': '0',
+                Location: `${encodePathSegments(maskPathForRequest(davPath))}/`,
+            })
             .end();
+    }
+
+    // Decided on the primary's row: a cached copy can carry an old ETag.
+    async #assertPreconditions(
+        req: Request,
+        entry: FSEntry | null,
+    ): Promise<void> {
+        if (
+            req.headers['if-match'] === undefined &&
+            req.headers['if-none-match'] === undefined
+        ) {
+            return;
+        }
+        const current =
+            entry &&
+            (await this.stores.fsEntry.getEntryByUuidFromPrimary(entry.uuid));
+        const targetEtag = current && entryEtag(current.uuid, current.modified);
+        if (!preconditionsHold(req.headers, targetEtag)) {
+            throw preconditionFailed();
+        }
     }
 
     // -- PUT ---------------------------------------------------------
@@ -953,6 +1020,7 @@ export class WebDAVController extends PuterController {
             throw new HttpError(400, 'Missing Content-Length', {
                 legacyCode: 'bad_request',
             });
+        await this.#assertPreconditions(req, existing);
 
         // Expect: 100-continue
         if (req.headers.expect === '100-continue') {
@@ -961,15 +1029,38 @@ export class WebDAVController extends PuterController {
             );
         }
 
-        const writeResult = await this.services.fs.write(userId, {
-            fileMetadata: {
-                path: davPath,
-                size: contentLength,
-                overwrite: true,
-                createMissingParents: true,
-            },
-            fileContent: req,
-        });
+        const createOnly = isCreateOnly(req);
+        let writeResult: WriteResponse;
+        try {
+            writeResult = await this.services.fs.write(userId, {
+                fileMetadata: {
+                    path: davPath,
+                    size: contentLength,
+                    overwrite: !createOnly,
+                    createMissingParents: true,
+                },
+                fileContent: req,
+            });
+        } catch (err) {
+            // A file created since the check refuses a create-only write.
+            let createdSince: FSEntry | null = null;
+            if (
+                createOnly &&
+                err instanceof HttpError &&
+                err.statusCode === 409
+            ) {
+                try {
+                    createdSince = await this.stores.fsEntry.getEntryByPath(
+                        davPath,
+                        { useTryHardRead: true, skipCache: true },
+                    );
+                } catch {
+                    // The write's own 409 is the better answer.
+                }
+            }
+            if (createdSince) throw preconditionFailed();
+            throw err;
+        }
 
         this.#emitGuiEvent(
             existing ? 'outer.gui.item.updated' : 'outer.gui.item.added',
@@ -989,6 +1080,7 @@ export class WebDAVController extends PuterController {
     // -- DELETE -------------------------------------------------------
 
     async #delete(
+        req: Request,
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
@@ -1001,6 +1093,7 @@ export class WebDAVController extends PuterController {
         const entry = await this.stores.fsEntry.getEntryByPath(davPath);
         if (!entry) throw davNotFound();
         await this.#assertAccess(actor, entry.path, 'write');
+        await this.#assertPreconditions(req, entry);
 
         await this.services.fs.remove(userId, { entry, recursive: true });
         this.#emitGuiEvent('outer.gui.item.removed', entry);
@@ -1050,6 +1143,7 @@ export class WebDAVController extends PuterController {
                 'Destination parent missing or not a directory',
                 { legacyCode: 'dest_is_not_a_directory' },
             );
+        await this.#assertPreconditions(req, source);
 
         const transfer = {
             source,
@@ -1309,8 +1403,22 @@ export class WebDAVController extends PuterController {
         }
         // The destination is addressed the same way as the request path, so a
         // client that browsed into a share names its target the same way too.
-        return resolveSharePath(this.stores.fsEntry, Context.get('actor'), raw);
+        return withoutTrailingSlash(
+            await resolveSharePath(
+                this.stores.fsEntry,
+                Context.get('actor'),
+                raw,
+            ),
+        );
     }
+}
+
+/**
+ * Clients address collections as `/dir/` or `/dir` interchangeably; locks are
+ * keyed by path, so both must name the same one.
+ */
+function withoutTrailingSlash(path: string): string {
+    return path.replace(/(?<=.)\/+$/u, '');
 }
 
 // -- Middleware helpers -----------------------------------------------
@@ -1364,12 +1472,39 @@ function sendDavError(res: Response, err: unknown): void {
     res.status(500).send('Internal Server Error');
 }
 
+function passwordLockedError(): HttpError {
+    return new HttpError(
+        429,
+        'Too many incorrect passwords for this account. Reset your password, or try again later.',
+        { legacyCode: 'too_many_requests', code: 'login_locked' },
+    );
+}
+
+function preconditionFailed(): HttpError {
+    return new HttpError(412, 'Precondition Failed', {
+        legacyCode: 'conflict',
+    });
+}
+
+/** `If-None-Match: *` alone: create only, never overwrite. */
+function isCreateOnly(req: Request): boolean {
+    return (
+        req.headers['if-match'] === undefined &&
+        req.headers['if-none-match']?.trim() === '*'
+    );
+}
+
 /** Nothing there — or nothing the caller may know is there; they read alike. */
 function davNotFound(): HttpError {
     return new HttpError(404, 'Not Found', { legacyCode: 'not_found' });
 }
 
 // -- XML helpers ------------------------------------------------------
+
+/** A path as a URL path: every segment percent-encoded, slashes kept. */
+function encodePathSegments(path: string): string {
+    return path.split('/').map(encodeURIComponent).join('/');
+}
 
 function escapeXml(text: string): string {
     return text
@@ -1479,7 +1614,7 @@ function lockResponseXml(
       <D:owner><D:href>webdav-user</D:href></D:owner>
       <D:timeout>Second-${timeoutSeconds}</D:timeout>
       <D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken>
-      <D:lockroot><D:href>${escapeXml(encodeURI(path))}</D:href></D:lockroot>
+      <D:lockroot><D:href>${escapeXml(encodePathSegments(maskPathForRequest(path)))}</D:href></D:lockroot>
     </D:activelock>
   </D:lockdiscovery>
 </D:prop>`;

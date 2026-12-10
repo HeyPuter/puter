@@ -96,6 +96,26 @@ export type AiPromptKind = 'chat' | 'realtime';
 /** The AI requests logged through `ai.log.media`. */
 export type AiMediaKind = 'image' | 'video' | 'tts' | 'stt' | 'sts' | 'ocr';
 
+/** A prompt check: a listener sets `allow = false` to refuse the prompt. */
+export type AiPromptValidateEvent = {
+    username: string;
+    actor: Actor;
+    completionId: string;
+    kind?: AiPromptKind;
+    intended_service: string;
+    parameters: unknown;
+    allow?: boolean;
+    abuse?: unknown;
+    custom?: unknown;
+    /**
+     * Set when the caller reports an allowed prompt on `ai.log.prompt` once it
+     * is answered or charged. A listener that logs the prompt itself clears
+     * it.
+     */
+    deferLog?: boolean;
+    [key: string]: unknown;
+};
+
 export type EventMap = {
     // ---- Server lifecycle ----
     serverStart: Record<string, never>;
@@ -112,16 +132,13 @@ export type EventMap = {
     };
 
     // ---- AI ----
-    'ai.prompt.validate': {
-        username: string;
-        kind?: AiPromptKind;
-        intended_service: string;
-        parameters: unknown;
-        allow?: boolean;
-        abuse?: unknown;
-        custom?: unknown;
-        [key: string]: unknown;
-    };
+    'ai.prompt.validate': AiPromptValidateEvent;
+    /**
+     * An allowed prompt whose check left `deferLog` set, emitted once it is
+     * answered or records a charge. Carries the check's event, with
+     * `parameters` as checked and file bytes summarized.
+     */
+    'ai.log.prompt': AiPromptValidateEvent;
     'ai.prompt.complete': {
         username: string;
         completionId: string;
@@ -154,8 +171,8 @@ export type EventMap = {
         };
     };
     /**
-     * A media request, emitted before its upstream call. File bytes in
-     * `parameters` arrive summarized.
+     * A media request, emitted once it is answered or records a charge. File
+     * bytes in `parameters` arrive summarized.
      */
     'ai.log.media': {
         kind: AiMediaKind;
@@ -632,12 +649,20 @@ export type EventMap = {
     };
     'user.email-changed': {
         user_id: number;
+        userUuid?: string;
         old_email: string | null;
         new_email: string;
     };
     /** An account was suspended, or its suspension lifted. Local events. */
     'user.suspended': { userId: number };
     'user.unsuspended': { userId: number };
+    // Fired when an account's background deletion starts, before its files
+    // go: stop charging for it. `user.delete` still follows once it is gone.
+    'user.deleting': {
+        user_id: number;
+        user_uuid?: string;
+        stripe_customer_id?: string | null;
+    };
     // Fired after an account is torn down (self-serve, admin, or temp-user
     // logout cleanup). Listeners purge external state tied to the account —
     // e.g. the marketplace extension cancels the user's Stripe subscriptions.
@@ -1185,6 +1210,8 @@ export type EventMap = {
         allow: boolean;
         policy?: unknown;
     };
+    /** Microcents per byte relayed in each direction; 0 leaves it free. */
+    'wisp.get-price': { uploadPerByte: number; downloadPerByte: number };
     'ip.validate': { allow: boolean; ip: string };
 } & {
     // SocketService re-emits each fanout-eligible event under

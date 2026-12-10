@@ -88,9 +88,9 @@ describe('compareModelPreference', () => {
         ).toEqual([
             'gemini',
             'neuralwatt',
-            'infron',
             'openrouter',
             'together-ai',
+            'infron',
         ]);
     });
 
@@ -103,19 +103,19 @@ describe('compareModelPreference', () => {
         expect(winner(together, openrouter).provider).toBe('openrouter');
     });
 
-    it('puts openrouter then together-ai at the very bottom of the chain', () => {
-        // Both quote well under the other resellers — price must not lift
-        // either of them out of the last two slots.
+    it('puts openrouter, together-ai, then infron at the very bottom of the chain', () => {
+        // All three quote well under the other reseller — price must not lift
+        // any of them out of the last three slots.
         const bucket = [
-            resoldModel('together-ai', 'meta/llama-4', 1),
-            resoldModel('openrouter', 'meta/llama-4', 2),
+            resoldModel('infron', 'meta/llama-4', 1),
+            resoldModel('together-ai', 'meta/llama-4', 2),
+            resoldModel('openrouter', 'meta/llama-4', 3),
             resoldModel('neuralwatt', 'meta/llama-4', 400),
-            resoldModel('infron', 'meta/llama-4', 500),
         ];
 
         expect(
             bucket.sort(compareModelPreference).map((m) => m.provider),
-        ).toEqual(['neuralwatt', 'infron', 'openrouter', 'together-ai']);
+        ).toEqual(['neuralwatt', 'openrouter', 'together-ai', 'infron']);
     });
 
     it('still orders two direct providers by cheapest input cost', () => {
@@ -137,38 +137,6 @@ describe('compareModelPreference', () => {
         };
 
         expect(winner(long, short).id).toBe('gemini-x');
-    });
-
-    it('serves Azure ahead of the vendor it fronts, whichever registered first', () => {
-        // Azure's catalog copies the vendor's prices, so cost cannot decide
-        // and the winner used to be whichever provider registered first.
-        const azure = {
-            ...geminiModel('gemini-2.5-flash'),
-            id: 'gpt-x',
-            provider: 'azure-openai',
-        };
-        const vendor = { ...azure, provider: 'openai-completion' };
-
-        expect(winner(vendor, azure).provider).toBe('azure-openai');
-        expect(winner(azure, vendor).provider).toBe('azure-openai');
-    });
-
-    it('keeps Azure first even when its copied cost table drifts higher', () => {
-        const azure = {
-            ...geminiModel('gemini-2.5-pro'),
-            id: 'gpt-x',
-            provider: 'azure-openai',
-        };
-        const vendor = {
-            ...geminiModel('gemini-2.5-flash-lite'),
-            id: 'gpt-x',
-            provider: 'openai-completion',
-        };
-        expect(azure.costs.prompt_tokens).toBeGreaterThan(
-            vendor.costs.prompt_tokens as number,
-        );
-
-        expect(winner(vendor, azure).provider).toBe('azure-openai');
     });
 
     it('leaves a reseller serving models no vendor provider carries', () => {

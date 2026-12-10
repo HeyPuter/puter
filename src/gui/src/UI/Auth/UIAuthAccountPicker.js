@@ -21,8 +21,9 @@
 // as one of them, log in to another, or create one. In a sign-in popup,
 // picking an account is the user's consent to sign the opener in.
 
+import { forgetIfSessionEnded } from '../../helpers/savedAccounts.js';
 import { SVG } from '../Dashboard/UIDashboardDialog.js';
-import openAuthFlow, { authHeadHtml, joinAuthFlow, wireAuthHead } from './authFlow.js';
+import openAuthFlow, { authHeadHtml, joinAuthFlow, setAuthStatus, wireAuthHead } from './authFlow.js';
 import { pushLoginScreen } from './UIAuthLogin.js';
 import { pushSignupScreen } from './UIAuthSignup.js';
 
@@ -86,6 +87,7 @@ export function pushAccountPickerScreen (flow) {
     let h = '<div class="dashboard-dialog-body auth-body">';
     // Everyone here has signed in to Puter before; no need to explain it.
     h += authHeadHtml(flow, i18n('sign_in_with_puter', [], false), { openerNotice: false });
+    h += '<div class="dashboard-form-status auth-screen-status" role="status" aria-live="polite"></div>';
     h += `<ul class="auth-accounts" aria-label="${i18n('sign_in_with_puter')}">`;
     h += accounts.map(accountRowHtml).join('');
     h += '</ul>';
@@ -118,6 +120,17 @@ export function pushAccountPickerScreen (flow) {
         flow.setBusy(true);
         $screen.find('.auth-account').prop('disabled', true);
         $(this).addClass('dashboard-form-busy').attr('aria-busy', 'true');
+        setAuthStatus($screen, '');
+
+        if ( await forgetIfSessionEnded(account) ) {
+            $(this).closest('li').remove();
+            $screen.find('.auth-account').prop('disabled', false);
+            flow.setBusy(false);
+            const message = i18n('saved_account_session_ended', [account.username], false);
+            setAuthStatus($screen, message);
+            if ( ! $screen.find('.auth-account').length ) pushLoginScreen(flow, { authError: message });
+            return;
+        }
 
         await window.update_auth_data(account.auth_token, account);
         if ( flow.options.reload_on_success ) {

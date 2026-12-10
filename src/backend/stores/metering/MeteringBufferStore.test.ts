@@ -2024,7 +2024,7 @@ describe('MeteringBufferStore', () => {
                 expect.stringContaining('under-billed'),
                 { key },
                 'critical',
-                expect.objectContaining({ dedup: true }),
+                { channel: 'billing' },
             );
             logged.mockRestore();
             alarmSpy.mockRestore();
@@ -2169,13 +2169,13 @@ describe('MeteringBufferStore', () => {
             );
             logged.mockRestore();
 
-            // Losing an actor's own spending is somebody's money, so it pages.
+            // Losing an actor's own spending is somebody's money, so it's critical.
             expect(alarmSpy).toHaveBeenCalledWith(
                 `metering_usage_dropped:${key}`,
                 expect.stringContaining('under-billed'),
                 expect.objectContaining({ key, paths: [doomed] }),
                 'critical',
-                expect.objectContaining({ dedup: true }),
+                { channel: 'billing' },
             );
             alarmSpy.mockRestore();
 
@@ -2256,7 +2256,7 @@ describe('MeteringBufferStore', () => {
                 expect.stringContaining('under-count'),
                 expect.objectContaining({ key: aggregate }),
                 'info',
-                expect.objectContaining({ dedup: true, channel: 'billing' }),
+                expect.objectContaining({ channel: 'billing' }),
             );
             alarmSpy.mockRestore();
         });
@@ -2616,7 +2616,7 @@ describe('MeteringBufferStore', () => {
                 expect.stringContaining('under-billed'),
                 expect.objectContaining({ key, paths: ['ai.units'] }),
                 'critical',
-                expect.objectContaining({ dedup: true }),
+                { channel: 'billing' },
             );
             alarmSpy.mockRestore();
 
@@ -2647,7 +2647,7 @@ describe('MeteringBufferStore', () => {
                 expect.stringContaining(key),
                 expect.objectContaining({ key, writeUnits: 150 }),
                 'info',
-                expect.objectContaining({ dedup: true, channel: 'billing' }),
+                expect.objectContaining({ channel: 'billing' }),
             );
             alarmSpy.mockRestore();
         });

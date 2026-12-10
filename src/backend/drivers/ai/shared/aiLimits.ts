@@ -47,6 +47,7 @@ export const AI_RATE_LIMIT: DriverRateLimitConfig = {
     default: {
         limit: 200, // subscribed / paid tier
         window: 10_000,
+        workerScale: true,
         bySubscription: {
             [DEFAULT_FREE_SUBSCRIPTION]: 30, // verified registered user
             [DEFAULT_TEMP_SUBSCRIPTION]: 20, // temp / anonymous-email user
@@ -57,6 +58,7 @@ export const AI_RATE_LIMIT: DriverRateLimitConfig = {
 export const AI_CONCURRENT: DriverConcurrentConfig = {
     default: {
         limit: 20, // subscribed / paid tier
+        workerScale: true,
         bySubscription: {
             [DEFAULT_FREE_SUBSCRIPTION]: 3, // verified registered user
             [DEFAULT_TEMP_SUBSCRIPTION]: 2, // temp / anonymous-email user
@@ -96,3 +98,19 @@ export const AI_ADVISOR = {
     maxTokensDefault: 16_384,
     maxTokensCap: 32_768,
 };
+
+// -- Chat file parts --------------------------------------------------
+
+/** Most content parts one chat request may name as Puter files. */
+export const AI_CHAT_MAX_PUTER_FILE_PARTS = 1500;
+
+/** Stored size of all of one chat request's Puter file parts together. */
+export const AI_CHAT_MAX_PUTER_FILE_BYTES = 128 * 1024 * 1024;
+
+// -- Chat token count ---------------------------------------------------
+
+/**
+ * How long the credit gate waits for a vendor's prompt token count before it
+ * prices the request on its own estimate.
+ */
+export const AI_CHAT_TOKEN_COUNT_TIMEOUT_MS = 5000;

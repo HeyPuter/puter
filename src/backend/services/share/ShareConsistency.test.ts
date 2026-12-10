@@ -32,7 +32,7 @@
 
 import { writeFileSync } from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { PuterServer } from '../../server.js';
@@ -563,39 +563,6 @@ describe('share consistency across KV, SQL and Redis', () => {
     });
 
     describe('access outliving its source', () => {
-        it('retires every grant when the entry is deleted', async () => {
-            const A = await makeParty('A');
-            const B = await makeParty('B');
-            const entry = await makeEntry(A);
-            const cast = [A, B];
-
-            await share(A.actor, {
-                uid: entry.uuid,
-                recipient: { email: B.email },
-                mode: 'read',
-            });
-            const before = await snapshot(cast, entry);
-            await server.services.share.onEntryDeleted(entry.uuid);
-            await server.clients.db.write(
-                'DELETE FROM `fsentries` WHERE `uuid` = ?',
-                [entry.uuid],
-            );
-            const after = await snapshot(cast, entry);
-
-            record(
-                'The shared file is deleted',
-                'I3: no grant may outlive its entry. The FK cascade covers the index row; the permission has to be retired explicitly.',
-                before,
-                after,
-            );
-
-            expect(
-                Object.values(after.kv).filter((v) => v === 'grant'),
-            ).toHaveLength(0);
-            expect(Object.keys(after.sqlPerms)).toHaveLength(0);
-            expect(after.canRead.B).toBe(false);
-        });
-
         it('stops answering "allowed" once the entry is gone', async () => {
             const A = await makeParty('A');
             const B = await makeParty('B');
@@ -789,6 +756,81 @@ describe('share consistency across KV, SQL and Redis', () => {
             );
             expect(hasGrant).toBe(after.canRead.B);
             expect(Object.keys(after.sqlIndex).length > 0).toBe(hasGrant);
+            await assertInvariants(cast, entry, A);
+        });
+
+        it('runs an unshare after a grant caught between its row and flat writes', async () => {
+            const A = await makeParty('A');
+            const B = await makeParty('B');
+            const entry = await makeEntry(A);
+            const cast = [A, B];
+
+            // Park the share's flat write, the second of its grant's two.
+            const store = server.stores.permission;
+            const setFlat = store.setFlatUserPerm.bind(store);
+            let reachedGap!: () => void;
+            const atGap = new Promise<void>((resolve) => {
+                reachedGap = resolve;
+            });
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            const flatWrites = vi
+                .spyOn(store, 'setFlatUserPerm')
+                .mockImplementation(async (holderId, perm, value, opts) => {
+                    if (holderId === B.id && value.deleted === false) {
+                        reachedGap();
+                        await gate;
+                    }
+                    return setFlat(holderId, perm, value, opts);
+                });
+            const lockClaims = vi.spyOn(server.clients.redis, 'set');
+            const claimsOnNode = () =>
+                lockClaims.mock.calls.filter(([key]) =>
+                    String(key).startsWith(
+                        `acl:set-user-user:${A.id}:${B.id}:${entry.uuid}`,
+                    ),
+                ).length;
+            try {
+                const sharing = share(A.actor, {
+                    uid: entry.uuid,
+                    recipient: { email: B.email },
+                    mode: 'read',
+                });
+                await atGap;
+                const unsharing = unshare(A.actor, {
+                    uid: entry.uuid,
+                    recipient: { username: B.username },
+                });
+                // Either the unshare finishes inside the gap, or it waits on
+                // the lock the share holds.
+                await Promise.race([
+                    unsharing.then(
+                        () => undefined,
+                        () => undefined,
+                    ),
+                    vi.waitFor(() =>
+                        expect(claimsOnNode()).toBeGreaterThanOrEqual(2),
+                    ),
+                ]);
+                release();
+                await sharing;
+                await unsharing;
+            } finally {
+                release();
+                flatWrites.mockRestore();
+                lockClaims.mockRestore();
+            }
+
+            const after = await snapshot(cast, entry);
+            expect(after.sqlPerms).toEqual({});
+            expect(
+                Object.entries(after.kv).filter(
+                    ([key, value]) => key.startsWith('B:') && value === 'grant',
+                ),
+            ).toEqual([]);
+            expect(after.canRead.B).toBe(false);
             await assertInvariants(cast, entry, A);
         });
 

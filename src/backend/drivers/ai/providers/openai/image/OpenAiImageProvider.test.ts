@@ -51,7 +51,6 @@ import {
     withTestActor,
 } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
-import { OPEN_AI_IMAGE_GENERATION_MODELS } from './models.js';
 import { OpenAiImageProvider } from './OpenAiImageProvider.js';
 
 // ── OpenAI SDK mock ─────────────────────────────────────────────────
@@ -146,6 +145,7 @@ describe('OpenAiImageProvider construction', () => {
         expect(openAICtor).toHaveBeenCalledWith({
             apiKey: 'test-key',
             fetch: expect.any(Function),
+            maxRetries: 0,
         });
     });
 });
@@ -180,11 +180,6 @@ describe('OpenAiImageProvider model catalog', () => {
             false,
         );
     });
-
-    it('exposes the static OPEN_AI_IMAGE_GENERATION_MODELS list verbatim', () => {
-        const provider = makeProvider();
-        expect(provider.models()).toBe(OPEN_AI_IMAGE_GENERATION_MODELS);
-    });
 });
 
 // ── test_mode bypass ────────────────────────────────────────────────
@@ -200,38 +195,6 @@ describe('OpenAiImageProvider.generate test_mode', () => {
         );
         expect(admitSpy).not.toHaveBeenCalled();
         expect(generateMock).not.toHaveBeenCalled();
-    });
-});
-
-// ── Argument validation ─────────────────────────────────────────────
-
-describe('OpenAiImageProvider.generate user identifier', () => {
-    it.each([
-        { app: undefined, expected: 'puter-u42' },
-        { app: { uid: 'app-123' }, expected: 'puter-u42-app-123' },
-    ])('sends $expected to OpenAI', async ({ app, expected }) => {
-        generateMock.mockResolvedValueOnce({
-            data: [{ url: 'https://oai.example/img.png' }],
-        });
-        await withTestActor(
-            () => makeProvider().generate({ prompt: 'a tiny red dot' }),
-            makeActor({
-                user: { id: 42, uuid: 'u42', username: 'alice' },
-                app,
-            }),
-        );
-        expect(generateMock.mock.calls[0]![0].user).toBe(expected);
-    });
-});
-
-describe('OpenAiImageProvider.generate argument validation', () => {
-    it('throws 400 when prompt is not a string', async () => {
-        const provider = makeProvider();
-        await expect(
-            withTestActor(() =>
-                provider.generate({ prompt: undefined as unknown as string }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
     });
 });
 

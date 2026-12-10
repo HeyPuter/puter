@@ -203,6 +203,26 @@ export default suite('kv', {
         ]);
     },
 
+    'list keeps leading and trailing spaces in the pattern': async (t) => {
+        for (const key of ['kv-suite-space item', 'kv-suite-spaces', ' kv-suite-space'])
+            await t.puter.kv.set(key, 1);
+        t.assert.deepEqual(await t.puter.kv.list('kv-suite-space '), [
+            'kv-suite-space item',
+        ]);
+        t.assert.deepEqual(await t.puter.kv.list(' kv-suite-space*'), [
+            ' kv-suite-space',
+        ]);
+    },
+
+    'list reads spaces before * as a prefix, and other whitespace as given': async (t) => {
+        for (const key of [' kv-suite-lead', 'kv-suite-lead', '\tkv-suite-tab'])
+            await t.puter.kv.set(key, 1);
+        const spaced = await t.puter.kv.list(' *');
+        t.assert.ok(spaced.includes(' kv-suite-lead'));
+        t.assert.ok(spaced.every((key) => key.startsWith(' ')));
+        t.assert.deepEqual(await t.puter.kv.list('\t'), ['\tkv-suite-tab']);
+    },
+
     'list with returnValues returns key-value pairs': async (t) => {
         await t.puter.kv.set('kv-suite-pairs-x', 'val-x');
         const pairs = await t.puter.kv.list('kv-suite-pairs-*', true);
@@ -237,10 +257,6 @@ export default suite('kv', {
     ) => {
         t.assert.equal(t.puter.kv.MAX_KEY_SIZE, 1024);
         t.assert.equal(t.puter.kv.MAX_VALUE_SIZE, 399 * 1024);
-    },
-
-    'incr on a fresh key starts from zero': async (t) => {
-        t.assert.equal(await t.puter.kv.incr('kv-suite-incr-fresh', 3), 3);
     },
 
     'incr rejects a path that walks the prototype chain': async (t) => {

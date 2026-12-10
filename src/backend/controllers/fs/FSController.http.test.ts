@@ -493,6 +493,92 @@ describe('POST /fs/completeWrite over HTTP', () => {
     });
 });
 
+describe('upload session ids over HTTP', () => {
+    let env: PuterTestEnv;
+
+    beforeAll(async () => {
+        env = await setupPuterTestEnv();
+    }, 120_000);
+
+    afterAll(async () => {
+        await env?.shutdown();
+    });
+
+    const post = (path: string, body: unknown) =>
+        fetch(new URL(path, env.apiOrigin), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${env.users.user.token}`,
+            },
+            body: JSON.stringify(body),
+        });
+
+    const startSession = async (): Promise<string> => {
+        const { username } = env.users.user;
+        const started = await post('/fs/startWrite', {
+            fileMetadata: {
+                path: `/${username}/Documents/http-upload-id-${Date.now()}-${Math.random()}.bin`,
+                size: 4,
+            },
+        });
+        expect(started.status).toBe(200);
+        return ((await started.json()) as { sessionId: string }).sessionId;
+    };
+
+    // Each route's body, given the fields that are meant to name the session.
+    const routes: Array<[string, (id: Record<string, unknown>) => unknown]> = [
+        ['/fs/completeWrite', (id) => id],
+        ['/fs/completeBatchWrite', (id) => [id]],
+        ['/fs/abortWrite', (id) => id],
+        ['/fs/signMultipartParts', (id) => ({ ...id, partNumbers: [1] })],
+    ];
+
+    const expectRefused = async (response: Response, message: string) => {
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+            code: 'bad_request',
+            message,
+        });
+    };
+
+    it.each(routes)(
+        '%s answers 400 when the id arrives under another key',
+        async (path, body) => {
+            await expectRefused(
+                await post(path, body({ sessionId: 'x' })),
+                'Missing uploadId',
+            );
+        },
+    );
+
+    it.each(routes)(
+        '%s answers 400 for a null, empty, zero or false id',
+        async (path, body) => {
+            for (const uploadId of [null, '', 0, false]) {
+                await expectRefused(
+                    await post(path, body({ uploadId })),
+                    'Missing uploadId',
+                );
+            }
+        },
+    );
+
+    it.each(routes)(
+        '%s answers 400 for any other id that is not a string',
+        async (path, body) => {
+            const sessionId = await startSession();
+
+            for (const uploadId of [[sessionId], { sessionId }, 7, true]) {
+                await expectRefused(
+                    await post(path, body({ uploadId })),
+                    'Invalid uploadId',
+                );
+            }
+        },
+    );
+});
+
 describe('POST /fs/startWrite storage quota over HTTP', () => {
     let env: PuterTestEnv;
 

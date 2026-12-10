@@ -78,7 +78,7 @@ describe('FSEntryStore', () => {
             max: 654,
         });
         expect(queries).toEqual([
-            'SELECT COALESCE(SUM(size), 0) AS "totalUsage" FROM fsentries WHERE user_id = ?',
+            `SELECT COALESCE(SUM(size), 0) AS "totalUsage" FROM fsentries WHERE user_id = ? AND (path IS NULL OR path NOT LIKE ? ESCAPE '!')`,
         ]);
     });
 });
@@ -4336,6 +4336,159 @@ describe('FSEntryStore lost-insert recovery', () => {
     });
 });
 
+describe('FSEntryStore replace-only writes', () => {
+    const renameRow = async (uuid: string, path: string) => {
+        await server.clients.db.write(
+            'UPDATE fsentries SET name = ?, path = ? WHERE uuid = ?',
+            [path.split('/').pop(), path, uuid],
+        );
+        await store.invalidateEntryCacheByUuid(uuid);
+        await server.clients.redis.flushall?.();
+    };
+
+    const replace = (
+        user: StoreUser,
+        entry: FSEntry,
+        size: number,
+    ): FSEntryCreateInput => ({
+        userId: user.userId,
+        uuid: entry.uuid,
+        path: entry.path,
+        size,
+        bucket: 'puter-local',
+        bucketRegion: 'us-west-2',
+        overwrite: true,
+        replaceOnly: true,
+    });
+
+    /** Replica reads run `hide` over their rows; primary reads see them all. */
+    const laggingReplica = (
+        hide: (sql: string, row: Record<string, unknown>) => Promise<boolean>,
+    ) => {
+        const db = server.clients.db;
+        const read = (Object.getPrototypeOf(db) as typeof db).read;
+        const primary = vi
+            .spyOn(db, 'pread')
+            .mockImplementation((sql, params) => read.call(db, sql, params));
+        const replica = vi
+            .spyOn(db, 'read')
+            .mockImplementation(async (sql, params) => {
+                const rows = await read.call(db, sql, params);
+                const kept: Record<string, unknown>[] = [];
+                for (const row of rows) {
+                    if (!(await hide(sql, row))) kept.push(row);
+                }
+                return kept;
+            });
+        return () => {
+            primary.mockRestore();
+            replica.mockRestore();
+        };
+    };
+
+    it('writes nothing of a batch when one replace finds its row moved', async () => {
+        const user = await makeUser();
+        const kept = await createFile(user, `${user.home}/Documents/ro-a.txt`);
+        const moved = await createFile(user, `${user.home}/Documents/ro-b.txt`);
+        await renameRow(moved.uuid, `${user.home}/Documents/ro-b-away.txt`);
+
+        const error = await caught(() =>
+            store.batchCreateEntries(
+                [replace(user, kept, 9), replace(user, moved, 9)],
+                true,
+            ),
+        );
+
+        expect(error.statusCode).toBe(409);
+        expect((await store.getEntryByUuidFromPrimary(kept.uuid))?.size).toBe(
+            1,
+        );
+    });
+
+    it('leaves a row moved after it was read where it went', async () => {
+        const user = await makeUser();
+        const file = await createFile(user, `${user.home}/Documents/ro-c.txt`);
+        await server.clients.redis.flushall?.();
+        const awayPath = `${user.home}/Documents/ro-c-away.txt`;
+        let moved = false;
+        const restore = laggingReplica(async (sql, row) => {
+            if (!moved && /path IN/.test(sql) && row.uuid === file.uuid) {
+                moved = true;
+                await renameRow(file.uuid, awayPath);
+            }
+            return false;
+        });
+
+        const error = await caught(() =>
+            store.batchCreateEntries([replace(user, file, 9)], true),
+        );
+        restore();
+
+        expect(error.statusCode).toBe(409);
+        await expect(
+            store.getEntryByUuidFromPrimary(file.uuid),
+        ).resolves.toMatchObject({ path: awayPath, size: 1 });
+    });
+
+    it('replaces a legacy row with no parent id or stored path', async () => {
+        const user = await makeUser();
+        const file = await createFile(user, `${user.home}/Documents/ro-f.txt`);
+        await server.clients.db.write(
+            'UPDATE fsentries SET parent_id = NULL WHERE uuid = ?',
+            [file.uuid],
+        );
+        await blankPath(file.uuid);
+
+        const [entry] = await store.batchCreateEntries(
+            [replace(user, file, 6)],
+            true,
+        );
+
+        expect(entry).toMatchObject({ uuid: file.uuid, size: 6 });
+        await expect(
+            store.getEntryByUuidFromPrimary(file.uuid),
+        ).resolves.toMatchObject({ path: file.path, size: 6 });
+    });
+
+    it('finds a row the replica has not seen yet on the primary', async () => {
+        const user = await makeUser();
+        const seen = await createFile(user, `${user.home}/Documents/ro-d.txt`);
+        const fresh = await createFile(user, `${user.home}/Documents/ro-e.txt`);
+        await server.clients.redis.flushall?.();
+        const restore = laggingReplica(
+            async (_sql, row) => row.uuid === fresh.uuid,
+        );
+
+        const entries = await store.batchCreateEntries(
+            [replace(user, seen, 7), replace(user, fresh, 8)],
+            true,
+        );
+        restore();
+
+        expect(entries.map((entry) => [entry.uuid, entry.size])).toEqual([
+            [seen.uuid, 7],
+            [fresh.uuid, 8],
+        ]);
+    });
+});
+
+describe('FSEntryStore conditional size', () => {
+    it('sets a size only while the row still has the one expected', async () => {
+        const user = await makeUser();
+        const file = await createFile(user, `${user.home}/Documents/cas.txt`, {
+            size: 3,
+        });
+
+        await expect(store.setSizeIfUnchanged(file.uuid, 4, 9)).resolves.toBe(
+            false,
+        );
+        await expect(store.setSizeIfUnchanged(file.uuid, 3, 9)).resolves.toBe(
+            true,
+        );
+        expect((await store.getEntryByUuid(file.uuid))?.size).toBe(9);
+    });
+});
+
 describe('FSEntryStore subtree walks', () => {
     let user: StoreUser;
     let root: FSEntry;
@@ -4551,5 +4704,44 @@ describe('FSEntryStore lookups by a value that is not a string', () => {
             ])
                 expect(row).toBeNull();
         }
+    });
+});
+
+describe('FSEntryStore primary ancestor chain', () => {
+    let user: StoreUser;
+    beforeAll(async () => {
+        user = await makeUser();
+    });
+
+    it('lists an entry and every folder above it, ending at the home folder', async () => {
+        const leaf = await createFile(user, `${user.home}/Documents/leaf.txt`);
+        const documents = (await store.getEntryByPath(
+            `${user.home}/Documents`,
+        ))!;
+        const home = (await store.getEntryByPath(user.home))!;
+
+        expect(await store.getAncestorUuidsFromPrimary(leaf.uuid)).toEqual({
+            uuids: [leaf.uuid, documents.uuid, home.uuid],
+            complete: true,
+        });
+    });
+
+    it('reports a parent loop as an incomplete chain', async () => {
+        const a = await createFile(user, `${user.home}/Documents/loop-a.txt`);
+        const b = await createFile(user, `${user.home}/Documents/loop-b.txt`);
+        for (const [child, parent] of [
+            [a, b],
+            [b, a],
+        ] as const) {
+            await server.clients.db.write(
+                'UPDATE fsentries SET parent_uid = ?, parent_id = ? WHERE uuid = ?',
+                [parent.uuid, parent.id, child.uuid],
+            );
+        }
+
+        const chain = await store.getAncestorUuidsFromPrimary(a.uuid);
+
+        expect(chain.complete).toBe(false);
+        expect(new Set(chain.uuids)).toEqual(new Set([a.uuid, b.uuid]));
     });
 });

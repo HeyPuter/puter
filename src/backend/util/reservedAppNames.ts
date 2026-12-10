@@ -17,28 +17,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import launch_app from './launchApp.js';
-import path from '../lib/path.js';
+/** Builtin app names the platform launches by name, compared lowercase. */
+const RESERVED_APP_NAMES: ReadonlySet<string> = new Set([
+    'app-center',
+    'dev-center',
+]);
 
-const AI_APP_NAME = 'ai';
+// The app an origin's first sign-in creates is named after its `app-<uuid>` uid.
+const APP_UID_NAME_REGEX =
+    /^app-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Opens a file or folder row (desktop item or dashboard row) in the AI app the
- * same way "Open With" opens it in any other app. A shortcut opens its target.
- *
- * @param {Element} el_item
- * @returns {Promise<unknown>} the launch_app result
- */
-const openWithAI = (el_item) => {
-    const $item = $(el_item);
-    const file_path = $item.attr('data-shortcut_to_path') || $item.attr('data-path');
-    const file_uid = $item.attr('data-shortcut_to') || $item.attr('data-uid');
-    return launch_app({
-        name: AI_APP_NAME,
-        file_path,
-        file_uid,
-        window_title: path.basename(file_path),
-    });
-};
-
-export default openWithAI;
+/** Whether a new or renamed app may not take this name. */
+export const isReservedAppName = (name: string): boolean =>
+    RESERVED_APP_NAMES.has(name.toLowerCase()) || APP_UID_NAME_REGEX.test(name);

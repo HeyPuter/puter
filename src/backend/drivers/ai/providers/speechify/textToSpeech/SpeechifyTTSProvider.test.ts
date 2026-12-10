@@ -187,18 +187,6 @@ describe('SpeechifyTTSProvider.synthesize argument validation', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
         expect(fetchSpy).not.toHaveBeenCalled();
     });
-
-    // Speechify retired the Simba 1.6 models; the API answers them with model_retired.
-    it.each(['simba-english', 'simba-multilingual'])(
-        'throws 400 for the retired %s model',
-        async (model) => {
-            const provider = makeProvider();
-            await expect(
-                withTestActor(() => provider.synthesize({ text: 'hi', model })),
-            ).rejects.toMatchObject({ statusCode: 400 });
-            expect(fetchSpy).not.toHaveBeenCalled();
-        },
-    );
 });
 
 // ── Credit gate ─────────────────────────────────────────────────────

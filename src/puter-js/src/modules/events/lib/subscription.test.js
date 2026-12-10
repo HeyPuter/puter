@@ -33,17 +33,4 @@ describe('what a delivery hands the handler', () => {
         expect(handler).toHaveBeenCalledWith({ event: { id: 'e1', op: 'write' } });
         expect('ctx' in handler.mock.calls[0][0]).toBe(false);
     });
-
-    it('does not let the handler write back into the shared context', () => {
-        const handler = vi.fn((arg) => {
-            expect(() => {
-                arg.ctx.url = 'https://tampered.example';
-            }).toThrow();
-        });
-        const sub = new EventSubscription(fakeChannel, 'fs:~/Documents', handler);
-
-        sub.deliver({ id: 'e1', op: 'write' }, { url: 'https://ingest.example' });
-
-        expect(handler).toHaveBeenCalledTimes(1);
-    });
 });

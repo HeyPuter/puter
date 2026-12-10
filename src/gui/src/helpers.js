@@ -820,17 +820,15 @@ window.load_user_preferences = async function () {
         show_hidden_files: window.user_preferences.show_hidden_files,
         language: window.user_preferences.language,
     };
-    try {
-        user_preferences.show_hidden_files = JSON.parse(await puter.kv.get('user_preferences.show_hidden_files'));
-    } catch (e) {
-        console.error('Error loading show_hidden_files', e);
-    }
-    try {
-        user_preferences.language = await puter.kv.get('user_preferences.language');
-    } catch (e) {
-        console.error('Error loading language', e);
-    }
-    const entries = await puter.kv.list('user_preferences.default_apps.*', true).catch(() => []);
+    const [entries] = await Promise.all([
+        puter.kv.list('user_preferences.default_apps.*', true).catch(() => []),
+        (async () => {
+            user_preferences.show_hidden_files = JSON.parse(await puter.kv.get('user_preferences.show_hidden_files'));
+        })().catch(e => console.error('Error loading show_hidden_files', e)),
+        (async () => {
+            user_preferences.language = await puter.kv.get('user_preferences.language');
+        })().catch(e => console.error('Error loading language', e)),
+    ]);
     for ( const entry of entries ) {
         user_preferences[entry.key.substring(17)] = entry.value;
     }
@@ -849,12 +847,11 @@ window.sendWindowWillCloseMsg = function (iframe_element) {
     });
 };
 
-window.logout = () => {
-    if ( frameSessionIsBorrowed() ) {
-        window.close();
-        return;
-    }
-    // clear cache
+/** Whether logging out would erase a temporary account the user hasn't saved. */
+window.isUnsavedTempUser = () => !!(window.user?.is_temp && !window.user.deleted);
+
+/** Clears the cache and stored token. Peer tabs see the token go and sign out. */
+window.clearLocalSession = () => {
     puter._cache.flushall();
     // Clear both old and new token keys. Cookie clear is handled by
     // the backend logout endpoint.
@@ -862,8 +859,17 @@ window.logout = () => {
         localStorage.removeItem(window.AUTH_TOKEN_KEY_V2);
         localStorage.removeItem(window.AUTH_TOKEN_KEY_RETIRED);
     } catch ( e ) { /* ignore */ }
+};
+
+window.logout = () => {
+    if ( frameSessionIsBorrowed() ) {
+        window.close();
+        return;
+    }
+    // The logout listener asks a temporary account first, and clears the
+    // session only once the user goes ahead.
+    if ( ! window.isUnsavedTempUser() ) window.clearLocalSession();
     $(document).trigger('logout');
-    // document.dispatchEvent(new Event("logout", { bubbles: true}));
 };
 
 // Global jQuery ajax error interceptor. Catches any `401 { code:

@@ -18,7 +18,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { buildPdf } from '../../../../testFixtures/pdf.js';
+import { buildPdf } from '../../../testFixtures/pdf.js';
 import { countPdfPages } from './pdfPages.js';
 
 const pdf = (body: string) => Buffer.from(`%PDF-1.7\n${body}`, 'latin1');
@@ -182,7 +182,13 @@ describe('countPdfPages', () => {
     });
 
     it('stops at the limit', async () => {
-        expect(await countPdfPages(buildPdf(50), 10)).toBe(10);
-        expect(await countPdfPages(buildPdf(5), 10)).toBe(5);
+        expect(await countPdfPages(buildPdf(50), { limit: 10 })).toBe(10);
+        expect(await countPdfPages(buildPdf(5), { limit: 10 })).toBe(5);
+    });
+
+    it('treats an object stream past the inflate cap as unreadable', async () => {
+        const pdf = buildPdf(12, { objectStream: true });
+        expect(await countPdfPages(pdf)).toBe(12);
+        expect(await countPdfPages(pdf, { maxInflatedBytes: 16 })).toBeNull();
     });
 });

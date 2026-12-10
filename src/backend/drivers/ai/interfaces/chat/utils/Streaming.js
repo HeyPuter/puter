@@ -135,8 +135,8 @@ export class AIChatMessageStream extends AIChatConstructStream {
 // toward the billing estimate for a stream whose usage is never reported.
 const ENVELOPE_KEYS = new Set(['type', 'id', 'usage']);
 
-/** Characters of model-authored payload in one outgoing chunk value. */
-const payloadChars = (value) => {
+/** Characters of model-authored payload in an outgoing chunk or message. */
+export const payloadChars = (value) => {
     if (typeof value === 'string') return value.length;
     if (Array.isArray(value)) {
         return value.reduce((n, v) => n + payloadChars(v), 0);

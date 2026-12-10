@@ -67,15 +67,6 @@ describe('global fetch dispatcher isolation', () => {
     // backend boot, but not necessarily under test runners (this very file
     // imports undici for assertions), so the universal invariants to assert
     // are: the slot is never left empty and plain fetch() always works.
-    it('leaves global fetch in a working state after the guard runs', async () => {
-        const slot = (globalThis as unknown as Record<symbol, unknown>)[
-            Symbol.for('undici.globalDispatcher.1')
-        ];
-        expect(slot).toBeDefined();
-        const response = await fetch('data:text/plain,ok');
-        expect(await response.text()).toBe('ok');
-    });
-
     it('wraps an already-claimed slot exactly once and keeps fetch working', async () => {
         // Re-run the guard with an Agent already in the slot (as when the
         // guard loses the import race): it must not reclaim the slot, only

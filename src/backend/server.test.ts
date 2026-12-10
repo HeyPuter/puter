@@ -132,7 +132,7 @@ describe('PuterServer host header validation', () => {
             `api.puter.localhost:${port}`,
             `anything.puter.localhost:${port}`,
         ]) {
-            const res = await request('/healthcheck', { host });
+            const res = await request('/', { host });
             expect(res.status).not.toBe(400);
         }
     });
@@ -773,6 +773,9 @@ describe('PuterServer request parsing', () => {
             req.ua = { browser: { name: 'set' }, os: {}, device: {} };
             res.json({ ua: req.ua });
         });
+        extension.get('/query-probe', (req: Request, res: Response) => {
+            res.json({ first: req.query, second: req.query });
+        });
         extension.post('/raw-probe', (req: Request, res: Response) => {
             res.json({
                 isBuffer: Buffer.isBuffer(req.rawBody),
@@ -925,6 +928,19 @@ describe('PuterServer request parsing', () => {
             'user-agent': 'curl/8.0',
         });
         expect(JSON.parse(res.body).ua.browser).toEqual({ name: 'set' });
+    });
+
+    it('leaves a repeated query key out of every read of req.query', async () => {
+        const res = await rawRequest(
+            port,
+            '/query-probe?q=a&q=b&single=x&empty=',
+            { host: host() },
+        );
+        const expected = { single: 'x', empty: '' };
+        expect(JSON.parse(res.body)).toEqual({
+            first: expected,
+            second: expected,
+        });
     });
 
     it('keeps the exact JSON bytes next to the parsed body', async () => {
@@ -1648,7 +1664,7 @@ describe('PuterServer HTTP alarm gate', () => {
             id: raised![0] as string,
             fields: raised![2] as Record<string, unknown>,
             severity: raised![3] as string,
-            opts: raised![4] as { dedup?: boolean; channel?: string },
+            opts: raised![4] as { channel?: string },
         };
     };
 
@@ -1739,7 +1755,6 @@ describe('PuterServer HTTP alarm gate', () => {
         );
         expect(severity).toBe('info');
         expect(opts).toEqual({
-            dedup: true,
             channel: 'ai_providers',
             summary: 'AI provider out of credits: a / m (HTTP 402)',
         });
@@ -1764,7 +1779,7 @@ describe('PuterServer HTTP alarm gate', () => {
             'http_400:GET:/model-unavailable:upstream_bad_request:Model not available: m',
         );
         expect(severity).toBe('info');
-        expect(opts).toEqual({ dedup: true, channel: 'ai_providers' });
+        expect(opts).toEqual({ channel: 'ai_providers' });
     });
 
     it.each([
@@ -1776,7 +1791,6 @@ describe('PuterServer HTTP alarm gate', () => {
             const { severity, opts } = await raisedFor(path, status);
             expect(severity).toBe('info');
             expect(opts).toEqual({
-                dedup: true,
                 channel: 'ai_providers',
                 summary: `${reason}: infron / infron:stepfun/step-3.5-flash (HTTP ${upstreamStatus})`,
             });
@@ -1814,7 +1828,7 @@ describe('PuterServer HTTP alarm gate', () => {
         expect(message.attachments[0].text).toBeUndefined();
         expect(message.attachments[0].fields).toEqual([]);
         expect(message.attachments[0].footer).toBe(
-            `${alert.shortId} • test-region`,
+            `${alert.shortId} • test-region • ${alert.eventId}`,
         );
         expect(JSON.parse(response.body)).not.toHaveProperty('summary');
     });
@@ -1822,7 +1836,7 @@ describe('PuterServer HTTP alarm gate', () => {
     it('raises an unhandled error with no channel', async () => {
         const { severity, opts } = await raisedFor('/plain');
         expect(severity).toBe('critical');
-        expect(opts).toEqual({ dedup: true });
+        expect(opts).toEqual({});
     });
 
     it('does not alarm an upstream 4xx without one', async () => {

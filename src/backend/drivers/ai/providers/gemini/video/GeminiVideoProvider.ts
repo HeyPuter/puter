@@ -34,6 +34,7 @@ import {
 } from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import {
+    countGeminiTokens,
     geminiUpstreamFailure,
     postGeminiJson,
     type StreamedBase64,
@@ -79,8 +80,6 @@ const VIDEO_INPUT_RESERVATION_ALLOWANCE = 16_000;
 export const GEMINI_OMNI_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 /** Covers the generation and reading the reply. */
 export const GEMINI_OMNI_TIMEOUT_MS = 14 * 60 * 1000;
-export const GEMINI_OMNI_COUNT_TOKENS_MAX_RESPONSE_BYTES = 64 * 1024;
-export const GEMINI_OMNI_COUNT_TOKENS_TIMEOUT_MS = 30_000;
 /** Outlasts the upstream deadline so the hold stands until usage is recorded. */
 export const GEMINI_OMNI_HOLD_TTL_MS = 15 * 60 * 1000;
 
@@ -197,14 +196,11 @@ interface Interaction {
 }
 
 type CountTokensPart =
-    { text: string } | { inlineData: { mimeType: string; data: string } };
+    | { text: string }
+    | { inlineData: { mimeType: string; data: string } };
 
 interface CountTokensRequest {
     contents: { parts: CountTokensPart[] }[];
-}
-
-interface CountTokensReply {
-    totalTokens?: number;
 }
 
 const badRequest = (message: string): HttpError =>
@@ -662,24 +658,7 @@ export class GeminiVideoProvider extends VideoProvider {
             ? [{ inlineData: image }, { text: prompt }]
             : [{ text: prompt }];
         const request: CountTokensRequest = { contents: [{ parts }] };
-        const reply = await postGeminiJson<CountTokensReply>(
-            this.#apiKey,
-            `models/${model}:countTokens`,
-            request,
-            {
-                label: 'Gemini token count',
-                maxBytes: GEMINI_OMNI_COUNT_TOKENS_MAX_RESPONSE_BYTES,
-                timeoutMs: GEMINI_OMNI_COUNT_TOKENS_TIMEOUT_MS,
-                signal,
-            },
-        );
-        const tokens = tokenCount(reply.totalTokens);
-        if (!tokens) {
-            throw geminiUpstreamFailure(
-                'Gemini token count returned an unusable count',
-            );
-        }
-        return tokens;
+        return countGeminiTokens(this.#apiKey, model, request, signal);
     }
 
     #interactionRequest(

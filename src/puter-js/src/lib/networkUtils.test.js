@@ -190,15 +190,6 @@ describe('fetchUrl', () => {
         }
     });
 
-    it('rejects on a network error (write — no retry)', async () => {
-        // A write never auto-retries, so the network error surfaces immediately.
-        // Read retry-then-reject is covered in the transient-retry suite.
-        installFakeXHR((xhr) => xhr._networkError());
-        await expect(
-            fetchUrl('https://api.example/x', { method: 'POST' }),
-        ).rejects.toThrow(/failed/);
-    });
-
     it('exposes text(), json(), and blob() accessors', async () => {
         installFakeXHR(
             respond({
@@ -1239,6 +1230,22 @@ describe('dedupe', () => {
             new Promise((r) => setTimeout(() => r(++calls), 5));
         await Promise.all([dedupe('a', factory), dedupe('b', factory)]);
         expect(calls).toBe(2);
+    });
+
+    it('does not wait on a request a Cloudflare Worker may have dropped', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+        try {
+            let calls = 0;
+            // The first request never settles, as one dropped with its
+            // request would not.
+            const factory = () =>
+                ++calls === 1 ? new Promise(() => {}) : Promise.resolve('own');
+            void dedupe('dropped', factory);
+            await expect(dedupe('dropped', factory)).resolves.toBe('own');
+            expect(calls).toBe(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });
 

@@ -27,10 +27,7 @@ import {
     mayEmailNotify,
 } from './email.ts';
 import { EventClient } from '../clients/event/EventClient.ts';
-import type {
-    EmailNotifyKind,
-    EmailNotifyValidateEvent,
-} from '../clients/event/types.ts';
+import type { EmailNotifyValidateEvent } from '../clients/event/types.ts';
 
 describe('cleanEmail', () => {
     it('lowercases the whole address', () => {
@@ -267,16 +264,5 @@ describe('mayEmailNotify', () => {
         );
         expect([...allowed]).toEqual(addresses);
         error.mockRestore();
-    });
-
-    it('takes only the kinds that ask', () => {
-        const kinds: EmailNotifyKind[] = [
-            'file_shared_with_you',
-            'file_shared_invite',
-            'app-user-feedback',
-        ];
-        // @ts-expect-error account mail is not asked about
-        kinds.push('email_verification_code');
-        expect(kinds).toHaveLength(4);
     });
 });

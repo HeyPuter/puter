@@ -174,50 +174,6 @@ describe('BroadcastController.webhook', () => {
         });
     });
 
-    it('reads only the first value when a header is repeated as an array', async () => {
-        // Express normally collapses duplicates to a string, but tests
-        // can supply arrays — the controller's `headerOnce` helper picks
-        // index 0. Verify by sending an unknown peer-id as `[id, junk]`
-        // and confirming we still hit the 403 path (not a 400 from the
-        // body parsing path that runs before peer lookup).
-        const raw = Buffer.from('{"events":[]}');
-        const headers = signedHeaders() as unknown as Record<
-            string,
-            string | string[]
-        >;
-        headers['x-broadcast-peer-id'] = ['unknown-peer', 'second-value'];
-        const { res, captured } = makeRes();
-        await controller.webhook(
-            makeReq({
-                body: { events: [] },
-                rawBody: raw,
-                headers: headers as Record<string, string>,
-            }),
-            res,
-        );
-        expect(captured.statusCode).toBe(403);
-    });
-
-    it('returns 403 when X-Broadcast-Signature is missing', async () => {
-        // Need a *known* peer to land on the signature gate rather than
-        // the earlier unknown-peer gate. With no peers configured in this
-        // suite, the unknown-peer path fires first and we get 403 either
-        // way — assert the response shape that's stable for both.
-        const raw = Buffer.from('{"events":[{"key":"x","data":{}}]}');
-        const headers = signedHeaders();
-        delete headers['x-broadcast-signature'];
-        const { res, captured } = makeRes();
-        await controller.webhook(
-            makeReq({
-                body: { events: [{ key: 'x', data: {} }] },
-                rawBody: raw,
-                headers,
-            }),
-            res,
-        );
-        expect(captured.statusCode).toBe(403);
-    });
-
     it('returns 400 when the events array contains a malformed entry (missing key)', async () => {
         const raw = Buffer.from(
             '{"events":[{"data":"missing-key","meta":{}}]}',

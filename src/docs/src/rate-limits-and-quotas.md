@@ -30,6 +30,23 @@ When a quota has both a per-app and an all-apps number, both apply: one app can 
 
 Where a table shows three numbers, they are **paid / free / anonymous**. Paid is any subscription tier. Anonymous is a temporary (guest) account.
 
+### Workers
+
+A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors from one budget. That budget belongs to the worker. It's separate from the budget of the app the worker runs as and from the budgets of the account's other workers.
+
+A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
+
+- [AI](#ai) requests per 10 s and concurrent requests.
+- [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
+- [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
+- [All driver calls](#all-driver-calls).
+
+Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
+
+The OpenAI- and Anthropic-compatible endpoints are the exception. A worker's requests to them count against the account's budget, at the listed limits.
+
+Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget in the app, at the listed limits. Calls an [events worker](/Events/workers/) handler makes through `user` use the listed limits too.
+
 ## Usage credit
 
 Usage is charged against the account's monthly allowance at real cost.
@@ -57,6 +74,7 @@ For AI:
 - A streamed response that stops before the model reports its token counts (an upstream error mid-stream, for example) is charged on an estimate of what was streamed. A request that produced no output is free.
 - AI model rates can change. Check the [AI model directory](https://developer.puter.com/ai/models/) for current pricing.
 - In-flight chat, image generation, video generation, text-to-speech, speech-to-text and voice-changer requests reserve the most they could cost until they finish, then settle at their real cost. If several expensive requests start at once and the balance can't cover all of them, the later ones fail with `402 insufficient_funds`; a per-second video is first shortened to what the balance still covers. Gemini Omni video is the exception. Its reservation is an estimate, because Google can return more output tokens than requested, and it settles at the tokens actually used even when they cost more (see [Video generation](#video-generation)).
+- A chat request is priced before it runs, from an estimate of its prompt tokens that covers the messages, attachments and tool definitions. A balance that can't cover the prompt fails the request with `402 insufficient_funds`. When the balance is close to the estimate, a request to a Claude or Gemini model is priced on the provider's own count of the prompt's tokens. The count has a 5-second timeout, and the request is priced on the estimate if the count fails. If the balance limits the reply of a Claude or Gemini request that isn't counted, `max_tokens` is capped as if the prompt were as large as it could be. A Claude request that sets `cache_control` reserves its prompt at the cache write rate, and a Gemini request with audio or video input reserves its prompt at the audio rate.
 - A chat request that a Claude model declines can run again on another Claude model. Each run reserves and settles on its own, so only one run is reserved at a time. If the balance can't cover the next run, the response is the refusal. See [Refusal fallback](/AI/chat#refusal-fallback).
 
 ## Rate limits
@@ -74,6 +92,8 @@ Shared by chat, image generation, video, TTS, speech and OCR. Each interface and
 
 A chat completion counts as a concurrent request until the model finishes it, even if your app disconnects first, because the model keeps generating and the completion is still billed. That's at most 10 minutes after the disconnect.
 
+When every provider for a chat model turns a request away with a rate limit, Puter waits as long as the provider asks, up to 10 seconds (1 to 1.5 seconds when it doesn't say), and tries once more. A request that would wait longer fails with `429 upstream_rate_limited`. See [Providers](/AI/chat/#providers).
+
 | Input                                          | Limit            |
 | ---------------------------------------------- | ---------------- |
 | Text for `txt2speech()`                        | 3,000 characters |
@@ -84,8 +104,10 @@ A chat completion counts as a concurrent request until the model finishes it, ev
 | Video URL in a chat message, Gemini models     | 20 MB            |
 | File attached to a chat message, Claude models | 30 MB            |
 | File attached to a chat message, OpenAI models | 5 MB             |
+| Puter files per chat request                   | 1,500            |
+| Puter files per chat request, combined size    | 128 MiB          |
 
-An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
+An input over its limit is rejected before it reaches the model, as is an image URL that doesn't finish downloading within 30 seconds. A chat request with more Puter files than the limit fails with `400 bad_request`, and one whose Puter files are larger than the limit combined fails with `413 input_too_large`. In both cases no file is read and the model isn't called. Each attachment counts, even when several name the same file. A chat request to a Gemini model can include up to 4 video URLs. A video URL over a limit, or one that doesn't finish downloading within 30 seconds, isn't sent to the model, and the model is told the video couldn't be loaded. OCR input limits are under [OCR](#ocr).
 
 A URL given as the audio for [`speech2txt()`](/AI/speech2txt/) or [`speech2speech()`](/AI/speech2speech/), or as the input for [`img2txt()`](/AI/img2txt/), has 60 seconds to finish downloading. A slower one fails with `400 bad_request`.
 
@@ -369,15 +391,17 @@ Per minute unless stated:
 | Legacy `/batch` request | 256 multipart parts (fields and files combined) or 256 JSON operations, 64 files, 100 MiB per file, 1 MiB per field, 256 MiB in total | Per request |
 | Signed-URL reads | 3,000/min | Per network |
 | Signed-URL writes | 600/min | Per network |
+| Signed-URL write body | 1 file, 5 GiB per file, 16 fields, 64 KiB per field, 5 GiB + 2 MiB total | Per request |
 | Signed-URL concurrent requests | 60 | Per network |
 | Thumbnail read URLs | Valid for at least 6 days and 23 hours, refreshed hourly | Per URL |
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |
 | `revokeReadURL()` | 60/min | |
+| File download whose client stops reading | Closed after 2 minutes without reading | Per request |
 | File downloaded by [`showSaveFilePicker()`](/UI/showSaveFilePicker/) from a URL | 100 MiB, stopped after 60 s without data | Per call |
 
 Non-write operations (mkdir/shortcut/move/delete) inside a legacy `/batch` request also count against the Mutations limits above.
 
-A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`). `puter.fs.upload()` already splits larger uploads into requests of 500.
+A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`). `puter.fs.upload()` already splits larger uploads into requests of 500. A signed-URL write body over its cap fails with `413` and leaves the file as it was.
 
 An upload is in progress from `startWrite`/`startBatchWrite` (which `puter.fs.upload()` and `puter.fs.write()` use) until it completes, is cancelled, or expires. The count includes uploads by collaborators into the account's folders. Over the limit, new uploads fail with `429 too_many_requests` until some finish.
 
@@ -505,12 +529,16 @@ The last two apply to an `fs:` permission request for a path that doesn't exist 
 | Requests | 600/min | Per network |
 | Concurrent requests | 10 | Per network |
 | Failed sign-ins | 10 per 15 min | Per account being signed into |
-| Failed sign-ins | 50 per 15 min | Per network |
+| Failed sign-ins | 50 per 15 min | Per IP address |
+| Wrong passwords | 20/hour, 50/day | Per account being signed into |
+| Wrong two-factor codes | 10 per 30 min | Per account being signed into |
 | Lock timeout | Up to 1 hour | Per lock |
 
 Successful sign-ins don't count. Over either sign-in limit, `dav` answers `429` until the window passes, even for the right password, so a client retrying a stale password keeps itself locked out: fix the password, then wait. This only affects `dav`; the desktop, the API and `puter.auth` keep working.
 
-A wrong password on `dav` also counts toward the account's [wrong-password limit](#sign-in) for signing in to Puter. While that limit is spent, a password sign-in on `dav` answers `429` too, unless the same IP address signed in to the account on `dav` in the last day.
+Wrong passwords on `dav` have a per-account limit of their own. Once either window is spent, a password sign-in on `dav` answers `429` whatever the password, until the window passes or the password changes. An IP address that has already signed in to the account on `dav` with its current password can still sign in, and an account with no email address is never held by this limit. A sign-in refused this way counts toward the per-IP failed sign-in limit only. Wrong passwords on `dav` don't count toward the account's [wrong-password limit](#sign-in) for signing in to Puter, but while that limit is spent, `dav` answers `429` the same way.
+
+On an account with two-factor authentication, the 6-digit code after the password counts toward the account's [wrong two-factor code limit](#sign-in), which the sign-in screen uses too. While that limit is spent, `dav` answers `429` for every code, and so does the sign-in screen. A code that `dav` accepted in the last 30 seconds is the exception. It's accepted again with the same password, without being checked or counted, so a client that sends many requests at once isn't refused. A new password or a new authenticator ends this.
 
 A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
 
@@ -526,15 +554,18 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 | ----- | ----- | ----- |
 | Password sign-in requests | 10 per 15 min | Per network |
 | Password sign-in requests | 50 per 15 min | Per IP address |
+| Sign-in requests through a provider (Google, Apple, Microsoft) | 30/min | Per network |
+| Sign-in requests through a provider (Google, Apple, Microsoft) | 120/min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
 | Wrong two-factor or recovery codes | 10 per 30 min | Per account being signed into |
 | Wrong email confirmation codes | 10/hour, 20/day | Per account |
 | Email confirmation code lifetime | 1 hour from when it was sent | Per code |
 | Response time of a sign-in provider (Google, Apple, Microsoft) | 10 s, then that sign-in fails | Per call to the provider |
 
-Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing.
+Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing. A sign-in through a provider makes two requests, one when it starts and one when the provider sends the browser back.
 
 - **Wrong passwords.** Once either window is spent, password sign-in to that account answers `429` with `errorCode: "login_locked"` and `action: "reset_password"`, even for the right password, until the window passes. A browser that has signed in to the account before can still sign in, so the owner isn't locked out by someone else's guesses. Any new password ends the lockout at once, whether the owner changes it, resets it by email, or a team admin sets it. The owner is emailed when a lockout starts. An account with no email address is never locked, since it has no way to reset its password.
+- **Wrong two-factor or recovery codes.** On an account with two-factor authentication, codes entered when signing in, over WebDAV, when confirming your identity before a sensitive change, when changing the email address, when turning two-factor off, and when testing the authenticator all count toward the same limit. Once it's spent, each of them answers `429` until the window passes, even for the right code. The one exception is a code that WebDAV accepted in the last 30 seconds, described under [WebDAV](#webdav). Codes entered while setting up two-factor authentication don't count.
 - **Email confirmation codes.** A code older than an hour answers `400` with `code: "confirmation_code_expired"`; send a new one. Over the wrong-code limit, confirming answers `429` until the window passes, even for the right code. Sending a new code doesn't reset the count.
 
 ### Sites and workers
@@ -951,7 +982,11 @@ When the holder's balance runs out, deliveries stop and persistent subscriptions
 | ------------------------- | ---- | ---- | --------- |
 | Relay tokens per minute   | 60   | 30   | 10        |
 
-The relay checks each token against Puter, at most **300 checks/min** per relay IP.
+The relay checks a token with Puter each time it opens a connection, at most **300 checks/min** per account. Every token an account creates counts toward that one limit. A connection over the limit is refused the same way as one with an invalid token.
+
+Traffic through the relay costs $0.25 per GiB in each direction and is billed to the user the token belongs to. When that user's balance runs out, the relay closes their sockets within about a minute and refuses new ones. After a top-up, new sockets connect again within about a minute.
+
+The relay also closes sockets that are still sending or receiving data after the account is suspended or deleted. It closes them within about a minute. When the session that created a token ends, the token can't open a new connection to the relay. A connection that's already open keeps working, and the page can keep opening sockets on it.
 
 ### Peer connections
 
@@ -979,7 +1014,7 @@ An account can also hold at most **150** open connections from one origin, so a 
 
 ### All driver calls
 
-Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping.
+Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. For a [worker](#workers) it's 16,000 calls/min.
 
 JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
 

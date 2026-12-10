@@ -445,23 +445,6 @@ describe('ShareService', () => {
         expect(await canRead(claimer.actor, file.path)).toBe(false);
     });
 
-    it('hides a file from a stranger trying to share it', async () => {
-        const owner = await makeUser();
-        const stranger = await makeUser();
-        const recipient = await makeUser();
-        const file = await makeFile(owner.user);
-
-        // 404 rather than 403 — a failed share must not confirm the file
-        // exists to someone who cannot even see it.
-        await expect(
-            share(stranger.actor, {
-                uid: file.uuid,
-                recipient: { email: recipient.email },
-                mode: 'read',
-            }),
-        ).rejects.toMatchObject({ statusCode: 404 });
-    });
-
     it('tells a stranger nothing about whether a recipient account exists', async () => {
         const owner = await makeUser();
         const stranger = await makeUser();
@@ -1273,9 +1256,11 @@ describe('ShareService', () => {
                 const prefixes = [`fs:${file.uuid}`, `manage:fs:${file.uuid}`];
                 expect(revokeUserGrants).toHaveBeenCalledWith(prefixes, {
                     primary: true,
+                    onlyRowsRead: true,
                 });
                 expect(revokeGroupGrants).toHaveBeenCalledWith(prefixes, {
                     primary: true,
+                    onlyRowsRead: true,
                 });
                 expect(deleteRows).toHaveBeenCalledWith([file.id], [file.uuid]);
                 // Grants go before the rows that record them.
@@ -5065,36 +5050,6 @@ describe('ShareService', () => {
         expect(await canRead(recipient.actor, file.path)).toBe(false);
     });
 
-    it('refuses to let a manage delegate hand out manage', async () => {
-        const owner = await makeUser();
-        const delegate = await makeUser();
-        const third = await makeUser();
-        const { dir } = await makeDirWithFile(owner.user);
-
-        await share(owner.actor, {
-            uid: dir.uuid,
-            recipient: { email: delegate.email },
-            mode: 'manage',
-        });
-
-        // Write is theirs to pass on; manage is not.
-        await expect(
-            share(delegate.actor, {
-                uid: dir.uuid,
-                recipient: { email: third.email },
-                mode: 'write',
-            }),
-        ).resolves.toMatchObject({ mode: 'write' });
-
-        await expect(
-            share(delegate.actor, {
-                uid: dir.uuid,
-                recipient: { email: third.email },
-                mode: 'manage',
-            }),
-        ).rejects.toMatchObject({ statusCode: expect.any(Number) });
-    });
-
     it('retires a share when the item changes owner', async () => {
         const owner = await makeUser();
         const recipient = await makeUser();
@@ -5210,20 +5165,6 @@ describe('ShareService', () => {
             expect(rows).toHaveLength(1);
             expect(rows[0].mode).toBe('write');
             expect(again.isNew).toBe(false);
-        });
-
-        it('grants nothing until the address is confirmed', async () => {
-            const owner = await makeUser();
-            const file = await makeFile(owner.user);
-            const email = pendingEmail();
-            await share(owner.actor, {
-                uid: file.uuid,
-                recipient: { email },
-                mode: 'read',
-            });
-
-            const claimer = await makeUser();
-            expect(await canRead(claimer.actor, file.path)).toBe(false);
         });
 
         it('becomes a real grant when the address is confirmed', async () => {

@@ -18,7 +18,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { appDataRootPath, appDataScopeForActor } from './appDataScopes.js';
+import type { FSEntry } from '../../stores/fs/FSEntry.js';
+import {
+    appDataFolderPages,
+    appDataRootPath,
+    appDataScopeForActor,
+} from './appDataScopes.js';
 
 describe('appDataRootPath', () => {
     it("names the app's folder under the user's AppData", () => {
@@ -49,5 +54,77 @@ describe('appDataScopeForActor', () => {
                 user: { username: '' },
             }),
         ).toBeUndefined();
+    });
+});
+
+describe('appDataFolderPages', () => {
+    const entry = (path: string, isDir = true) =>
+        ({ path, isDir, uuid: path }) as unknown as FSEntry;
+
+    /** A tree with `count` folders in alice's AppData; records every read. */
+    const tree = (count: number) => {
+        const reads: string[] = [];
+        const appData = entry('/alice/AppData');
+        const children = Array.from({ length: count }, (_, i) =>
+            entry(`/alice/AppData/app-${i}`),
+        );
+        const fsEntry = {
+            getEntryByPath: async (path: string) => {
+                reads.push(`path ${path}`);
+                return path === appData.path ? appData : null;
+            },
+            listChildrenOfParents: async (
+                _parents: FSEntry[],
+                { limit, after }: { limit: number; after?: FSEntry | null },
+            ) => {
+                reads.push(`list after ${after?.path ?? '-'}`);
+                const start = after ? children.indexOf(after) + 1 : 0;
+                return children.slice(start, start + limit);
+            },
+        };
+        return { fsEntry, reads, appData };
+    };
+
+    const collect = async (
+        pages: AsyncGenerator<FSEntry[]>,
+    ): Promise<number[]> => {
+        const sizes: number[] = [];
+        for await (const page of pages) sizes.push(page.length);
+        return sizes;
+    };
+
+    it("pages through a home's AppData folder", async () => {
+        const { fsEntry, reads } = tree(1001);
+        const sizes = await collect(
+            appDataFolderPages(fsEntry as never, entry('/alice')),
+        );
+        expect(sizes).toEqual([1000, 1]);
+        expect(reads).toEqual([
+            'path /alice/AppData',
+            'list after -',
+            'list after /alice/AppData/app-999',
+        ]);
+    });
+
+    it('lists an AppData folder without looking it up again', async () => {
+        const { fsEntry, reads, appData } = tree(2);
+        expect(
+            await collect(appDataFolderPages(fsEntry as never, appData)),
+        ).toEqual([2]);
+        expect(reads).toEqual(['list after -']);
+    });
+
+    it('reads nothing for any other folder or a file', async () => {
+        const { fsEntry, reads } = tree(2);
+        for (const folder of [
+            entry('/alice/Documents'),
+            entry('/alice/AppData/app-0'),
+            entry('/alice', false),
+        ]) {
+            expect(
+                await collect(appDataFolderPages(fsEntry as never, folder)),
+            ).toEqual([]);
+        }
+        expect(reads).toEqual([]);
     });
 });

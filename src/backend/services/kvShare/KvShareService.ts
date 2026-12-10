@@ -787,7 +787,7 @@ export class KvShareService extends PuterService {
                 'Failed to record a key-value share cleanup; running it unrecorded',
                 { job, error: err as Error },
                 'info',
-                { dedup: true, channel: 'platform' },
+                { channel: 'platform' },
             );
             return false;
         }
@@ -812,7 +812,7 @@ export class KvShareService extends PuterService {
                 'An unrecorded key-value share cleanup failed and will not be retried',
                 { job, retired, error: err as Error },
                 'info',
-                { dedup: true, channel: 'platform' },
+                { channel: 'platform' },
             );
             throw err;
         }
@@ -990,7 +990,7 @@ export class KvShareService extends PuterService {
                 : 'A key-value share cleanup failed and will be retried',
             { job: record.job, attempts, error: err as Error },
             'info',
-            { dedup: true, channel: 'platform' },
+            { channel: 'platform' },
         );
     }
 

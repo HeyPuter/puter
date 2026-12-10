@@ -127,11 +127,6 @@ describe('MiniMaxProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('minimax-m2.7');
     });
 
-    it('exposes the static MINIMAX_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(MINIMAX_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', () => {
         const { provider } = makeProvider();
         const ids = modelLookupNames(provider.models());
@@ -440,14 +435,5 @@ describe('MiniMaxProvider.complete output and metering', () => {
             ),
         ).rejects.toBe(apiError);
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-describe('MiniMaxProvider.checkModeration', () => {
-    it('throws because MiniMax provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });

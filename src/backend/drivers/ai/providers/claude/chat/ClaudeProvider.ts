@@ -62,13 +62,13 @@ import type {
 import {
     allowlistedFromHeader,
     applySafeguardsPolicy,
+    cacheWriteTtl,
     claudeToolPolicy,
     clampAdvisorMaxTokens,
     clampAdvisorMaxUses,
     clampWebSearchMaxUses,
     combineBetas,
     deriveBetas,
-    hasExtendedCacheTtl,
     isRefusalBilled,
     mergeConsecutiveUserTurns,
     partitionSystemMessages,
@@ -81,6 +81,10 @@ import {
 } from './anthropicPolicy.js';
 import { FILES_API_BETA, processPuterPathUploads } from './fileUpload.js';
 import { CLAUDE_MODELS } from './models.js';
+import {
+    estimateTextTokens,
+    UNMEASURED_ATTACHMENT_TOKENS,
+} from '../../../interfaces/chat/utils/usageEstimate.js';
 import {
     sdkClientOptions,
     sdkRetryOptions,
@@ -229,6 +233,27 @@ const mergeUsageMax = (acc: any, next: any): any => {
     return out;
 };
 
+/**
+ * An iteration's cache writes by lifetime. As at the top level, writes the
+ * reported split doesn't cover are 5m writes.
+ */
+const iterationCacheWrites = (it: {
+    cache_creation_input_tokens?: number | null;
+    cache_creation?: {
+        ephemeral_5m_input_tokens?: number | null;
+        ephemeral_1h_input_tokens?: number | null;
+    } | null;
+}) => {
+    const write1h = it?.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+    return {
+        write5m: Math.max(
+            it?.cache_creation?.ephemeral_5m_input_tokens ?? 0,
+            (it?.cache_creation_input_tokens ?? 0) - write1h,
+        ),
+        write1h,
+    };
+};
+
 /** One raw Anthropic `usage.iterations[]` entry → `UsageDetails` shape. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const iterationDetails = (it: any) => ({
@@ -237,11 +262,8 @@ const iterationDetails = (it: any) => ({
     inputTokens: it?.input_tokens ?? 0,
     outputTokens: it?.output_tokens ?? 0,
     cacheReadTokens: it?.cache_read_input_tokens ?? 0,
-    cacheWrite5mTokens:
-        it?.cache_creation?.ephemeral_5m_input_tokens ??
-        it?.cache_creation_input_tokens ??
-        0,
-    cacheWrite1hTokens: it?.cache_creation?.ephemeral_1h_input_tokens ?? 0,
+    cacheWrite5mTokens: iterationCacheWrites(it).write5m,
+    cacheWrite1hTokens: iterationCacheWrites(it).write1h,
 });
 
 /** The raw Anthropic usage fields `#meter` reads. */
@@ -274,6 +296,70 @@ const COUNT_TOKENS_FIELDS = [
     'safeguards',
     'speed',
 ] as const;
+
+/** Server tools `count_tokens` refuses; the advisor is the one it accepts. */
+const UNCOUNTABLE_TOOL = /^(web_search|web_fetch|tool_search_tool)_/;
+
+/**
+ * `messages` with each block `count_tokens` can't read swapped for a text note,
+ * copy-on-write: Puter files, and with `urlSources` the images and documents a
+ * completion would fetch by URL. `omitted` is how many.
+ */
+const omitUncountableBlocks = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    messages: any[],
+    urlSources: boolean,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): { messages: any[]; omitted: number } => {
+    let omitted = 0;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mapBlock = (block: any): any => {
+        if (!block || typeof block !== 'object') return block;
+        const media = block.type === 'image' || block.type === 'document';
+        if (
+            block.puter_path ||
+            (urlSources && media && block.source?.type === 'url')
+        ) {
+            omitted++;
+            const note = unsupportedMediaTextPart(
+                'attachment omitted for token counting',
+            );
+            // A document's title and context are sent as prompt text.
+            const text = [block.title, block.context].filter(
+                (value) => typeof value === 'string' && value !== '',
+            );
+            return text.length > 0
+                ? { ...note, text: [note.text, ...text].join('\n') }
+                : note;
+        }
+        // Blocks nest in a tool result and in a document's content source.
+        if (block.type === 'tool_result') {
+            const content = mapBlocks(block.content);
+            return content === block.content ? block : { ...block, content };
+        }
+        if (media && block.source?.type === 'content') {
+            const content = mapBlocks(block.source.content);
+            return content === block.source.content
+                ? block
+                : { ...block, source: { ...block.source, content } };
+        }
+        return block;
+    };
+    const mapBlocks = (blocks: unknown): unknown => {
+        if (!Array.isArray(blocks)) return blocks;
+        const mapped = blocks.map(mapBlock);
+        return mapped.some((block, i) => block !== blocks[i]) ? mapped : blocks;
+    };
+    return {
+        messages: messages.map((message) => {
+            const content = mapBlocks(message.content);
+            return content === message.content
+                ? message
+                : { ...message, content };
+        }),
+        omitted,
+    };
+};
 
 type BlockState =
     | { kind: 'text'; s: AIChatTextStream }
@@ -332,16 +418,45 @@ export class ClaudeProvider implements IChatProvider {
         return `claude:${modelId}`;
     }
 
-    /** Reserves tools that can run several times before the model answers. */
+    /**
+     * Reserves tools that can run several times before the model answers,
+     * prices the prompt as a cache write when the request asks for caching, and
+     * adds the tool examples only Claude is sent.
+     */
     requestPricing(
         args: ICompleteArguments,
         model: IChatModel,
-        est: { promptTokenEstimate: number },
-    ): { extraCost?: number } {
+    ): {
+        extraCost?: number;
+        extraCostPerPromptToken?: number;
+        inputKey?: string;
+        additionalPromptTokens?: number;
+    } {
+        const ttl = cacheWriteTtl({
+            messages: args.messages,
+            tools: args.tools,
+            cacheControl: args.cacheControl,
+        });
+        const inputKey = ttl && `ephemeral_${ttl}_input_tokens`;
+        const tools = (args.tools ?? []) as (Record<string, unknown> | null)[];
+        const examples = tools
+            .filter(
+                (tool) =>
+                    tool?.type === 'function' &&
+                    tool.input_examples !== undefined,
+            )
+            .map((tool) => tool!.input_examples);
+        // One scan, so the estimate's per-call budget bounds it.
+        const additionalPromptTokens =
+            examples.length > 0
+                ? estimateTextTokens(JSON.stringify(examples))
+                : 0;
         let extraCost = 0;
-        for (const raw of args.tools ?? []) {
-            const tool = raw as Record<string, unknown>;
-            const type = tool?.type;
+        // The advisor reads the prompt as sent, examples included.
+        let extraCostPerPromptToken = 0;
+        for (const tool of tools) {
+            if (!tool) continue;
+            const type = tool.type;
             // Same set `claudeToolPolicy` forwards as a billed web search.
             if (
                 type === 'web_search' ||
@@ -368,15 +483,16 @@ export class ClaudeProvider implements IChatProvider {
                 const advisorOutputCost = Number(
                     advisorModel.costs?.output_tokens ?? 0,
                 );
-                extraCost +=
-                    maxUses *
-                    (est.promptTokenEstimate * advisorInputCost +
-                        maxTokens * advisorOutputCost);
+                extraCostPerPromptToken += maxUses * advisorInputCost;
+                extraCost += maxUses * maxTokens * advisorOutputCost;
             }
         }
 
         return {
             ...(extraCost > 0 ? { extraCost } : {}),
+            ...(extraCostPerPromptToken > 0 ? { extraCostPerPromptToken } : {}),
+            ...(inputKey ? { inputKey } : {}),
+            ...(additionalPromptTokens > 0 ? { additionalPromptTokens } : {}),
         };
     }
 
@@ -432,12 +548,17 @@ export class ClaudeProvider implements IChatProvider {
             }: {
                 chatStream: AIChatStream;
             }) => {
-                await this.#pumpStream({
-                    completion,
-                    events,
-                    chatStream,
-                    modelUsed,
-                });
+                try {
+                    await this.#pumpStream({
+                        completion,
+                        events,
+                        chatStream,
+                        modelUsed,
+                    });
+                } catch (error) {
+                    restoreUploads();
+                    throw error;
+                }
                 // A rerun of a declined request uploads the files again.
                 if (chatStream.stop?.reason === 'refusal') restoreUploads();
             };
@@ -534,38 +655,70 @@ export class ClaudeProvider implements IChatProvider {
     }
 
     /**
-     * Exact prompt token count via Anthropic's `count_tokens`, which rejects
+     * Prompt token count via Anthropic's `count_tokens`, which rejects
      * `max_tokens`/`temperature`/`metadata`/`stream`/`stop_sequences` — only
      * the fields it accepts are forwarded. `puter_path` parts aren't uploaded
-     * for a token count; they're swapped for a placeholder instead.
+     * for a token count; they're swapped for a placeholder instead. A preflight
+     * also leaves out what `count_tokens` refuses but a completion accepts:
+     * URL-sourced media and server tools.
      */
-    async countTokens(args: ICompleteArguments): Promise<number> {
-        const { sdkParams, betas } = await this.#buildRequest(args, {
-            forCountTokens: true,
-        });
+    async countTokens(
+        args: ICompleteArguments,
+        opts: { preflight?: boolean; signal?: AbortSignal } = {},
+    ): Promise<number> {
+        const { sdkParams, betas, omittedParts } = await this.#buildRequest(
+            args,
+            { forCountTokens: true, preflight: opts.preflight },
+        );
         const picked: Record<string, unknown> = {};
         for (const key of COUNT_TOKENS_FIELDS) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const value = (sdkParams as any)[key];
             if (value !== undefined) picked[key] = value;
         }
-        // No other route serves a token count, so the SDK's retries stay on.
+        if (opts.preflight && Array.isArray(picked.tools)) {
+            const tools = picked.tools.filter(
+                (tool) => !UNCOUNTABLE_TOOL.test(String(tool?.type)),
+            );
+            const choice = picked.tool_choice as
+                | { type?: string; name?: string }
+                | undefined;
+            if (tools.length > 0) {
+                picked.tools = tools;
+                // A choice of a dropped tool would fail the count.
+                if (
+                    choice?.type === 'tool' &&
+                    !tools.some((tool) => tool?.name === choice.name)
+                ) {
+                    delete picked.tool_choice;
+                }
+            } else {
+                delete picked.tools;
+                delete picked.tool_choice;
+            }
+        }
         const result = await this.anthropic.beta.messages.countTokens(
             {
                 ...picked,
                 ...(betas.length ? { betas } : {}),
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
             } as any,
-            sdkRetryOptions,
+            // No other route serves a token count, so the SDK's retries stay
+            // on. A preflight has the local estimate to fall back on.
+            opts.preflight
+                ? { maxRetries: 0, signal: opts.signal }
+                : sdkRetryOptions,
         );
-        return result.input_tokens;
+        return opts.preflight
+            ? result.input_tokens + omittedParts * UNMEASURED_ATTACHMENT_TOKENS
+            : result.input_tokens;
     }
 
     // -- Request building --------------------------------------------
 
     async #buildRequest(
         args: ICompleteArguments,
-        opts: { forCountTokens?: boolean } = {},
+        opts: { forCountTokens?: boolean; preflight?: boolean } = {},
     ) {
         // `mcp_servers` is never forwarded: `sdkParams` below is an explicit
         // field list, so an `args.mcp_servers` a caller set is just dropped.
@@ -669,6 +822,7 @@ export class ClaudeProvider implements IChatProvider {
         // -- puter_path uploads (skipped for a plain token count) -------
         let uploadedFileIds: string[] = [];
         let restoreUploads: () => void = () => {};
+        let omittedParts = 0;
         if (!opts.forCountTokens) {
             const uploadResult = await processPuterPathUploads(
                 this.anthropic,
@@ -682,17 +836,10 @@ export class ClaudeProvider implements IChatProvider {
         } else {
             // A puter_path part left in a count_tokens request isn't a valid
             // Anthropic field; swap it for a placeholder instead of uploading.
-            for (const message of messages) {
-                if (!Array.isArray(message.content)) continue;
-                message.content = message.content.map(
-                    (part: Record<string, unknown>) =>
-                        part?.puter_path
-                            ? unsupportedMediaTextPart(
-                                  'attachment omitted for token counting',
-                              )
-                            : part,
-                );
-            }
+            ({ messages, omitted: omittedParts } = omitUncountableBlocks(
+                messages,
+                !!opts.preflight,
+            ));
         }
         const usesBetaFiles = uploadedFileIds.length > 0;
 
@@ -726,12 +873,20 @@ export class ClaudeProvider implements IChatProvider {
             )?.block_binding,
             usesClearAt: systemPartition.usesClearAt,
             usesDeferredTools: toolPolicy.usesDeferredTools,
-            uses1hTtl: hasExtendedCacheTtl({
-                system: systemBlocks,
-                tools,
-                messages,
-                cache_control: topCacheControl,
-            }),
+            // An advisor's `caching` is a breakpoint for its own prompt.
+            uses1hTtl:
+                cacheWriteTtl({
+                    system: systemBlocks,
+                    tools,
+                    messages,
+                    cacheControl: topCacheControl,
+                }) === '1h' ||
+                !!tools?.some(
+                    (tool) =>
+                        sanitizeCacheControl(
+                            (tool as { caching?: unknown } | null)?.caching,
+                        )?.ttl === '1h',
+                ),
             usesFilesApi: usesBetaFiles,
             usesThinking: !!thinkingConfig,
             usesTools: !!(tools && tools.length > 0),
@@ -795,6 +950,7 @@ export class ClaudeProvider implements IChatProvider {
             uploadedFileIds,
             restoreUploads,
             cleanupUploads,
+            omittedParts,
         };
     }
 
@@ -1548,7 +1704,8 @@ export class ClaudeProvider implements IChatProvider {
         };
 
         const iterations = raw.iterations as
-            Anthropic.Beta.Messages.BetaIterationsUsage | undefined;
+            | Anthropic.Beta.Messages.BetaIterationsUsage
+            | undefined;
         const messageIterations =
             iterations?.filter((iteration) => iteration.type === 'message') ??
             [];
@@ -1588,6 +1745,9 @@ export class ClaudeProvider implements IChatProvider {
         if (uncoveredWrites > 0) {
             exec.ephemeral_5m_input_tokens += uncoveredWrites;
         }
+        const topCacheReadTokens = exec.cache_read_input_tokens;
+        const topCacheWrite5mTokens = exec.ephemeral_5m_input_tokens;
+        const topCacheWrite1hTokens = exec.ephemeral_1h_input_tokens;
 
         let advisorInput = 0;
         let advisorW5m = 0;
@@ -1600,11 +1760,9 @@ export class ClaudeProvider implements IChatProvider {
             if (it.type === 'message') continue; // already in the top level
             if (it.type === 'advisor_message') {
                 advisorInput += it.input_tokens ?? 0;
-                advisorW5m +=
-                    it.cache_creation?.ephemeral_5m_input_tokens ??
-                    it.cache_creation_input_tokens ??
-                    0;
-                advisorW1h += it.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+                const writes = iterationCacheWrites(it);
+                advisorW5m += writes.write5m;
+                advisorW1h += writes.write1h;
                 advisorRead += it.cache_read_input_tokens ?? 0;
                 advisorOutput += it.output_tokens ?? 0;
                 advisorModelId ??= it.model;
@@ -1612,6 +1770,10 @@ export class ClaudeProvider implements IChatProvider {
             }
             // compaction and any other iteration type: billed at executor rates.
             exec.input_tokens += it.input_tokens ?? 0;
+            const writes = iterationCacheWrites(it);
+            exec.ephemeral_5m_input_tokens += writes.write5m;
+            exec.ephemeral_1h_input_tokens += writes.write1h;
+            exec.cache_read_input_tokens += it.cache_read_input_tokens ?? 0;
             exec.output_tokens += it.output_tokens ?? 0;
         }
 
@@ -1696,14 +1858,14 @@ export class ClaudeProvider implements IChatProvider {
         const details: UsageDetails = {
             inputTokens: topInputTokens,
             outputTokens: topOutputTokens,
-            ...(exec.cache_read_input_tokens
-                ? { cacheReadTokens: exec.cache_read_input_tokens }
+            ...(topCacheReadTokens
+                ? { cacheReadTokens: topCacheReadTokens }
                 : {}),
-            ...(exec.ephemeral_5m_input_tokens
-                ? { cacheWrite5mTokens: exec.ephemeral_5m_input_tokens }
+            ...(topCacheWrite5mTokens
+                ? { cacheWrite5mTokens: topCacheWrite5mTokens }
                 : {}),
-            ...(exec.ephemeral_1h_input_tokens
-                ? { cacheWrite1hTokens: exec.ephemeral_1h_input_tokens }
+            ...(topCacheWrite1hTokens
+                ? { cacheWrite1hTokens: topCacheWrite1hTokens }
                 : {}),
             ...(searches ? { webSearchRequests: searches } : {}),
             ...(fetches ? { webFetchRequests: fetches } : {}),

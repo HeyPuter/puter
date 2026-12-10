@@ -162,7 +162,6 @@ export function buildErrorRedirectUrl(
 ): string {
     const targetFlow =
         OIDC_ERROR_REDIRECT_MAP[sourceFlow]?.[errorCondition] ?? sourceFlow;
-    const base = origin.replace(/\/$/, '') || '/';
     const clamped = (ALLOWED_ERRORS as readonly string[]).includes(message)
         ? message
         : 'unauthorized';
@@ -240,5 +239,5 @@ export function buildErrorRedirectUrl(
     if (shareRecipientUuid) {
         params.set(SHARE_RECIPIENT_PARAM, shareRecipientUuid);
     }
-    return `${base}${pagePath}?${params.toString()}`;
+    return `${origin}${pagePath}?${params.toString()}`;
 }

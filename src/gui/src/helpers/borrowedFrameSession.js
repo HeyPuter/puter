@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { findSavedAccount, readSavedAccount } from './savedAccounts.js';
+
 /**
  * A framed popup that serves the framing page's user while the GUI's active
  * session is another of the browser's saved accounts. The user switched away
@@ -87,26 +89,22 @@ export const storeBorrowedAccount = (user, storage = localStorage) => {
  * @returns {Promise<{ token: string, user: Record<string, unknown>, relationship: Record<string, unknown> } | null>}
  */
 export const savedAccountSession = async ({ hostUser, savedUsers, hostOrigin, apiOrigin, fetchImpl = fetch }) => {
-    if ( !hostUser || !hostOrigin || !Array.isArray(savedUsers) ) return null;
-    const saved = savedUsers.find(user =>
-        typeof user?.uuid === 'string' && user.uuid.toLowerCase() === hostUser);
-    const token = saved?.auth_token;
-    if ( typeof token !== 'string' || !token ) return null;
-    const headers = { Authorization: `Bearer ${token}` };
+    const saved = hostOrigin ? findSavedAccount(savedUsers, hostUser) : null;
+    if ( ! saved ) return null;
+    const token = saved.auth_token;
     try {
         // The page names its user itself, so the frame serves only an account
         // that signed in to the page, as the active account's frame does.
-        const [whoami, appCheck] = await Promise.all([
-            fetchImpl(new URL('/whoami', apiOrigin), { headers }),
+        const [{ user }, appCheck] = await Promise.all([
+            readSavedAccount({ saved, apiOrigin, fetchImpl }),
             fetchImpl(new URL('/auth/check-app', apiOrigin), {
                 method: 'POST',
-                headers: { ...headers, 'Content-Type': 'application/json' },
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ origin: hostOrigin }),
             }),
         ]);
-        if ( !whoami.ok || !appCheck.ok ) return null;
-        const [user, relationship] = await Promise.all([whoami.json(), appCheck.json()]);
-        if ( typeof user?.uuid !== 'string' || user.uuid.toLowerCase() !== hostUser ) return null;
+        if ( !user || !appCheck.ok ) return null;
+        const relationship = await appCheck.json();
         // Its boot would ask for a password change, which authenticates with
         // the session cookie, and that cookie is the active account's.
         if ( user.requires_password_change ) return null;

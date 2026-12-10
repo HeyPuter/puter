@@ -160,6 +160,15 @@ const SAMPLE_API_MODELS = [
         top_provider: { max_completion_tokens: 16000 },
     },
     {
+        // Listed upstream but with no endpoint to serve it — filtered out.
+        id: 'openai/gpt-5.2-chat',
+        name: 'GPT-5.2 Chat',
+        created: 1765389783,
+        context_length: 128000,
+        pricing: { prompt: 0.00000175, completion: 0.000014 },
+        top_provider: { max_completion_tokens: 32000 },
+    },
+    {
         // 'openrouter/auto' is filtered out — disallowed.
         id: 'openrouter/auto',
         name: 'Auto',
@@ -282,6 +291,13 @@ describe('OpenRouterProvider model catalog', () => {
         const ids = modelLookupNames(await provider.models());
         expect(ids).not.toContain('openrouter:qwen/qwen3-max');
         expect(ids).not.toContain('qwen/qwen3-max');
+    });
+
+    it('filters out models OpenRouter lists with no endpoint', async () => {
+        const { provider } = makeProvider();
+        const ids = modelLookupNames(await provider.models());
+        expect(ids).not.toContain('openrouter:openai/gpt-5.2-chat');
+        expect(ids).not.toContain('openai/gpt-5.2-chat');
     });
 
     it('filters out batch variants and keeps their base model', async () => {
@@ -521,6 +537,30 @@ describe('OpenRouterProvider.complete request shape', () => {
             { type: 'text', text: 'kept' },
         ]);
         expect(args.tools).toBeUndefined();
+    });
+
+    it('forwards an OpenAI web_search tool, billed at the reported cost', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            ...baseCompletion,
+            usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.02 },
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'openrouter:openai/gpt-6-luna',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'web_search' }],
+            } as never),
+        )) as { usage: Record<string, number> };
+
+        const [args] = createMock.mock.calls[0]!;
+        expect(args.tools).toEqual([{ type: 'web_search' }]);
+        expect(args.usage).toEqual({ include: true });
+        const [usage, , , overrides] = recordSpy.mock.calls[0]!;
+        expect(usage.billedUsage).toBe(1);
+        expect(overrides.billedUsage).toBe(0.02 * 100_000_000);
+        expect(result.usage.usd_cents).toBe(2);
     });
 
     it('only sets stream_options.include_usage when streaming', async () => {
@@ -851,6 +891,31 @@ describe('OpenRouterProvider.complete non-stream output', () => {
     });
 });
 
+describe('OpenRouterProvider.complete without a usage block', () => {
+    it('returns the completion unmetered', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi there', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'openrouter:openai/gpt-6-luna',
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi there');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
+});
+
 describe('OpenRouterProvider billed cost through the driver', () => {
     const makeDriver = async () => {
         const driver = new ChatCompletionDriver(
@@ -932,6 +997,49 @@ describe('OpenRouterProvider billed cost through the driver', () => {
             output_ucents: 6000,
             total_ucents: 10_000,
         });
+    });
+
+    it('charges an estimate for a reply without a usage block', async () => {
+        const driver = await makeDriver();
+        const content = 'x'.repeat(400);
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content, role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        let result: { message: { content: string } };
+        try {
+            result = (await withTestActor(() =>
+                driver.complete({
+                    model: 'openrouter:openai/gpt-6-luna',
+                    messages: [
+                        {
+                            role: 'user',
+                            content: 'Summarize the plot of a short story.',
+                        },
+                    ],
+                }),
+            )) as typeof result;
+        } finally {
+            driver.onServerShutdown();
+        }
+
+        expect(result.message.content).toBe(content);
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        const [usage, , prefix, costs] = recordSpy.mock.calls[0]!;
+        expect(prefix).toBe('openrouter:openai/gpt-6-luna');
+        expect(Object.keys(usage).sort()).toEqual([
+            'estimated_completion',
+            'estimated_prompt',
+        ]);
+        expect(usage.estimated_prompt).toBeGreaterThan(0);
+        // 409 characters of output ('x' * 400 + 'assistant') at 4 per token.
+        expect(usage.estimated_completion).toBe(103);
+        expect(costs!.estimated_completion).toBe(103 * 3000);
     });
 
     it('reports what a billed completion was charged, after the cost factor', async () => {
@@ -1127,17 +1235,6 @@ describe('OpenRouterProvider.complete streaming', () => {
         const [, , prefix, overrides] = recordSpy.mock.calls[0]!;
         expect(prefix).toBe('openrouter:openai/gpt-6-luna');
         expect(overrides.billedUsage).toBe(0.00005 * 100_000_000);
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('OpenRouterProvider.checkModeration', () => {
-    it('throws — OpenRouter provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });
 

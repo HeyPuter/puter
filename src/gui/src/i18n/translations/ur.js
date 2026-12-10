@@ -71,7 +71,6 @@ const ur = {
         delete_account: 'اکاؤنٹ حذف کریں',
         delete_permanently: 'مستقل حذف کریں',
         deleting_file: 'حذف ہو رہا %% ',
-        deploy_as_app: 'ایپ کے طور پر منتشر کریں',
         descending: 'گرتی ہوئی',
         desktop: 'ڈیسک ٹاپ',
         developers: 'ڈویلپرز',

@@ -99,6 +99,7 @@ export class OllamaChatProvider extends OpenAICompatProvider {
     // Local inference is free.
     protected override meteredUsage(source: UsageSource) {
         const { usage } = source;
+        if (!usage) return undefined;
         return {
             usage: {
                 prompt:

@@ -47,6 +47,9 @@ type OpenrouterUsage = OpenAI.Completions.CompletionUsage & {
     cost?: number;
 };
 
+// Still listed in OpenRouter's catalog, but with no endpoint left to serve them.
+const UNROUTABLE_MODELS = new Set(['openai/gpt-5.2-chat']);
+
 const POLICY_BLOCK_MESSAGE =
     'Policy Violation: this user has been blocked for a previous policy violation.';
 
@@ -164,6 +167,7 @@ export class OpenRouterProvider extends OpenAICompatProvider {
             // Billed at the gateway's reported cost, which covers usage
             // fields the catalog prices don't.
             usageFields: null,
+            webSearch: true,
         });
         this.#apiBaseUrl = apiBaseUrl;
     }
@@ -225,7 +229,8 @@ export class OpenRouterProvider extends OpenAICompatProvider {
             if (
                 typeof model?.id !== 'string' ||
                 model.id.includes('openrouter/auto') ||
-                model.id.endsWith(':batch')
+                model.id.endsWith(':batch') ||
+                UNROUTABLE_MODELS.has(model.id)
             ) {
                 continue;
             }
@@ -286,7 +291,8 @@ export class OpenRouterProvider extends OpenAICompatProvider {
     }
 
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
-        const usage = source.usage as OpenrouterUsage;
+        const usage = source.usage as OpenrouterUsage | undefined;
+        if (!usage) return undefined;
         if (
             model.serviceSpeedPricing &&
             servedServiceSpeed(source) !== 'standard' &&

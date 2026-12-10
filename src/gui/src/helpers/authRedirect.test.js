@@ -122,6 +122,32 @@ describe('provider second-factor return context', () => {
         },
     );
 
+    it.each([
+        'https://puter.test/dashboard?action=login&embedded_in_popup=true&msg_id=1',
+        'https://puter.test/app/editor?action=login&embedded_in_popup=true&msg_id=1',
+        'https://puter.test/action/login',
+    ])('keeps a sign-in page the backend returns to: %s', retryUrl => {
+        const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
+        expect(result.retryUrl).toBe(retryUrl);
+    });
+
+    it.each([
+        'https://puter.test/action/login?embedded_in_popup=true&msg_id=1',
+        'https://puter.test/action/login#embedded_in_popup=true',
+    ])('drops what follows /action/login: %s', retryUrl => {
+        const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
+        expect(result.retryUrl).toBe('https://puter.test/action/login');
+    });
+
+    it.each([
+        'https://puter.test/auth/oidc/google/start?flow=login&action=login&embedded_in_popup=true',
+        'https://puter.test/app/editor/extra?action=login',
+        'https://puter.test/desktop?action=login',
+    ])('refuses a same-origin target that is not a sign-in page: %s', retryUrl => {
+        const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
+        expect(result.retryUrl).toBe('/action/login');
+    });
+
     it.each(['https://other.test/?action=login', 'javascript:alert(1)', 'https://puter.test/?action=authme', '%'])('refuses an unsafe cancellation target %s', retryUrl => {
         const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
         expect(result.retryUrl).toBe('/action/login');

@@ -29,7 +29,7 @@ import {
     combineBetas,
     DEFAULT_SAFEGUARDS_BETA,
     deriveBetas,
-    hasExtendedCacheTtl,
+    cacheWriteTtl,
     isRefusalBilled,
     mergeConsecutiveUserTurns,
     partitionSystemMessages,
@@ -151,20 +151,47 @@ describe('sanitizeCacheControlsIn', () => {
         const input = [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }];
         expect(sanitizeCacheControlsIn(input)).toBe(input);
     });
+
+    it('leaves a tool call’s input as sent', () => {
+        const input = [
+            {
+                role: 'assistant',
+                content: [{ type: 'tool_use', id: 't', name: 'lookup', input: { cache_control: { scope: 'x' } } }],
+            },
+        ];
+        expect(sanitizeCacheControlsIn(input)).toBe(input);
+    });
 });
 
-describe('hasExtendedCacheTtl', () => {
-    it('finds a 1h ttl nested anywhere', () => {
+describe('cacheWriteTtl', () => {
+    it('reads the longest ttl from the top level, each tool, the system prompt and messages', () => {
+        const oneHour = { type: 'ephemeral', ttl: '1h' };
+        expect(cacheWriteTtl({ tools: [{ cache_control: oneHour }] })).toBe('1h');
+        expect(cacheWriteTtl({ system: [{ type: 'text', text: 'x', cache_control: oneHour }] })).toBe('1h');
         expect(
-            hasExtendedCacheTtl({ tools: [{ cache_control: { type: 'ephemeral', ttl: '1h' } }] }),
-        ).toBe(true);
+            cacheWriteTtl({
+                cacheControl: { type: 'ephemeral' },
+                messages: [{ role: 'user', content: [{ type: 'text', text: 'x', cache_control: oneHour }] }],
+            }),
+        ).toBe('1h');
+        expect(cacheWriteTtl({ tools: [{ cache_control: { type: 'ephemeral', ttl: '5m' } }] })).toBe('5m');
+        expect(cacheWriteTtl({})).toBeUndefined();
     });
 
-    it('is false with no 1h ttl anywhere', () => {
+    it('reads no breakpoint from a tool call’s input or a tool’s schema', () => {
+        const oneHour = { type: 'ephemeral', ttl: '1h' };
         expect(
-            hasExtendedCacheTtl({ tools: [{ cache_control: { type: 'ephemeral', ttl: '5m' } }] }),
-        ).toBe(false);
-        expect(hasExtendedCacheTtl(undefined)).toBe(false);
+            cacheWriteTtl({
+                tools: [{ name: 'lookup', input_schema: { cache_control: oneHour } }],
+                messages: [
+                    {
+                        role: 'assistant',
+                        content: [{ type: 'tool_use', id: 't', name: 'lookup', input: { cache_control: oneHour } }],
+                        tool_calls: [{ function: { arguments: { cache_control: oneHour } } }],
+                    },
+                ],
+            }),
+        ).toBeUndefined();
     });
 });
 

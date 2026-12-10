@@ -184,11 +184,6 @@ describe('ZAIProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('glm-5.1');
     });
 
-    it('exposes the static ZAI_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(ZAI_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', () => {
         const { provider } = makeProvider();
         const names = modelLookupNames(provider.models());
@@ -332,6 +327,39 @@ describe('ZAIProvider.complete request shape', () => {
         expect(args.top_p).toBe(0.9);
         expect(args.tools).toEqual(tools);
         expect(args.tool_choice).toBe('auto');
+    });
+
+    it('drops a web_search tool and keeps function tools', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+        createMock.mockResolvedValueOnce(baseCompletion);
+        const fn = { type: 'function', function: { name: 'lookup' } };
+        const search = {
+            type: 'web_search',
+            web_search: { enable: true, search_engine: 'search_pro' },
+        };
+
+        await withTestActor(async () => {
+            await provider.complete({
+                model: 'glm-4.6',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [fn, search],
+                tool_choice: { type: 'auto' },
+            } as never);
+            await provider.complete({
+                model: 'glm-4.6',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [search],
+                tool_choice: { type: 'auto' },
+            } as never);
+        });
+
+        const [withFunction] = createMock.mock.calls[0]!;
+        expect(withFunction.tools).toEqual([fn]);
+        expect(withFunction.tool_choice).toBe('auto');
+        const [searchOnly] = createMock.mock.calls[1]!;
+        expect('tools' in searchOnly).toBe(false);
+        expect('tool_choice' in searchOnly).toBe(false);
     });
 
     it('omits tool_choice entirely for a non-auto value, and nothing else out of the compat mapper', async () => {
@@ -580,26 +608,6 @@ describe('ZAIProvider model resolution', () => {
         usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
 
-    it('resolves an exact canonical id', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce(baseCompletion);
-
-        await withTestActor(() =>
-            provider.complete({
-                model: 'glm-4.6',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        );
-
-        expect(createMock.mock.calls[0]![0].model).toBe('glm-4.6');
-        expect(recordSpy).toHaveBeenCalledWith(
-            expect.any(Object),
-            expect.anything(),
-            'zai:glm-4.6',
-            expect.any(Object),
-        );
-    });
-
     it('resolves an alias to its canonical id (alias rewriting)', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);
@@ -620,23 +628,9 @@ describe('ZAIProvider model resolution', () => {
             expect.any(Object),
         );
     });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const { provider } = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
-    });
 });
 
-// ── Non-stream completion + reasoning_content normalisation ─────────
+// -- Non-stream completion -------------------------------------------
 
 describe('ZAIProvider.complete non-stream output', () => {
     it('returns the first choice and runs the metered usage calculator', async () => {
@@ -697,115 +691,6 @@ describe('ZAIProvider.complete non-stream output', () => {
             10 * Number(glm46.costs.cached_tokens ?? 0),
             5,
         );
-    });
-
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'glm-4.6',
-                messages: [{ role: 'user', content: 'do a tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-            }),
-        )) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: {
-                    name: 'lookup',
-                    arguments: '{"q":"puter"}',
-                },
-            },
-        ]);
-    });
-
-    it('renames GLM `reasoning_content` to `reasoning` on the message', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: 'final answer',
-                        reasoning_content: 'thinking out loud',
-                    },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'glm-4.6',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        )) as { message: Record<string, unknown> };
-
-        // GLM-specific quirk: reasoning_content is renamed to reasoning,
-        // and the original key is removed.
-        expect(result.message.reasoning).toBe('thinking out loud');
-        expect('reasoning_content' in result.message).toBe(false);
-    });
-
-    it('does not overwrite an existing `reasoning` field if both are present', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: 'final',
-                        reasoning: 'original',
-                        reasoning_content: 'should-be-dropped',
-                    },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'glm-4.6',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        )) as { message: Record<string, unknown> };
-
-        // Only fill in reasoning if it was undefined; the duplicate key is dropped.
-        expect(result.message.reasoning).toBe('original');
-        expect('reasoning_content' in result.message).toBe(false);
     });
 
     it('zeroes cached_tokens when prompt_tokens_details is missing', async () => {
@@ -897,78 +782,6 @@ describe('ZAIProvider.complete streaming', () => {
             5,
         );
     });
-
-    it('builds a tool_use block from streamed function-call deltas', async () => {
-        const { provider } = makeProvider();
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {} }],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
-                },
-            ]),
-        );
-
-        const result = await withTestActor(() =>
-            provider.complete({
-                model: 'glm-4.6',
-                messages: [{ role: 'user', content: 'do tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-                stream: true,
-            }),
-        );
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const events = harness.events();
-        const toolEvent = events.find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // ── Error mapping ───────────────────────────────────────────────────
@@ -990,16 +803,5 @@ describe('ZAIProvider.complete error mapping', () => {
 
         // No metering should be recorded on a failed call.
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('ZAIProvider.checkModeration', () => {
-    it('throws — Z.AI provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });

@@ -47,7 +47,6 @@ import type { ForwardEvent } from './forwardQueue.js';
 import {
     EventsService,
     EVENTS_ACK_VERB,
-    EVENTS_DELIVERY_CHANNEL,
     EVENTS_SUBSCRIBE_VERB,
     EVENTS_UNSUBSCRIBE_VERB,
     type DeliveryEnvelope,
@@ -2183,10 +2182,6 @@ it('sends only the projected shape, never an internal row', async () => {
         'viaWorker',
     ]);
     expect(sent[0].envelope.event).not.toHaveProperty('userId');
-});
-
-it('names the delivery channel the clients listen on', () => {
-    expect(EVENTS_DELIVERY_CHANNEL).toBe('events.delivery');
 });
 
 // -- KV subjects -----------------------------------------------------

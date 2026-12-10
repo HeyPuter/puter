@@ -10,6 +10,11 @@ import { RECEIPT_EVENT } from '../notifications/lib/receipts.js';
 // The last valid time of the local cache.
 const LAST_VALID_TS = 'last_valid_ts';
 
+// Backoff for reopening the socket after the server closes it: doubling,
+// capped, and back to the first delay once a connection has stayed up.
+const SOCKET_RECONNECT_FIRST_DELAY_MS = 1000;
+const SOCKET_RECONNECT_MAX_DELAY_MS = 60_000;
+
 /**
  * Drops what the SDK cache holds for one file: its entry and its folder's
  * listing, under its path and under any other path it's still cached at,
@@ -166,6 +171,10 @@ export class PuterJSFileSystemModule extends PuterModule {
     }
 
     bindSocketEvents () {
+        const socket = this.socket;
+        let connectedAt = 0;
+        let reconnectDelay = SOCKET_RECONNECT_FIRST_DELAY_MS;
+
         this.socket.on(RECEIPT_EVENT, (data, ack) => {
             this.puter.notifications?._answerReceipt(data, ack);
         });
@@ -200,17 +209,33 @@ export class PuterJSFileSystemModule extends PuterModule {
         });
 
         this.socket.on('connect', () => {
+            connectedAt = Date.now();
             if ( puter.debugMode )
             {
                 console.log('FileSystem Socket: Connected', this.socket.id);
             }
         });
 
-        this.socket.on('disconnect', () => {
+        this.socket.on('disconnect', (reason) => {
             if ( puter.debugMode )
             {
                 console.log('FileSystem Socket: Disconnected');
             }
+            // socket.io reopens the socket by itself after a transport drop
+            // but not after the server closes it, as it does when a session on
+            // the account is revoked. The handshake checks the token again.
+            if ( reason !== 'io server disconnect' ) return;
+            if ( Date.now() - connectedAt > SOCKET_RECONNECT_MAX_DELAY_MS ) {
+                reconnectDelay = SOCKET_RECONNECT_FIRST_DELAY_MS;
+            }
+            const timer = setTimeout(() => {
+                if ( this.socket !== socket || socket.connected || !this.authToken ) return;
+                this.socketToken_ = this.authToken;
+                socket.auth = { ...socket.auth, auth_token: this.authToken };
+                socket.connect();
+            }, reconnectDelay);
+            if ( this.shouldUseSocketAutoUnref() ) timer.unref?.();
+            reconnectDelay = Math.min(reconnectDelay * 2, SOCKET_RECONNECT_MAX_DELAY_MS);
         });
 
         this.socket.on('reconnect', (attempt) => {

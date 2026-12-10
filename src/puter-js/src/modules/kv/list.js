@@ -37,21 +37,23 @@ const nudgeOnce = (kv, key, message) => {
     }
 };
 
-// The wire pattern is a bare prefix: a trailing `*` wildcard is stripped, and
-// a pattern matching everything (`*`, empty, whitespace) is omitted entirely.
+// The wire pattern is a bare prefix, whitespace included: a trailing `*`
+// wildcard is stripped, and a pattern matching everything (`*`, empty,
+// spaces only) is omitted entirely.
 const normalizeListPattern = (pattern) => {
-    if ( typeof pattern !== 'string' ) {
+    if ( typeof pattern !== 'string' || /^ *$/.test(pattern) ) {
         return undefined;
     }
-    const trimmed = pattern.trim();
-    if ( trimmed === '' ) {
+    if ( ! pattern.endsWith('*') ) {
+        return pattern;
+    }
+    const prefix = pattern.slice(0, -1);
+    if ( prefix === '' ) {
         return undefined;
     }
-    if ( trimmed.endsWith('*') ) {
-        const prefix = trimmed.slice(0, -1);
-        return prefix === '' ? undefined : prefix;
-    }
-    return trimmed;
+    // Spaces alone keep their `*`: sent bare, the server reads them as a
+    // pattern that matches every key.
+    return /^ +$/.test(prefix) ? pattern : prefix;
 };
 
 // Argument errors surface where network errors do: a rejected promise, or for

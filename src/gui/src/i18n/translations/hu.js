@@ -70,7 +70,6 @@ const hu = {
         delete_account: 'Fiók törlése',
         delete_permanently: 'Végleges törlés',
         deleting_file: 'Törlés: %%',
-        deploy_as_app: 'Alkalmazásként telepít',
         descending: 'Csökkenő',
         desktop: 'Asztal',
         developers: 'Fejlesztők',

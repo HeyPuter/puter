@@ -29,17 +29,24 @@ import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type {
     IChatModel,
+    IChatProvider,
     ICompleteArguments,
     PuterMessage,
     UsageDetails,
 } from '../../../interfaces/chat/types.js';
 import type { IChatCompleteResult } from '../../../interfaces/chat/types.js';
 import {
+    mediaUrlOf,
     parseDataUri,
     requiredInputModalities,
+    unsupportedMediaTextPart,
 } from '../../../interfaces/chat/utils/mediaParts.js';
+import { UNMEASURED_ATTACHMENT_TOKENS } from '../../../interfaces/chat/utils/usageEstimate.js';
 import { inlineHttpVideoUrls } from '../../../protocols/openaiCompatible/inlineImages.js';
-import { toolChoiceToWire } from '../../../protocols/openaiCompatible/openaiParams.js';
+import {
+    toolChoiceToWire,
+    toolsToWire,
+} from '../../../protocols/openaiCompatible/openaiParams.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import {
     type ChatCompletionsClient,
@@ -47,8 +54,8 @@ import {
     OpenAICompatProvider,
     type UsageSource,
 } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
-import { usesGoogleGeminiEndpoint } from '../geminiRest.js';
-import { geminiNativeClient } from './geminiNative.js';
+import { countGeminiTokens, usesGoogleGeminiEndpoint } from '../geminiRest.js';
+import { geminiNativeClient, toCountTokensRequest } from './geminiNative.js';
 import {
     GEMINI_AUDIO_MODELS,
     GEMINI_MODELS,
@@ -69,6 +76,18 @@ const nativeOutputCap = (
 const COMPAT_BASE_URL =
     'https://generativelanguage.googleapis.com/v1beta/openai/';
 
+/** A part Google would have to be handed the bytes of first. */
+const isUnfetchedMedia = (part: unknown): boolean => {
+    if (!part || typeof part !== 'object') return false;
+    const { puter_path, image_url, video_url } = part as {
+        puter_path?: unknown;
+        image_url?: unknown;
+        video_url?: unknown;
+    };
+    const url = mediaUrlOf(image_url ?? video_url);
+    return !!puter_path || (url !== undefined && !/^data:/i.test(url));
+};
+
 /** The catalog without the native models, for a custom `apiBaseUrl`. */
 const COMPAT_ONLY_MODELS = GEMINI_MODELS.filter(
     (m) => !GEMINI_NATIVE_MODELS.has(m.id),
@@ -76,7 +95,7 @@ const COMPAT_ONLY_MODELS = GEMINI_MODELS.filter(
 
 /**
  * The raw usage fields `meteredUsage` reads, in the OpenAI-compatible shape and
- * the native one, plus the native total, which only sums them.
+ * the native one.
  */
 export const GEMINI_USAGE_FIELDS: ReadonlySet<string> = new Set([
     'prompt_tokens',
@@ -95,6 +114,12 @@ export const GEMINI_USAGE_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 export class GeminiChatProvider extends OpenAICompatProvider {
+    /** Set for Google's own endpoint; a proxy may not serve `countTokens`. */
+    readonly countTokens?: IChatProvider['countTokens'];
+
+    /** Google's own endpoint, which bills audio at its own rate. */
+    readonly #native: boolean;
+
     constructor(config: ChatProviderConfig, meteringService: MeteringService) {
         const compat = new OpenAI({
             apiKey: config.apiKey,
@@ -174,16 +199,87 @@ export class GeminiChatProvider extends OpenAICompatProvider {
             // inline for every model rather than maintain a version list.
             inlineImages: 'always',
             usageFields: GEMINI_USAGE_FIELDS,
+            // A grounded response is metered as a `grounding_requests` fee.
+            webSearch: true,
         });
+        this.#native = !!native;
+        if (native) {
+            this.countTokens = (args, opts) =>
+                this.#countTokens(config.apiKey, args, opts?.signal);
+        }
     }
 
-    /** Sizes the credit hold to the same output cap `vendorParams` sends. */
+    /**
+     * Prompt tokens as Google's `countTokens` reads the request, which is left
+     * as it is. A remote URL or Puter file isn't fetched for a count: it counts
+     * as `UNMEASURED_ATTACHMENT_TOKENS`.
+     */
+    async #countTokens(
+        apiKey: string,
+        args: ICompleteArguments,
+        signal: AbortSignal | undefined,
+    ): Promise<number> {
+        const model = await this.resolveModel(args.model);
+        let unfetched = 0;
+        // Copied down to the parts and the tool-call list, which
+        // `process_input_messages` rewrites in place.
+        const copies = (args.messages ?? []).map((message: PuterMessage) => ({
+            ...message,
+            ...(Array.isArray(message.tool_calls)
+                ? { tool_calls: [...message.tool_calls] }
+                : {}),
+            ...(Array.isArray(message.content)
+                ? {
+                      content: message.content.map((part: unknown) => {
+                          if (isUnfetchedMedia(part)) {
+                              unfetched++;
+                              return unsupportedMediaTextPart(
+                                  'attachment omitted for token counting',
+                              );
+                          }
+                          return part && typeof part === 'object'
+                              ? { ...part }
+                              : part;
+                      }),
+                  }
+                : {}),
+        }));
+        const messages = await this.processMessages(copies, model);
+        const tokens = await countGeminiTokens(
+            apiKey,
+            model.id,
+            toCountTokensRequest({
+                model: model.id,
+                messages: messages as never,
+                tools: args.tools
+                    ? (toolsToWire(args.tools, 'chat') as never)
+                    : undefined,
+            }),
+            signal,
+        );
+        return tokens + unfetched * UNMEASURED_ATTACHMENT_TOKENS;
+    }
+
+    /**
+     * Sizes the credit hold to the same output cap `vendorParams` sends. A
+     * prompt with audio, or a video and its soundtrack, is priced whole at the
+     * audio rate.
+     */
     requestPricing(
         args: ICompleteArguments,
         model: IChatModel,
-    ): { maxTokens?: number } {
+    ): { maxTokens?: number; inputKey?: string } {
         const maxTokens = nativeOutputCap(args, model);
-        return maxTokens === undefined ? {} : { maxTokens };
+        const audio =
+            this.#native &&
+            GEMINI_AUDIO_MODELS.has(model.id) &&
+            requiredInputModalities(args.messages).some(
+                (modality) => modality === 'audio' || modality === 'video',
+            );
+        return {
+            ...(maxTokens === undefined ? {} : { maxTokens }),
+            ...(audio ? { inputKey: 'audio_tokens' } : {}),
+        };
     }
 
     /** Google fetches no remote video, so it is inlined like images are. */
@@ -258,24 +354,38 @@ export class GeminiChatProvider extends OpenAICompatProvider {
     }
 
     protected override meteredUsage(source: UsageSource, model: IChatModel) {
-        if (
-            GEMINI_NATIVE_MODELS.has(model.id) ||
-            'promptTokenCount' in (source.usage ?? {})
-        ) {
-            return nativeMeteredUsage(
-                source.usage as unknown as
-                    GenerateContentResponseUsageMetadata | undefined,
-                model.costs.audio_tokens !== undefined,
-            );
-        }
         // Non-stream grounding metadata lives in choices[0].message; a stream
         // hands over what its handler accumulated as `extra_content`.
-        const { usage } = source;
         const choices = source.choices as
             | Array<{ message?: { extra_content?: GroundingContent } }>
             | undefined;
         const extraContent = source.extra_content as
-            GroundingContent | undefined;
+            | GroundingContent
+            | undefined;
+        const grounded = Boolean(
+            choices?.[0]?.message?.extra_content?.grounding_metadata ??
+            extraContent?.grounding_metadata,
+        );
+        // Only the OpenAI-compatible endpoint reports these counts or
+        // grounding; every other response came from the native API.
+        const compat = source.usage as
+            | Partial<UsageSource['usage']>
+            | undefined;
+        if (
+            GEMINI_NATIVE_MODELS.has(model.id) ||
+            (!grounded &&
+                compat?.prompt_tokens === undefined &&
+                compat?.completion_tokens === undefined &&
+                compat?.total_tokens === undefined)
+        ) {
+            return nativeMeteredUsage(
+                source.usage as unknown as
+                    | GenerateContentResponseUsageMetadata
+                    | undefined,
+                model.costs.audio_tokens !== undefined,
+            );
+        }
+        const { usage } = source;
 
         const cached_tokens = usage?.prompt_tokens_details?.cached_tokens ?? 0;
         // Explicit reasoning counts are included in completions; otherwise Google
@@ -301,11 +411,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
                 cached_tokens,
                 thinking_tokens,
                 // Grounding search is a per-request fee not reflected in token counts
-                grounding_requests:
-                    (choices?.[0]?.message?.extra_content?.grounding_metadata ??
-                    extraContent?.grounding_metadata)
-                        ? 1
-                        : 0,
+                grounding_requests: grounded ? 1 : 0,
             },
         };
     }
@@ -332,7 +438,7 @@ const geminiPart = (part: unknown): unknown => {
     if (
         type === 'video_url' &&
         typeof video_url?.url === 'string' &&
-        video_url.url.startsWith('data:')
+        /^data:/i.test(video_url.url)
     ) {
         return {
             ...rest,
@@ -345,7 +451,7 @@ const geminiPart = (part: unknown): unknown => {
         typeof input_audio?.data === 'string' &&
         typeof input_audio.format === 'string'
     ) {
-        const uri = input_audio.data.startsWith('data:')
+        const uri = /^data:/i.test(input_audio.data)
             ? parseDataUri(input_audio.data)
             : null;
         return {
@@ -362,23 +468,31 @@ const geminiPart = (part: unknown): unknown => {
 };
 
 const count = (value: number | undefined): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+    typeof value === 'number' && Number.isFinite(value) && value >= 0
+        ? value
+        : undefined;
 
 /**
  * Native `usageMetadata` as metered. Candidates and thoughts are separate
- * output counts; cached tokens are part of the prompt. Metadata with no counts
+ * output counts; cached tokens are part of the prompt. A missing prompt count
+ * is what the total leaves after the other counts. Metadata with no counts
  * meters nothing, so the driver estimates the completion instead.
  */
 const nativeMeteredUsage = (
     metadata: GenerateContentResponseUsageMetadata | undefined,
     splitAudio: boolean,
 ): { usage: Record<string, number>; usageDetails?: UsageDetails } => {
-    const prompt = count(metadata?.promptTokenCount);
+    const total = count(metadata?.totalTokenCount);
     const candidates = count(metadata?.candidatesTokenCount);
     const thoughts = count(metadata?.thoughtsTokenCount);
     const cached = count(metadata?.cachedContentTokenCount) ?? 0;
     // Server-tool prompt tokens; no server tool is ever enabled here.
     const toolUse = count(metadata?.toolUsePromptTokenCount) ?? 0;
+    const prompt =
+        count(metadata?.promptTokenCount) ??
+        (total
+            ? total - (candidates ?? 0) - (thoughts ?? 0) - toolUse
+            : undefined);
     if (
         prompt === undefined &&
         candidates === undefined &&

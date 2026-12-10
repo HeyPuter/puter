@@ -72,10 +72,12 @@
  *
  * @typedef {Object} ChatOptions
  * @property {AbortSignal} [signal] Cancel the request and stop generation when aborted.
- * @property {string} [model] The model to use for the completion. Defaults to `gpt-5.4-nano` if not
+ * @property {string} [model] The model to use for the completion. Defaults to `gpt-6-luna` if not
  * specified.
  * @property {number} [temperature] Sampling temperature between 0 and 2. Lower values are more focused
  * and deterministic, higher values more random. Defaults to the model's own default.
+ * @property {number} [top_p] Nucleus sampling: the model considers only the tokens whose cumulative
+ * probability reaches this value, between 0 and 1. Some reasoning models ignore it.
  * @property {number} [max_tokens]
  * @property {boolean} [vision] Deprecated and ignored. Passing an image sets it automatically.
  * @property {string} [driver]
@@ -84,6 +86,9 @@
  * An explicit serviceSpeed takes precedence.
  * @property {ServiceSpeed} [serviceSpeed] Preferred service speed. Falls back to
  * fast, then standard when the requested speed is unavailable. Faster service may cost more.
+ * @property {'auto' | 'default' | 'flex' | 'scale' | 'priority' | 'fast' | 'ultrafast' | 'standard'} [service_tier]
+ * Native service tier to request, such as `priority` or `ultrafast` for OpenAI and `auto` for
+ * Mistral. An explicit serviceSpeed takes precedence.
  * @property {boolean} [fallback] Set to `false` to fail the request when the first provider tried
  * fails, instead of retrying it on another provider that serves the same model.
  * @property {boolean} [refusalFallback] Claude only. Set to `false` to get a declined request's
@@ -681,3 +686,36 @@ export {};
  * @typedef {{ type: 'error'; error: { code?: string; message?: string } & Record<string, unknown>; code?: string; message?: string }} RealtimeErrorEvent */
 /** Native provider events retain their provider-owned fields.
  * @typedef {Record<string, RealtimeServerEvent> & { text: RealtimeTextEvent; audio: RealtimeAudioEvent; transcript: RealtimeTranscriptEvent; interrupted: RealtimeInterruptedEvent; 'turn.done': RealtimeTurnDoneEvent; error: RealtimeErrorEvent; ready: { type: 'ready'; model: string; provider: 'openai'; reconnected?: boolean }; reconnecting: { type: 'reconnecting'; code: number; reason: string }; context_trimmed: { type: 'context_trimmed'; omittedItems: number }; close: { type: 'close'; code: number; reason: string } }} RealtimeEventMap */
+
+/**
+ * The fields every chat model entry has.
+ *
+ * @typedef {Object} ChatModelFields
+ * @property {string} id The model's ID on its provider.
+ * @property {string} puterId The qualified `<service>:<provider>/<model>` name. Passing it as
+ * `model` to `chat()` sends the request to that service first.
+ * @property {string} provider The Puter provider that serves this entry, such as `'claude'` or
+ * `'openrouter'`.
+ * @property {string[]} aliases Other names `chat()` accepts for this model.
+ * @property {number} context Context window, in tokens.
+ * @property {number} max_tokens Most output tokens one response can have.
+ * @property {string} costs_currency Unit of the values in `costs`, such as `'usd-cents'`.
+ * @property {Record<string, number>} costs Prices by usage type. `tokens` is how many tokens each
+ * token price covers; the other keys, such as `input_tokens` and `output_tokens`, are prices.
+ * @property {string} input_cost_key The `costs` key that holds the input token price.
+ * @property {string} output_cost_key The `costs` key that holds the output token price.
+ * @property {string} [name] Display name.
+ * @property {string} [description] Short description from the provider.
+ * @property {{ input: string[], output: string[] }} [modalities] Input and output types, such as
+ * `'text'`, `'image'` and `'pdf'`.
+ * @property {boolean} [tool_call] Whether the model accepts `tools`.
+ * @property {boolean} [open_weights] Whether the model's weights are public.
+ * @property {string} [release_date] Release date, as `YYYY-MM-DD`.
+ * @property {string} [knowledge] Training data cutoff, as `YYYY-MM`.
+ */
+
+/**
+ * A chat model, as `listModels()` returns it. Some providers add fields of their own.
+ *
+ * @typedef {ChatModelFields & Record<string, unknown>} ChatModel
+ */

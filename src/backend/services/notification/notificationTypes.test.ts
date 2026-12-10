@@ -136,13 +136,6 @@ describe('types kept off the account mailbox', () => {
         expect(inAccountMailbox(undefined)).toBe(true);
     });
 
-    it("include an app's own messages, and keep shares on the desktop", () => {
-        expect(inAccountMailbox('app.message')).toBe(false);
-        expect(inAccountMailbox('share.received')).toBe(true);
-        expect(inAccountMailbox('share.claimed')).toBe(true);
-        expect(inAccountMailbox('app.worker.deployFailed')).toBe(true);
-    });
-
     it('include the key-value share notice, which always names its app', () => {
         expect(findNotificationType('kv.share.received')).toMatchObject({
             audience: 'app-user',

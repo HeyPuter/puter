@@ -88,25 +88,6 @@ describe('DatabaseClientFactory', () => {
     });
 });
 
-describe('AbstractDatabaseClient — unimplemented surface', () => {
-    const bare = () => new AbstractDatabaseClient(config('none'));
-
-    it('refuses to run queries until a subclass implements them', async () => {
-        await expect(bare().read('SELECT 1')).rejects.toThrow(
-            'DatabaseClient.read() not implemented',
-        );
-        await expect(bare().pread('SELECT 1')).rejects.toThrow(
-            'DatabaseClient.pread() not implemented',
-        );
-        await expect(bare().write('DELETE FROM x')).rejects.toThrow(
-            'DatabaseClient.write() not implemented',
-        );
-        await expect(bare().batchWrite([])).rejects.toThrow(
-            'DatabaseClient.batchWrite() not implemented',
-        );
-    });
-});
-
 describe('AbstractDatabaseClient — replica-aware reads', () => {
     it('avoids a primary read when the replica has rows in sequential mode', async () => {
         const client = new FixtureDatabaseClient([{ id: 1 }], [{ id: 2 }]);

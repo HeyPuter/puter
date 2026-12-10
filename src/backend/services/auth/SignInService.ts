@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 import type {
     EventMap,
@@ -113,17 +114,73 @@ const SHARED_PASSWORD_FAILURE_LIMITS: readonly FailureLimit[] = [
 ];
 
 /**
+ * Where a password is presented. WebDAV has no challenge step, so it keeps a
+ * budget of its own: wrong passwords there never lock `/login`.
+ */
+export type PasswordChannel = 'login' | 'webdav';
+
+/**
  * Whose wrong-password budget an attempt spends: the account under its current
  * password, so any password replacement starts a fresh budget everywhere.
  */
-const passwordBudgetSubject = (user: UserRow): string =>
-    `${user.uuid}:${passwordTag(user) ?? 'none'}`;
+const passwordBudgetSubject = (
+    user: UserRow,
+    channel: PasswordChannel = 'login',
+): string => {
+    const subject = `${user.uuid}:${passwordTag(user) ?? 'none'}`;
+    // Leading: the limiter's KV backend counts every row under a key's prefix.
+    return channel === 'login' ? subject : `${channel}:${subject}`;
+};
 
 // Redis reserves atomically; the KV backend lists, then writes.
 const regionalPasswordBackend = (): 'redis' | undefined =>
     listConfiguredRateLimitBackends().available.includes('redis')
         ? 'redis'
         : undefined;
+
+/**
+ * Wrong second-factor codes per account, shared by every place a TOTP or
+ * recovery code is checked once two-factor is on. Reserved in the region before
+ * each check, kept on a wrong code.
+ */
+const SECOND_FACTOR_FAILURE_LIMIT: FailureLimit = {
+    scope: 'login-2fa-failure',
+    limit: 10,
+    window: 30 * 60_000,
+};
+
+/** The same window in the system KV, charged on a wrong code in any region. */
+const SHARED_SECOND_FACTOR_FAILURE_LIMITS: readonly FailureLimit[] = [
+    { scope: 'login-2fa-failure-global', limit: 10, window: 30 * 60_000 },
+];
+
+/** How long a code a `repeatable` check passed is taken again unchecked. */
+const ACCEPTED_CODE_TTL_SECONDS = 30;
+// A refused `repeatable` check waits out checks still holding the budget.
+const BUSY_RETRIES = 3;
+const BUSY_RETRY_MS = 100;
+
+type SecondFactorUser = Pick<UserRow, 'id' | 'uuid' | 'password'> & {
+    otp_secret?: unknown;
+};
+
+// Includes the password hash and authenticator secret, so changing either
+// ends the acceptance.
+const acceptedCodeKey = (user: SecondFactorUser, code: string) => {
+    const state = JSON.stringify([
+        user.uuid,
+        code,
+        user.password ?? null,
+        user.otp_secret ?? null,
+    ]);
+    return `2fa-accepted:${createHash('sha256').update(state).digest('base64url')}`;
+};
+
+/** The refusal while the account's wrong-code budget is spent. */
+export const secondFactorLimitError = (): HttpError =>
+    new HttpError(429, 'Too many incorrect codes. Try again later.', {
+        legacyCode: 'too_many_requests',
+    });
 
 /**
  * One lockout alarm and owner email a day per account and password, in every
@@ -303,6 +360,20 @@ const daysSinceActivity = (
 const forLog = (value: string): string =>
     value.replace(/["\\\u0000-\u001f\u007f]/g, ' ').slice(0, LOG_UA_MAX);
 
+/** One `[auth]` line naming the account and the client behind a password. */
+const logPasswordEvent = (
+    req: Request,
+    user: UserRow,
+    channel: PasswordChannel,
+    event: string,
+): void => {
+    const { ip, userAgent, tlsFingerprint } = requestFacts(req);
+    console.log(
+        `[auth] ${event} user=${user.uuid} channel=${channel} ip=${ip ?? '-'} ` +
+            `tls=${tlsFingerprint ?? '-'} ua="${forLog(userAgent ?? '')}"`,
+    );
+};
+
 /** "Chrome 131 on Mac OS 10.15.7", else the trimmed header. */
 const describeDevice = (req: Request, userAgent: string | null): string => {
     const ua = req.ua;
@@ -467,33 +538,40 @@ export class SignInService extends PuterService {
     }
 
     /**
-     * Reserve this attempt in the account's wrong-password budget. Locked when
-     * a regional window refuses the reservation or a shared window is spent,
-     * unless `device` signed in to the account before (whose wrong guesses
-     * still count). The reservation is kept as the regional charge for a wrong
-     * password; `release` gives it back and never rejects.
+     * Reserve this attempt in the account's wrong-password budget for
+     * `channel`. Locked when a regional window refuses the reservation or a
+     * shared window is spent, unless `device` signed in to the account before
+     * (whose wrong guesses still count). A spent `/login` budget locks WebDAV
+     * too, never the reverse. The reservation is kept as the regional charge
+     * for a wrong password; `release` gives it back and never rejects.
      */
     async reservePasswordAttempt(
         user: UserRow,
         device: Promise<SignInDevice | null>,
+        channel: PasswordChannel = 'login',
     ): Promise<{ locked: boolean; release: () => Promise<void> }> {
-        const budget = passwordBudgetSubject(user);
+        const budget = passwordBudgetSubject(user, channel);
         const regional = regionalPasswordBackend();
-        const [reservations, sharedOpen, knownDevice] = await Promise.all([
-            Promise.all(
-                PASSWORD_FAILURE_LIMITS.map(({ scope, limit, window }) =>
-                    reserveRateLimit(
-                        `${scope}:${budget}`,
-                        limit,
-                        window,
-                        regional,
+        const [reservations, sharedOpen, loginOpen, knownDevice] =
+            await Promise.all([
+                Promise.all(
+                    PASSWORD_FAILURE_LIMITS.map(({ scope, limit, window }) =>
+                        reserveRateLimit(
+                            `${scope}:${budget}`,
+                            limit,
+                            window,
+                            regional,
+                        ),
                     ),
                 ),
-            ),
-            failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
-            device,
-        ]);
-        const spent = !sharedOpen || reservations.some((r) => !r.ok);
+                failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
+                channel === 'login'
+                    ? true
+                    : this.#passwordBudgetOpen(passwordBudgetSubject(user)),
+                device,
+            ]);
+        const spent =
+            !sharedOpen || !loginOpen || reservations.some((r) => !r.ok);
         return {
             // An account with no email can't reset its way out, so a lock
             // would let anyone keep it out of new browsers.
@@ -505,12 +583,169 @@ export class SignInService extends PuterService {
     }
 
     /**
-     * Charge a wrong password to the shared windows; the attempt's reservation
-     * charged this region. Alarms and emails the owner once a window is spent.
+     * Run `check` on a TOTP or recovery code within the account's wrong-code
+     * budget, refusing with 429 before it runs once the budget is spent here or
+     * shared. Only a `false` from `check` is charged; a right code or a thrown
+     * error is not. A `repeatable` code that passed is taken again unchecked,
+     * even with the budget spent, for a short while and only while the password
+     * and authenticator stay the same, for clients that send it on every
+     * request. With the budget spent, those are read from the primary.
      */
-    async recordPasswordFailure(req: Request, user: UserRow): Promise<void> {
-        const budget = passwordBudgetSubject(user);
+    async checkSecondFactor(
+        user: SecondFactorUser,
+        check: () => boolean | Promise<boolean>,
+        { repeatable }: { repeatable?: string } = {},
+    ): Promise<boolean> {
+        const { scope, limit, window } = SECOND_FACTOR_FAILURE_LIMIT;
+        const accepted =
+            repeatable === undefined ? null : acceptedCodeKey(user, repeatable);
+        for (let tries = 0; ; tries++) {
+            if (accepted && (await this.#codeWasAccepted(accepted))) {
+                if (await this.#acceptanceStands(user, repeatable!, accepted))
+                    return true;
+                throw secondFactorLimitError();
+            }
+            const [reservation, sharedOpen] = await Promise.all([
+                reserveRateLimit(
+                    `${scope}:${user.uuid}`,
+                    limit,
+                    window,
+                    regionalPasswordBackend(),
+                ),
+                failureBudgetOpen(
+                    SHARED_SECOND_FACTOR_FAILURE_LIMITS,
+                    user.uuid,
+                    'kv',
+                ),
+            ]);
+            if (reservation.ok && sharedOpen) {
+                let right: boolean;
+                try {
+                    right = await check();
+                } catch (e) {
+                    await reservation.release();
+                    throw e;
+                }
+                if (!right) {
+                    await chargeFailure(
+                        SHARED_SECOND_FACTOR_FAILURE_LIMITS,
+                        user.uuid,
+                        'kv',
+                    );
+                    return false;
+                }
+                await reservation.release();
+                if (accepted) await this.#acceptCode(accepted);
+                return true;
+            }
+            void reservation.release();
+            // Only the regional window fills with checks in flight; the shared
+            // one counts wrong codes alone.
+            if (!accepted || !sharedOpen || tries >= BUSY_RETRIES)
+                throw secondFactorLimitError();
+            await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+        }
+    }
+
+    /**
+     * Whether an accepted code may be taken again. Past a spent budget, the
+     * password and authenticator it was accepted under must match the
+     * primary's: this process's row can predate a change made elsewhere.
+     */
+    async #acceptanceStands(
+        user: SecondFactorUser,
+        code: string,
+        key: string,
+    ): Promise<boolean> {
+        const [regionalOpen, sharedOpen] = await Promise.all([
+            failureBudgetOpen(
+                [SECOND_FACTOR_FAILURE_LIMIT],
+                user.uuid,
+                regionalPasswordBackend(),
+            ),
+            failureBudgetOpen(
+                SHARED_SECOND_FACTOR_FAILURE_LIMITS,
+                user.uuid,
+                'kv',
+            ),
+        ]);
+        if (regionalOpen && sharedOpen) return true;
+        const current = (
+            await this.stores.user.getByIdsFromPrimary([user.id])
+        ).get(user.id);
+        return !!current && acceptedCodeKey(current, code) === key;
+    }
+
+    async #codeWasAccepted(key: string): Promise<boolean> {
+        try {
+            return (await this.clients.redis.get(key)) !== null;
+        } catch {
+            return false;
+        }
+    }
+
+    async #acceptCode(key: string): Promise<void> {
+        try {
+            await this.clients.redis.set(
+                key,
+                '1',
+                'EX',
+                ACCEPTED_CODE_TTL_SECONDS,
+            );
+        } catch {
+            // The next request checks the code again.
+        }
+    }
+
+    /**
+     * Charge a wrong password to the shared windows of `channel`'s budget; the
+     * attempt's reservation charged this region. Alarms once a window is spent,
+     * and emails the owner when that locks `/login`.
+     */
+    async recordPasswordFailure(
+        req: Request,
+        user: UserRow,
+        channel: PasswordChannel = 'login',
+    ): Promise<void> {
+        logPasswordEvent(req, user, channel, 'wrong-password');
+        const budget = passwordBudgetSubject(user, channel);
         await chargeFailure(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv');
+        if (await this.#passwordBudgetOpen(budget)) return;
+        await this.#notifyPasswordLock(req, user, budget, channel);
+    }
+
+    /**
+     * Log a password a spent budget refused, and whether it was right, so the
+     * client behind a lock can be traced.
+     */
+    logLockedPassword(
+        req: Request,
+        user: UserRow,
+        channel: PasswordChannel,
+        matched: boolean,
+    ): void {
+        logPasswordEvent(
+            req,
+            user,
+            channel,
+            `password-locked match=${matched ? 1 : 0}`,
+        );
+    }
+
+    /** Log a password refused without being checked. */
+    logRefusedPassword(
+        req: Request,
+        user: UserRow,
+        channel: PasswordChannel,
+    ): void {
+        logPasswordEvent(req, user, channel, 'password-refused');
+    }
+
+    /**
+     * Whether every window of a wrong-password budget has room, here and
+     * shared.
+     */
+    async #passwordBudgetOpen(budget: string): Promise<boolean> {
         const open = await Promise.all([
             failureBudgetOpen(
                 PASSWORD_FAILURE_LIMITS,
@@ -519,8 +754,7 @@ export class SignInService extends PuterService {
             ),
             failureBudgetOpen(SHARED_PASSWORD_FAILURE_LIMITS, budget, 'kv'),
         ]);
-        if (open.every(Boolean)) return;
-        await this.#notifyPasswordLock(req, user, budget);
+        return open.every(Boolean);
     }
 
     /**
@@ -654,7 +888,7 @@ export class SignInService extends PuterService {
             (await this.#claimExposureNotice(user, tag))
         ) {
             try {
-                const origin = this.config.origin ?? '';
+                const origin = this.config.origin;
                 notified =
                     (await this.clients.email.send(
                         user.email,
@@ -695,7 +929,6 @@ export class SignInService extends PuterService {
                     'Sign-in with a password the edge proxy reports as exposed',
                     { username: user.username, user_uuid: user.uuid },
                     'critical',
-                    { dedup: true },
                 );
             } catch (e) {
                 console.warn('[auth] credential exposure alarm failed:', e);
@@ -924,14 +1157,15 @@ export class SignInService extends PuterService {
     }
 
     /**
-     * Alarm and email the owner that password sign-in is locked, once a day per
-     * account and password. Best effort: a failed notice never changes the
-     * answer.
+     * Alarm that a wrong-password budget is spent, once a day per account,
+     * password and channel, and email the owner when it locks `/login`. Best
+     * effort: a failed notice never changes the answer.
      */
     async #notifyPasswordLock(
         req: Request,
         user: UserRow,
         budget: string,
+        channel: PasswordChannel,
     ): Promise<void> {
         const claimed = await claimOnce(
             this.stores.kv,
@@ -939,25 +1173,34 @@ export class SignInService extends PuterService {
             PASSWORD_LOCK_NOTICE_SECONDS,
         );
         if (!claimed) return;
+        const { ip, userAgent, tlsFingerprint } = requestFacts(req);
+        const what =
+            channel === 'login'
+                ? 'Password sign-in'
+                : 'WebDAV password sign-in';
         try {
             this.clients.alarm?.create(
-                `auth:login-locked:${user.uuid}`,
+                `auth:${channel}-locked:${user.uuid}`,
                 user.email
-                    ? 'Password sign-in locked after repeated wrong passwords'
+                    ? `${what} locked after repeated wrong passwords`
                     : 'Repeated wrong passwords on an account with no email (not locked)',
                 {
                     username: user.username,
                     user_uuid: user.uuid,
-                    ip: requestIp(req),
+                    channel,
+                    ip,
+                    tls_fingerprint: tlsFingerprint,
+                    user_agent: userAgent,
                 },
                 'warning',
-                { dedup: true },
             );
         } catch (e) {
             console.warn('[login] lockout alarm failed:', e);
         }
+        // The notice tells the owner to reset; a WebDAV lock leaves /login open.
+        if (channel !== 'login') return;
         if (!this.clients.email || !user.email) return;
-        const origin = this.config.origin ?? '';
+        const origin = this.config.origin;
         try {
             await this.clients.email.send(
                 user.email,
@@ -987,7 +1230,7 @@ export class SignInService extends PuterService {
         );
         if (!claimed) return;
         try {
-            const origin = this.config.origin ?? '';
+            const origin = this.config.origin;
             await this.clients.email.send(
                 user.email,
                 'new_sign_in_notification',

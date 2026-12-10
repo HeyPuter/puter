@@ -63,7 +63,12 @@ const emailStreamName = (value: unknown): string | null => {
 
 /** Where a confirmation email was sent from; names its failure alarm. */
 export type ConfirmationEmailStage =
-    'signup' | 'save-account' | 'resend' | 'deferred' | 'sign-in' | 'team';
+    | 'signup'
+    | 'save-account'
+    | 'resend'
+    | 'deferred'
+    | 'sign-in'
+    | 'team';
 
 /** What `puter.signup.validate` and the bonus hooks decided about a signup. */
 export type SignupGateOutcome =
@@ -763,7 +768,7 @@ export class SignupService extends PuterService {
                           user.email,
                           'email_verification_link',
                           {
-                              link: `${this.config.origin ?? ''}/confirm-email-by-token?token=${message.token}&user_uuid=${user.uuid}`,
+                              link: `${this.config.origin}/confirm-email-by-token?token=${message.token}&user_uuid=${user.uuid}`,
                           },
                           { stream },
                       );
@@ -1017,7 +1022,7 @@ export class SignupService extends PuterService {
                     ...(cause instanceof Error ? { error: cause } : {}),
                 },
                 'info',
-                { dedup: true, channel: 'email' },
+                { channel: 'email' },
             );
         } catch (e) {
             console.warn(`[${stage}] confirmation-email alarm failed:`, e);

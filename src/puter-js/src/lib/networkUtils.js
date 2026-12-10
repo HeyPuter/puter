@@ -1013,6 +1013,20 @@ async function sendWithRetry(
 const inflightRequests = new Map();
 
 /**
+ * Whether the runtime drops a request's unfinished work when the request ends,
+ * as Cloudflare Workers does. A promise left pending there never settles, so
+ * one call must not wait on a promise another call started.
+ */
+const dropsUnfinishedWork = () => {
+    try {
+        return globalThis.navigator?.userAgent === 'Cloudflare-Workers';
+    } catch {
+        // A stand-in `navigator` can throw on read.
+        return false;
+    }
+};
+
+/**
  * @param {string} key - Fully-qualified request key (namespace it yourself,
  *   e.g. `${method}:${url}:${bodyKey}`).
  * @param {() => Promise<any>} factory - Runs the request; called only on a
@@ -1021,6 +1035,7 @@ const inflightRequests = new Map();
  * @returns {Promise<any>} Shared promise (resolved value shared by reference).
  */
 function dedupe(key, factory, { windowMs = 2000 } = {}) {
+    if (dropsUnfinishedWork()) return factory();
     const existing = inflightRequests.get(key);
     if (existing) {
         if (Date.now() - existing.timestamp < windowMs) return existing.promise;
@@ -1520,6 +1535,7 @@ export {
     driverCall,
     driverCallEnvelope,
     driverLineStream,
+    dropsUnfinishedWork,
     fetchUrl,
     isVerificationGateCode,
     parseResponse,

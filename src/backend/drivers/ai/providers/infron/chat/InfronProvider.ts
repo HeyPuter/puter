@@ -219,6 +219,7 @@ export class InfronProvider extends OpenAICompatProvider {
             // Billed at the gateway's reported cost, which covers usage
             // fields the catalog prices don't.
             usageFields: null,
+            webSearch: true,
         });
         this.#apiKey = config.apiKey;
         this.#apiBaseUrl = apiBaseUrl;
@@ -317,7 +318,8 @@ export class InfronProvider extends OpenAICompatProvider {
     }
 
     protected override meteredUsage(source: UsageSource) {
-        const usage = source.usage as InfronUsage;
+        const usage = source.usage as InfronUsage | undefined;
+        if (!usage) return undefined;
         // Non-streaming spreads the completion's top-level `cost` into the
         // source; a stream carries it on `usage`.
         const cost = typeof source.cost === 'number' ? source.cost : usage.cost;

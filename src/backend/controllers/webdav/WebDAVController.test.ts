@@ -760,6 +760,124 @@ describe('WebDAVController', () => {
         });
     });
 
+    describe('Basic-auth for built-in admin accounts', () => {
+        const davConfig = () =>
+            (controller as unknown as { config: { davAdminTokenOnly?: boolean } })
+                .config;
+
+        const ensureAdmin = async () => {
+            const password = await bcryptHash('correct-horse', 4);
+            const existing = await server.stores.user.getByUsername('admin');
+            if (existing) {
+                await server.stores.user.update(existing.id, { password });
+                return existing.id;
+            }
+            const created = await server.stores.user.create({
+                username: 'admin',
+                uuid: uuidv4(),
+                password,
+                email: 'admin@test.local',
+                free_storage: 100 * 1024 * 1024,
+                requires_email_confirmation: false,
+            });
+            return created.id;
+        };
+
+        const propfindFrom = async (ip: string, authorization: string) => {
+            const { res, captured } = makeRes();
+            await dispatchMiddleware(
+                makeReq({
+                    method: 'PROPFIND',
+                    headers: { authorization },
+                    ip,
+                }),
+                res,
+                noop,
+            );
+            return captured.statusCode;
+        };
+
+        const tokenOnly = async <T>(run: () => Promise<T>): Promise<T> => {
+            davConfig().davAdminTokenOnly = true;
+            try {
+                return await run();
+            } finally {
+                delete davConfig().davAdminTokenOnly;
+            }
+        };
+
+        it('takes the password while the setting is off', async () => {
+            await ensureAdmin();
+            const status = await propfindFrom(
+                '203.0.113.90',
+                basicAuth('admin', 'correct-horse'),
+            );
+            expect([401, 403, 429]).not.toContain(status);
+        });
+
+        it('answers 403 for a right and a wrong password alike when on', async () => {
+            await ensureAdmin();
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+            try {
+                const statuses = await tokenOnly(async () => [
+                    await propfindFrom(
+                        '203.0.113.91',
+                        basicAuth('admin', 'correct-horse'),
+                    ),
+                    await propfindFrom(
+                        '203.0.113.91',
+                        basicAuth('admin', 'not-the-password'),
+                    ),
+                ]);
+                expect(statuses).toEqual([403, 403]);
+                const lines = log.mock.calls.map((call) => String(call[0]));
+                expect(
+                    lines.filter((l) => l.startsWith('[auth] password-refused ')),
+                ).toHaveLength(2);
+                // Never compared, so never charged as a wrong password.
+                expect(
+                    lines.some((l) => l.startsWith('[auth] wrong-password ')),
+                ).toBe(false);
+            } finally {
+                log.mockRestore();
+            }
+        });
+
+        it('still takes an access token for the account when on', async () => {
+            const id = await ensureAdmin();
+            const user = (await server.stores.user.getById(id))!;
+            const token = await server.services.auth.createAccessToken(
+                makeActor({ user }),
+                [[FULL_API_ACCESS]],
+            );
+            const status = await tokenOnly(() =>
+                propfindFrom('203.0.113.92', basicAuth('-token', token)),
+            );
+            expect([401, 403, 429]).not.toContain(status);
+        });
+
+        it('leaves other accounts on their password when on', async () => {
+            const username = `webdav-plain-${Math.random()
+                .toString(36)
+                .slice(2, 10)}`;
+            await server.stores.user.create({
+                username,
+                uuid: uuidv4(),
+                password: await bcryptHash('correct-horse', 4),
+                email: `${username}@test.local`,
+                free_storage: 100 * 1024 * 1024,
+                requires_email_confirmation: false,
+            });
+            const status = await tokenOnly(() =>
+                propfindFrom(
+                    '203.0.113.93',
+                    basicAuth(username, 'correct-horse'),
+                ),
+            );
+            expect([401, 403, 429]).not.toContain(status);
+        });
+    });
+
     describe('Basic-auth sign-in decisions', () => {
         // Every case pins its own addresses: the client record is per address.
         const makeSignInUser = async () => {
@@ -799,6 +917,27 @@ describe('WebDAVController', () => {
                 noop,
             );
             return captured;
+        };
+
+        /** Wrong passwords on `dav`, the way it charges them. */
+        const spendDavBudget = async (
+            user: Parameters<
+                typeof server.services.signIn.recordPasswordFailure
+            >[1],
+            times: number,
+        ) => {
+            for (let i = 0; i < times; i++) {
+                await server.services.signIn.reservePasswordAttempt(
+                    user,
+                    Promise.resolve(null),
+                    'webdav',
+                );
+                await server.services.signIn.recordPasswordFailure(
+                    makeReq({ method: 'PROPFIND', ip: '198.51.100.71' }),
+                    user,
+                    'webdav',
+                );
+            }
         };
 
         const watch = <K extends 'puter.signin' | 'puter.signin.validate'>(
@@ -921,7 +1060,7 @@ describe('WebDAVController', () => {
             expect(captured.statusCode).toBe(429);
         });
 
-        it('spends the /login password budget on a wrong password', async () => {
+        it('keeps wrong passwords out of the /login budget', async () => {
             const { id, username } = await makeSignInUser();
             for (let i = 0; i < 10; i++) {
                 const captured = await propfindFrom(
@@ -932,7 +1071,7 @@ describe('WebDAVController', () => {
                 expect(captured.statusCode).toBe(401);
             }
             const user = (await server.stores.user.getById(id))!;
-            // Ten more at /login make twenty.
+            // Ten more at /login would make twenty in a shared budget.
             for (let i = 0; i < 10; i++) {
                 await server.services.signIn.reservePasswordAttempt(
                     user,
@@ -948,7 +1087,204 @@ describe('WebDAVController', () => {
                 Promise.resolve(null),
             );
             await attempt.release();
-            expect(attempt.locked).toBe(true);
+            expect(attempt.locked).toBe(false);
+
+            // The ten on `dav` went to its own budget: ten more spend it.
+            await spendDavBudget(user, 10);
+            const davAttempt =
+                await server.services.signIn.reservePasswordAttempt(
+                    user,
+                    Promise.resolve(null),
+                    'webdav',
+                );
+            await davAttempt.release();
+            expect(davAttempt.locked).toBe(true);
+        });
+
+        it('answers 429 whatever the password once its own budget is spent', async () => {
+            const { id, uuid, username } = await makeSignInUser();
+            const alarm = vi.spyOn(server.clients.alarm, 'create');
+            const email = vi
+                .spyOn(server.clients.email, 'send')
+                .mockResolvedValue(null);
+            try {
+                // An address that signed in before the budget was spent.
+                const known = '198.51.100.70';
+                expect(
+                    (await propfindFrom(username, 'correct-horse', known))
+                        .statusCode,
+                ).toBe(207);
+
+                const user = (await server.stores.user.getById(id))!;
+                await spendDavBudget(user, 20);
+
+                const right = await propfindFrom(
+                    username,
+                    'correct-horse',
+                    '198.51.100.72',
+                );
+                expect(right.statusCode).toBe(429);
+                const wrong = await propfindFrom(
+                    username,
+                    'wrong',
+                    '198.51.100.73',
+                );
+                expect(wrong.statusCode).toBe(429);
+                expect(wrong.body).toBe(right.body);
+                expect(wrong.headers).toEqual(right.headers);
+
+                // Refused sign-ins leave the known address working.
+                for (let i = 0; i < 11; i++) {
+                    const retry = await propfindFrom(
+                        username,
+                        'correct-horse',
+                        '198.51.100.72',
+                    );
+                    expect(retry.body).toBe(right.body);
+                }
+
+                expect(
+                    (await propfindFrom(username, 'wrong', known)).statusCode,
+                ).toBe(401);
+                expect(
+                    (await propfindFrom(username, 'correct-horse', known))
+                        .statusCode,
+                ).toBe(207);
+
+                // /login is untouched, and its owner notice stays unsent.
+                const attempt =
+                    await server.services.signIn.reservePasswordAttempt(
+                        user,
+                        Promise.resolve(null),
+                    );
+                await attempt.release();
+                expect(attempt.locked).toBe(false);
+                const raised = alarm.mock.calls.filter(([alarmId]) =>
+                    alarmId.includes(uuid),
+                );
+                expect(raised).toHaveLength(1);
+                expect(raised[0]![0]).toBe(`auth:webdav-locked:${uuid}`);
+                expect(raised[0]![2]).toMatchObject({
+                    channel: 'webdav',
+                    ip: '198.51.100.71',
+                });
+                expect(
+                    email.mock.calls.filter(
+                        ([, template]) =>
+                            template === 'login_locked_notification',
+                    ),
+                ).toHaveLength(0);
+            } finally {
+                alarm.mockRestore();
+                email.mockRestore();
+            }
+        });
+    });
+
+    describe('Basic-auth answers while the wrong-password budget is spent', () => {
+        const makeUser = async (fields: Record<string, unknown> = {}) => {
+            const username = `webdav-lk-${Math.random().toString(36).slice(2, 10)}`;
+            const created = await server.stores.user.create({
+                username,
+                uuid: uuidv4(),
+                password: await bcryptHash('correct-horse', 4),
+                email: `${username}@test.local`,
+                free_storage: 100 * 1024 * 1024,
+                requires_email_confirmation: false,
+            });
+            await server.stores.user.update(created.id, {
+                email_confirmed: 1,
+                ...fields,
+            });
+            await generateDefaultFsentries(
+                server.clients.db,
+                server.stores.user,
+                created,
+            );
+            const user = (await server.stores.user.getById(created.id, {
+                force: true,
+            }))!;
+            for (let i = 0; i < 20; i++) {
+                await server.services.signIn.reservePasswordAttempt(
+                    user,
+                    Promise.resolve(null),
+                    'webdav',
+                );
+                await server.services.signIn.recordPasswordFailure(
+                    makeReq({ method: 'PROPFIND', ip: '198.51.100.80' }),
+                    user,
+                    'webdav',
+                );
+            }
+            return username;
+        };
+
+        const propfind = async (
+            username: string,
+            password: string,
+            ip: string,
+        ) => {
+            const { res, captured } = makeRes();
+            await dispatchMiddleware(
+                makeReq({
+                    method: 'PROPFIND',
+                    headers: { authorization: basicAuth(username, password) },
+                    ip,
+                }),
+                res,
+                noop,
+            );
+            return captured;
+        };
+
+        it('answers a two-factor account alike for a short, a wrong and a right credential', async () => {
+            const secret = otpCreateSecret('webdav-lk').secret;
+            const username = await makeUser({
+                otp_enabled: 1,
+                otp_secret: secret,
+            });
+            const code = new TOTP({
+                secret,
+                algorithm: 'SHA1',
+                digits: 6,
+                period: 30,
+            }).generate();
+            const answers = [
+                await propfind(username, 'abc', '198.51.100.81'),
+                await propfind(username, 'wrong-horse000000', '198.51.100.82'),
+                await propfind(username, 'correct-horse000000', '198.51.100.83'),
+                await propfind(
+                    username,
+                    `correct-horse${code}`,
+                    '198.51.100.84',
+                ),
+            ];
+            for (const answer of answers) {
+                expect(answer.statusCode).toBe(429);
+                expect(answer.body).toBe(answers[0]!.body);
+                expect(answer.headers).toEqual(answers[0]!.headers);
+            }
+        });
+
+        it('answers ahead of the account gates', async () => {
+            const username = await makeUser({ suspended: 1 });
+            const answer = await propfind(
+                username,
+                'correct-horse',
+                '198.51.100.87',
+            );
+            expect(answer.statusCode).toBe(429);
+        });
+
+        it('never holds an account with no email', async () => {
+            const username = await makeUser({ email: null });
+            expect(
+                (await propfind(username, 'wrong', '198.51.100.85')).statusCode,
+            ).toBe(401);
+            expect(
+                (await propfind(username, 'correct-horse', '198.51.100.86'))
+                    .statusCode,
+            ).toBe(207);
         });
     });
 
@@ -1502,29 +1838,6 @@ describe('WebDAVController', () => {
             expect(captured.body as string).toContain(
                 '<D:timeout>Second-3600</D:timeout>',
             );
-        });
-    });
-
-    describe('error handling', () => {
-        it('catches HttpError and returns its status code', async () => {
-            // GET on a non-existent file → HttpError(404) → 404 response
-            const { res, captured } = makeRes();
-            await dispatchMiddleware(
-                makeReq({
-                    method: 'GET',
-                    path: '/no-such-file',
-                    actor: {
-                        user: {
-                            id: 1,
-                            uuid: 'test-uuid',
-                            username: 'test',
-                        },
-                    },
-                }),
-                res,
-                noop,
-            );
-            expect(captured.statusCode).toBe(404);
         });
     });
 });
@@ -2653,6 +2966,46 @@ describe('WebDAVController verbs', () => {
             expect(written.statusCode).toBe(204);
         });
 
+        it('treats a collection addressed with a trailing slash as the same lock target', async () => {
+            const { actor, username } = await makeUser();
+            const dir = `/${username}/Documents/slash-locked`;
+            expect(
+                (await dispatch({ method: 'MKCOL', path: dir, actor }))
+                    .statusCode,
+            ).toBe(201);
+            const { token } = await lockPath(actor, `${dir}/`);
+
+            const written = await dispatch({
+                method: 'PUT',
+                path: `${dir}/child.txt`,
+                actor,
+                headers: { 'content-length': '2' },
+                content: 'v1',
+            });
+            expect(written.statusCode).toBe(423);
+
+            const source = `/${username}/Documents/slash-src.txt`;
+            await putFile(actor, source, 'a');
+            const copied = await dispatch({
+                method: 'COPY',
+                path: source,
+                actor,
+                headers: {
+                    destination: `${dir}/`,
+                    host: 'dav.puter.localhost',
+                },
+            });
+            expect(copied.statusCode).toBe(423);
+
+            const unlocked = await dispatch({
+                method: 'UNLOCK',
+                path: dir,
+                actor,
+                headers: { 'lock-token': `<${token}>` },
+            });
+            expect(unlocked.statusCode).toBe(204);
+        });
+
         it('refuses to UNLOCK a token minted for a different path', async () => {
             const { actor, username } = await makeUser();
             const locked = `/${username}/Documents/other-lock.txt`;
@@ -2791,6 +3144,74 @@ describe('WebDAVController verbs', () => {
             const xml = String(captured.body);
             expect(xml).toContain(`<D:href>${masked}</D:href>`);
             expect(xml).not.toContain('/Documents/Secrets');
+        });
+
+        it('reports a collection made in a writable share at its masked path', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+
+            const masked = `/${owner.username}/${dirUuid}/Secrets`;
+            const captured = await davRequest(
+                'MKCOL',
+                `${masked}/child`,
+                recipient.actor,
+            );
+
+            expect(captured.statusCode).toBe(201);
+            expect(captured.headers.location).toBe(`${masked}/child/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/child`),
+            ).toBeTruthy();
+        });
+
+        it('names the lock root in a writable share by its masked path', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid } = await shareFolder(owner, recipient, 'write');
+
+            const masked = `/${owner.username}/${dirUuid}/Secrets/plan.txt`;
+            const captured = await davRequest('LOCK', masked, recipient.actor);
+
+            expect(captured.statusCode).toBe(200);
+            const xml = String(captured.body);
+            expect(xml).toContain(
+                `<D:lockroot><D:href>${masked}</D:href></D:lockroot>`,
+            );
+            expect(xml).not.toContain('/Documents/Secrets');
+        });
+
+        it('percent-encodes each segment of a Location or lock root', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+            const name = '東京 #1?';
+            const href = `/${owner.username}/${dirUuid}/Secrets/%E6%9D%B1%E4%BA%AC%20%231%3F`;
+
+            const made = await davRequest('MKCOL', href, recipient.actor);
+            expect(made.statusCode).toBe(201);
+            expect(made.headers.location).toBe(`${href}/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/${name}`),
+            ).toBeTruthy();
+
+            const locked = await davRequest(
+                'LOCK',
+                `${href}/note.txt`,
+                recipient.actor,
+            );
+            expect(locked.statusCode).toBe(200);
+            expect(String(locked.body)).toContain(
+                `<D:lockroot><D:href>${href}/note.txt</D:href></D:lockroot>`,
+            );
         });
 
         it('lists each sharer as a collection under the root', async () => {

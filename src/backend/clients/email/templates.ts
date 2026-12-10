@@ -486,8 +486,8 @@ immediately</p>
      * A digest: shares to one recipient are held briefly and merged, so
      * `shares` may carry several senders. The subject is composed by the
      * service (see `digestSubject`), which owns the grouped wording. `link`
-     * opens Shared with every item highlighted; `origin` is the bare site, for
-     * the unsubscribe link.
+     * opens Shared with every item highlighted; `unsubscribe_url` is set only
+     * when the recipient has an account.
      */
     file_shared_with_you: {
         subject: '{{subject_line}}',
@@ -502,8 +502,8 @@ immediately</p>
                     'Shared items live under <span style="font-weight: 600;">Shared</span> in your files.',
                     '24px 0 0',
                 ),
-            footer: `You're receiving this because someone shared with your Puter account.{{#if unsubscribe_uuid}}
-            <br /><a href="{{origin}}/unsubscribe?user_uuid={{unsubscribe_uuid}}" style="color: inherit; text-decoration: underline;">Unsubscribe from notification emails</a>{{/if}}`,
+            footer: `You're receiving this because someone shared with your Puter account.{{#if unsubscribe_url}}
+            <br /><a href="{{{unsubscribe_url}}}" style="color: inherit; text-decoration: underline;">Unsubscribe from notification emails</a>{{/if}}`,
         }),
         text: `
             Hi{{#if recipient}} {{recipient}}{{/if}},
@@ -520,8 +520,8 @@ immediately</p>
 
             --
             You're receiving this because someone shared with your Puter account.
-            {{#if unsubscribe_uuid}}Unsubscribe from notification emails:
-            {{origin}}/unsubscribe?user_uuid={{unsubscribe_uuid}}{{/if}}
+            {{#if unsubscribe_url}}Unsubscribe from notification emails:
+            {{unsubscribe_url}}{{/if}}
         `,
     },
     // The only way to reach someone with no account. Same digest shape.

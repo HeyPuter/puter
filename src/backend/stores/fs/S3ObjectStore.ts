@@ -46,6 +46,7 @@ import type {
     SignedUploadPart,
     SignedUploadResult,
 } from './s3Types.js';
+import { asNumber } from '../../core/http/requestBody.js';
 import { recordStorageOps } from '../../core/storageOps.js';
 import { Span } from '../../util/span.js';
 import { PuterStore } from '../types.js';
@@ -55,7 +56,7 @@ import { PuterStore } from '../types.js';
  * max.
  */
 export function clampSignedUploadExpirySeconds(requested: unknown): number {
-    const seconds = Number(requested);
+    const seconds = asNumber(requested);
     if (!Number.isFinite(seconds)) return 60 * 60;
     return Math.max(60, Math.min(60 * 60, seconds));
 }
@@ -83,6 +84,25 @@ export function isIncompleteBodyError(err: unknown): boolean {
     if (!err || typeof err !== 'object') return false;
     const e = err as { name?: unknown; Code?: unknown };
     return e.name === 'IncompleteBody' || e.Code === 'IncompleteBody';
+}
+
+const isMissingBucket = (err: unknown): boolean =>
+    (err as { name?: string } | null)?.name === 'NoSuchBucket';
+
+const REJECTED_PARTS_CODES = new Set<unknown>([
+    'InvalidPart',
+    'InvalidPartOrder',
+    'EntityTooSmall',
+]);
+
+/**
+ * True when the store refused to complete a multipart upload over the parts it
+ * was given: an unknown part or ETag, a repeated part, or a part too small.
+ */
+export function isRejectedPartsError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: unknown; Code?: unknown };
+    return REJECTED_PARTS_CODES.has(e.name) || REJECTED_PARTS_CODES.has(e.Code);
 }
 
 /**
@@ -531,23 +551,34 @@ export class S3ObjectStore extends PuterStore {
     ): Promise<void> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('delete');
-        await client.send(
-            new DeleteObjectCommand({
-                Bucket: bucket,
-                Key: objectKey,
-            }),
-        );
+        try {
+            await client.send(
+                new DeleteObjectCommand({
+                    Bucket: bucket,
+                    Key: objectKey,
+                }),
+            );
+        } catch (err) {
+            // Nothing is stored in a bucket that no longer exists.
+            if (!isMissingBucket(err)) throw err;
+        }
     }
 
-    // Batch delete up to 1000 objects per S3 API limit; callers chunk if needed.
+    /**
+     * Delete objects, 1000 per request. Returns the keys still stored: the ones
+     * a request reported an error for, or all of a request that failed. A
+     * bucket that no longer exists holds nothing, so its keys count as
+     * deleted.
+     */
     @Span('s3.deleteObjects')
     async deleteObjects(
         input: DeleteObjectsInput,
         region: string,
-    ): Promise<void> {
-        if (input.objectKeys.length === 0) return;
+    ): Promise<string[]> {
+        if (input.objectKeys.length === 0) return [];
         const client = this.#getClientForRegion(region);
         const MAX_BATCH = 1000;
+        const undeleted: string[] = [];
         for (
             let offset = 0;
             offset < input.objectKeys.length;
@@ -555,16 +586,35 @@ export class S3ObjectStore extends PuterStore {
         ) {
             const chunk = input.objectKeys.slice(offset, offset + MAX_BATCH);
             recordStorageOps('delete');
-            await client.send(
-                new DeleteObjectsCommand({
-                    Bucket: input.bucket,
-                    Delete: {
-                        Objects: chunk.map((key) => ({ Key: key })),
-                        Quiet: true,
-                    },
-                }),
-            );
+            try {
+                const response = await client.send(
+                    new DeleteObjectsCommand({
+                        Bucket: input.bucket,
+                        Delete: {
+                            Objects: chunk.map((key) => ({ Key: key })),
+                            Quiet: true,
+                        },
+                    }),
+                );
+                for (const failure of response.Errors ?? []) {
+                    if (failure.Code === 'NoSuchKey' || !failure.Key) continue;
+                    undeleted.push(failure.Key);
+                }
+            } catch (err) {
+                if (isMissingBucket(err)) {
+                    console.warn(
+                        `[s3] bucket ${input.bucket} is gone; treating ${chunk.length} objects as deleted`,
+                    );
+                    continue;
+                }
+                console.warn(
+                    `[s3] could not delete ${chunk.length} objects from ${input.bucket}`,
+                    err,
+                );
+                undeleted.push(...chunk);
+            }
         }
+        return undeleted;
     }
 
     // Server-side copy. Avoids downloading/re-uploading bytes.

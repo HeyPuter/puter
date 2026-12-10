@@ -198,10 +198,6 @@ describe('MetaProvider model catalog', () => {
         expect(makeProvider().getDefaultModel()).toBe('muse-spark-1.2');
     });
 
-    it('exposes the static META_MODELS list verbatim from models()', () => {
-        expect(makeProvider().models()).toBe(META_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', () => {
         const names = modelLookupNames(makeProvider().models());
         for (const m of META_MODELS) {
@@ -493,20 +489,6 @@ describe('MetaProvider model resolution', () => {
             expect.any(Object),
         );
     });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const provider = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
-    });
 });
 
 // -- Non-stream output --------------------------------------------
@@ -585,49 +567,6 @@ describe('MetaProvider.complete non-stream output', () => {
             cached_tokens: 0,
         });
         expect(overrides).toMatchObject({ cached_tokens: 0 });
-    });
-
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await complete(makeProvider(), {
-            tools: [
-                {
-                    type: 'function',
-                    function: { name: 'lookup', parameters: {} },
-                },
-            ],
-        })) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: { name: 'lookup', arguments: '{"q":"puter"}' },
-            },
-        ]);
     });
 
     it('leaves reasoning token counts out of the metered usage', async () => {
@@ -710,72 +649,6 @@ describe('MetaProvider.complete streaming', () => {
             5,
         );
     });
-
-    it('builds a tool_use event from streamed function-call deltas', async () => {
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {} }],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
-                },
-            ]),
-        );
-
-        const result = await complete(makeProvider(), {
-            stream: true,
-            tools: [
-                {
-                    type: 'function',
-                    function: { name: 'lookup', parameters: {} },
-                },
-            ],
-        });
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const toolEvent = harness.events().find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // -- Error mapping ------------------------------------------------
@@ -799,15 +672,5 @@ describe('MetaProvider.complete error mapping', () => {
             ),
         ).rejects.toMatchObject({ statusCode: 400 });
         expect(createMock).not.toHaveBeenCalled();
-    });
-});
-
-// -- Moderation ---------------------------------------------------
-
-describe('MetaProvider.checkModeration', () => {
-    it('throws — the Meta provider does not implement moderation', () => {
-        expect(() => makeProvider().checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });

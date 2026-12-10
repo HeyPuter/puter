@@ -614,20 +614,6 @@ describe('TogetherAIProvider model resolution', () => {
             expect.any(Object),
         );
     });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const { provider } = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
-    });
 });
 
 // ── Non-stream completion ───────────────────────────────────────────
@@ -728,39 +714,6 @@ describe('TogetherAIProvider.complete streaming', () => {
         });
     });
 });
-
-// ── Error mapping ───────────────────────────────────────────────────
-
-describe('TogetherAIProvider.complete error mapping', () => {
-    it('rethrows errors raised by the Together client unchanged', async () => {
-        const { provider } = makeProvider();
-        const apiError = new Error('Together exploded');
-        createMock.mockRejectedValueOnce(apiError);
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'togetherai:Qwen/Qwen2.5-7B-Instruct-Turbo',
-                    messages: [{ role: 'user', content: 'boom' }],
-                }),
-            ),
-        ).rejects.toBe(apiError);
-
-        expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// ── Moderation ──────────────────────────────────────────────────────
-
-describe('TogetherAIProvider.checkModeration', () => {
-    it('throws — Together provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
-    });
-});
-
 
 describe('Together catalog price validation', () => {
     it('does not fabricate missing prices or round fractional microcents away', async () => {

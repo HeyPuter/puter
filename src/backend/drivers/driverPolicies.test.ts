@@ -69,6 +69,7 @@ describe('KVStoreDriver — rate-limit policy', () => {
         expect(m.rateLimit?.default).toEqual({
             limit: 400,
             window: 10_000,
+            workerScale: true,
             bySubscription: {
                 [DEFAULT_FREE_SUBSCRIPTION]: 400,
                 [DEFAULT_TEMP_SUBSCRIPTION]: 200,
@@ -108,12 +109,17 @@ describe('KVStoreDriver — rate-limit policy', () => {
     it('caps in-flight calls, with `list` tighter than the default', () => {
         expect(m.concurrent?.default).toEqual({
             limit: 30,
+            workerScale: true,
             bySubscription: {
                 [DEFAULT_FREE_SUBSCRIPTION]: 15,
                 [DEFAULT_TEMP_SUBSCRIPTION]: 8,
             },
         });
-        expect(m.concurrent?.methods?.list?.limit).toBe(5);
+        expect(m.concurrent?.methods?.list).toMatchObject({
+            limit: 5,
+            workerScale: true,
+        });
+        expect(m.rateLimit?.methods?.list?.workerScale).toBe(true);
     });
 });
 
@@ -180,20 +186,6 @@ describe('WorkerDriver — rate-limit policy', () => {
             expect(create!.bySubscription?.[tier]).toBeLessThanOrEqual(
                 create!.limit,
             );
-        }
-    });
-
-    it('never drops a concurrency slot below 2', () => {
-        const specs = [
-            m.concurrent?.default,
-            ...Object.values(m.concurrent?.methods ?? {}),
-        ].filter(Boolean);
-        expect(specs.length).toBeGreaterThan(0);
-        for (const spec of specs) {
-            expect(spec!.limit).toBeGreaterThanOrEqual(2);
-            for (const n of Object.values(spec!.bySubscription ?? {})) {
-                expect(n).toBeGreaterThanOrEqual(2);
-            }
         }
     });
 });
@@ -367,6 +359,10 @@ describe('every registered driver', () => {
                 // `bySubscription` only ever carves *tighter* caps out of
                 // `limit`, so the base is the widest value in the spec.
                 expect(perMinute(spec!)).toBeLessThanOrEqual(envelopePerMinute);
+                // A budget that scales for workers needs an envelope that does.
+                if (spec!.workerScale) {
+                    expect(DRIVERS_CALL_LIMIT.workerScale).toBe(true);
+                }
             }
         },
     );

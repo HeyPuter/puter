@@ -903,7 +903,9 @@ export class UIModule extends EventListener {
             return;
         }
 
-        if ( this.parentInstanceID ) {
+        // Only a Puter window has a desktop to relay to its parent; a website's
+        // URL can carry the param too.
+        if ( this.parentInstanceID && this.messageTarget ) {
             this.#parentAppConnection = new AppConnection(this.puter, {
                 target: this.parentInstanceID,
                 usesSDK: true,
@@ -1504,8 +1506,8 @@ export class UIModule extends EventListener {
     };
 
     /**
-     * Shows a dialog for sharing a link to social platforms. `callback` is
-     * vestigial and never invoked.
+     * Shows a dialog for sharing a link to social platforms, resolving once it
+     * is open. `callback` is vestigial and never invoked.
      *
      * @param {string} url
      * @param {string} [message] prefilled post text, where the platform supports it
@@ -1830,7 +1832,7 @@ export class UIModule extends EventListener {
      */
     showUpgrade_ () {
         if ( this.canShowUpgradeFrame_() ) return this.#showUpgradeFrame({});
-        return this.#openUpgradeTab(upgradeUrl({ appID: appIDOf(puter) })).then(() => ({ upgraded: false }));
+        return this.#openUpgradeTab(upgradeUrl({ appID: appIDOf(puter), user: puter.whoami })).then(() => ({ upgraded: false }));
     }
 
     /**
@@ -1915,7 +1917,7 @@ export class UIModule extends EventListener {
                     }
                 }
                 if ( framed ) return framed;
-                await this.#openUpgradeTab(upgradeUrl({ reason, method, appID: appIDOf(puter) }));
+                await this.#openUpgradeTab(upgradeUrl({ reason, method, appID: appIDOf(puter), user }));
                 return { upgraded: false };
             } finally {
                 this.#upgradeFrame = null;
@@ -1961,7 +1963,7 @@ export class UIModule extends EventListener {
                 onMessage: () => {},
             });
             if ( framed ) return framed;
-            await this.#openUpgradeTab(topUpUrl(puter.defaultGUIOrigin, appIDOf(puter)), 'This website wants to open the Puter top-up page.');
+            await this.#openUpgradeTab(topUpUrl(puter.defaultGUIOrigin, appIDOf(puter), user ?? puter.whoami), 'This website wants to open the Puter top-up page.');
             return { toppedUp: false };
         })();
         this.#topUpFrame = showing;

@@ -26,6 +26,10 @@ export const asRecord = (value: unknown): Record<string, unknown> =>
         ? (value as Record<string, unknown>)
         : {};
 
+/** `Number(value)`, but NaN for an object or array: converting one can throw. */
+export const asNumber = (value: unknown): number =>
+    value !== null && typeof value === 'object' ? NaN : Number(value);
+
 /** The parsed body as a plain object; 400 when it is missing or not one. */
 export const bodyRecord = (req: Request): Record<string, unknown> => {
     const body = req.body;

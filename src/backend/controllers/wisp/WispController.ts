@@ -18,24 +18,147 @@
  */
 
 import type { Request, Response } from 'express';
-import type { Actor } from '../../core/actor.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { validate as validateUuid } from 'uuid';
+import { makeActor, type Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import {
     assertNotSuspended,
     assertVerifiedAccount,
 } from '../../core/http/middleware/gates.js';
+import { consumeRouteRateLimit } from '../../core/http/middleware/rateLimit.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
+import type { RouteRateLimit } from '../../core/http/types.js';
 import { PuterController } from '../types.js';
 import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
 } from '../../services/metering/consts.js';
+import type { UserRow } from '../../stores/user/UserStore.js';
+import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
+
+// A relay resends an unacknowledged batch until it gets through, so its id
+// has to be remembered for longer than any outage it would wait out.
+const BATCH_CLAIM_TTL_SECONDS = 2 * 24 * 60 * 60;
+const CHARGE_CONCURRENCY = 16;
+// How long a relay keeps turning away a user it was told to disconnect, so a
+// top-up takes effect within this long.
+const BLOCKED_CACHE_SECONDS = 60;
+
+type DisconnectReason = 'insufficient_funds' | 'forbidden';
+
+interface Disconnect {
+    user: string;
+    reason: DisconnectReason;
+    cache_secs: number;
+}
+
+/** What one account relayed in a batch. The relay names it by its uuid. */
+interface AccountUsage {
+    uuid: string;
+    up: number;
+    down: number;
+}
+
+const badRequest = (message: string) =>
+    new HttpError(400, message, { legacyCode: 'bad_request' });
+
+/**
+ * The account a relay names. The other kinds it reports (addresses, anonymous
+ * clients) have no account to bill.
+ */
+const accountUuidOf = (entry: unknown): string | null => {
+    if (!entry || typeof entry !== 'object') return null;
+    const { type, name } = entry as Record<string, unknown>;
+    return type === 'password' && typeof name === 'string' && validateUuid(name)
+        ? name
+        : null;
+};
+
+const disconnect = (uuid: string, reason: DisconnectReason): Disconnect[] => [
+    { user: `user:${uuid}`, reason, cache_secs: BLOCKED_CACHE_SECONDS },
+];
+
+const byteCount = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+        ? Math.floor(value)
+        : 0;
+
+const parseUsageBatch = (
+    body: unknown,
+): {
+    batchId: string;
+    accounts: AccountUsage[];
+    /** Traffic reported under users that are not accounts. */
+    unbilled: { users: number; bytes: number };
+} => {
+    if (!body || typeof body !== 'object') throw badRequest('Missing body');
+    const {
+        version,
+        batch_id: batchId,
+        users,
+    } = body as Record<string, unknown>;
+    if (version !== 1) throw badRequest('Unsupported `version`');
+    if (typeof batchId !== 'string' || !validateUuid(batchId)) {
+        throw badRequest('Missing `batch_id`');
+    }
+    if (!Array.isArray(users)) throw badRequest('Missing `users` array');
+
+    const accounts = new Map<string, AccountUsage>();
+    const unbilled = { users: 0, bytes: 0 };
+    for (const entry of users) {
+        const { up: upRaw, down: downRaw } = (entry ?? {}) as Record<
+            string,
+            unknown
+        >;
+        const up = byteCount(upRaw);
+        const down = byteCount(downRaw);
+        if (up === 0 && down === 0) continue;
+
+        const uuid = accountUuidOf(entry);
+        if (!uuid) {
+            unbilled.users += 1;
+            unbilled.bytes += up + down;
+            continue;
+        }
+        const account = accounts.get(uuid) ?? { uuid, up: 0, down: 0 };
+        account.up += up;
+        account.down += down;
+        accounts.set(uuid, account);
+    }
+    return { batchId, accounts: [...accounts.values()], unbilled };
+};
+
+interface RelayPrice {
+    up: number;
+    down: number;
+}
+
+const isPriced = (price: RelayPrice): boolean => price.up > 0 || price.down > 0;
+
+/** Which relay sent a batch, for an alarm. */
+const relayOf = (body: unknown): Record<string, unknown> => {
+    const { server, instance } = (body ?? {}) as Record<string, unknown>;
+    return { server, instance };
+};
+
+/**
+ * The relay checks once per connection. Leave room for reconnects across an
+ * account's devices and give guests a separate budget per token.
+ */
+export const WISP_VERIFY_LIMIT: RouteRateLimit = {
+    scope: 'wisp-token-verify',
+    limit: 300,
+    window: 60_000,
+};
 
 /**
  * WISP relay token controller — create and verify short-lived JWT tokens for
  * the WISP network proxy.
  *
- * Config: `config.wisp.server` — WISP relay server address.
+ * Config: `config.wisp.server` — WISP relay server address;
+ * `config.wisp.internal_auth_secret` — what relays authenticate with to report
+ * usage and check quotas.
  */
 export class WispController extends PuterController {
     registerRoutes(router: PuterRouter): void {
@@ -68,6 +191,39 @@ export class WispController extends PuterController {
             },
             this.#verify,
         );
+        router.post(
+            '/wisp/usage',
+            {
+                subdomain: 'api',
+                internalAuth: (config) => config.wisp?.internal_auth_secret,
+                // Per relay address: a relay sends one batch a minute, and a
+                // second after one that failed.
+                rateLimit: {
+                    scope: 'wisp-usage',
+                    limit: 60,
+                    window: 60_000,
+                    key: 'ip',
+                },
+            },
+            this.#usage,
+        );
+        router.post(
+            '/wisp/check',
+            {
+                subdomain: 'api',
+                internalAuth: (config) => config.wisp?.internal_auth_secret,
+                // Per relay address. A relay asks once per connecting account
+                // it holds no answer for, and lets the account in when it
+                // gets no answer.
+                rateLimit: {
+                    scope: 'wisp-check',
+                    limit: 6000,
+                    window: 60_000,
+                    key: 'ip',
+                },
+            },
+            this.#check,
+        );
     }
 
     /** POST /wisp/relay-token/create — mint a relay token (auth optional). */
@@ -96,7 +252,7 @@ export class WispController extends PuterController {
                     $v: '0.0.0',
                     guest: true,
                 },
-                { expiresIn: '1d' },
+                { expiresIn: '1d', jwtid: randomUUID() },
             );
             res.json({ token, server: wispCfg.server ?? null });
         }
@@ -128,6 +284,21 @@ export class WispController extends PuterController {
         }
 
         const isGuest = Boolean(decoded.guest);
+        // A token without an account gets a bucket of its own.
+        const bucket =
+            !isGuest && decoded.user_uid
+                ? `user:${String(decoded.user_uid)}`
+                : `token:${createHash('sha256').update(bodyToken).digest('base64url')}`;
+        const allowed = await consumeRouteRateLimit(req, {
+            ...WISP_VERIFY_LIMIT,
+            key: () => bucket,
+        });
+        if (!allowed) {
+            throw new HttpError(429, 'Too many requests.', {
+                legacyCode: 'too_many_requests',
+            });
+        }
+
         const user = isGuest ? null : await this.#liveUserFor(decoded);
 
         // Build policy event — extensions can deny via extension.on('wisp.get-policy')
@@ -146,8 +317,236 @@ export class WispController extends PuterController {
             throw new HttpError(403, 'Forbidden', { legacyCode: 'forbidden' });
         }
 
-        res.json(event.policy);
+        res.json({
+            ...(event.policy as Record<string, unknown>),
+            user: user ? String(user.uuid) : null,
+        });
     };
+
+    /**
+     * POST /wisp/usage — charge each account for the traffic a relay reports in
+     * one batch, and name the accounts it should disconnect: those out of
+     * credit, suspended or deleted. Each batch id is charged once.
+     */
+    #usage = async (req: Request, res: Response): Promise<void> => {
+        let batch: ReturnType<typeof parseUsageBatch>;
+        try {
+            batch = parseUsageBatch(req.body);
+        } catch (e) {
+            // A relay drops a batch that is refused as malformed.
+            this.clients.alarm.create(
+                'wisp_usage_batch_refused',
+                `Relay usage batch refused: ${(e as Error).message}`,
+                relayOf(req.body),
+                'info',
+                { channel: 'billing' },
+            );
+            throw e;
+        }
+        const { batchId, accounts, unbilled } = batch;
+        if (unbilled.bytes > 0) {
+            this.clients.alarm.create(
+                'wisp_usage_unbilled',
+                'A relay reported traffic from users that are not accounts',
+                { ...relayOf(req.body), batchId, ...unbilled },
+                'info',
+                { channel: 'billing' },
+            );
+        }
+        if (accounts.length === 0) {
+            res.json({ disconnect: [] });
+            return;
+        }
+
+        // One conditional write, as metering claims a month's charges: two
+        // regions taking the same resend in the same moment can both win.
+        const claimKey = `wisp:batch:${batchId}`;
+        const { res: claimed } = await this.stores.kv.set({
+            key: claimKey,
+            value: 1,
+            expireAt: Math.floor(Date.now() / 1000) + BATCH_CLAIM_TTL_SECONDS,
+            onlyIfAbsent: true,
+        });
+        if (!claimed) {
+            res.status(409).json({ disconnect: [] });
+            return;
+        }
+
+        let users: Map<string, UserRow>;
+        let price: RelayPrice;
+        try {
+            [users, price] = await Promise.all([
+                this.stores.user.getByUuids(accounts.map((x) => x.uuid)),
+                this.#pricePerByte(),
+            ]);
+        } catch (e) {
+            // Nothing is charged yet, so free the id for the relay's resend.
+            await this.#releaseBatch(claimKey, req.body);
+            throw e;
+        }
+
+        res.json({ disconnect: await this.#charge(accounts, users, price) });
+    };
+
+    /** Without the release the resend is taken for a repeat and never charged. */
+    async #releaseBatch(claimKey: string, body: unknown): Promise<void> {
+        try {
+            await this.stores.kv.del({ key: claimKey });
+        } catch (e) {
+            this.clients.alarm.create(
+                'wisp_usage_dropped',
+                'A relay usage batch could not be released for its resend',
+                { ...relayOf(body), claimKey, error: e as Error },
+                'info',
+                { channel: 'billing' },
+            );
+        }
+    }
+
+    /**
+     * Charges each account. Past this point the batch is acknowledged whatever
+     * happens: part of it is charged, and a resend would charge that part
+     * again.
+     */
+    async #charge(
+        accounts: AccountUsage[],
+        users: Map<string, UserRow>,
+        price: RelayPrice,
+    ): Promise<Disconnect[]> {
+        const results = await runWithConcurrencyLimitSettled(
+            accounts,
+            CHARGE_CONCURRENCY,
+            (account) =>
+                this.#settleAccount(account, users.get(account.uuid), price),
+        );
+
+        const failed = accounts.filter(
+            (_, i) => results[i]?.status === 'rejected',
+        );
+        if (failed.length > 0) {
+            console.warn(
+                '[wisp] relay usage not charged:',
+                results.find((x) => x.status === 'rejected'),
+            );
+            this.clients.alarm.create(
+                'wisp_usage_dropped',
+                'Relay usage was acknowledged without being charged',
+                {
+                    accounts: failed.length,
+                    bytes: failed.reduce((sum, x) => sum + x.up + x.down, 0),
+                },
+                'info',
+                { channel: 'billing' },
+            );
+        }
+        return results.flatMap((x) =>
+            x.status === 'fulfilled' ? x.value : [],
+        );
+    }
+
+    /** Charges one account and says whether the relay should disconnect it. */
+    async #settleAccount(
+        account: AccountUsage,
+        user: UserRow | undefined,
+        price: RelayPrice,
+    ): Promise<Disconnect[]> {
+        // Deleted since it connected: there is no one left to charge.
+        if (!user) return disconnect(account.uuid, 'forbidden');
+
+        const actor = this.#actorFor(user);
+        // Metering reports its own failures and never throws.
+        await this.services.metering.batchIncrementUsages(actor, [
+            {
+                usageType: 'wisp:upload-bytes',
+                usageAmount: account.up,
+                costOverride: account.up * price.up,
+            },
+            {
+                usageType: 'wisp:download-bytes',
+                usageAmount: account.down,
+                costOverride: account.down * price.down,
+            },
+        ]);
+
+        if (user.suspended) return disconnect(account.uuid, 'forbidden');
+        if (
+            isPriced(price) &&
+            !(await this.services.metering.hasAnyUsageCached(actor))
+        ) {
+            return disconnect(account.uuid, 'insufficient_funds');
+        }
+        return [];
+    }
+
+    /**
+     * Microcents per relayed byte in each direction, as the `wisp.get-price`
+     * hook sets it. Unpriced traffic is still recorded, at no cost, and no one
+     * is turned away from a free relay for lack of credit.
+     */
+    async #pricePerByte(): Promise<RelayPrice> {
+        const event = { uploadPerByte: 0, downloadPerByte: 0 };
+        await this.clients.event.emitAndWait('wisp.get-price', event, {});
+        const rate = (value: unknown): number =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0
+                ? value
+                : 0;
+        return {
+            up: rate(event.uploadPerByte),
+            down: rate(event.downloadPerByte),
+        };
+    }
+
+    /**
+     * POST /wisp/check — whether a relay should let a connecting user in. The
+     * relay has just verified the token, which covers the session; this turns
+     * away an account that is gone, suspended or out of credit.
+     */
+    #check = async (req: Request, res: Response): Promise<void> => {
+        if (typeof req.body?.type !== 'string') {
+            throw badRequest('Missing `type`');
+        }
+        const uuid = accountUuidOf(req.body);
+        if (!uuid) {
+            res.json({ blocked: false });
+            return;
+        }
+
+        const blocked = (reason: DisconnectReason) =>
+            res.json({
+                blocked: true,
+                reason,
+                cache_secs: BLOCKED_CACHE_SECONDS,
+            });
+        const [user, price] = await Promise.all([
+            this.stores.user.getByUuid(uuid),
+            this.#pricePerByte(),
+        ]);
+        if (!user || user.suspended) {
+            blocked('forbidden');
+            return;
+        }
+        if (
+            !isPriced(price) ||
+            (await this.services.metering.hasAnyUsageCached(
+                this.#actorFor(user),
+            ))
+        ) {
+            res.json({ blocked: false });
+            return;
+        }
+        blocked('insufficient_funds');
+    };
+
+    #actorFor(user: UserRow): Actor {
+        return makeActor({
+            user: {
+                uuid: user.uuid,
+                id: user.id,
+                username: user.username,
+                email: user.email ?? null,
+            },
+        });
+    }
 
     /**
      * The session a relay token lives no longer than. An access token's is its

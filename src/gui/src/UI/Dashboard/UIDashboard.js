@@ -26,6 +26,7 @@ import UIWindowSaveAccount from '../UIWindowSaveAccount.js';
 import UIAuthLogin from '../Auth/UIAuthLogin.js';
 import apply_item_added_to_containers from '../../helpers/applyItemAddedToContainers.js';
 import { clear_shared_param } from '../../helpers/parseSharedPath.js';
+import { forgetIfSessionEnded } from '../../helpers/savedAccounts.js';
 import { forgetWorkers, forgetWorkersAfterMove } from '../../helpers/trashWorkers.js';
 import { reconnectAfterServerDisconnect } from '../../helpers/socketReconnect.js';
 import UIDashboardNotifications from './UIDashboardNotifications.js';
@@ -230,6 +231,10 @@ async function UIDashboard (options) {
         window.dashboard_initial_file_path = window.shared_path;
         window.dashboard_initial_shared_paths = window.dashboard_initial_route.shared;
         clear_shared_param('#files');
+    } else if ( window.dashboard_initial_route?.tab === 'files' && window.dashboard_initial_route?.file ) {
+        // A `getShareLink()` link: Files picks out the file it names.
+        window.dashboard_initial_linked_file = window.dashboard_initial_route.file;
+        window.history.replaceState(null, document.title, `${window.location.pathname}#files`);
     }
 
     // Initialize all tabs
@@ -355,6 +360,7 @@ async function UIDashboard (options) {
 
     // Trash status updates
     window.socket.on('trash.is_empty', async (msg) => {
+        if ( typeof msg?.is_empty !== 'boolean' ) return;
         // Update sidebar Trash icon
         window.update_trash_icons(msg.is_empty);
 
@@ -873,6 +879,15 @@ async function UIDashboard (options) {
                     icon: l_user.username === window.user.username ? '✓' : '',
                     onClick: async function () {
                         if ( l_user.username === window.user.username ) {
+                            return;
+                        }
+                        if ( await forgetIfSessionEnded(l_user) ) {
+                            await UIDashboardDialog({
+                                message: i18n('saved_account_session_ended', [l_user.username]),
+                                tone: 'error',
+                                $container: $el_window,
+                                returnFocusTo: $btn.get(0),
+                            });
                             return;
                         }
                         await window.update_auth_data(l_user.auth_token, l_user);

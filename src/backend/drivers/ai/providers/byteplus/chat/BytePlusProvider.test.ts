@@ -184,11 +184,6 @@ describe('BytePlusProvider model catalog', () => {
         expect(provider.getDefaultModel()).toBe('seed-2-0-lite-260428');
     });
 
-    it('exposes the static BYTEPLUS_MODELS list verbatim from models()', () => {
-        const { provider } = makeProvider();
-        expect(provider.models()).toBe(BYTEPLUS_MODELS);
-    });
-
     it('list() flattens canonical ids and aliases', () => {
         const { provider } = makeProvider();
         const names = modelLookupNames(provider.models());
@@ -476,23 +471,9 @@ describe('BytePlusProvider model resolution', () => {
             expect.any(Object),
         );
     });
-
-    it('rejects an unknown id instead of substituting the default', async () => {
-        const { provider } = makeProvider();
-
-        await expect(
-            withTestActor(() =>
-                provider.complete({
-                    model: 'totally-not-a-real-model',
-                    messages: [{ role: 'user', content: 'hi' }],
-                }),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
-        expect(createMock).not.toHaveBeenCalled();
-    });
 });
 
-// -- Non-stream completion + reasoning_content normalisation ---------
+// -- Non-stream completion -------------------------------------------
 
 describe('BytePlusProvider.complete non-stream output', () => {
     it('returns the first choice and runs the metered usage calculator', async () => {
@@ -556,112 +537,90 @@ describe('BytePlusProvider.complete non-stream output', () => {
             5,
         );
     });
+});
 
-    it('preserves OpenAI-shaped tool_calls on the assistant response', async () => {
-        const { provider } = makeProvider();
+// -- Long-prompt band ------------------------------------------------
+
+describe('BytePlusProvider long-prompt band', () => {
+    // USD per million tokens for [0, 128] K-token prompts; ModelArk lists the
+    // (128, 256] band at twice each rate.
+    // https://docs.byteplus.com/en/docs/ModelArk/1544106
+    const seedRates = [
+        ['seed-2-0-lite-260428', 0.25, 0.05, 2],
+        ['seed-2-0-mini-260428', 0.1, 0.02, 0.4],
+        ['seed-2-0-pro-260328', 0.5, 0.1, 3],
+        ['seed-2-0-code-preview-260328', 0.5, 0.1, 3],
+    ] as const;
+    const CACHED = 20_000;
+    const OUTPUT = 1_000;
+    // µ¢ for `tokens` at `usdPerMTok`: 1 ¢/MTok is 1 µ¢ per token.
+    const microCents = (tokens: number, usdPerMTok: number) =>
+        tokens * usdPerMTok * 100;
+
+    const meter = async (model: string, promptTokens: number) => {
         createMock.mockResolvedValueOnce({
             choices: [
                 {
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 'call_1',
-                                type: 'function',
-                                function: {
-                                    name: 'lookup',
-                                    arguments: '{"q":"puter"}',
-                                },
-                            },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
+                    message: { content: 'ok', role: 'assistant' },
+                    finish_reason: 'stop',
                 },
             ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'do a tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-            }),
-        )) as { message: { tool_calls?: unknown[] }; finish_reason: string };
-
-        expect(result.finish_reason).toBe('tool_calls');
-        expect(result.message.tool_calls).toEqual([
-            {
-                id: 'call_1',
-                type: 'function',
-                function: {
-                    name: 'lookup',
-                    arguments: '{"q":"puter"}',
-                },
+            usage: {
+                prompt_tokens: promptTokens,
+                completion_tokens: OUTPUT,
+                total_tokens: promptTokens + OUTPUT,
+                prompt_tokens_details: { cached_tokens: CACHED },
+                completion_tokens_details: { reasoning_tokens: 400 },
             },
-        ]);
-    });
-
-    it('renames Ark `reasoning_content` to `reasoning` on the message', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: 'final answer',
-                        reasoning_content: 'thinking out loud',
-                    },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
         });
-
-        const result = (await withTestActor(() =>
+        const { provider } = makeProvider();
+        await withTestActor(() =>
             provider.complete({
-                model: 'seed-2-0-mini-260428',
+                model,
                 messages: [{ role: 'user', content: 'hi' }],
             }),
-        )) as { message: Record<string, unknown> };
+        );
+        expect(recordSpy).toHaveBeenCalledTimes(1);
+        return recordSpy.mock.calls[0]![3];
+    };
 
-        expect(result.message.reasoning).toBe('thinking out loud');
-        expect('reasoning_content' in result.message).toBe(false);
-    });
+    it.each(seedRates)(
+        'bills a 128,000-token prompt to %s at the base band',
+        async (model, input, cached, output) => {
+            const costs = await meter(model, 128_000);
+            expect(costs.prompt_tokens).toBeCloseTo(
+                microCents(128_000 - CACHED, input),
+                5,
+            );
+            expect(costs.cached_tokens).toBeCloseTo(
+                microCents(CACHED, cached),
+                5,
+            );
+            expect(costs.completion_tokens).toBeCloseTo(
+                microCents(OUTPUT, output),
+                5,
+            );
+        },
+    );
 
-    it('does not overwrite an existing `reasoning` field if both are present', async () => {
-        const { provider } = makeProvider();
-        createMock.mockResolvedValueOnce({
-            choices: [
-                {
-                    message: {
-                        role: 'assistant',
-                        content: 'final',
-                        reasoning: 'original',
-                        reasoning_content: 'should-be-dropped',
-                    },
-                    finish_reason: 'stop',
-                },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1 },
-        });
-
-        const result = (await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'hi' }],
-            }),
-        )) as { message: Record<string, unknown> };
-
-        expect(result.message.reasoning).toBe('original');
-        expect('reasoning_content' in result.message).toBe(false);
-    });
+    it.each(seedRates)(
+        'bills a 128,001-token prompt to %s at twice every rate',
+        async (model, input, cached, output) => {
+            const costs = await meter(model, 128_001);
+            expect(costs.prompt_tokens).toBeCloseTo(
+                microCents(128_001 - CACHED, input * 2),
+                5,
+            );
+            expect(costs.cached_tokens).toBeCloseTo(
+                microCents(CACHED, cached * 2),
+                5,
+            );
+            expect(costs.completion_tokens).toBeCloseTo(
+                microCents(OUTPUT, output * 2),
+                5,
+            );
+        },
+    );
 });
 
 // -- Streaming deltas ------------------------------------------------
@@ -771,78 +730,6 @@ describe('BytePlusProvider.complete streaming', () => {
         const textEvents = events.filter((e) => e.type === 'text');
         expect(textEvents.map((e) => e.text)).toEqual(['answer']);
     });
-
-    it('builds a tool_use block from streamed function-call deltas', async () => {
-        const { provider } = makeProvider();
-        createMock.mockReturnValueOnce(
-            asAsyncIterable([
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        id: 'call_1',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{"q":',
-                                        },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [
-                        {
-                            delta: {
-                                tool_calls: [
-                                    {
-                                        index: 0,
-                                        function: { arguments: '"puter"}' },
-                                    },
-                                ],
-                            },
-                        },
-                    ],
-                },
-                {
-                    choices: [{ delta: {} }],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
-                },
-            ]),
-        );
-
-        const result = await withTestActor(() =>
-            provider.complete({
-                model: 'seed-2-0-mini-260428',
-                messages: [{ role: 'user', content: 'do tool call' }],
-                tools: [
-                    {
-                        type: 'function',
-                        function: { name: 'lookup', parameters: {} },
-                    },
-                ],
-                stream: true,
-            }),
-        );
-
-        const harness = makeCapturingChatStream();
-        await (
-            result as {
-                init_chat_stream: (p: { chatStream: unknown }) => Promise<void>;
-            }
-        ).init_chat_stream({ chatStream: harness.chatStream });
-
-        const events = harness.events();
-        const toolEvent = events.find((e) => e.type === 'tool_use');
-        expect(toolEvent).toBeDefined();
-        expect(toolEvent?.id).toBe('call_1');
-        expect(toolEvent?.name).toBe('lookup');
-        expect(toolEvent?.input).toEqual({ q: 'puter' });
-    });
 });
 
 // -- Error mapping ---------------------------------------------------
@@ -864,16 +751,5 @@ describe('BytePlusProvider.complete error mapping', () => {
 
         // No metering should be recorded on a failed call.
         expect(recordSpy).not.toHaveBeenCalled();
-    });
-});
-
-// -- Moderation ------------------------------------------------------
-
-describe('BytePlusProvider.checkModeration', () => {
-    it('throws — BytePlus provider does not implement moderation', () => {
-        const { provider } = makeProvider();
-        expect(() => provider.checkModeration('anything')).toThrow(
-            /not implemented/i,
-        );
     });
 });

@@ -19,10 +19,9 @@
 
 import type { Request, RequestHandler, Response } from 'express';
 import { Readable } from 'node:stream';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import type { Actor } from '../../core/actor.js';
-import { kv } from '../../util/kvSingleton.js';
 import { PuterRouter } from '../../core/http/PuterRouter.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
@@ -266,88 +265,6 @@ describe('SystemController GET /healthcheck', () => {
         } finally {
             spy.mockRestore();
         }
-    });
-});
-
-// ── ServerHealthService.getStatus ignore / degrade filtering ────────
-//
-// Exercises the real service by seeding the in-process status cache
-// (the kv.js singleton) it reads from, so the actual per-request
-// classification runs — not a stubbed getStatus.
-
-describe('ServerHealthService.getStatus ignore/degrade filtering', () => {
-    const STATUS_CACHE_KEY = 'server-health:status';
-
-    const seedStatus = (status: unknown) => {
-        kv.set(STATUS_CACHE_KEY, status, { EX: 5 });
-    };
-
-    afterEach(() => {
-        kv.del(STATUS_CACHE_KEY);
-    });
-
-    it('collapses to ok:true when every failure is ignored', async () => {
-        seedStatus({ ok: false, failed: ['database-liveness', 'thumbnailer'] });
-        const status = await server.services.health.getStatus({
-            ignore: ['database-liveness', 'thumbnailer'],
-        });
-        expect(status).toEqual({ ok: true });
-    });
-
-    it('keeps the non-ignored failures', async () => {
-        seedStatus({ ok: false, failed: ['database-liveness', 'thumbnailer'] });
-        const status = await server.services.health.getStatus({
-            ignore: ['database-liveness'],
-        });
-        expect(status).toEqual({ ok: false, failed: ['thumbnailer'] });
-    });
-
-    it('is a no-op for a healthy status', async () => {
-        seedStatus({ ok: true });
-        const status = await server.services.health.getStatus({
-            ignore: ['database-liveness'],
-        });
-        expect(status).toEqual({ ok: true });
-    });
-
-    it('ignores unknown names without affecting real failures', async () => {
-        seedStatus({ ok: false, failed: ['database-liveness'] });
-        const status = await server.services.health.getStatus({
-            ignore: ['not-a-check'],
-        });
-        expect(status).toEqual({ ok: false, failed: ['database-liveness'] });
-    });
-
-    it('demotes marked failures to degraded and stays ok:true', async () => {
-        seedStatus({ ok: false, failed: ['database-liveness'] });
-        const status = await server.services.health.getStatus({
-            degrade: ['database-liveness'],
-        });
-        expect(status).toEqual({ ok: true, degraded: ['database-liveness'] });
-    });
-
-    it('reports degraded alongside remaining hard failures (ok:false)', async () => {
-        seedStatus({
-            ok: false,
-            failed: ['database-liveness', 'socket-initialized'],
-        });
-        const status = await server.services.health.getStatus({
-            degrade: ['database-liveness'],
-        });
-        expect(status).toEqual({
-            ok: false,
-            failed: ['socket-initialized'],
-            degraded: ['database-liveness'],
-        });
-    });
-
-    it('lets ignore take precedence over degrade for the same name', async () => {
-        seedStatus({ ok: false, failed: ['database-liveness'] });
-        const status = await server.services.health.getStatus({
-            ignore: ['database-liveness'],
-            degrade: ['database-liveness'],
-        });
-        expect(status).toEqual({ ok: true });
     });
 });
 

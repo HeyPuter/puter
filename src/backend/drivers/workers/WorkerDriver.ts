@@ -121,6 +121,13 @@ export const INTERNAL_DEPLOY_TARGET = Symbol('workers.internalDeployTarget');
 /** Operator teardown key; a symbol keeps it off the `/drivers/call` surface. */
 export const INTERNAL_ADMIN_DESTROY = Symbol('workers.internalAdminDestroy');
 
+/**
+ * Set on a failed `create()` result when the deploy backend rejected the script
+ * itself, so deploying the same source again fails the same way. A symbol so it
+ * stays out of the JSON response.
+ */
+export const DEPLOY_SCRIPT_REJECTED = Symbol('workers.deployScriptRejected');
+
 /** What the operator teardown reports back, for the caller's audit trail. */
 export interface AdminDestroyResult {
     subdomain: string;
@@ -146,6 +153,35 @@ export class WorkerTakedownRefusedError extends Error {
 const CF_DELETE_TIMEOUT_MS = 15_000;
 // Cloudflare Workers API code 10007: Worker or workers.dev subdomain not found.
 const CF_SCRIPT_NOT_FOUND_CODE = 10007;
+// Upload errors caused by the script: unparseable, too large, no handlers or
+// unsupported ones. 10021 is any validation error, so only its startup
+// exceptions count. The edge also reports its own failures as an uncaught
+// "internal error; reference = …", which a retry can get past.
+const CF_SCRIPT_ERROR_CODES = new Set([10006, 10027, 10068, 10069]);
+const CF_VALIDATION_ERROR_CODE = 10021;
+
+const isCfScriptError = (e: { code?: unknown; message?: unknown }): boolean => {
+    const message = typeof e.message === 'string' ? e.message : '';
+    if (/^Uncaught Error: internal error; reference = /.test(message))
+        return false;
+    return (
+        CF_SCRIPT_ERROR_CODES.has(Number(e.code)) ||
+        (Number(e.code) === CF_VALIDATION_ERROR_CODE &&
+            /^(Uncaught |Script startup)/.test(message))
+    );
+};
+
+/** Only a plain refusal where every error is the script's own. */
+const isScriptRejection = (
+    status: number,
+    errors: Array<{ code?: unknown; message?: unknown }>,
+): boolean =>
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429 &&
+    errors.length > 0 &&
+    errors.every(isCfScriptError);
 
 // What `fetch` rejects with when the edge never answered: timeout, transport.
 const isEdgeTransportError = (err: unknown): boolean =>
@@ -484,6 +520,24 @@ export class WorkerDriver extends PuterDriver {
                 'Worker name is already in use',
                 'conflict',
             );
+        }
+        // A row whose app is gone is going with it. Deployed with no app, the
+        // app's code would get a token with the whole account's reach. Asked
+        // of the primary: a cache or replica can still hold a deleted app.
+        if (
+            existingSub &&
+            !boundApp &&
+            existingSub.app_owner !== null &&
+            existingSub.app_owner !== undefined
+        ) {
+            const appExists = await this.stores.app.existsOnPrimary(
+                Number(existingSub.app_owner),
+            );
+            if (!appExists) {
+                throw new HttpError(404, 'Worker not found', {
+                    legacyCode: 'not_found',
+                });
+            }
         }
 
         this.#requireCfConfig();
@@ -1065,7 +1119,7 @@ export class WorkerDriver extends PuterDriver {
         );
         const json = (await res.json()) as {
             success?: boolean;
-            errors?: Array<{ message: string }>;
+            errors?: Array<{ code?: unknown; message: string }>;
         };
 
         if (json.success) {
@@ -1097,7 +1151,14 @@ export class WorkerDriver extends PuterDriver {
             });
             return `${header}\n${adjusted.join('\n')}`;
         });
-        return { success: false, errors, url: null };
+        return {
+            success: false,
+            errors,
+            url: null,
+            ...(isScriptRejection(res.status, json.errors ?? [])
+                ? { [DEPLOY_SCRIPT_REJECTED]: true }
+                : {}),
+        };
     }
 
     /** Edge delete: success or code 10007 resolves, anything else refuses. */
@@ -1286,11 +1347,14 @@ export class WorkerDriver extends PuterDriver {
             return await selfBinding();
         }
 
-        const app = await this.stores.app.getByUid(requestedAppUid);
+        let app = await this.stores.app.getByUid(requestedAppUid);
         if (!ownApp) {
-            // Root session: unchanged: bind to whatever it names. An unknown
-            // uid still mints a token, as it did before, and simply leaves the
-            // subdomain row unowned by any app.
+            // Root session: bind to whatever it names. A miss is asked of the
+            // primary, since a binding with no id leaves the row unowned by
+            // any app. A uid unknown there still mints a token.
+            app ??= await this.stores.app.getByUid(requestedAppUid, {
+                primary: true,
+            });
             return {
                 uid: requestedAppUid,
                 id: app?.id,

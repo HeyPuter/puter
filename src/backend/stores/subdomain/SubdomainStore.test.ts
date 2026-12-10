@@ -157,6 +157,37 @@ describe('SubdomainStore cache coherency', () => {
         expect((await store.getBySubdomain(subdomain))?.root_dir_id).toBe(2);
     });
 
+    it('update caches a value another writer committed after it, not its own patch', async () => {
+        const userId = await makeUser();
+        const subdomain = `sds-race-${Math.random().toString(36).slice(2, 8)}`;
+        const row = await store.create({ userId, subdomain, rootDirId: 1 });
+
+        // Another writer's update commits between this update and its readback.
+        const db = server.clients.db;
+        const realWrite = db.write.bind(db);
+        const write = vi
+            .spyOn(db, 'write')
+            .mockImplementationOnce(async (q, p) => {
+                const result = await realWrite(q, p);
+                await realWrite(
+                    'UPDATE `subdomains` SET `root_dir_id` = ? WHERE `uuid` = ?',
+                    [3, row.uuid],
+                );
+                return result;
+            });
+        try {
+            await store.update(row.uuid, { root_dir_id: 2 }, { userId });
+        } finally {
+            write.mockRestore();
+        }
+
+        expect(
+            JSON.parse((await server.clients.redis.get(cacheKey(subdomain)))!)
+                .root_dir_id,
+        ).toBe(3);
+        expect((await store.getBySubdomain(subdomain))?.root_dir_id).toBe(3);
+    });
+
     it('delete leaves a negative marker rather than a stale row', async () => {
         const userId = await makeUser();
         const subdomain = `sds-delete-${Math.random().toString(36).slice(2, 8)}`;
@@ -685,6 +716,46 @@ describe('SubdomainStore app_owner filtering', () => {
         );
     });
 
+    it('announces no delete for a name another site has taken since', async () => {
+        const first = await makeUser();
+        const second = await makeUser();
+        const name = `sds-retaken-${Math.random().toString(36).slice(2, 8)}`;
+        const gone = await store.create({ userId: first, subdomain: name });
+        const stillGone = await store.create({
+            userId: first,
+            subdomain: `${name}-b`,
+        });
+        await server.clients.db.write(
+            'DELETE FROM `subdomains` WHERE `uuid` IN (?, ?)',
+            [gone.uuid, stillGone.uuid],
+        );
+        const retaken = await store.create({ userId: second, subdomain: name });
+
+        const events: Array<{ subdomain: string }> = [];
+        const listener = (_key: string, data: { subdomain: string }) => {
+            events.push(data);
+        };
+        server.clients.event.on('subdomain.delete', listener);
+        try {
+            // As a teardown replayed long after the rows cascaded away.
+            await store.forgetCascadeDeleted(
+                [gone, stillGone].map((row) => ({
+                    uuid: row.uuid,
+                    subdomain: row.subdomain,
+                    root_dir_id: null,
+                    user_id: first,
+                })),
+            );
+        } finally {
+            server.clients.event.off('subdomain.delete', listener);
+        }
+
+        expect(events.map((event) => event.subdomain)).toEqual([
+            stillGone.subdomain,
+        ]);
+        expect((await store.getBySubdomain(name))?.uuid).toBe(retaken.uuid);
+    });
+
     it('lists an app cascade past one page', async () => {
         const userId = await makeUser();
         const app = await makeApp(userId);
@@ -980,9 +1051,18 @@ describe('SubdomainStore reads and writes', () => {
             userId: owner,
             subdomain: `pr${Math.random().toString(36).slice(2, 8)}`,
         } as never);
-        expect((await store.getByUuid(row.uuid, { primary: true }))?.uuid).toBe(
-            row.uuid,
-        );
+        const pread = vi.spyOn(server.clients.db, 'pread');
+        try {
+            expect(
+                (await store.getByUuid(row.uuid, { primary: true }))?.uuid,
+            ).toBe(row.uuid);
+            expect(pread).toHaveBeenCalledWith(
+                expect.stringContaining('FROM `subdomains`'),
+                [row.uuid],
+            );
+        } finally {
+            pread.mockRestore();
+        }
     });
 
     it('getBySubdomain rejects an empty name and heals a stale negative marker', async () => {

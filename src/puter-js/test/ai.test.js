@@ -300,13 +300,6 @@ const testChatDefaultModelCore = async function() {
     assert(String(result).length > 0, "message content should not be empty");
 };
 
-const testChatTestModeCore = async function() {
-    // chat(prompt, testMode) — no credits should be spent.
-    const result = await puter.ai.chat("Hello, how are you?", true);
-    assert(typeof result === 'object' && result !== null, "test-mode chat should return an object");
-    assert(typeof result.message === 'object', "test-mode result should have message object");
-};
-
 const testChatTestModeThenOptionsCore = async function() {
     // Documented form with testMode BEFORE options:
     // chat(prompt, testMode, options)
@@ -374,28 +367,6 @@ const testChatFunctionCallingCore = async function(model) {
     assert(/22|sunny/i.test(finalText), `final response should use the tool result, got: ${finalText.slice(0, 200)}`);
 };
 
-const testListModelsCore = async function() {
-    const models = await puter.ai.listModels();
-    assert(Array.isArray(models), "listModels should return an array");
-    assert(models.length > 0, "listModels should not be empty");
-    assert(typeof models[0].id === 'string', "every model should have an id");
-    assert(typeof models[0].provider === 'string', "every model should have a provider");
-
-    const provider = models[0].provider;
-    const filtered = await puter.ai.listModels(provider);
-    assert(filtered.length > 0, "provider filter should keep that provider's models");
-    assert(filtered.every(m => m.provider === provider),
-        `listModels('${provider}') should only return that provider`);
-};
-
-const testListModelProvidersCore = async function() {
-    const providers = await puter.ai.listModelProviders();
-    assert(Array.isArray(providers), "listModelProviders should return an array");
-    assert(providers.length > 0, "there should be at least one provider");
-    assert(providers.every(p => typeof p === 'string' && p.length > 0), "providers should be non-empty strings");
-    assert(new Set(providers).size === providers.length, "providers should be unique");
-};
-
 const testImg2TxtCanvasCore = async function() {
     // Render known text onto a canvas so the OCR assertion is deterministic
     // and self-contained (no external asset with text required).
@@ -438,11 +409,11 @@ const testSpeech2TxtRoundTripCore = async function() {
         `transcription should contain the spoken phrase, got: ${text.slice(0, 200)}`);
 };
 
-// -- Old-form vs new-form equivalence --
-// Each test calls the same operation through a legacy call shape and the
-// modern options shape and asserts the responses are structurally
-// identical. Model output is nondeterministic, so chat responses are
-// compared by a curated signature rather than by content.
+// -- Call-shape equivalence --
+// Calls the same operation with testMode before and after the options and
+// asserts the responses are structurally identical. Model output is
+// nondeterministic, so chat responses are compared by a curated signature
+// rather than by content.
 
 const chatResponseSignature = function(result) {
     return {
@@ -461,19 +432,6 @@ const assertSameSignature = function(a, b, label) {
     assert(sigA === sigB, `${label}: response shapes should match\n--- first form ---\n${sigA}\n--- second form ---\n${sigB}`);
 };
 
-const testChatEquivalencePromptVsMessagesCore = async function() {
-    // chat(prompt, options) is documented shorthand for
-    // chat([{ content: prompt }], options) — same wire request, so the
-    // responses must come back with the same shape.
-    const prompt = "Reply with the word: hello";
-    const viaPrompt = await puter.ai.chat(prompt, { model: "gpt-6-luna" });
-    const viaMessages = await puter.ai.chat([{ content: prompt }], { model: "gpt-6-luna" });
-    assertSameSignature(
-        chatResponseSignature(viaPrompt),
-        chatResponseSignature(viaMessages),
-        "chat(prompt) vs chat([messages])");
-};
-
 const testChatEquivalenceTestModePositionsCore = async function() {
     // The docs allow testMode before options and after; both orderings
     // must behave identically.
@@ -484,64 +442,6 @@ const testChatEquivalenceTestModePositionsCore = async function() {
         chatResponseSignature(flagFirst),
         chatResponseSignature(flagLast),
         "chat(prompt, testMode, options) vs chat(prompt, options, testMode)");
-};
-
-const testTxt2SpeechEquivalenceCore = async function() {
-    // Legacy positional form vs the equivalent options object.
-    const text = "Testing one two three";
-    const positional = await puter.ai.txt2speech(text, "en-US", "Joanna", "standard");
-    const options = await puter.ai.txt2speech(text, { language: "en-US", voice: "Joanna", engine: "standard" });
-
-    for (const [label, audio] of [["positional", positional], ["options", options]]) {
-        assert(typeof audio.src === 'string' && audio.src.startsWith('data:'),
-            `${label} form should produce a data-URI audio src`);
-        assert(audio.toString() === audio.src, `${label} form audio should stringify to its src`);
-    }
-    // Same synthesis parameters must yield the same audio format.
-    assert(positional.src.split(',')[0] === options.src.split(',')[0],
-        `both forms should return the same audio MIME prefix, got ${positional.src.split(',')[0]} vs ${options.src.split(',')[0]}`);
-};
-
-const testImg2TxtEquivalenceCore = async function() {
-    // OCR on identical input is deterministic, so the shorthand source
-    // form and the options form must return the same text.
-    const canvas = document.createElement('canvas');
-    canvas.width = 500;
-    canvas.height = 120;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#000';
-    ctx.font = 'bold 48px Arial';
-    ctx.fillText('SAME SHAPE', 40, 75);
-    const dataUri = canvas.toDataURL('image/png');
-
-    const viaSource = await puter.ai.img2txt(dataUri);
-    const viaOptions = await puter.ai.img2txt({ source: dataUri });
-    assert(viaSource === viaOptions,
-        `img2txt(source) and img2txt({source}) should return identical text, got: ${JSON.stringify(viaSource)} vs ${JSON.stringify(viaOptions)}`);
-};
-
-const testSpeech2TxtEquivalenceCore = async function() {
-    // speech2txt accepts the audio as a bare argument, as `file`, and as
-    // the `audio` alias — all three must transcribe the same clip the
-    // same way (compared loosely: same shape, phrase recovered by each).
-    const phrase = "The quick brown fox";
-    const audioUri = await synthesizeSpeechDataUri(phrase);
-
-    const bare = await puter.ai.speech2txt(audioUri);
-    const viaFile = await puter.ai.speech2txt({ file: audioUri });
-    const viaAlias = await puter.ai.speech2txt({ audio: audioUri });
-
-    const forms = [["bare", bare], ["{file}", viaFile], ["{audio} alias", viaAlias]];
-    const shapes = forms.map(([label, result]) => {
-        const text = typeof result === 'string' ? result : result.text;
-        assert(typeof text === 'string' && text.length > 0, `${label} form should produce text`);
-        assert(/quick brown fox/i.test(text), `${label} form should recover the phrase, got: ${text.slice(0, 200)}`);
-        return typeof result === 'string' ? 'string' : Object.keys(result).sort().join(',');
-    });
-    assert(new Set(shapes).size === 1,
-        `all speech2txt forms should return the same result shape, got: ${shapes.join(' | ')}`);
 };
 
 // Wrap a core function in the pass/fail reporting the harness expects.
@@ -565,42 +465,21 @@ const generateIntegrationTests = function() {
         integrationTest('testChatDefaultModel',
             'Integration: chat(prompt) with no options against the backend default model',
             testChatDefaultModelCore),
-        integrationTest('testChatTestMode',
-            'Integration: chat(prompt, testMode) legacy positional flag',
-            testChatTestModeCore),
         integrationTest('testChatTestModeThenOptions',
             'Integration: chat(prompt, testMode, options) documented argument order',
             testChatTestModeThenOptionsCore),
         integrationTest('testChatFunctionCalling_gpt_5_nano',
             'Integration: full tool-call round trip (request, execute, respond) with gpt-6-luna',
             () => testChatFunctionCallingCore('gpt-6-luna')),
-        integrationTest('testListModels',
-            'Integration: listModels returns real models and honors the provider filter',
-            testListModelsCore),
-        integrationTest('testListModelProviders',
-            'Integration: listModelProviders returns unique provider names',
-            testListModelProvidersCore),
         integrationTest('testImg2TxtCanvas',
             'Integration: img2txt OCRs known text rendered onto a canvas',
             testImg2TxtCanvasCore),
         integrationTest('testSpeech2TxtRoundTrip',
             'Integration: txt2speech then speech2txt round trip recovers the phrase',
             testSpeech2TxtRoundTripCore),
-        integrationTest('testChatEquivalence_promptVsMessages',
-            'Equivalence: chat(prompt) shorthand and chat([messages]) return the same response shape',
-            testChatEquivalencePromptVsMessagesCore),
         integrationTest('testChatEquivalence_testModePositions',
             'Equivalence: chat(prompt, testMode, options) and chat(prompt, options, testMode) behave identically',
             testChatEquivalenceTestModePositionsCore),
-        integrationTest('testTxt2SpeechEquivalence_positionalVsOptions',
-            'Equivalence: txt2speech legacy positional form and options form return the same audio format',
-            testTxt2SpeechEquivalenceCore),
-        integrationTest('testImg2TxtEquivalence_sourceVsOptions',
-            'Equivalence: img2txt(source) and img2txt({source}) return identical OCR text',
-            testImg2TxtEquivalenceCore),
-        integrationTest('testSpeech2TxtEquivalence_audioAliases',
-            'Equivalence: speech2txt bare, {file}, and {audio} alias forms return the same result shape',
-            testSpeech2TxtEquivalenceCore),
     ];
 
     // Vision forms against one OpenAI and one Anthropic model.

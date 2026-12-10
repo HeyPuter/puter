@@ -43,7 +43,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
-import { mapNeuralwattApiModel, NEURALWATT_DEFAULT_MODEL } from './models.js';
+import { mapNeuralwattApiModel } from './models.js';
 import { NeuralwattProvider } from './NeuralwattProvider.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
 
@@ -310,11 +310,6 @@ describe('NeuralwattProvider construction', () => {
 // ── Model catalog + quota ───────────────────────────────────────────
 
 describe('NeuralwattProvider model catalog', () => {
-    it('returns the neuralwatt-prefixed default model id', () => {
-        const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe(NEURALWATT_DEFAULT_MODEL);
-    });
-
     it('sends the API key as a bearer token on the catalog fetch', async () => {
         const { provider } = makeProvider();
         await provider.models();
@@ -379,6 +374,29 @@ describe('NeuralwattProvider.complete request shape', () => {
             measurement_available: true,
         },
     };
+
+    it('returns a completion without a usage block unmetered', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce({
+            choices: [
+                {
+                    message: { content: 'hi', role: 'assistant' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const result = (await withTestActor(() =>
+            provider.complete({
+                model: 'neuralwatt:deepseek-v4-flash',
+                messages: [{ role: 'user', content: 'hello' }],
+            }),
+        )) as { message: { content: string }; usage?: unknown };
+
+        expect(result.message.content).toBe('hi');
+        expect(result.usage).toBeUndefined();
+        expect(recordSpy).not.toHaveBeenCalled();
+    });
 
     it('strips the neuralwatt: prefix from the wire model id', async () => {
         const { provider } = makeProvider();
