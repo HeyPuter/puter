@@ -574,9 +574,31 @@ describe('UserStore batched and uncached lookups', () => {
         expect((await server.stores.user.getByIds(null as never)).size).toBe(0);
     });
 
+    it('getByUuids resolves known uuids, skips unknown ones and dedupes input', async () => {
+        const a = await makeUser();
+        const b = await makeUser();
+        // Warm one so the lookup mixes cache hits and database reads.
+        await server.stores.user.getByUuid(a.uuid);
 
+        const found = await server.stores.user.getByUuids([
+            a.uuid,
+            b.uuid,
+            a.uuid,
+            uuidv4(),
+            42 as never,
+        ]);
 
+        expect(found.size).toBe(2);
+        expect(found.get(a.uuid)?.id).toBe(a.id);
+        expect(found.get(b.uuid)?.id).toBe(b.id);
+    });
 
+    it('getByUuids tolerates empty and non-array input', async () => {
+        expect((await server.stores.user.getByUuids([])).size).toBe(0);
+        expect((await server.stores.user.getByUuids(null as never)).size).toBe(
+            0,
+        );
+    });
 
     it('getByIds serves warm ids from cache and cold ids from the database', async () => {
         const warm = await makeUser();
@@ -802,6 +824,45 @@ describe('UserStore batched and uncached lookups', () => {
             expect(
                 (await server.stores.user.getById(seat.id))?.suspended_reason,
             ).toBe('other');
+        });
+
+        it('holds an account that is being deleted suspended', async () => {
+            const user = await makeUser();
+            const retire = () =>
+                server.stores.user.update(user.id, {
+                    suspended: true,
+                    suspended_at: 1,
+                    suspended_reason: 'pending_deletion',
+                });
+            await retire();
+
+            await expect(
+                server.stores.user.update(user.id, {
+                    suspended: false,
+                    suspended_at: null,
+                    suspended_reason: null,
+                }),
+            ).rejects.toMatchObject({ statusCode: 409 });
+            await expect(
+                server.stores.user.update(user.id, {
+                    suspended_reason: 'phishing',
+                }),
+            ).rejects.toMatchObject({ statusCode: 409 });
+            expect(
+                await server.stores.user.claimSuspension(user.id, {
+                    reason: 'other',
+                    replaceable: ['pending_deletion'],
+                }),
+            ).toBe(false);
+            // Retiring it again is fine, and so is any other column.
+            await retire();
+            await server.stores.user.update(user.id, { last_activity_ts: 5 });
+
+            const row = await server.stores.user.getById(user.id, {
+                force: true,
+            });
+            expect(row).toMatchObject({ suspended_reason: 'pending_deletion' });
+            expect(row?.suspended).toBeTruthy();
         });
 
         it('flips the developer incentive approval only when it changes', async () => {
@@ -1334,7 +1395,9 @@ describe('UserStore deleted-row tombstones', () => {
         const user = await makeUser();
         const redis = server.clients.redis;
         await server.stores.user.getByUsername(user.username);
-        expect(await redis.get(`users:username:${user.username}`)).not.toBeNull();
+        expect(
+            await redis.get(`users:username:${user.username}`),
+        ).not.toBeNull();
 
         await server.services.userAccount.cascadeDelete(user.id);
 

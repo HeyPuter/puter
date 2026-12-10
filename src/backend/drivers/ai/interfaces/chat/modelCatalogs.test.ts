@@ -56,7 +56,6 @@ import { describe, expect, it } from 'vitest';
 import type { IChatModel } from './types.js';
 import { buildCostsOverride, costKeys } from './utils/pricing.js';
 import { ALIBABA_MODELS } from '../../providers/alibaba/chat/models.js';
-import { AZURE_MODELS } from '../../providers/azure/chat/models.js';
 import { BYTEPLUS_MODELS } from '../../providers/byteplus/chat/models.js';
 import { CLAUDE_MODELS } from '../../providers/claude/chat/models.js';
 import { DEEPSEEK_MODELS } from '../../providers/deepseek/chat/models.js';
@@ -78,7 +77,6 @@ import { ZAI_MODELS } from '../../providers/zai/chat/models.js';
 // OpenRouter's hardcoded *overrides* list is still covered.
 const CATALOGS: [name: string, models: readonly IChatModel[]][] = [
     ['ALIBABA_MODELS', ALIBABA_MODELS],
-    ['AZURE_MODELS', AZURE_MODELS],
     ['BYTEPLUS_MODELS', BYTEPLUS_MODELS],
     ['CLAUDE_MODELS', CLAUDE_MODELS],
     ['DEEPSEEK_MODELS', DEEPSEEK_MODELS],
@@ -384,16 +382,6 @@ const XAI_BOUNDARY = {
     inclusive: true,
     source: XAI_PRICING,
 };
-const XAI_GROK_4_1_FAST_ARCHIVE =
-    'https://web.archive.org/web/20251208160216/https://docs.x.ai/docs/models';
-// The archived page's longContextThreshold is the field the current page uses
-// for a tier that starts at the threshold itself.
-const AZURE_GROK_4_1_FAST_BOUNDARY: TierBoundary = {
-    threshold: 128_000,
-    inclusive: true,
-    source: XAI_GROK_4_1_FAST_ARCHIVE,
-    modelIds: ['grok-4-1-fast-non-reasoning', 'grok-4-1-fast-reasoning'],
-};
 const OPENAI_BOUNDARY = {
     threshold: 272_000,
     inclusive: false,
@@ -407,16 +395,6 @@ const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
         reason:
             'Model Studio tiers some models by input length; not yet checked ' +
             'against https://www.alibabacloud.com/help/en/model-studio/model-pricing',
-    },
-    // Billed at the mirrored vendor's list price (providers/azure/chat/
-    // models.ts).
-    AZURE_MODELS: {
-        kind: 'tier',
-        boundaries: [
-            AZURE_GROK_4_1_FAST_BOUNDARY,
-            { ...XAI_BOUNDARY, puterIdPrefix: 'azure:x-ai/' },
-            { ...OPENAI_BOUNDARY, puterIdPrefix: 'azure:openai/' },
-        ],
     },
     BYTEPLUS_MODELS: {
         kind: 'tier',
@@ -508,10 +486,6 @@ const BYTEPLUS_FLAT: TierExemption = {
 
 // Models the vendor bills flat although their window passes the threshold.
 const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
-    AZURE_MODELS: {
-        'gpt-5.4-mini': OPENAI_FLAT,
-        'gpt-5.4-nano': OPENAI_FLAT,
-    },
     BYTEPLUS_MODELS: {
         'dola-seed-2-1-turbo-260628': {
             reason: 'one band, [0, 256] K tokens',
@@ -605,31 +579,9 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
     },
 };
 
-const XAI_GROK_4_1_FAST_TIER: KnownTierGap = {
-    fault: 'no higher rate past the threshold',
-    reason: "xAI's last list price doubled input and output from 128K prompt tokens; catalog is flat",
-    source: XAI_GROK_4_1_FAST_ARCHIVE,
-};
-const AZURE_XAI_BOUNDARY: KnownTierGap = {
-    fault: 'short rate at an inclusive threshold',
-    reason:
-        'xAI and the direct xAI provider bill a prompt of exactly 200,000 ' +
-        'tokens at 2x; this Azure mirror bills it at 1x and doubles only ' +
-        'above 200,000, which may be deliberate',
-    source: XAI_PRICING,
-};
-
 // Bills that disagree with the vendor today, each with the one fault it shows.
 // Any other fault still fails, and the stale check fails once this one is gone.
-const KNOWN_TIER_GAPS: Record<string, Record<string, KnownTierGap>> = {
-    AZURE_MODELS: {
-        'grok-4-1-fast-non-reasoning': XAI_GROK_4_1_FAST_TIER,
-        'grok-4-1-fast-reasoning': XAI_GROK_4_1_FAST_TIER,
-        'grok-4.3': AZURE_XAI_BOUNDARY,
-        'grok-4-20-non-reasoning': AZURE_XAI_BOUNDARY,
-        'grok-4-20-reasoning': AZURE_XAI_BOUNDARY,
-    },
-};
+const KNOWN_TIER_GAPS: Record<string, Record<string, KnownTierGap>> = {};
 
 // Billing at the moment the suite runs checks a scheduled price change from
 // the day it takes effect.

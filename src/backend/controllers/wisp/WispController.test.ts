@@ -2,6 +2,8 @@
 // This simply tests the authentication methods that puter wisp expects and uses.
 import type { Request, Response } from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { v4 as uuidv4 } from 'uuid';
+import { makeActor, type Actor } from '../../core/actor.js';
 import { PuterRouter } from '../../core/http/PuterRouter.js';
 import { PuterServer } from '../../server.js';
 import { createTestUser, setupTestServer } from '../../testUtil.js';
@@ -11,6 +13,8 @@ let server: PuterServer;
 let controller: WispController;
 let createHandler: Function;
 let verifyHandler: Function;
+let usageHandler: Function;
+let checkHandler: Function;
 
 beforeAll(async () => {
     server = await setupTestServer({
@@ -27,6 +31,8 @@ beforeAll(async () => {
     verifyHandler = router.routes.find(
         (r) => r.path === '/wisp/relay-token/verify',
     )!.handler;
+    usageHandler = router.routes.find((r) => r.path === '/wisp/usage')!.handler;
+    checkHandler = router.routes.find((r) => r.path === '/wisp/check')!.handler;
 });
 
 afterAll(async () => {
@@ -128,7 +134,10 @@ describe('WispController', () => {
                 const { res, captured } = makeRes();
                 await handler(makeReq({ actor: { user: {} } }), res);
 
-                const body = captured.body as { token: string; server: unknown };
+                const body = captured.body as {
+                    token: string;
+                    server: unknown;
+                };
                 expect(body.server).toBeNull();
             } finally {
                 await minServer.shutdown();
@@ -179,6 +188,19 @@ describe('WispController', () => {
 
             expect(captured.statusCode).toBe(200);
             expect((captured.body as { allow: boolean }).allow).toBe(true);
+        });
+
+        it("names the token's user so the relay can report its usage", async () => {
+            const { row, sessionActor } = await freshUser();
+            const token = await relayTokenFor(sessionActor);
+
+            const { res, captured } = makeRes();
+            await verifyHandler(makeReq({ body: { token } }), res);
+
+            expect(captured.body).toMatchObject({
+                allow: true,
+                user: row.uuid,
+            });
         });
 
         it('rejects a token once the account is suspended', async () => {
@@ -240,7 +262,9 @@ describe('WispController', () => {
             const spy = vi
                 .spyOn(db, 'read')
                 .mockImplementation(async (sql: string, params?: unknown[]) =>
-                    sql.includes("FROM `sessions` WHERE `kind` = 'access_token'")
+                    sql.includes(
+                        "FROM `sessions` WHERE `kind` = 'access_token'",
+                    )
                         ? []
                         : original(sql, params),
                 );
@@ -283,8 +307,9 @@ describe('WispController', () => {
             await verifyHandler(makeReq({ body: { token } }), res);
 
             expect(captured.statusCode).toBe(200);
-            const body = captured.body as { allow: boolean };
+            const body = captured.body as { allow: boolean; user: unknown };
             expect(body.allow).toBe(true);
+            expect(body.user).toBeNull();
         });
 
         // Every request here has the same (absent) address, as checks
@@ -362,6 +387,397 @@ describe('WispController', () => {
                     makeRes().res,
                 ),
             ).rejects.toMatchObject({ statusCode: 403 });
+        });
+    });
+});
+
+describe('WispController relay usage', () => {
+    const makeUser = async () => {
+        const username = `wispu_${Math.random().toString(36).slice(2, 10)}`;
+        return server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: null,
+            email: `${username}@test.local`,
+            requires_email_confirmation: false,
+        } as never);
+    };
+
+    type TestUser = Awaited<ReturnType<typeof makeUser>>;
+
+    // The same actor shape the controller charges, so both resolve one plan.
+    const actorOf = (user: TestUser): Actor =>
+        makeActor({
+            user: {
+                uuid: user.uuid,
+                id: user.id,
+                username: user.username,
+                email: user.email ?? null,
+            },
+        });
+
+    const wispUsage = async (user: TestUser) => {
+        const { usage } =
+            await server.services.metering.getActorCurrentMonthUsageDetails(
+                actorOf(user),
+            );
+        const read = (type: string) =>
+            (usage as Record<string, { units?: number; cost?: number }>)[type];
+        return {
+            up: read('wisp:upload-bytes'),
+            down: read('wisp:download-bytes'),
+        };
+    };
+
+    /** Spend the account's whole monthly allowance. */
+    const exhaust = async (user: TestUser) => {
+        const metering = server.services.metering;
+        const actor = actorOf(user);
+        const sub = await metering.getActorSubscription(actor);
+        await metering.incrementUsage(
+            actor,
+            'egress:bytes',
+            1,
+            sub.monthUsageAllowance,
+        );
+        expect(await metering.hasAnyUsageCached(actor)).toBe(false);
+    };
+
+    const entry = (uuid: string, up: number, down: number) => ({
+        user: `user:${uuid}`,
+        type: 'password',
+        name: uuid,
+        up,
+        down,
+    });
+
+    const batch = (users: unknown[], batchId = uuidv4()) => ({
+        version: 1,
+        batch_id: batchId,
+        server: 'test-relay',
+        instance: uuidv4(),
+        seq: 0,
+        period_start_ms: 0,
+        period_end_ms: 1,
+        users,
+    });
+
+    const push = async (body: unknown) => {
+        const { res, captured } = makeRes();
+        await usageHandler(makeReq({ body }), res);
+        return captured;
+    };
+
+    /** Runs `fn` with `wisp.get-price` answering as `price` does. */
+    const withPrice = async (
+        price: (event: {
+            uploadPerByte: unknown;
+            downloadPerByte: unknown;
+        }) => void,
+        fn: () => Promise<void>,
+    ) => {
+        const handler = (_key: unknown, event: unknown) =>
+            price(
+                event as { uploadPerByte: unknown; downloadPerByte: unknown },
+            );
+        server.clients.event.on('wisp.get-price', handler as never);
+        try {
+            await fn();
+        } finally {
+            server.clients.event.off('wisp.get-price', handler as never);
+        }
+    };
+
+    const priced = (event: {
+        uploadPerByte: unknown;
+        downloadPerByte: unknown;
+    }) => {
+        event.uploadPerByte = 1;
+        event.downloadPerByte = 1;
+    };
+
+    it('charges each account for both directions at the hooked price', async () => {
+        const user = await makeUser();
+        await withPrice(
+            (event) => {
+                event.uploadPerByte = 2;
+                event.downloadPerByte = 3;
+            },
+            async () => {
+                const reply = await push(
+                    batch([entry(user.uuid, 1_000, 3_000)]),
+                );
+                expect(reply.statusCode).toBe(200);
+                expect(reply.body).toEqual({ disconnect: [] });
+            },
+        );
+
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(1_000);
+        expect(up?.cost).toBe(2_000);
+        expect(down?.units).toBe(3_000);
+        expect(down?.cost).toBe(9_000);
+    });
+
+    it('records unpriced traffic at no cost', async () => {
+        const user = await makeUser();
+        expect(
+            (await push(batch([entry(user.uuid, 100, 200)]))).statusCode,
+        ).toBe(200);
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(100);
+        expect(up?.cost ?? 0).toBe(0);
+        expect(down?.units).toBe(200);
+        expect(down?.cost ?? 0).toBe(0);
+    });
+
+    it('ignores an unusable hooked price', async () => {
+        const user = await makeUser();
+        await withPrice(
+            (event) => {
+                event.uploadPerByte = -1;
+                event.downloadPerByte = 'a lot';
+            },
+            async () => {
+                await push(batch([entry(user.uuid, 100, 200)]));
+            },
+        );
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(100);
+        expect(up?.cost ?? 0).toBe(0);
+        expect(down?.cost ?? 0).toBe(0);
+    });
+
+    it('charges a resent batch once and acknowledges the resend', async () => {
+        const user = await makeUser();
+        const body = batch([entry(user.uuid, 500, 500)]);
+
+        expect((await push(body)).statusCode).toBe(200);
+        const resend = await push(body);
+        expect(resend.statusCode).toBe(409);
+        expect(resend.body).toEqual({ disconnect: [] });
+
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(500);
+        expect(down?.units).toBe(500);
+    });
+
+    it('skips users that are not Puter accounts and raises an alarm', async () => {
+        const spy = vi.spyOn(server.services.metering, 'batchIncrementUsages');
+        const alarm = vi.spyOn(server.clients.alarm, 'create');
+        try {
+            const reply = await push(
+                batch([
+                    {
+                        user: 'ip:203.0.113.7',
+                        type: 'ip',
+                        addr: '203.0.113.7',
+                        prefix: 32,
+                        up: 10,
+                        down: 10,
+                    },
+                    {
+                        user: `client:${uuidv4()}`,
+                        type: 'client',
+                        id: uuidv4(),
+                        up: 10,
+                        down: 10,
+                    },
+                    entry('not-a-uuid', 10, 10),
+                ]),
+            );
+            expect(reply.statusCode).toBe(200);
+            expect(reply.body).toEqual({ disconnect: [] });
+            expect(spy).not.toHaveBeenCalled();
+            expect(alarm).toHaveBeenCalledWith(
+                'wisp_usage_unbilled',
+                expect.any(String),
+                expect.objectContaining({ users: 3, bytes: 60 }),
+                'info',
+                { channel: 'billing' },
+            );
+        } finally {
+            spy.mockRestore();
+            alarm.mockRestore();
+        }
+    });
+
+    it('charges an account once when a batch names it twice', async () => {
+        const user = await makeUser();
+        const reply = await push(
+            batch([entry(user.uuid, 100, 10), entry(user.uuid, 200, 20)]),
+        );
+        expect(reply.statusCode).toBe(200);
+
+        const { up, down } = await wispUsage(user);
+        expect(up?.units).toBe(300);
+        expect(down?.units).toBe(30);
+    });
+
+    it('charges a suspended account and disconnects it', async () => {
+        const user = await makeUser();
+        await server.stores.user.update(user.id, { suspended: 1 });
+
+        const reply = await push(batch([entry(user.uuid, 100, 0)]));
+
+        expect(reply.body).toEqual({
+            disconnect: [
+                {
+                    user: `user:${user.uuid}`,
+                    reason: 'forbidden',
+                    cache_secs: 60,
+                },
+            ],
+        });
+        expect((await wispUsage(user)).up?.units).toBe(100);
+    });
+
+    it('disconnects an account that no longer exists', async () => {
+        const gone = uuidv4();
+        const reply = await push(batch([entry(gone, 10, 10)]));
+        expect(reply.body).toEqual({
+            disconnect: [
+                {
+                    user: `user:${gone}`,
+                    reason: 'forbidden',
+                    cache_secs: 60,
+                },
+            ],
+        });
+    });
+
+    it('names accounts left without credit for disconnection', async () => {
+        const broke = await makeUser();
+        const funded = await makeUser();
+        await exhaust(broke);
+        const body = () =>
+            batch([entry(broke.uuid, 100, 100), entry(funded.uuid, 100, 100)]);
+
+        await withPrice(priced, async () => {
+            expect((await push(body())).body).toEqual({
+                disconnect: [
+                    {
+                        user: `user:${broke.uuid}`,
+                        reason: 'insufficient_funds',
+                        cache_secs: 60,
+                    },
+                ],
+            });
+        });
+        expect((await wispUsage(broke)).up?.units).toBe(100);
+
+        // A free relay turns no one away for lack of credit.
+        expect((await push(body())).body).toEqual({ disconnect: [] });
+    });
+
+    it('frees the batch id when charging fails, so a resend is charged', async () => {
+        const user = await makeUser();
+        const body = batch([entry(user.uuid, 700, 0)]);
+        const spy = vi
+            .spyOn(server.stores.user, 'getByUuids')
+            .mockRejectedValueOnce(new Error('database down'));
+        try {
+            await expect(push(body)).rejects.toThrow('database down');
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect((await push(body)).statusCode).toBe(200);
+        expect((await wispUsage(user)).up?.units).toBe(700);
+    });
+
+    it('rejects malformed batches and raises an alarm', async () => {
+        const alarm = vi.spyOn(server.clients.alarm, 'create');
+        try {
+            for (const body of [
+                undefined,
+                { ...batch([]), version: 2 },
+                { ...batch([]), batch_id: 'nope' },
+                { ...batch([]), users: 'nope' },
+            ]) {
+                await expect(push(body)).rejects.toMatchObject({
+                    statusCode: 400,
+                });
+            }
+            expect(alarm).toHaveBeenCalledTimes(4);
+            expect(alarm).toHaveBeenLastCalledWith(
+                'wisp_usage_batch_refused',
+                expect.stringContaining('`users`'),
+                expect.objectContaining({ server: 'test-relay' }),
+                'info',
+                { channel: 'billing' },
+            );
+        } finally {
+            alarm.mockRestore();
+        }
+    });
+
+    describe('check', () => {
+        const check = async (body: unknown) => {
+            const { res, captured } = makeRes();
+            await checkHandler(makeReq({ body }), res);
+            return captured.body;
+        };
+        const request = (uuid: string) => ({
+            version: 1,
+            server: 'test-relay',
+            user: `user:${uuid}`,
+            type: 'password',
+            name: uuid,
+        });
+
+        it('lets in an account with credit', async () => {
+            const user = await makeUser();
+            expect(await check(request(user.uuid))).toEqual({ blocked: false });
+        });
+
+        it('turns away an account without credit, unless the relay is free', async () => {
+            const user = await makeUser();
+            await exhaust(user);
+            await withPrice(priced, async () => {
+                expect(await check(request(user.uuid))).toEqual({
+                    blocked: true,
+                    reason: 'insufficient_funds',
+                    cache_secs: 60,
+                });
+            });
+            expect(await check(request(user.uuid))).toEqual({ blocked: false });
+        });
+
+        it('turns away a suspended account', async () => {
+            const user = await makeUser();
+            await server.stores.user.update(user.id, { suspended: 1 });
+            expect(await check(request(user.uuid))).toEqual({
+                blocked: true,
+                reason: 'forbidden',
+                cache_secs: 60,
+            });
+        });
+
+        it('turns away an unknown account', async () => {
+            expect(await check(request(uuidv4()))).toMatchObject({
+                blocked: true,
+                reason: 'forbidden',
+            });
+        });
+
+        it('lets in users that are not Puter accounts', async () => {
+            expect(
+                await check({
+                    version: 1,
+                    server: 'test-relay',
+                    user: 'ip:203.0.113.7',
+                    type: 'ip',
+                    addr: '203.0.113.7',
+                    prefix: 32,
+                }),
+            ).toEqual({ blocked: false });
+        });
+
+        it('rejects a missing body', async () => {
+            await expect(check(undefined)).rejects.toMatchObject({
+                statusCode: 400,
+            });
         });
     });
 });

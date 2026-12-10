@@ -656,6 +656,13 @@ export type EventMap = {
     /** An account was suspended, or its suspension lifted. Local events. */
     'user.suspended': { userId: number };
     'user.unsuspended': { userId: number };
+    // Fired when an account's background deletion starts, before its files
+    // go: stop charging for it. `user.delete` still follows once it is gone.
+    'user.deleting': {
+        user_id: number;
+        user_uuid?: string;
+        stripe_customer_id?: string | null;
+    };
     // Fired after an account is torn down (self-serve, admin, or temp-user
     // logout cleanup). Listeners purge external state tied to the account —
     // e.g. the marketplace extension cancels the user's Stripe subscriptions.
@@ -1203,6 +1210,8 @@ export type EventMap = {
         allow: boolean;
         policy?: unknown;
     };
+    /** Microcents per byte relayed in each direction; 0 leaves it free. */
+    'wisp.get-price': { uploadPerByte: number; downloadPerByte: number };
     'ip.validate': { allow: boolean; ip: string };
 } & {
     // SocketService re-emits each fanout-eligible event under

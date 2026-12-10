@@ -21,8 +21,37 @@ import type {
     FlatPermRef,
     GroupMember,
 } from '../../stores/permission/PermissionStore.js';
-import type { UserRow } from '../../stores/user/UserStore.js';
+import type { EventMetadata } from '../../clients/event/types.js';
+import type { CascadeRow } from '../../stores/subdomain/SubdomainStore.js';
+import {
+    PENDING_DELETION_REASON,
+    type UserRow,
+} from '../../stores/user/UserStore.js';
+import type { JobRunContext } from '../jobs/JobScheduler.js';
 import { PuterService } from '../types.js';
+
+/** Background task that deletes an account `requestDelete` retired. */
+const DELETE_TASK = 'user.delete';
+
+/**
+ * What the steps after the row delete act on. The row and everything that
+ * cascades from it are gone by then, so a retry can only get these from here.
+ */
+interface Teardown {
+    userUuid?: string;
+    stripeCustomerId: string | null;
+    /** As `captureSeatForBilling` returned it. */
+    seat: unknown;
+    appUids: string[];
+    appSites: CascadeRow[];
+    issuedRefs: FlatPermRef[];
+    granted: GroupMember[];
+    holderUuids: string[];
+    /** Subscriptions were cancelled before the files went. */
+    billingStopped?: boolean;
+    /** The seat was closed then too; not again after the row. */
+    seatClosed?: boolean;
+}
 
 /** Apps read per page when listing the ones an account owns. */
 const OWNED_APPS_PAGE = 500;
@@ -34,18 +63,63 @@ const OWNED_APPS_PAGE = 500;
  * Most `user_id` foreign keys cascade, but only inside the database: S3
  * objects, sites, flat permission entries and caches outlive a bare row delete.
  * Audit and analytics tables are `ON DELETE SET NULL`, so their history stays.
- * Go through `cascadeDelete`.
+ * Go through `requestDelete`, or `cascadeDelete` for an account that has to be
+ * gone before the caller carries on.
  */
 export class UserAccountService extends PuterService {
+    override onServerStart(): void {
+        this.services.backgroundTasks.register(DELETE_TASK, {
+            run: (payload, task) =>
+                this.cascadeDelete(
+                    (payload as { userId: number }).userId,
+                    task,
+                ),
+        });
+    }
+
+    /**
+     * Retire an account now and delete it in the background: on return it is
+     * suspended, signed out everywhere, and queued for `cascadeDelete`.
+     * Irreversible, and a no-op for an account already retired or gone.
+     */
+    async requestDelete(userId: number): Promise<void> {
+        const user = await this.stores.user.getById(userId, {
+            cached: false,
+            force: true,
+        });
+        if (!user) return;
+        // Queued first: the task retires the account itself, so a request
+        // that dies here leaves nothing half done.
+        await this.services.backgroundTasks.invoke(
+            DELETE_TASK,
+            String(userId),
+            { userId },
+        );
+        await this.#retire(user);
+    }
+
+    /** Suspend the account as being deleted and sign it out everywhere. */
+    async #retire(user: UserRow): Promise<void> {
+        if (user.suspended_reason !== PENDING_DELETION_REASON) {
+            await this.stores.user.update(user.id, {
+                suspended: 1,
+                suspended_at: Math.floor(Date.now() / 1000),
+                suspended_reason: PENDING_DELETION_REASON,
+            });
+        }
+        await this.services.auth.revokeAllSessionsForUserId(user.id);
+    }
+
     /**
      * Delete a user and the state that belongs to them: their files (S3 objects
      * included), their sites, their sessions, and the row itself.
      *
-     * Irreversible. Filesystem teardown failures are logged and stepped over —
-     * an orphaned fsentry is a smaller problem than an account that half
-     * survives its own deletion.
+     * Irreversible, and safe to run again after a failure. The row goes only
+     * once every file has: a file left behind keeps the account, suspended, for
+     * the next attempt. As a background task (`task`), what the steps after the
+     * row delete need is saved first, so a retry can finish them.
      */
-    async cascadeDelete(userId: number): Promise<void> {
+    async cascadeDelete(userId: number, task?: JobRunContext): Promise<void> {
         // Capture the identifiers downstream teardown needs before the row is
         // gone — the marketplace extension cancels the user's Stripe
         // subscriptions off `user.delete`, keyed by uuid / customer id.
@@ -53,6 +127,10 @@ export class UserAccountService extends PuterService {
         let stripeCustomerId: string | null = null;
         // Cache keys the row answers under, captured while it still exists.
         let cachedIdentity: UserRow | null = null;
+        let billingStopped = false;
+        let seatClosed = false;
+        // A stopped task goes no further; the steps below tolerate a rerun.
+        const stopIfAborted = () => task?.signal.throwIfAborted();
         try {
             // Read from the primary, uncached; the row carries every column,
             // so a schema without `stripe_customer_id` still yields the rest.
@@ -63,13 +141,46 @@ export class UserAccountService extends PuterService {
             userUuid = cachedIdentity?.uuid;
             stripeCustomerId =
                 (cachedIdentity?.stripe_customer_id as string | null) ?? null;
+            // An earlier attempt deleted the row and stopped short.
+            const saved = (task?.state ?? null) as Partial<Teardown> | null;
+            billingStopped = saved?.billingStopped === true;
+            seatClosed = saved?.seatClosed === true;
+            if (!cachedIdentity && Array.isArray(saved?.issuedRefs)) {
+                await this.#afterRowDeleted(userId, saved as Teardown, true);
+                return;
+            }
+            // The request that queued this may not have got as far.
+            if (
+                task &&
+                cachedIdentity &&
+                cachedIdentity.suspended_reason !== PENDING_DELETION_REASON
+            ) {
+                await this.#retire(cachedIdentity);
+            }
         } catch (e) {
+            if (task) throw e;
             console.warn('[cascade-delete-user] identifier lookup failed:', e);
         }
 
         // Same reason, one table over: the membership row cascades on delete.
         const seat =
             (await this.services.team?.captureSeatForBilling(userId)) ?? null;
+
+        // Before the files: a file that can't be deleted holds the account back,
+        // and it must not keep being charged meanwhile.
+        if (task && cachedIdentity) {
+            const stopping =
+                !billingStopped &&
+                (await this.#stopBilling(userId, userUuid, stripeCustomerId));
+            // A seat that couldn't be read here is closed after the row.
+            const closing = seat !== null && !seatClosed;
+            if (closing) this.services.team?.emitSeatDeleted(seat);
+            if (stopping || closing) {
+                billingStopped ||= stopping;
+                seatClosed ||= closing;
+                await task.saveState({ billingStopped, seatClosed });
+            }
+        }
 
         // The SQL rows cascade with the user; the flat entries are keyed on the
         // holder, so without this the access outlives the issuer.
@@ -86,28 +197,27 @@ export class UserAccountService extends PuterService {
             );
         }
 
-        try {
-            await this.services.fs.removeAllForUser(userId);
-        } catch (e) {
-            // Proceed with user-row delete anyway — orphaned fsentries are
-            // better than a resurrected account.
-            console.warn('[cascade-delete-user] fs cleanup failed:', e);
-        }
+        // Not stepped over: deleting the row would cascade over the entries
+        // left, and their objects would have nothing pointing at them.
+        await this.services.fs.removeAllForUser(userId, task?.signal);
 
         try {
-            await this.#deleteSubdomains(userId);
+            await this.#deleteSubdomains(userId, task?.signal);
         } catch (e) {
             console.warn('[cascade-delete-user] subdomain cleanup failed:', e);
         }
+
+        stopIfAborted();
 
         // The user's apps cascade away with the row, with no `app.changed`, so
         // `user.delete` names them for what was tied to them.
         let appUids: string[] = [];
         try {
-            appUids = await this.#ownedAppUids(userId);
+            appUids = await this.#ownedAppUids(userId, task?.signal);
         } catch (e) {
             console.warn('[cascade-delete-user] owned-app lookup failed:', e);
         }
+        stopIfAborted();
         // Record them first so a hosted origin doesn't hand their uids to the
         // subdomain's next owner.
         await this.stores.app.recordDeletedForOwner(userId);
@@ -124,6 +234,8 @@ export class UserAccountService extends PuterService {
         } catch (e) {
             console.warn('[cascade-delete-user] kv share retire failed:', e);
         }
+
+        stopIfAborted();
 
         // Revoked first so open sockets and relays hear about it; the FK is
         // SET NULL, so the rows are then deleted explicitly.
@@ -152,12 +264,93 @@ export class UserAccountService extends PuterService {
             userId,
             ...granted.map((member) => member.id),
         ]);
+        const teardown: Teardown = {
+            userUuid,
+            stripeCustomerId,
+            seat,
+            appUids,
+            appSites,
+            issuedRefs,
+            granted,
+            holderUuids,
+            billingStopped,
+            seatClosed,
+        };
+        stopIfAborted();
+        if (task) await this.#saveTeardown(task, teardown);
         await this.stores.user.deleteById(userId, cachedIdentity);
+        await this.#afterRowDeleted(userId, teardown, Boolean(task));
+    }
+
+    /**
+     * Cancel the account's subscriptions. False if a `user.deleting` listener
+     * failed: the files still go, and `user.delete` retries once the row has.
+     */
+    async #stopBilling(
+        userId: number,
+        userUuid: string | undefined,
+        stripeCustomerId: string | null,
+    ): Promise<boolean> {
+        const meta: EventMetadata = {};
+        await this.clients.event.emitAndWaitConcurrently(
+            'user.deleting',
+            {
+                user_id: userId,
+                user_uuid: userUuid,
+                stripe_customer_id: stripeCustomerId,
+            },
+            meta,
+        );
+        if (meta.listener_failed) {
+            console.warn(
+                '[cascade-delete-user] a user.deleting listener failed:',
+                userId,
+            );
+            return false;
+        }
+        return true;
+    }
+
+    /** Falls back to the identifiers alone if the lists are too large to save. */
+    async #saveTeardown(
+        task: JobRunContext,
+        teardown: Teardown,
+    ): Promise<void> {
+        try {
+            await task.saveState(teardown);
+        } catch (e) {
+            task.signal.throwIfAborted();
+            console.warn(
+                '[cascade-delete-user] saving cleanup lists failed:',
+                e,
+            );
+            await task.saveState({
+                ...teardown,
+                appUids: [],
+                appSites: [],
+                issuedRefs: [],
+                granted: [],
+                holderUuids: [],
+            } satisfies Teardown);
+        }
+    }
+
+    /**
+     * Everything that follows the row delete. `awaitListeners` waits for the
+     * `user.delete` listeners and throws if one failed, so a background task
+     * retries them.
+     */
+    async #afterRowDeleted(
+        userId: number,
+        teardown: Teardown,
+        awaitListeners: boolean,
+    ): Promise<void> {
+        const { userUuid, issuedRefs, granted, holderUuids, seat } = teardown;
         // Its issued grant rows cascaded; holders' cached copies still name it.
         await this.stores.permission.markUserUserPermsChanged(
             issuedRefs.map((ref) => ref.holderUserId),
         );
-        await this.stores.subdomain.forgetCascadeDeleted(appSites);
+        await this.stores.subdomain.forgetCascadeDeleted(teardown.appSites);
 
         if (issuedRefs.length > 0) {
             try {
@@ -187,26 +380,34 @@ export class UserAccountService extends PuterService {
                 .map((uuid) => `user:${uuid}`),
         );
 
-        // Fire-and-forget: let listeners purge external state tied to the
-        // account (Stripe subscriptions are cancelled immediately, without
-        // proration). Emitted after the row delete — listeners key off the
-        // payload, not the DB row.
-        try {
-            this.clients.event?.emit(
+        // Lets listeners purge external state tied to the account (Stripe
+        // subscriptions are cancelled immediately, without proration). Emitted
+        // after the row delete — listeners key off the payload, not the DB row.
+        const deleted = {
+            user_id: userId,
+            user_uuid: userUuid,
+            stripe_customer_id: teardown.stripeCustomerId,
+            appUids: teardown.appUids,
+        };
+        if (awaitListeners) {
+            const meta: EventMetadata = {};
+            await this.clients.event.emitAndWaitConcurrently(
                 'user.delete',
-                {
-                    user_id: userId,
-                    user_uuid: userUuid,
-                    stripe_customer_id: stripeCustomerId,
-                    appUids,
-                },
-                {},
+                deleted,
+                meta,
             );
-        } catch {
-            // ignore — event emission shouldn't block deletion
+            if (meta.listener_failed) {
+                throw new Error('a user.delete listener failed');
+            }
+        } else {
+            try {
+                this.clients.event?.emit('user.delete', deleted, {});
+            } catch {
+                // ignore — event emission shouldn't block deletion
+            }
         }
         // Tells prod to stop charging the owner for this seat.
-        this.services.team?.emitSeatDeleted(seat);
+        if (!teardown.seatClosed) this.services.team?.emitSeatDeleted(seat);
         // The membership row cascaded away, so anything keyed on it is stale.
         if (seat) {
             try {
@@ -221,10 +422,14 @@ export class UserAccountService extends PuterService {
     }
 
     /** The uids of every app this user owns, a page at a time. */
-    async #ownedAppUids(userId: number): Promise<string[]> {
+    async #ownedAppUids(
+        userId: number,
+        signal?: AbortSignal,
+    ): Promise<string[]> {
         const uids: string[] = [];
         let afterId: number | undefined;
         for (;;) {
+            signal?.throwIfAborted();
             const apps = (await this.stores.app.list({
                 ownerUserId: userId,
                 afterId,
@@ -241,9 +446,13 @@ export class UserAccountService extends PuterService {
      * as the driver does. The FK cascade would drop the rows silently, leaving
      * cached lookups and deployed scripts behind.
      */
-    async #deleteSubdomains(userId: number): Promise<void> {
+    async #deleteSubdomains(
+        userId: number,
+        signal?: AbortSignal,
+    ): Promise<void> {
         let afterId: number | undefined;
         for (;;) {
+            signal?.throwIfAborted();
             const rows = (await this.stores.subdomain.listByUserId(userId, {
                 afterId,
             })) as Array<{ id: number; uuid: string; subdomain: string }>;

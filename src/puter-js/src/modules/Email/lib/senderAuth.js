@@ -20,16 +20,19 @@ export const parseSenderAuth = (headers) => {
     if ( ! header ) return null;
     const [result, ...params] = String(header.value).split(';').map(part => part.trim());
     if ( ! RESULTS.has(result) ) return null;
-    /** @type {Record<string, string>} */
-    const named = {};
+    // The first of a repeated param counts, as the first header does.
+    /** @type {Map<string, string>} */
+    const named = new Map();
     for ( const param of params ) {
         const eq = param.indexOf('=');
-        if ( eq > 0 ) named[param.slice(0, eq).trim().toLowerCase()] = param.slice(eq + 1).trim();
+        if ( eq <= 0 ) continue;
+        const name = param.slice(0, eq).trim().toLowerCase();
+        if ( ! named.has(name) ) named.set(name, param.slice(eq + 1).trim());
     }
     return {
         result: /** @type {EmailSenderAuth['result']} */ (result),
-        from: domains(named.from),
-        signedBy: domains(named['signed-by']),
-        local: named.via === 'local',
+        from: domains(named.get('from')),
+        signedBy: domains(named.get('signed-by')),
+        local: named.get('via') === 'local',
     };
 };
