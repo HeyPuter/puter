@@ -63,3 +63,16 @@ export const updateSchedules = async (puter: Puter): Promise<void> => {
     // @ts-expect-error A send time is a date, string or number.
     await puter.events.updateSchedule(id, { sendAt: true });
 };
+
+export const connectionVerbs = async (puter: Puter): Promise<void> => {
+    const sub = await puter.events.onLocal('fs:~/Documents', persistent, { timeout: 5000 });
+    await sub.off();
+    const updated = await puter.events.update('sub-id', { context: null });
+    const page = await puter.events.fetch({ subject: 'notif:', from: 'end' });
+    const subId: string = updated.subId;
+    void [subId, page.items, page.cursor];
+    // @ts-expect-error A subscription needs a handler.
+    await puter.events.onLocal('fs:~/Documents');
+    // @ts-expect-error fetch() reads one subject.
+    await puter.events.fetch({});
+};

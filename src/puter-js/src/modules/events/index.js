@@ -46,13 +46,16 @@ export class EventsModule extends PuterModule {
     // calls (`const { onLocal } = puter.events`) work.
     // A field typed without `this` keeps `puter.events.x()` compiling: its
     // `this` names this class, which the public type omits members of.
+    /** @type {OmitThisParameter<typeof onLocal>} */
     onLocal = onLocal;
     /** @type {OmitThisParameter<typeof onPersistent>} */
     onPersistent = onPersistent;
     /** @type {OmitThisParameter<typeof unsubscribe>} */
     unsubscribe = unsubscribe;
+    /** @type {OmitThisParameter<typeof update>} */
     update = update;
     list = list;
+    /** @type {OmitThisParameter<typeof fetch>} */
     fetch = fetch;
     /** @type {OmitThisParameter<typeof onSchedule>} */
     onSchedule = onSchedule;
