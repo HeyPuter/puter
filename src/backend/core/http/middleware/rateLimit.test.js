@@ -746,6 +746,66 @@ describe('worker visitors', () => {
         expect(await peekRouteRateLimit(other, opts)).toBe(true);
     });
 
+    it('peeks a full cap as full for a visitor with room of its own', async () => {
+        const opts = spec('wv-peek-cap', { limit: 1 });
+        const actor = worker();
+        for (let n = 0; n < 20; n++) {
+            expect(await admitted(opts, actor, header(visitor(n)), 1)).toBe(1);
+        }
+        const fresh = { actor, headers: header(visitor(99)) };
+        expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+    });
+
+    describe.each([
+        ['redis', async () => ({ redis: new RedisMock() })],
+        [
+            'kv',
+            async () => {
+                const server = await setupTestServer();
+                return { kv: server.stores.kv, server };
+            },
+        ],
+    ])('on the %s backend', (name, wiring) => {
+        let wired;
+        beforeAll(async () => {
+            wired = await wiring();
+        });
+        beforeEach(() =>
+            configureRateLimit({
+                default: name,
+                redis: wired.redis,
+                kv: wired.kv,
+                workerVisitorSecret: SECRET,
+            }),
+        );
+        afterAll(async () => {
+            configureRateLimit();
+            await wired.redis?.quit?.();
+            await wired.server?.shutdown();
+        });
+
+        it('counts a visitor, the cap and the worker bucket apart', async () => {
+            expect(listConfiguredRateLimitBackends().default).toBe(name);
+            const opts = spec(`wv-${name}-apart`);
+            const actor = worker();
+            expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+            expect(await admitted(opts, actor, header(visitor(2)))).toBe(3);
+            expect(await admitted(opts, actor, {})).toBe(6);
+        });
+
+        it('stops all visitors together at 20 times the limit', async () => {
+            const opts = spec(`wv-${name}-cap`, { limit: 1 });
+            const actor = worker();
+            let total = 0;
+            for (let n = 0; n < 25; n++) {
+                total += await admitted(opts, actor, header(visitor(n)), 1);
+            }
+            expect(total).toBe(20);
+            const fresh = { actor, headers: header(visitor(99)) };
+            expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+        });
+    });
+
     describe('concurrency', () => {
         const hold = (actor, n, opts) =>
             acquireDriverConcurrent(

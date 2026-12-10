@@ -44,6 +44,8 @@ For the limits in the list below, a worker's own calls are counted per visitor:
 
 A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
 
+A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request.
+
 - [AI](#ai) requests per 10 s and concurrent requests.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
 - [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
