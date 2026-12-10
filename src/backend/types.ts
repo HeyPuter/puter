@@ -464,6 +464,12 @@ export interface IWorkersConfig {
      * default; public addresses and this machine are always reachable.
      */
     allowLanAccess?: boolean;
+    /**
+     * Shared with the edge in front of workers, which signs the visitor a
+     * worker's API call is made for. Unset, workers are not limited per
+     * visitor.
+     */
+    visitorSecret?: string;
     [key: string]: string | boolean | undefined;
 }
 

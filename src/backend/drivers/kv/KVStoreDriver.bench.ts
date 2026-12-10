@@ -1,20 +1,37 @@
+import { createHmac } from 'node:crypto';
 import { describe } from 'vitest';
 import { useBenchEnv, type BenchEnv } from '../../benchUtil.js';
 import { makeActor } from '../../core/actor.js';
+import type { IConfig } from '../../types.js';
 import { createTestUser } from '../../testUtil.js';
+
+const VISITOR_SECRET = 'kv-bench-visitor-secret';
+
+// Inline rather than from core/http/workerVisitor: the base side of a bench
+// compare runs this file against its own source tree.
+const visitorHeader = (): Record<string, string> => {
+    const signed = `kv-bench-visitor.${Math.floor(Date.now() / 1000) + 600}`;
+    const signature = createHmac('sha256', VISITOR_SECRET)
+        .update(`v1.${signed}`)
+        .digest('base64url');
+    return { 'x-puter-worker-visitor': `${signed}.${signature}` };
+};
 
 describe('kv', () => {
     let appToken = '';
+    let workerToken = '';
     let reserveToken = '';
 
     const kv = (
         method: string,
         args: Record<string, unknown>,
         token?: string,
+        headers?: Record<string, string>,
     ) =>
         env.request('/drivers/call', {
             json: { interface: 'puter-kvstore', method, args },
             token,
+            headers,
         });
 
     const seed = async (env: BenchEnv) => {
@@ -55,6 +72,17 @@ describe('kv', () => {
             app.uid,
         );
         await put(['single'], appToken);
+        // A worker token only works while the worker's row exists.
+        await env.server.stores.subdomain.create({
+            userId: owner!.id,
+            subdomain: 'workers.puter.kv-bench-worker',
+            associatedAppId: app.id,
+        });
+        workerToken = await env.server.services.auth.createWorkerAppToken(
+            actor,
+            app.uid,
+            'kv-bench-worker',
+        );
 
         // An account whose allowance is spent, left on the storage reserve.
         const spent = await createTestUser(env.server, {
@@ -79,7 +107,10 @@ describe('kv', () => {
         );
     };
 
-    const env = useBenchEnv({ seed });
+    const env = useBenchEnv({
+        seed,
+        config: { workers: { visitorSecret: VISITOR_SECRET } } as IConfig,
+    });
 
     env.scenario('set a key', async () => {
         await kv('set', { key: 'written', value: 'a small value' });
@@ -114,6 +145,14 @@ describe('kv', () => {
 
     env.scenario('get a key as an app', async () => {
         await kv('get', { key: 'single' }, appToken);
+    });
+
+    env.scenario('get a key as a worker', async () => {
+        await kv('get', { key: 'single' }, workerToken);
+    });
+
+    env.scenario('get a key as a worker for a visitor', async () => {
+        await kv('get', { key: 'single' }, workerToken, visitorHeader());
     });
 
     env.scenario('set a key on the storage reserve', async () => {
