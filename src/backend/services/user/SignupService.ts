@@ -768,7 +768,7 @@ export class SignupService extends PuterService {
                           user.email,
                           'email_verification_link',
                           {
-                              link: `${this.config.origin ?? ''}/confirm-email-by-token?token=${message.token}&user_uuid=${user.uuid}`,
+                              link: `${this.config.origin}/confirm-email-by-token?token=${message.token}&user_uuid=${user.uuid}`,
                           },
                           { stream },
                       );

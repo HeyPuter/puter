@@ -2,9 +2,26 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
-## December 8, 2026
+## December 10, 2026
 
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
+
+## December 9, 2026
+
+- Changed the default model of [`puter.ai.chat()`](/AI/chat/) from `gpt-5.4-nano` to `gpt-6-luna`. To keep the earlier model, pass `model: 'gpt-5.4-nano'`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with `Model not found: undefined` when called without a `model`.
+- Removed the Azure OpenAI provider from [`puter.ai.chat()`](/AI/chat/). A call that names an `azure:` model, such as `azure:openai/gpt-5.4`, or sets `provider: 'azure-openai'` is answered by another provider that serves the model.
+
+## December 8, 2026
+
+- Fixed [`puter.ui.showOpenFilePicker()`](/UI/showOpenFilePicker/), [`puter.ui.showDirectoryPicker()`](/UI/showDirectoryPicker/), [`puter.ui.showSaveFilePicker()`](/UI/showSaveFilePicker/), [`puter.ui.showFontPicker()`](/UI/showFontPicker/), and [`puter.ui.showColorPicker()`](/UI/showColorPicker/) never settling in a Puter window when the user closed the sign-up prompt the picker showed first. Closing the prompt counts as cancelling the picker.
+- Fixed [`puter.ui.setMenubar()`](/UI/setMenubar/) in a Puter window keeping the first menubar an app set. Each call replaces the menubar.
+- Fixed [`puter.ui.socialShare()`](/UI/socialShare/) in a Puter window opening no dialog when called without `options`, and never settling. It resolves once the dialog is open.
+- Fixed puter.js throwing while it loads on a website whose URL has a `puter.parent_instance_id` parameter, which also left the page unable to take the token a sign-in popup sends back. Outside a Puter window, [`puter.ui.parentApp()`](/UI/parentApp/) returns `null`.
+- Fixed the deprecated `puter.perms.requestReadAppRootDir()` and `puter.perms.requestWriteAppRootDir()` prompting the user for another app's root directory, which an app can never get. They resolve `undefined` without a prompt, as [`puter.perms.request('appRootDir')`](/Perms/request/) refuses it.
+- Fixed [`puter.kv.list()`](/KV/list/) trimming whitespace from the start and end of `pattern`, which made `todo ` also match `todos` and kept keys that start with a space out of prefix listings. Whitespace is part of the prefix, so a space followed by `*` lists only keys that start with a space, and only a pattern made of spaces matches every key.
+- Fixed [`me.puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) whose first request finished without waiting for it. Deploy the worker again to get the fix.
+- Fixed [`puter.ai.listModels()`](/AI/listModels/), [`puter.fs.stat()`](/FS/stat/), [`puter.fs.readdir()`](/FS/readdir/), and [`puter.auth.getUser()`](/Auth/getUser/) never settling in a [worker](/Workers/) or another Cloudflare Worker when an earlier request ended before the same call finished. Deploy the worker again to get the fix.
 
 ## December 4, 2026
 

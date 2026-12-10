@@ -653,7 +653,8 @@ describe('confinement to the region', () => {
                     }),
                 ),
             ).toEqual(
-                pattern === ':*'
+                // Spaces before `*` are part of the prefix.
+                pattern === ':*' || pattern === '  *'
                     ? { items: [], total: 0 }
                     : { items: ['in'], total: 1 },
             );

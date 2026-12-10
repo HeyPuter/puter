@@ -20,9 +20,8 @@
 import type { Actor } from '../../../core/actor.js';
 import { isSystemActor } from '../../../core/actor.js';
 
-// OpenAI and Meta both document `safety_identifier` at 64 characters; Azure
-// mirrors OpenAI's contract. xAI documents no cap, so 64 is a safe default
-// there. Z.AI's `user_id` allows 6-128, so ZAIProvider passes a larger cap.
+// OpenAI and Meta both document `safety_identifier` at 64 characters. xAI
+// documents no cap, so 64 is a safe default there. Z.AI's `user_id` allows 6-128, so ZAIProvider passes a larger cap.
 const DEFAULT_MAX_LENGTH = 64;
 
 // A truncated app uid shorter than this could collide with another app's, so

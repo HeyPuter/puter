@@ -120,6 +120,19 @@ const senderAuthHeaderLine = (
 };
 
 /**
+ * `head` without the lines before its first field that start with a space or
+ * tab. Nothing precedes them, but put after a header they would continue it.
+ */
+const withoutLeadingFolds = (head: Buffer): Buffer => {
+    let at = 0;
+    while (head[at] === 0x20 || head[at] === 0x09) {
+        const lf = head.indexOf(0x0a, at);
+        at = lf === -1 ? head.length : lf + 1;
+    }
+    return at === 0 ? head : head.subarray(at);
+};
+
+/**
  * `head` with every copy of {@link SENDER_AUTH_HEADER} removed and, given an
  * outcome, ours put first in the block's own line ending. Every path that files
  * mail into a mailbox stamps it here. Returns `head` itself when nothing
@@ -135,7 +148,10 @@ export function stampSenderAuth(
         ? senderAuthHeaderLine(outcome, lineEndingOf(head), source)
         : null;
     return line
-        ? Buffer.concat([Buffer.from(line, 'latin1'), stripped])
+        ? Buffer.concat([
+              Buffer.from(line, 'latin1'),
+              withoutLeadingFolds(stripped),
+          ])
         : stripped;
 }
 

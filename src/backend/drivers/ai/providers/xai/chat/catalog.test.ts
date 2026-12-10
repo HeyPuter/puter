@@ -91,7 +91,7 @@ describe('XAI_CHAT_MODELS (curated fallback)', () => {
         }
     });
 
-    it('leaves the shared curated list (mirrored by Azure) untouched', () => {
+    it('leaves the shared curated list untouched', () => {
         expect(XAI_MODELS.every((m) => m.long_context_pricing)).toBe(true);
         expect(XAI_MODELS.some((m) => m.pricingOverrides)).toBe(false);
     });

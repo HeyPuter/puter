@@ -233,6 +233,27 @@ const mergeUsageMax = (acc: any, next: any): any => {
     return out;
 };
 
+/**
+ * An iteration's cache writes by lifetime. As at the top level, writes the
+ * reported split doesn't cover are 5m writes.
+ */
+const iterationCacheWrites = (it: {
+    cache_creation_input_tokens?: number | null;
+    cache_creation?: {
+        ephemeral_5m_input_tokens?: number | null;
+        ephemeral_1h_input_tokens?: number | null;
+    } | null;
+}) => {
+    const write1h = it?.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+    return {
+        write5m: Math.max(
+            it?.cache_creation?.ephemeral_5m_input_tokens ?? 0,
+            (it?.cache_creation_input_tokens ?? 0) - write1h,
+        ),
+        write1h,
+    };
+};
+
 /** One raw Anthropic `usage.iterations[]` entry → `UsageDetails` shape. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const iterationDetails = (it: any) => ({
@@ -241,11 +262,8 @@ const iterationDetails = (it: any) => ({
     inputTokens: it?.input_tokens ?? 0,
     outputTokens: it?.output_tokens ?? 0,
     cacheReadTokens: it?.cache_read_input_tokens ?? 0,
-    cacheWrite5mTokens:
-        it?.cache_creation?.ephemeral_5m_input_tokens ??
-        it?.cache_creation_input_tokens ??
-        0,
-    cacheWrite1hTokens: it?.cache_creation?.ephemeral_1h_input_tokens ?? 0,
+    cacheWrite5mTokens: iterationCacheWrites(it).write5m,
+    cacheWrite1hTokens: iterationCacheWrites(it).write1h,
 });
 
 /** The raw Anthropic usage fields `#meter` reads. */
@@ -1742,11 +1760,9 @@ export class ClaudeProvider implements IChatProvider {
             if (it.type === 'message') continue; // already in the top level
             if (it.type === 'advisor_message') {
                 advisorInput += it.input_tokens ?? 0;
-                advisorW5m +=
-                    it.cache_creation?.ephemeral_5m_input_tokens ??
-                    it.cache_creation_input_tokens ??
-                    0;
-                advisorW1h += it.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+                const writes = iterationCacheWrites(it);
+                advisorW5m += writes.write5m;
+                advisorW1h += writes.write1h;
                 advisorRead += it.cache_read_input_tokens ?? 0;
                 advisorOutput += it.output_tokens ?? 0;
                 advisorModelId ??= it.model;
@@ -1754,13 +1770,9 @@ export class ClaudeProvider implements IChatProvider {
             }
             // compaction and any other iteration type: billed at executor rates.
             exec.input_tokens += it.input_tokens ?? 0;
-            // As at the top level: writes the split doesn't cover bill at 5m.
-            const write1h = it.cache_creation?.ephemeral_1h_input_tokens ?? 0;
-            exec.ephemeral_5m_input_tokens += Math.max(
-                it.cache_creation?.ephemeral_5m_input_tokens ?? 0,
-                (it.cache_creation_input_tokens ?? 0) - write1h,
-            );
-            exec.ephemeral_1h_input_tokens += write1h;
+            const writes = iterationCacheWrites(it);
+            exec.ephemeral_5m_input_tokens += writes.write5m;
+            exec.ephemeral_1h_input_tokens += writes.write1h;
             exec.cache_read_input_tokens += it.cache_read_input_tokens ?? 0;
             exec.output_tokens += it.output_tokens ?? 0;
         }

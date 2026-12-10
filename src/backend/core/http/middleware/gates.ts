@@ -227,6 +227,15 @@ export const requireNonAccessTokenGate = (): RequestHandler =>
 /** Built-in admin usernames that always pass `adminOnly`. */
 export const DEFAULT_ADMIN_USERNAMES = ['admin', 'system'] as const;
 
+const BUILT_IN_ADMIN_USERNAMES: ReadonlySet<string> = new Set(
+    DEFAULT_ADMIN_USERNAMES,
+);
+
+/** Whether `username` names a built-in admin account, in any casing. */
+export const isBuiltInAdmin = (username: unknown): boolean =>
+    typeof username === 'string' &&
+    BUILT_IN_ADMIN_USERNAMES.has(username.toLowerCase());
+
 /**
  * Reject unless the username is `admin`, `system`, or one of `extras`, and the
  * actor carries no app anywhere in its token chain (`effectiveApp`). With

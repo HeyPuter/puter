@@ -654,7 +654,6 @@ const OPTION_NAMES = [
 const key = { apiKey: 'fuzz-key' };
 const providers = {
     claude: key,
-    'azure-openai': { ...key, apiURL: 'https://azure.upstream.test/openai' },
     'openai-completion': key,
     gemini: key,
     meta: key,
@@ -768,8 +767,6 @@ describe('ChatCompletionDriver seeded fuzzing', () => {
     it('covers every configured provider', () => {
         expect([...routes.keys()].sort()).toEqual([
             'alibaba',
-            'azure-openai',
-            'azure-openai-responses',
             'byteplus',
             'claude',
             'deepseek',

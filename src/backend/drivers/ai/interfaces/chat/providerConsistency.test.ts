@@ -52,8 +52,6 @@ import {
 } from './utils/normalizeToOpenAI.js';
 
 import { AlibabaProvider } from '../../providers/alibaba/chat/AlibabaProvider.js';
-import { AzureChatProvider } from '../../providers/azure/chat/AzureChatProvider.js';
-import { AzureResponsesProvider } from '../../providers/azure/chat/AzureResponsesProvider.js';
 import { BytePlusProvider } from '../../providers/byteplus/chat/BytePlusProvider.js';
 import { ClaudeProvider } from '../../providers/claude/chat/ClaudeProvider.js';
 import { DeepSeekProvider } from '../../providers/deepseek/chat/DeepSeekProvider.js';
@@ -187,24 +185,6 @@ const PROVIDERS: ProviderCase[] = [
         dialect: 'chat',
         make: () =>
             new AlibabaProvider({ apiKey: 'k' } as never, metering()),
-    },
-    {
-        name: 'azure-chat',
-        dialect: 'chat',
-        make: () =>
-            new AzureChatProvider(metering(), {
-                apiKey: 'k',
-                apiURL: 'https://azure.test',
-            }),
-    },
-    {
-        name: 'azure-responses',
-        dialect: 'responses',
-        make: () =>
-            new AzureResponsesProvider(metering(), {
-                apiKey: 'k',
-                apiURL: 'https://azure.test',
-            }),
     },
     {
         name: 'byteplus',

@@ -160,13 +160,9 @@ export const selectServiceSpeed = (
                   : 'default';
     if (
         speed === 'standard' &&
-        [
-            'openai-completion',
-            'openai-responses',
-            'azure-openai',
-            'azure-openai-responses',
-            'openrouter',
-        ].includes(provider ?? '')
+        ['openai-completion', 'openai-responses', 'openrouter'].includes(
+            provider ?? '',
+        )
     )
         request.service_tier = 'default';
     const selectedCosts =

@@ -21,6 +21,7 @@ import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import { setupTestServer } from '../../testUtil.ts';
+import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import { PuterServer } from '../../server.ts';
 
 describe('UserAccountService', () => {
@@ -825,12 +826,6 @@ describe('UserAccountService', () => {
         // than whatever the failed step leaves behind.
         it.each([
             {
-                step: 'file cleanup',
-                target: () => server.services.fs,
-                method: 'removeAllForUser',
-                warning: '[cascade-delete-user] fs cleanup failed:',
-            },
-            {
                 step: 'site cleanup',
                 target: () => server.stores.subdomain,
                 method: 'listByUserId',
@@ -1032,6 +1027,489 @@ describe('UserAccountService', () => {
                     clean_email: email,
                 }),
             ).resolves.toBeTruthy();
+        });
+    });
+
+    describe('requestDelete', () => {
+        const withFiles = async () => {
+            const user = await seedUser();
+            await generateDefaultFsentries(
+                server.clients.db,
+                server.stores.user,
+                user,
+            );
+            await server.services.fs.write(user.id, {
+                fileMetadata: {
+                    path: `/${user.username}/Documents/a.txt`,
+                    size: 1,
+                    contentType: 'text/plain',
+                },
+                fileContent: 'a',
+            });
+            return user;
+        };
+        const fresh = (userId: number) =>
+            server.stores.user.getById(userId, { cached: false, force: true });
+        const taskOf = async (userId: number) =>
+            (
+                await server.clients.db.pread(
+                    "SELECT * FROM `background_tasks` WHERE `kind` = 'user.delete' AND `subject` = ?",
+                    [String(userId)],
+                )
+            )[0];
+        const retryNow = (userId: number) =>
+            server.clients.db.write(
+                'UPDATE `background_tasks` SET `next_attempt_at` = 0 WHERE `subject` = ?',
+                [String(userId)],
+            );
+        const deletions = (userId: number) => {
+            const seen: unknown[] = [];
+            const listener = (_key: string, data: { user_id: number }) => {
+                if (data.user_id === userId) seen.push(data);
+            };
+            server.clients.event.on('user.delete', listener);
+            return {
+                seen,
+                off: () => server.clients.event.off('user.delete', listener),
+            };
+        };
+        const quiet = () => {
+            const error = vi
+                .spyOn(console, 'error')
+                .mockImplementation(() => {});
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            return () => {
+                error.mockRestore();
+                warn.mockRestore();
+            };
+        };
+
+        it('retires the account at once and leaves the teardown queued', async () => {
+            const user = await withFiles();
+            const sessionUuid = uuidv4();
+            await server.clients.db.write(
+                'INSERT INTO `sessions` (`uuid`, `user_id`, `created_at`, `last_activity`) VALUES (?, ?, ?, ?)',
+                [sessionUuid, user.id, Date.now(), Date.now()],
+            );
+
+            await server.services.userAccount.requestDelete(user.id);
+
+            expect(await fresh(user.id)).toMatchObject({
+                suspended_reason: 'pending_deletion',
+            });
+            expect(Boolean((await fresh(user.id))?.suspended)).toBe(true);
+            const [session] = await server.clients.db.pread(
+                'SELECT `revoked_at` FROM `sessions` WHERE `uuid` = ?',
+                [sessionUuid],
+            );
+            expect(session?.revoked_at).not.toBeNull();
+            expect(await taskOf(user.id)).toMatchObject({ attempts: 0 });
+            // Nothing is deleted in the request.
+            const files = await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE user_id = ?',
+                [user.id],
+            );
+            expect(files.length).toBeGreaterThan(0);
+        });
+
+        it('deletes the account in the background and announces it once', async () => {
+            const user = await withFiles();
+            const { seen, off } = deletions(user.id);
+
+            await server.services.userAccount.requestDelete(user.id);
+            await server.services.userAccount.requestDelete(user.id);
+            await server.services.backgroundTasks.sweep();
+            off();
+
+            expect(await fresh(user.id)).toBeNull();
+            expect(
+                await server.clients.db.pread(
+                    'SELECT id FROM fsentries WHERE user_id = ?',
+                    [user.id],
+                ),
+            ).toEqual([]);
+            expect(seen).toEqual([
+                expect.objectContaining({
+                    user_id: user.id,
+                    user_uuid: user.uuid,
+                }),
+            ]);
+            expect(await taskOf(user.id)).toBeUndefined();
+        });
+
+        it('queues the teardown first, so a request that dies before suspending is finished by the task', async () => {
+            const user = await withFiles();
+            const died = vi
+                .spyOn(server.stores.user, 'update')
+                .mockRejectedValueOnce(new Error('request died'));
+
+            await expect(
+                server.services.userAccount.requestDelete(user.id),
+            ).rejects.toThrow('request died');
+            died.mockRestore();
+
+            expect((await fresh(user.id))?.suspended_reason).not.toBe(
+                'pending_deletion',
+            );
+            expect(await taskOf(user.id)).toMatchObject({ attempts: 0 });
+
+            const update = vi.spyOn(server.stores.user, 'update');
+            await server.services.backgroundTasks.sweep('user.delete');
+            // The task retired the account itself before deleting anything.
+            expect(update).toHaveBeenCalledWith(
+                user.id,
+                expect.objectContaining({
+                    suspended_reason: 'pending_deletion',
+                }),
+            );
+            update.mockRestore();
+            expect(await fresh(user.id)).toBeNull();
+        });
+
+        it('goes no further once the task is told to stop', async () => {
+            const user = await withFiles();
+            const stop = new AbortController();
+            stop.abort(new Error('run budget spent'));
+
+            await expect(
+                server.services.userAccount.cascadeDelete(user.id, {
+                    signal: stop.signal,
+                    state: null,
+                    saveState: async () => {},
+                }),
+            ).rejects.toThrow('run budget spent');
+
+            // Retired, with its files and its row still to go.
+            expect(await fresh(user.id)).toMatchObject({
+                suspended_reason: 'pending_deletion',
+            });
+            expect(
+                (
+                    await server.clients.db.pread(
+                        'SELECT id FROM fsentries WHERE user_id = ?',
+                        [user.id],
+                    )
+                ).length,
+            ).toBeGreaterThan(0);
+        });
+
+        it('does nothing for an account that is already gone', async () => {
+            await server.services.userAccount.requestDelete(987_654_321);
+
+            expect(await taskOf(987_654_321)).toBeUndefined();
+        });
+
+        it('keeps the account, still retired, while a file cannot be deleted', async () => {
+            const user = await withFiles();
+            const { seen, off } = deletions(user.id);
+            const deleteObjects = vi
+                .spyOn(server.stores.s3Object, 'deleteObjects')
+                .mockImplementation(async (input) => input.objectKeys);
+            const restore = quiet();
+
+            await server.services.userAccount.requestDelete(user.id);
+            await server.services.backgroundTasks.sweep();
+            deleteObjects.mockRestore();
+            restore();
+
+            expect(await fresh(user.id)).toMatchObject({
+                suspended_reason: 'pending_deletion',
+            });
+            expect(seen).toEqual([]);
+            expect(await taskOf(user.id)).toMatchObject({
+                attempts: 1,
+                last_error: 'Some files could not be deleted',
+            });
+            // Nothing lifts the suspension in the meantime.
+            await expect(
+                server.stores.user.update(user.id, {
+                    suspended: 0,
+                    suspended_at: null,
+                    suspended_reason: null,
+                }),
+            ).rejects.toMatchObject({ statusCode: 409 });
+            expect(
+                await server.stores.user.claimSuspension(user.id, {
+                    reason: 'other',
+                    replaceable: ['pending_deletion'],
+                }),
+            ).toBe(false);
+
+            // Storage is back.
+            await retryNow(user.id);
+            await server.services.backgroundTasks.sweep();
+            off();
+            expect(await fresh(user.id)).toBeNull();
+            expect(seen).toHaveLength(1);
+        });
+
+        it('finishes from what it saved when it stopped right after the row delete', async () => {
+            const user = await withFiles();
+            const app = await server.stores.app.create(
+                {
+                    name: `ua-app-${uuidv4().slice(0, 8)}`,
+                    title: 'Doomed',
+                    index_url: `https://${uuidv4()}.example.test`,
+                },
+                { ownerUserId: user.id },
+            );
+            const { seen, off } = deletions(user.id);
+            const stop = vi
+                .spyOn(server.stores.permission, 'markUserUserPermsChanged')
+                .mockRejectedValueOnce(new Error('node died'));
+            const restore = quiet();
+
+            await server.services.userAccount.requestDelete(user.id);
+            await server.services.backgroundTasks.sweep();
+            stop.mockRestore();
+            restore();
+
+            // The row is gone, with its apps, and nobody was told yet.
+            expect(await fresh(user.id)).toBeNull();
+            expect(seen).toEqual([]);
+            expect(await taskOf(user.id)).toMatchObject({ attempts: 1 });
+
+            await retryNow(user.id);
+            await server.services.backgroundTasks.sweep();
+            off();
+
+            expect(seen).toEqual([
+                {
+                    user_id: user.id,
+                    user_uuid: user.uuid,
+                    stripe_customer_id: null,
+                    appUids: [app.uid],
+                },
+            ]);
+            expect(await taskOf(user.id)).toBeUndefined();
+        });
+
+        const listen = (
+            key: 'user.deleting' | 'user.delete' | 'thumbnail.discarded',
+        ) => {
+            const seen: Array<Record<string, unknown>> = [];
+            const listener = (_key: string, data: Record<string, unknown>) => {
+                seen.push(data);
+            };
+            server.clients.event.on(key, listener as never);
+            return {
+                seen,
+                off: () => server.clients.event.off(key, listener as never),
+            };
+        };
+
+        it('stops billing before the files, once, while a file cannot be deleted', async () => {
+            const user = await withFiles();
+            installSeatStub(server as never, [user.id]);
+            const capture = vi
+                .spyOn(server.services.team as never, 'captureSeatForBilling')
+                .mockResolvedValue({
+                    team_uid: `team-${uuidv4()}`,
+                    owner_user_id: 1,
+                    user_id: user.id,
+                    user_uuid: user.uuid,
+                    username: user.username,
+                });
+            const seatDeleted = vi.spyOn(
+                server.services.team as never,
+                'emitSeatDeleted',
+            );
+            const stopping = listen('user.deleting');
+            const { seen, off } = deletions(user.id);
+            const deleteObjects = vi
+                .spyOn(server.stores.s3Object, 'deleteObjects')
+                .mockImplementation(async (input) => input.objectKeys);
+            const restore = quiet();
+            try {
+                await server.services.userAccount.requestDelete(user.id);
+                await server.services.backgroundTasks.sweep();
+
+                expect(
+                    stopping.seen.filter((data) => data.user_id === user.id),
+                ).toEqual([
+                    expect.objectContaining({
+                        user_id: user.id,
+                        user_uuid: user.uuid,
+                    }),
+                ]);
+                expect(seatDeleted).toHaveBeenCalledTimes(1);
+                expect(seen).toEqual([]);
+
+                deleteObjects.mockRestore();
+                await retryNow(user.id);
+                await server.services.backgroundTasks.sweep();
+
+                expect(await fresh(user.id)).toBeNull();
+                expect(seen).toHaveLength(1);
+                expect(
+                    stopping.seen.filter((data) => data.user_id === user.id),
+                ).toHaveLength(1);
+                expect(seatDeleted).toHaveBeenCalledTimes(1);
+            } finally {
+                deleteObjects.mockRestore();
+                capture.mockRestore();
+                seatDeleted.mockRestore();
+                stopping.off();
+                off();
+                restore();
+            }
+        });
+
+        it('closes a seat it could not read before the files on a later run', async () => {
+            const user = await withFiles();
+            installSeatStub(server as never, [user.id]);
+            const seat = {
+                team_uid: `team-${uuidv4()}`,
+                owner_user_id: 1,
+                user_id: user.id,
+                user_uuid: user.uuid,
+                username: user.username,
+            };
+            const capture = vi
+                .spyOn(server.services.team as never, 'captureSeatForBilling')
+                .mockResolvedValueOnce(null as never)
+                .mockResolvedValue(seat as never);
+            const seatDeleted = vi.spyOn(
+                server.services.team as never,
+                'emitSeatDeleted',
+            );
+            const deleteObjects = vi
+                .spyOn(server.stores.s3Object, 'deleteObjects')
+                .mockImplementation(async (input) => input.objectKeys);
+            const restore = quiet();
+            try {
+                await server.services.userAccount.requestDelete(user.id);
+                await server.services.backgroundTasks.sweep();
+                expect(await fresh(user.id)).not.toBeNull();
+
+                deleteObjects.mockRestore();
+                await retryNow(user.id);
+                await server.services.backgroundTasks.sweep();
+
+                expect(await fresh(user.id)).toBeNull();
+                expect(
+                    seatDeleted.mock.calls.filter(([arg]) => arg !== null),
+                ).toEqual([[seat]]);
+            } finally {
+                deleteObjects.mockRestore();
+                capture.mockRestore();
+                seatDeleted.mockRestore();
+                restore();
+            }
+        });
+
+        it('deletes the files while billing cannot be stopped first', async () => {
+            const user = await withFiles();
+            let calls = 0;
+            const listener = (_key: string, data: { user_id: number }) => {
+                if (data.user_id !== user.id) return;
+                calls += 1;
+                throw new Error('billing provider down');
+            };
+            server.clients.event.on('user.deleting', listener);
+            const deleted = listen('user.delete');
+            const restore = quiet();
+            try {
+                await server.services.userAccount.requestDelete(user.id);
+                await server.services.backgroundTasks.sweep();
+
+                expect(calls).toBe(1);
+                expect(await fresh(user.id)).toBeNull();
+                expect(
+                    await server.clients.db.pread(
+                        'SELECT id FROM fsentries WHERE user_id = ?',
+                        [user.id],
+                    ),
+                ).toEqual([]);
+                // Which cancels again, and is retried until it succeeds.
+                expect(
+                    deleted.seen.filter((data) => data.user_id === user.id),
+                ).toHaveLength(1);
+            } finally {
+                server.clients.event.off('user.deleting', listener);
+                deleted.off();
+                restore();
+            }
+        });
+
+        it('deletes the thumbnails of the files it removes', async () => {
+            const user = await withFiles();
+            const url = `https://thumbnails.example/${uuidv4()}`;
+            await server.clients.db.write(
+                "UPDATE fsentries SET thumbnail = ? WHERE user_id = ? AND name = 'a.txt'",
+                [url, user.id],
+            );
+            const [file] = (await server.clients.db.pread(
+                "SELECT uuid FROM fsentries WHERE user_id = ? AND name = 'a.txt'",
+                [user.id],
+            )) as Array<{ uuid: string }>;
+            const discarded = listen('thumbnail.discarded');
+            try {
+                await server.services.userAccount.requestDelete(user.id);
+                await server.services.backgroundTasks.sweep();
+            } finally {
+                discarded.off();
+            }
+
+            expect(await fresh(user.id)).toBeNull();
+            expect(discarded.seen).toEqual([{ uuid: file!.uuid, url }]);
+        });
+
+        it('keeps the account while a thumbnail cannot be deleted', async () => {
+            const user = await withFiles();
+            await server.clients.db.write(
+                "UPDATE fsentries SET thumbnail = ? WHERE user_id = ? AND name = 'a.txt'",
+                [`https://thumbnails.example/${uuidv4()}`, user.id],
+            );
+            const listener = () => {
+                throw new Error('thumbnail store down');
+            };
+            server.clients.event.on('thumbnail.discarded', listener);
+            const restore = quiet();
+            try {
+                await server.services.userAccount.requestDelete(user.id);
+                await server.services.backgroundTasks.sweep();
+            } finally {
+                server.clients.event.off('thumbnail.discarded', listener);
+                restore();
+            }
+
+            expect(await fresh(user.id)).not.toBeNull();
+            expect(await taskOf(user.id)).toMatchObject({
+                attempts: 1,
+                last_error: 'Some files could not be deleted',
+            });
+            await retryNow(user.id);
+            await server.services.backgroundTasks.sweep();
+            expect(await fresh(user.id)).toBeNull();
+        });
+
+        it('retries when a user.delete listener fails', async () => {
+            const user = await withFiles();
+            let calls = 0;
+            const listener = (_key: string, data: { user_id: number }) => {
+                if (data.user_id !== user.id) return;
+                calls += 1;
+                if (calls === 1) throw new Error('billing provider down');
+            };
+            server.clients.event.on('user.delete', listener);
+            const off = () => server.clients.event.off('user.delete', listener);
+            const restore = quiet();
+
+            await server.services.userAccount.requestDelete(user.id);
+            await server.services.backgroundTasks.sweep();
+            expect(await taskOf(user.id)).toMatchObject({
+                attempts: 1,
+                last_error: 'a user.delete listener failed',
+            });
+
+            await retryNow(user.id);
+            await server.services.backgroundTasks.sweep();
+            off();
+            restore();
+
+            expect(calls).toBe(2);
+            expect(await taskOf(user.id)).toBeUndefined();
         });
     });
 });

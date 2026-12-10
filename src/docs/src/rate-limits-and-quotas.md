@@ -30,6 +30,23 @@ When a quota has both a per-app and an all-apps number, both apply: one app can 
 
 Where a table shows three numbers, they are **paid / free / anonymous**. Paid is any subscription tier. Anonymous is a temporary (guest) account.
 
+### Workers
+
+A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors from one budget. That budget belongs to the worker. It's separate from the budget of the app the worker runs as and from the budgets of the account's other workers.
+
+A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
+
+- [AI](#ai) requests per 10 s and concurrent requests.
+- [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
+- [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
+- [All driver calls](#all-driver-calls).
+
+Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
+
+The OpenAI- and Anthropic-compatible endpoints are the exception. A worker's requests to them count against the account's budget, at the listed limits.
+
+Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget in the app, at the listed limits. Calls an [events worker](/Events/workers/) handler makes through `user` use the listed limits too.
+
 ## Usage credit
 
 Usage is charged against the account's monthly allowance at real cost.
@@ -379,6 +396,7 @@ Per minute unless stated:
 | Thumbnail read URLs | Valid for at least 6 days and 23 hours, refreshed hourly | Per URL |
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |
 | `revokeReadURL()` | 60/min | |
+| File download whose client stops reading | Closed after 2 minutes without reading | Per request |
 | File downloaded by [`showSaveFilePicker()`](/UI/showSaveFilePicker/) from a URL | 100 MiB, stopped after 60 s without data | Per call |
 
 Non-write operations (mkdir/shortcut/move/delete) inside a legacy `/batch` request also count against the Mutations limits above.
@@ -513,11 +531,14 @@ The last two apply to an `fs:` permission request for a path that doesn't exist 
 | Failed sign-ins | 10 per 15 min | Per account being signed into |
 | Failed sign-ins | 50 per 15 min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
+| Wrong two-factor codes | 10 per 30 min | Per account being signed into |
 | Lock timeout | Up to 1 hour | Per lock |
 
 Successful sign-ins don't count. Over either sign-in limit, `dav` answers `429` until the window passes, even for the right password, so a client retrying a stale password keeps itself locked out: fix the password, then wait. This only affects `dav`; the desktop, the API and `puter.auth` keep working.
 
 Wrong passwords on `dav` have a per-account limit of their own. Once either window is spent, a password sign-in on `dav` answers `429` whatever the password, until the window passes or the password changes. An IP address that has already signed in to the account on `dav` with its current password can still sign in, and an account with no email address is never held by this limit. A sign-in refused this way counts toward the per-IP failed sign-in limit only. Wrong passwords on `dav` don't count toward the account's [wrong-password limit](#sign-in) for signing in to Puter, but while that limit is spent, `dav` answers `429` the same way.
+
+On an account with two-factor authentication, the 6-digit code after the password counts toward the account's [wrong two-factor code limit](#sign-in), which the sign-in screen uses too. While that limit is spent, `dav` answers `429` for every code, and so does the sign-in screen. A code that `dav` accepted in the last 30 seconds is the exception. It's accepted again with the same password, without being checked or counted, so a client that sends many requests at once isn't refused. A new password or a new authenticator ends this.
 
 A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
 
@@ -544,6 +565,7 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 Only wrong passwords and wrong codes count toward the per-account limits; a right one costs nothing. A sign-in through a provider makes two requests, one when it starts and one when the provider sends the browser back.
 
 - **Wrong passwords.** Once either window is spent, password sign-in to that account answers `429` with `errorCode: "login_locked"` and `action: "reset_password"`, even for the right password, until the window passes. A browser that has signed in to the account before can still sign in, so the owner isn't locked out by someone else's guesses. Any new password ends the lockout at once, whether the owner changes it, resets it by email, or a team admin sets it. The owner is emailed when a lockout starts. An account with no email address is never locked, since it has no way to reset its password.
+- **Wrong two-factor or recovery codes.** On an account with two-factor authentication, codes entered when signing in, over WebDAV, when confirming your identity before a sensitive change, when changing the email address, when turning two-factor off, and when testing the authenticator all count toward the same limit. Once it's spent, each of them answers `429` until the window passes, even for the right code. The one exception is a code that WebDAV accepted in the last 30 seconds, described under [WebDAV](#webdav). Codes entered while setting up two-factor authentication don't count.
 - **Email confirmation codes.** A code older than an hour answers `400` with `code: "confirmation_code_expired"`; send a new one. Over the wrong-code limit, confirming answers `429` until the window passes, even for the right code. Sending a new code doesn't reset the count.
 
 ### Sites and workers
@@ -962,6 +984,10 @@ When the holder's balance runs out, deliveries stop and persistent subscriptions
 
 The relay checks a token with Puter each time it opens a connection, at most **300 checks/min** per account. Every token an account creates counts toward that one limit. A connection over the limit is refused the same way as one with an invalid token.
 
+Traffic through the relay costs $0.25 per GiB in each direction and is billed to the user the token belongs to. When that user's balance runs out, the relay closes their sockets within about a minute and refuses new ones. After a top-up, new sockets connect again within about a minute.
+
+The relay also closes sockets that are still sending or receiving data after the account is suspended or deleted. It closes them within about a minute. When the session that created a token ends, the token can't open a new connection to the relay. A connection that's already open keeps working, and the page can keep opening sockets on it.
+
 ### Peer connections
 
 | Limit                          | Paid | Free | Anonymous |
@@ -988,7 +1014,7 @@ An account can also hold at most **150** open connections from one origin, so a 
 
 ### All driver calls
 
-Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping.
+Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. For a [worker](#workers) it's 16,000 calls/min.
 
 JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
 

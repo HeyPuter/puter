@@ -574,3 +574,136 @@ describe('a link naming an account', () => {
         });
     });
 });
+
+describe('logging out of a temporary account', () => {
+    const bootAsTempUser = async () => {
+        // Each boot adds its own listener; keep only this one.
+        jQuery(document).off('logout');
+        await boot();
+        window.user = { ...window.user, is_temp: true };
+        requests = [];
+    };
+
+    it('keeps the account when the save window closes without saving', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
+        await bootAsTempUser();
+        UIAlert.mockClear().mockResolvedValueOnce('save_account');
+        UIWindowSaveAccount.mockReset().mockResolvedValueOnce(false);
+
+        window.logout();
+        await settle();
+
+        expect(UIWindowSaveAccount).toHaveBeenCalledTimes(1);
+        expect(count('POST gui/logout')).toBe(0);
+        expect(window.user?.uuid).toBe(USER.uuid);
+    });
+
+    it.each([
+        ['closes the save window', 'save_account'],
+        ['picks Cancel', undefined],
+    ])('leaves the stored token and cache alone when the user %s', async (_, choice) => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
+        await bootAsTempUser();
+        const stored = localStorage.getItem('auth_token_v2');
+        UIAlert.mockClear().mockResolvedValueOnce(choice);
+        UIWindowSaveAccount.mockReset().mockResolvedValueOnce(false);
+        const flushes = vi.spyOn(puter._cache, 'flushall');
+        const removals = vi.spyOn(Storage.prototype, 'removeItem');
+        let removed;
+        try {
+            window.logout();
+            await settle();
+            removed = removals.mock.calls.map(([key]) => key);
+        } finally {
+            removals.mockRestore();
+            flushes.mockRestore();
+        }
+
+        expect(stored).toBeTruthy();
+        expect(localStorage.getItem('auth_token_v2')).toBe(stored);
+        expect(removed).toEqual([]);
+        expect(flushes).not.toHaveBeenCalled();
+    });
+
+    it('logs the saved account out once', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        const { default: UIWindowSaveAccount } = await import('./UI/UIWindowSaveAccount.js');
+        await bootAsTempUser();
+        UIAlert.mockClear().mockResolvedValueOnce('save_account');
+        UIWindowSaveAccount.mockReset().mockImplementationOnce(async () => {
+            window.user = { ...window.user, is_temp: false };
+            return true;
+        });
+
+        window.logout();
+        await settle();
+
+        expect(count('POST gui/logout')).toBe(1);
+    });
+
+    it('asks once and logs out once when the user picks Log out', async () => {
+        const { default: UIAlert } = await import('./UI/UIAlert.js');
+        await bootAsTempUser();
+        UIAlert.mockClear().mockResolvedValueOnce('log_out');
+
+        window.logout();
+        await settle();
+
+        expect(UIAlert).toHaveBeenCalledTimes(1);
+        expect(count('POST gui/logout')).toBe(1);
+        expect(localStorage.getItem('auth_token_v2')).toBeNull();
+    });
+});
+
+describe('a link token the server refuses at boot', () => {
+    const DEAD = guiToken({ session: 'dead0000-0000-4000-8000-000000000004' });
+    // The token each /whoami was asked with; it goes over XHR, so read the SDK's.
+    let whoamiTokens;
+    const refuseDead = (user) => {
+        whoamiTokens = [];
+        routes['/whoami'] = () => {
+            whoamiTokens.push(globalThis.puter.authToken);
+            return globalThis.puter.authToken === DEAD
+                ? [401, { code: 'token_auth_failed' }]
+                : [200, { ...user }];
+        };
+    };
+
+    it('boots with the stored temporary account and drops the token from the URL', async () => {
+        const tempUser = { ...USER, is_temp: true };
+        refuseDead(tempUser);
+        jQuery(document).off('logout');
+        const puter = await boot({
+            url: `/?auth_token=${DEAD}`,
+            beforeInit: () => {
+                window.user = tempUser;
+            },
+        });
+
+        expect([...new Set(whoamiTokens)]).toEqual([DEAD, STORED]);
+        expect(puter.authToken).toBe(STORED);
+        expect(localStorage.getItem('auth_token_v2')).toBe(STORED);
+        expect(new URLSearchParams(location.search).has('auth_token')).toBe(false);
+        expect(dashboard.calls).toMatchObject([{ user: USER.uuid, url: '/' }]);
+    });
+
+    it('asks a browser with no session to sign in, without a temporary account', async () => {
+        const { default: UIAuthLogin } = await import('./UI/Auth/UIAuthLogin.js');
+        UIAuthLogin.mockClear();
+        refuseDead(USER);
+        routes['/get-gui-token'] = () => [401, { code: 'token_auth_failed' }];
+        await boot({
+            url: `/?auth_token=${DEAD}`,
+            signedOut: true,
+            beforeInit: () => {
+                window.first_visit_ever = true;
+            },
+        });
+
+        expect(UIAuthLogin).toHaveBeenCalledTimes(1);
+        expect(count('POST gui/signup')).toBe(0);
+        expect(localStorage.getItem('auth_token_v2')).toBeNull();
+    });
+});

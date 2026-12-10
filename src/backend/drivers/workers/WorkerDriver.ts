@@ -521,6 +521,24 @@ export class WorkerDriver extends PuterDriver {
                 'conflict',
             );
         }
+        // A row whose app is gone is going with it. Deployed with no app, the
+        // app's code would get a token with the whole account's reach. Asked
+        // of the primary: a cache or replica can still hold a deleted app.
+        if (
+            existingSub &&
+            !boundApp &&
+            existingSub.app_owner !== null &&
+            existingSub.app_owner !== undefined
+        ) {
+            const appExists = await this.stores.app.existsOnPrimary(
+                Number(existingSub.app_owner),
+            );
+            if (!appExists) {
+                throw new HttpError(404, 'Worker not found', {
+                    legacyCode: 'not_found',
+                });
+            }
+        }
 
         this.#requireCfConfig();
 
@@ -1329,11 +1347,14 @@ export class WorkerDriver extends PuterDriver {
             return await selfBinding();
         }
 
-        const app = await this.stores.app.getByUid(requestedAppUid);
+        let app = await this.stores.app.getByUid(requestedAppUid);
         if (!ownApp) {
-            // Root session: unchanged: bind to whatever it names. An unknown
-            // uid still mints a token, as it did before, and simply leaves the
-            // subdomain row unowned by any app.
+            // Root session: bind to whatever it names. A miss is asked of the
+            // primary, since a binding with no id leaves the row unowned by
+            // any app. A uid unknown there still mints a token.
+            app ??= await this.stores.app.getByUid(requestedAppUid, {
+                primary: true,
+            });
             return {
                 uid: requestedAppUid,
                 id: app?.id,

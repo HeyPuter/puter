@@ -1,4 +1,4 @@
-import { fetchUrl } from '../../lib/networkUtils.js';
+import { dropsUnfinishedWork, fetchUrl } from '../../lib/networkUtils.js';
 
 /** @typedef {import('./types.js').ChatModel} ChatModel */
 
@@ -56,7 +56,8 @@ export async function listModels (provider) {
         return provider ? models.filter(model => model.provider === provider) : models;
     };
     const entry = {
-        expires: Infinity,
+        // Joined while it loads, except where the load may never finish.
+        expires: dropsUnfinishedWork() ? 0 : Infinity,
         promise: load().catch(error => {
             if (error instanceof TypeError) {
                 throw { message: 'Failed to fetch model catalogue.', code: error.code ?? 'network_error' };

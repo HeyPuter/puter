@@ -189,6 +189,7 @@ export const setupTestServer = async (
             ? `http://api.${config.domain}:${config.port}`
             : config.origin;
     }
+    config.origin ??= `${config.protocol ?? 'http'}://${config.domain ?? '127.0.0.1'}`;
 
     let pgMockClient: PgMockPostgresHarness | undefined;
     if (usesPgMockPostgres(config)) {

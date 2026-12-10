@@ -32,6 +32,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
 import {
+    S3_BODY_IDLE_TIMEOUT_MS,
     S3_IDLE_SOCKET_TIMEOUT_MS,
     S3Client,
     withPresignHeadroom,
@@ -687,5 +688,77 @@ describe('S3Client — pooled connections', () => {
         await client.headBucket('bucket');
 
         expect(seen).toEqual({ connections: 2, hangUps: 0 });
+    }, 15_000);
+});
+
+describe('S3Client — streaming a response body', () => {
+    let server: Server;
+    let client: S3Client;
+    let requests = 0;
+    let respond: (res: import('node:http').ServerResponse) => void;
+
+    beforeEach(async () => {
+        requests = 0;
+        server = createServer((_req, res) => {
+            requests++;
+            respond(res);
+        });
+        await new Promise<void>((resolve) =>
+            server.listen(0, '127.0.0.1', resolve),
+        );
+        const { port } = server.address() as AddressInfo;
+        client = new S3Client({
+            port: 0,
+            extensions: [],
+            s3: {
+                s3Config: {
+                    endpoint: `http://127.0.0.1:${port}`,
+                    accessKeyId: 'fakeAccessKeyId',
+                    secretAccessKey: 'fakeSecretAccessKey',
+                    region: 'us-west-2',
+                    forcePathStyle: true,
+                },
+            },
+        } as unknown as IConfig);
+        await client.onServerStart();
+    });
+
+    afterEach(async () => {
+        await client.onServerShutdown();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const read = async () => {
+        const result = await client
+            .get()
+            .send(new GetObjectCommand({ Bucket: 'bucket', Key: 'a.bin' }));
+        return result.Body?.transformToString();
+    };
+
+    // What a reader that stops reading looks like from the connection: the
+    // body goes quiet partway through.
+    it('keeps a body that goes quiet mid-stream for longer than the socket timeout', async () => {
+        respond = (res) => {
+            res.writeHead(200, { 'content-length': '10' });
+            res.write('hello');
+            setTimeout(() => res.end('world'), 6_000);
+        };
+
+        expect(await read()).toBe('helloworld');
+        expect(requests).toBe(1);
+    }, 15_000);
+
+    it('still gives up on a response whose headers do not arrive in time', async () => {
+        respond = (res) => {
+            if (requests === 1) return;
+            res.writeHead(200, { 'content-length': '2' });
+            res.end('ok');
+        };
+        const started = Date.now();
+
+        expect(await read()).toBe('ok');
+        expect(requests).toBe(2);
+        expect(Date.now() - started).toBeLessThan(S3_BODY_IDLE_TIMEOUT_MS);
     }, 15_000);
 });

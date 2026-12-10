@@ -46,6 +46,18 @@ afterEach(() => {
     delete globalThis.puter;
 });
 
+describe('ui.parentApp on a website', () => {
+    it('is null even with a parent instance id in the URL', () => {
+        const logger = { info: () => {}, fields: () => logger };
+        const ui = new UIModule(
+            { env: 'web', authToken: null, APIOrigin: 'https://api.test', appID: 'app-1', util: {}, logger },
+            { appInstanceID: 'instance-1', parentInstanceID: 'parent-1' },
+        );
+
+        expect(ui.parentApp()).toBeNull();
+    });
+});
+
 describe('ui.alert on a website', () => {
     it('shows the message and resolves to the value of the button clicked', async () => {
         const result = makeUI().alert('Delete it?', [

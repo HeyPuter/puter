@@ -31,8 +31,7 @@ export const XAI_BASE_URL = 'https://api.x.ai/v1';
 /** One entry of `GET /v1/language-models`; every field is untrusted. */
 export type XaiLanguageModel = Record<string, unknown>;
 
-// xAI's long-context tier starts at the threshold, not past it. Azure mirrors
-// `XAI_MODELS` with its own semantics, so the conversion happens here.
+// xAI's long-context tier starts at the threshold, not past it.
 const inclusiveLongContext = ({
     long_context_pricing: tier,
     ...model

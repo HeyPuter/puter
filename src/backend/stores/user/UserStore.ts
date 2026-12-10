@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { HttpError } from '../../core/http/index.js';
 import { chunk } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
 import { cleanEmail, isSameAddress } from '../../util/email.js';
@@ -153,6 +154,11 @@ const fitsUserColumn = (column: string, value: string): boolean => {
     const charset = NARROW_USER_COLUMNS.get(column);
     return charset === undefined || fitsCharset(value, charset);
 };
+/** `suspended_reason` of an account whose deletion is under way. */
+export const PENDING_DELETION_REASON = 'pending_deletion';
+const SUSPENSION_COLUMNS = ['suspended', 'suspended_at', 'suspended_reason'];
+const NOT_PENDING_DELETION = `(\`suspended_reason\` IS NULL OR \`suspended_reason\` <> '${PENDING_DELETION_REASON}')`;
+
 const USER_BOOLEAN_COLUMNS: ReadonlySet<string> = new Set([
     'requires_email_confirmation',
     'email_confirmed',
@@ -289,7 +295,17 @@ export class UserStore extends PuterStore {
             (id): id is number => typeof id === 'number',
         );
         return this.#cache.getMany('id', numericIds, (missing, primary) =>
-            this.#readByIds(missing, primary),
+            this.#readBy('id', missing, primary),
+        );
+    }
+
+    /** {@link getByIds}, by uuid. */
+    async getByUuids(uuids: string[]): Promise<Map<string, UserRow>> {
+        const stringUuids = (Array.isArray(uuids) ? uuids : []).filter(
+            (uuid): uuid is string => typeof uuid === 'string',
+        );
+        return this.#cache.getMany('uuid', stringUuids, (missing, primary) =>
+            this.#readBy('uuid', missing, primary),
         );
     }
 
@@ -305,15 +321,19 @@ export class UserStore extends PuterStore {
 
     /** `getByIds` from the primary, uncached: for a row a replica may lack. */
     async getByIdsFromPrimary(ids: number[]): Promise<Map<number, UserRow>> {
-        const users = await this.#readByIds([...new Set(ids)], true);
+        const users = await this.#readBy('id', [...new Set(ids)], true);
         return new Map(users.map((user) => [Number(user.id), user]));
     }
 
-    async #readByIds(ids: number[], primary: boolean): Promise<UserRow[]> {
+    async #readBy(
+        column: 'id' | 'uuid',
+        values: Array<number | string>,
+        primary: boolean,
+    ): Promise<UserRow[]> {
         const users: UserRow[] = [];
-        for (const batch of chunk(ids, BULK_QUERY_CHUNK_SIZE)) {
+        for (const batch of chunk(values, BULK_QUERY_CHUNK_SIZE)) {
             const placeholders = batch.map(() => '?').join(', ');
-            const sql = `SELECT * FROM \`user\` WHERE \`id\` IN (${placeholders})`;
+            const sql = `SELECT * FROM \`user\` WHERE \`${column}\` IN (${placeholders})`;
             const rows = (
                 primary
                     ? await this.clients.db.pread(sql, batch)
@@ -937,6 +957,25 @@ export class UserStore extends PuterStore {
             ? await this.getByProperty('id', userId, { force: true })
             : null;
 
+        // An account waiting to be deleted stays suspended: nothing may lift
+        // or relabel that, or the teardown would run under a usable account.
+        const callerGuarded = Boolean(guard);
+        const touchesSuspension =
+            keys.some((key) => SUSPENSION_COLUMNS.includes(key)) &&
+            dbPatch.suspended_reason !== PENDING_DELETION_REASON;
+        if (touchesSuspension) {
+            const current =
+                before ??
+                (await this.getByProperty('id', userId, { force: true }));
+            if (current?.suspended_reason === PENDING_DELETION_REASON) {
+                if (guard) return false;
+                throw new HttpError(409, 'Account is being deleted', {
+                    legacyCode: 'conflict',
+                });
+            }
+            guard = [guard, NOT_PENDING_DELETION].filter(Boolean).join(' AND ');
+        }
+
         const result = await this.clients.db.write(
             `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
                 (guard ? ` AND ${guard}` : ''),
@@ -944,7 +983,7 @@ export class UserStore extends PuterStore {
         );
 
         // Nothing was written, so there are no cache keys to retire.
-        if (guard && !result.anyRowsAffected) return false;
+        if (callerGuarded && !result.anyRowsAffected) return false;
 
         const fresh = await this.getByProperty('id', userId, { force: true });
 

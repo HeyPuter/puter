@@ -231,11 +231,13 @@ describe('PuterAIController.registerRoutes', () => {
                 requireSubscription: true,
                 rateLimit: {
                     ...AI_RATE_LIMIT.default,
+                    workerScale: false,
                     scope: 'driver:puter-chat-completion:complete',
                     key: expect.any(Function),
                 },
                 concurrent: {
                     ...AI_CONCURRENT.default,
+                    workerScale: false,
                     scope: 'driver:puter-chat-completion:complete',
                     key: expect.any(Function),
                 },

@@ -68,6 +68,8 @@ export const FLAT_PERM_SCAN_CONCURRENCY = 4;
  * every engine's limit on bound parameters.
  */
 export const U2U_EXACT_DELETE_CHUNK = 500;
+/** Bound parameters one holder/permission pair delete carries, under 999. */
+export const U2U_PAIR_DELETE_MAX_BINDS = 900;
 /** Flat entries one page of a deleted holder's purge lists, and the pages. */
 const HELD_FLAT_PURGE_PAGE = 500;
 const HELD_FLAT_PURGE_MAX_PAGES = 200;
@@ -794,7 +796,10 @@ export class PermissionStore extends PuterStore {
     /** The group analogue: a deleted node's group grants must go with it. */
     async deleteUserGroupPermsByPermissionPrefixes(
         permissions: string[],
-        { primary = false }: { primary?: boolean } = {},
+        {
+            primary = false,
+            onlyRowsRead = false,
+        }: { primary?: boolean; onlyRowsRead?: boolean } = {},
     ): Promise<{
         rows: Array<{ group_id: number; permission: string }>;
         members: GroupMember[];
@@ -809,21 +814,30 @@ export class PermissionStore extends PuterStore {
         )) as Array<{ group_id: number; permission: string }>;
         if (rows.length === 0) return { rows, members: [] };
 
-        const { members } = await this.#deleteGroupGrants(
-            rows.map((row) => row.group_id),
-            () =>
-                this.clients.db.write(
-                    `DELETE FROM \`user_to_group_permissions\` WHERE ${where}`,
-                    params,
-                ),
+        const groupIds = [...new Set(rows.map((row) => Number(row.group_id)))];
+        // `onlyRowsRead`: only the groups read, whose members are the ones
+        // invalidated, so a group a replica missed is left for a primary sweep.
+        const { members } = await this.#deleteGroupGrants(groupIds, () =>
+            onlyRowsRead
+                ? this.clients.db.write(
+                      'DELETE FROM `user_to_group_permissions` WHERE `group_id` IN ' +
+                          `(${groupIds.map(() => '?').join(', ')}) AND (${where})`,
+                      [...groupIds, ...params],
+                  )
+                : this.clients.db.write(
+                      `DELETE FROM \`user_to_group_permissions\` WHERE ${where}`,
+                      params,
+                  ),
         );
         return { rows, members };
     }
 
     /**
      * Delete every user-to-user grant at or beneath any of `permissions`, in
-     * one scan, clearing the flat KV view too, and return the rows removed so
-     * the caller can audit them and bust caches.
+     * one scan, clearing the flat KV view of the rows read, and return those
+     * rows so the caller can audit them and bust caches. With `onlyRowsRead`,
+     * only the rows read are deleted, so a grant a replica missed keeps its row
+     * and flat entry for a primary sweep to find.
      *
      * The subject lives in the permission text rather than a column, so no
      * foreign key can cascade it — this is how a deleted fsentry's grants get
@@ -832,7 +846,10 @@ export class PermissionStore extends PuterStore {
      */
     async deleteUserUserPermsByPermissionPrefixes(
         permissions: string[],
-        { primary = false }: { primary?: boolean } = {},
+        {
+            primary = false,
+            onlyRowsRead = false,
+        }: { primary?: boolean; onlyRowsRead?: boolean } = {},
     ): Promise<
         Array<{
             holder_user_id: number;
@@ -854,10 +871,12 @@ export class PermissionStore extends PuterStore {
         }>;
         if (rows.length === 0) return [];
 
-        await this.clients.db.write(
-            `DELETE FROM \`user_to_user_permissions\` WHERE ${where}`,
-            params,
-        );
+        if (onlyRowsRead) await this.#deleteUserUserPermPairs(rows);
+        else
+            await this.clients.db.write(
+                `DELETE FROM \`user_to_user_permissions\` WHERE ${where}`,
+                params,
+            );
 
         // One batched invalidation, so retiring a busy directory doesn't put a
         // row-sized fan-out on the cross-region path.
@@ -874,6 +893,43 @@ export class PermissionStore extends PuterStore {
         if (keys.length > 0) await this.tombstoneCacheKeys(keys);
 
         return rows;
+    }
+
+    /**
+     * Delete these holders' rows for exactly these permissions, compared byte
+     * for byte, in one transaction: a failed chunk rolls back the others.
+     */
+    async #deleteUserUserPermPairs(
+        rows: Array<{ holder_user_id: number; permission: string }>,
+    ): Promise<void> {
+        const pairs = [
+            ...new Map(
+                rows.map((row) => [
+                    `${row.holder_user_id}:${row.permission}`,
+                    [Number(row.holder_user_id), row.permission] as const,
+                ]),
+            ).values(),
+        ];
+        // `=` folds case on MySQL, which would take a `:READ` row with `:read`.
+        const exact = this.clients.db.engineName === 'mysql';
+        const match = exact
+            ? '(`holder_user_id` = ? AND `permission` = ? AND CAST(`permission` AS BINARY) = ?)'
+            : '(`holder_user_id` = ? AND `permission` = ?)';
+        const perStatement = Math.floor(
+            U2U_PAIR_DELETE_MAX_BINDS / (exact ? 3 : 2),
+        );
+        await this.clients.db.batchWrite(
+            chunk(pairs, perStatement).map((batch) => ({
+                statement:
+                    'DELETE FROM `user_to_user_permissions` WHERE ' +
+                    batch.map(() => match).join(' OR '),
+                values: batch.flatMap(([holder, permission]) =>
+                    exact
+                        ? [holder, permission, permission]
+                        : [holder, permission],
+                ),
+            })),
+        );
     }
 
     /**
@@ -1735,10 +1791,14 @@ export class PermissionStore extends PuterStore {
         }>;
     }
 
-    /** The grants under any of `prefixes` that any issuer/group pair made. */
+    /**
+     * The grants under any of `prefixes` that any issuer/group pair made.
+     * `primary` for a read-modify-write that must see the latest grants.
+     */
     async queryIssuerGroupPermsByPrefixes(
         pairs: Array<{ issuerUserId: number; groupId: number }>,
         prefixes: string[],
+        { primary = false }: { primary?: boolean } = {},
     ): Promise<
         Array<{ issuerUserId: number; groupId: number; permission: string }>
     > {
@@ -1747,7 +1807,7 @@ export class PermissionStore extends PuterStore {
         const who = pairs
             .map(() => '(`user_id` = ? AND `group_id` = ?)')
             .join(' OR ');
-        const rows = await this.clients.db.read(
+        const rows = await this.#grantRead(primary)(
             'SELECT `user_id`, `group_id`, `permission` FROM ' +
                 `\`user_to_group_permissions\` WHERE (${who}) AND (${subtree.where})`,
             [
@@ -2010,7 +2070,10 @@ export class PermissionStore extends PuterStore {
     // everything under it, so `fs:abc` must not reach `fs:abcdef`, and a `%`
     // or `_` in one must not widen the match.
 
-    /** What this issuer granted this holder under any of `prefixes`. */
+    /**
+     * What this issuer granted this holder under any of `prefixes`. From the
+     * primary: its one caller decides what to grant and revoke from it.
+     */
     async queryIssuerHolderPermsByPrefixes(
         issuerUserId: number,
         holderUserId: number,
@@ -2018,7 +2081,7 @@ export class PermissionStore extends PuterStore {
     ): Promise<string[]> {
         if (prefixes.length === 0) return [];
         const subtree = subtreeClause([...new Set(prefixes)].map(subtreeRoot));
-        const rows = await this.clients.db.read(
+        const rows = await this.clients.db.pread(
             'SELECT permission FROM `user_to_user_permissions` ' +
                 `WHERE issuer_user_id = ? AND holder_user_id = ? AND (${subtree.where})`,
             [issuerUserId, holderUserId, ...subtree.params],

@@ -72,7 +72,7 @@
  *
  * @typedef {Object} ChatOptions
  * @property {AbortSignal} [signal] Cancel the request and stop generation when aborted.
- * @property {string} [model] The model to use for the completion. Defaults to `gpt-5.4-nano` if not
+ * @property {string} [model] The model to use for the completion. Defaults to `gpt-6-luna` if not
  * specified.
  * @property {number} [temperature] Sampling temperature between 0 and 2. Lower values are more focused
  * and deterministic, higher values more random. Defaults to the model's own default.

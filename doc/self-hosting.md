@@ -527,6 +527,12 @@ To check passwords against known breach data at sign-in, turn on the Pwned Passw
 "pwnedPasswords": { "enabled": true, "timeoutMs": 2000 }
 ```
 
+WebDAV takes an account's password in every request, with no challenge step in front of it. To keep the built-in `admin` and `system` accounts off that path, set `davAdminTokenOnly`. A password sign-in to either account on `dav` then answers `403` whatever the password, and the account signs in there with an access token, sent as the password for the username `-token`. Off by default.
+
+```json
+"davAdminTokenOnly": true
+```
+
 A proxy in front of Puter can flag requests with headers. `requestSignalHeaders` maps each header to the signal it raises, and a header counts only when it holds the `requestSignalValue` secret, so clients can't send one themselves (the proxy should also strip these headers from client requests). Without `requestSignalValue`, signals are off and the server logs a warning at startup. Signals only ever count against the caller. Extensions see them on signed-in requests as the `puter.request.flagged` event, and the signal `credential_exposed` on `POST /login` reports the password as exposed once it verifies.
 
 ```json

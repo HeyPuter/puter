@@ -38,6 +38,7 @@ import { FSService } from './fs/FSService';
 import { KvShareService } from './kvShare/KvShareService';
 import { ServerHealthService } from './health/ServerHealthService';
 import { PuterHomepageService } from './homepage/PuterHomepageService';
+import { BackgroundTaskService } from './backgroundTasks/BackgroundTaskService';
 import { JobScheduler } from './jobs/JobScheduler';
 import { LocalWorkerService } from './localworker/LocalWorkerService';
 import { MeteringService } from './metering/MeteringService';
@@ -64,6 +65,7 @@ import { UserAccountService } from './user/UserAccountService';
 declare module './types' {
     interface IPuterServiceInstances {
         jobs: JobScheduler;
+        backgroundTasks: BackgroundTaskService;
         metering: MeteringService;
         appOriginBlocklist: AppOriginBlocklistService;
         permission: PermissionService;
@@ -112,6 +114,8 @@ export const puterServices = {
     // First, so every later service can register jobs with it. Reaches
     // `broadcast` at call time only.
     jobs: JobScheduler,
+    // Second, so every later service can register task kinds with it.
+    backgroundTasks: BackgroundTaskService,
     metering: MeteringService,
     // Declared before `auth` so AuthService sees it as a prior peer — it
     // queries the blocklist on app-token acquisition and per-request app

@@ -1,7 +1,7 @@
 import kvjs from '@heyputer/kv.js';
 import APICallLogger from './lib/APICallLogger.js';
 import { hasOpaqueOrigin } from './lib/auth-popup.js';
-import { fetchUrl } from './lib/networkUtils.js';
+import { dropsUnfinishedWork, fetchUrl } from './lib/networkUtils.js';
 import { handleToolRequest } from './lib/toolBridge.js';
 import { isStoredTokenUsableForOrigin } from './lib/authTokenOrigin.js';
 import { isFramedDocument } from './lib/appModeGate.js';
@@ -1052,6 +1052,8 @@ export class Puter {
         // Same opt-out as `/rao`: a disposable per-invocation client has no
         // use for a cached user and shouldn't pay for the request.
         if (!this.authToken || !this.socketEnabled) return null;
+        // Later calls would join a lookup that may never finish.
+        if (dropsUnfinishedWork()) return null;
         const issuedUnder = this.authToken;
         // `user` settles with the user, or null at the first failed attempt.
         let settle;

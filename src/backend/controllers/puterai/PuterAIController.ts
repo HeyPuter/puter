@@ -113,13 +113,17 @@ export class PuterAIController extends PuterController {
             // 402 `subscription_required` here rather than a rate limit,
             // so the answer is "upgrade", not "slow down".
             requireSubscription: true,
+            // `aiPolicyKey` counts per account, not per worker, so the
+            // worker multiple doesn't apply here.
             rateLimit: {
                 ...AI_RATE_LIMIT.default!,
+                workerScale: false,
                 scope: aiPolicyScope,
                 key: aiPolicyKey,
             },
             concurrent: {
                 ...AI_CONCURRENT.default!,
+                workerScale: false,
                 scope: aiPolicyScope,
                 key: aiPolicyKey,
             },
@@ -438,7 +442,8 @@ export class PuterAIController extends PuterController {
                         }
                     } else if (ev.type === 'usage') {
                         usageDetails = ev.usageDetails as
-                            UsageDetails | undefined;
+                            | UsageDetails
+                            | undefined;
                         finishReason = ev.finish_reason as string | undefined;
                     } else if (ev.type === 'error') {
                         res.write(
@@ -587,7 +592,8 @@ export class PuterAIController extends PuterController {
                         sendChunk(ev.text);
                     } else if (ev.type === 'usage') {
                         usageDetails = ev.usageDetails as
-                            UsageDetails | undefined;
+                            | UsageDetails
+                            | undefined;
                         finishReason = ev.finish_reason as string | undefined;
                     } else if (ev.type === 'error') {
                         res.write(
@@ -641,7 +647,8 @@ export class PuterAIController extends PuterController {
                     text: extractTextContent(
                         (
                             messageResult.message as
-                                Record<string, unknown> | undefined
+                                | Record<string, unknown>
+                                | undefined
                         )?.content,
                     ),
                     index: 0,
