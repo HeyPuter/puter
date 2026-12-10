@@ -414,6 +414,47 @@ describe('GroqAIProvider.complete non-stream output', () => {
     });
 });
 
+describe('GroqAIProvider gpt-oss charges', () => {
+    it.each([
+        ['openai/gpt-oss-120b', { input: 33, cached: 17, output: 71 }],
+        ['openai/gpt-oss-20b', { input: 17, cached: 9, output: 36 }],
+        ['openai/gpt-oss-safeguard-20b', { input: 17, cached: 9, output: 36 }],
+    ])(
+        'charges %s at Groq list price per token',
+        async (model, centsPerMillion) => {
+            const { provider } = makeProvider();
+            createMock.mockResolvedValueOnce({
+                choices: [
+                    {
+                        message: { content: 'ok', role: 'assistant' },
+                        finish_reason: 'stop',
+                    },
+                ],
+                usage: {
+                    prompt_tokens: 20_000,
+                    completion_tokens: 1_000,
+                    prompt_tokens_details: { cached_tokens: 5_000 },
+                },
+            });
+
+            await withTestActor(() =>
+                provider.complete({
+                    model,
+                    messages: [{ role: 'user', content: 'hi' }],
+                }),
+            );
+
+            const [, , , costs] = recordSpy.mock.calls[0]!;
+            const charged = Object.values(costs!).reduce((a, b) => a + b, 0);
+            expect(charged).toBe(
+                15_000 * centsPerMillion.input +
+                    5_000 * centsPerMillion.cached +
+                    1_000 * centsPerMillion.output,
+            );
+        },
+    );
+});
+
 // ── Streaming deltas (Groq-specific deviation: x_groq.usage) ────────
 
 describe('GroqAIProvider.complete streaming', () => {
@@ -462,13 +503,13 @@ describe('GroqAIProvider.complete streaming', () => {
             cached_tokens: 0,
         });
 
-        // openai/gpt-oss-20b: prompt=7.5, completion=30.
+        const gptOss = GROQ_MODELS.find((m) => m.id === 'openai/gpt-oss-20b')!;
         expect(recordSpy).toHaveBeenCalledTimes(1);
         const [, , prefix, overrides] = recordSpy.mock.calls[0]!;
         expect(prefix).toBe('groq:openai/gpt-oss-20b');
         expect(overrides).toMatchObject({
-            prompt_tokens: 4 * 7.5,
-            completion_tokens: 2 * 30,
+            prompt_tokens: 4 * Number(gptOss.costs.prompt_tokens),
+            completion_tokens: 2 * Number(gptOss.costs.completion_tokens),
         });
     });
 });
