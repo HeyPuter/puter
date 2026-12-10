@@ -2,7 +2,7 @@ import * as utils from '../../lib/utils.js';
 import { parseCounterArgs } from './lib/args.js';
 import { assertKeyPresent, assertKeySize } from './lib/validate.js';
 
-/** @typedef {import('./types.js').KVAppOptConfig} KVAppOptConfig */
+/** @typedef {import('./types.js').KVOptConfigShorthand} KVOptConfigShorthand */
 /** @typedef {import('./types.js').KVIncrementPath} KVIncrementPath */
 /** @typedef {import('./types.js').KVOptConfig} KVOptConfig */
 /** @typedef {import('./types.js').KVValue} KVValue */
@@ -18,7 +18,7 @@ import { assertKeyPresent, assertKeySize } from './lib/validate.js';
 /**
  * @overload
  * @param {string} key
- * @param {KVAppOptConfig} optConfig
+ * @param {KVOptConfigShorthand} optConfig
  * @returns {Promise<number>}
  */
 /**

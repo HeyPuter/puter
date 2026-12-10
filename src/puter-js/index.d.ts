@@ -220,13 +220,13 @@ export type {
 // -- puter.kv --
 export type {
     KVAddPath,
-    KVAppOptConfig,
     KVIncrementPath,
     KVListOptions,
     KVListPage,
     KVListPaginationOptions,
     KVListStreamOptions,
     KVOptConfig,
+    KVOptConfigShorthand,
     KVPair,
     KVScalar,
     KVSetBatch,

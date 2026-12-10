@@ -3,14 +3,14 @@ import { isObject, isOptConfigShorthand } from './lib/args.js';
 import { assertKeyPresent, assertKeySize } from './lib/validate.js';
 
 /** @typedef {import('./types.js').KVAddPath} KVAddPath */
-/** @typedef {import('./types.js').KVAppOptConfig} KVAppOptConfig */
+/** @typedef {import('./types.js').KVOptConfigShorthand} KVOptConfigShorthand */
 /** @typedef {import('./types.js').KVOptConfig} KVOptConfig */
 /** @typedef {import('./types.js').KVValue} KVValue */
 
 /**
  * @overload
  * @param {string} key
- * @param {KVAppOptConfig} optConfig
+ * @param {KVOptConfigShorthand} optConfig
  * @returns {Promise<KVValue>}
  */
 /**
