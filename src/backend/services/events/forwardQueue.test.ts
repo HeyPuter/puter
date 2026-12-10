@@ -55,6 +55,7 @@ const makeQueue = (
             sent.push({ peerId, items });
         },
         onOverflow: (peerId, dropped) => overflowed.push({ peerId, dropped }),
+        onSendFailed: () => {},
         ...over,
     });
     queues.push(queue);
@@ -187,6 +188,32 @@ describe('the addressed peer queue', () => {
 
         expect(sentAfter[0].items).toHaveLength(1);
         expect(sent).toHaveLength(0);
+    });
+
+    it('queues what a failed send hands back for the next window', async () => {
+        const lost: ForwardItem[][] = [];
+        let failed = false;
+        const { queue, sent } = makeQueue({
+            send: async (peerId, items) => {
+                if (!failed) {
+                    failed = true;
+                    throw new Error('peer unreachable');
+                }
+                sent.push({ peerId, items });
+            },
+            onSendFailed: (_peerId, items) => {
+                lost.push(items);
+                return [delivery('a', 'marker')];
+            },
+        });
+
+        queue.push('east', delivery('a'));
+        queue.push('east', delivery('b'));
+        await settled(sent);
+
+        expect(lost).toHaveLength(1);
+        expect(lost[0]).toHaveLength(2);
+        expect(sent[0].items).toEqual([delivery('a', 'marker')]);
     });
 
     it('gives what arrived mid-flight the next window instead of the current one', async () => {

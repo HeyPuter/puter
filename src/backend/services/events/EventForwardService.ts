@@ -30,8 +30,10 @@ import {
 } from '../socket/SocketService.js';
 import { PuterService } from '../types.js';
 import {
+    FORWARD_MAX_ITEMS,
     FORWARD_MAX_QUEUED,
     FORWARD_MAX_QUEUED_BYTES,
+    isGapMarker,
     PeerForwardQueue,
     type ForwardAck,
     type ForwardNack,
@@ -115,8 +117,8 @@ export interface ForwardableDelivery {
     toHandlers?: true;
 }
 
-/** What stands in for events a full queue could not carry across. */
-const overflowGap = (event: DeliverableEvent): GapMarker =>
+/** What stands in for deliveries that never reached another region. */
+const forwardGap = (event: DeliverableEvent): GapMarker =>
     gapMarker(event, 'backlog_overflow');
 
 export class EventForwardService extends PuterService {
@@ -128,6 +130,12 @@ export class EventForwardService extends PuterService {
     readonly #leaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
     /** Peer → subscriptions with a gap marker still queued for it. */
     readonly #pendingMarkers = new Map<string, Set<string>>();
+    /**
+     * Peer → markers lost in a failed send, keyed by subscription. They ride
+     * the next batch real traffic sends, so a peer that never answers goes
+     * quiet.
+     */
+    readonly #owedMarkers = new Map<string, Map<string, ForwardDelivery>>();
     #queue: PeerForwardQueue | null = null;
     #draining = false;
 
@@ -844,20 +852,29 @@ export class EventForwardService extends PuterService {
             maxQueuedBytes: EventForwardService.MAX_QUEUED_BYTES,
             send: (peerId, items) => this.#ship(peerId, items),
             onOverflow: (peerId, dropped) => this.#overflowed(peerId, dropped),
+            onSendFailed: (peerId, lost) => this.#sendFailed(peerId, lost),
         });
         return this.#queue;
     }
 
-    async #ship(peerId: string, items: ForwardItem[]): Promise<void> {
+    async #ship(peerId: string, queued: ForwardItem[]): Promise<void> {
+        const owed = this.#takeOwed(peerId);
+        const items = [...owed, ...queued];
         // Shipped or lost, these are out of the queue either way, so the next
         // shed for their subscriptions may queue a marker again.
         this.#forgetMarkers(peerId, items);
         const batch: ForwardBatch = { from: this.region, items };
-        const reply = (await this.services.broadcast.postToPeer(
-            peerId,
-            FORWARD_WEBHOOK_PATH,
-            batch,
-        )) as ForwardReply | null;
+        let reply: ForwardReply | null;
+        try {
+            reply = (await this.services.broadcast.postToPeer(
+                peerId,
+                FORWARD_WEBHOOK_PATH,
+                batch,
+            )) as ForwardReply | null;
+        } catch (err) {
+            for (const marker of owed) this.#owe(peerId, marker);
+            throw err;
+        }
 
         // A peer answering "I hold no session for this token" is
         // authoritative — this region's own remote-watch entry for it is
@@ -881,21 +898,22 @@ export class EventForwardService extends PuterService {
                 );
     }
 
-    /**
-     * Deliveries the queue could not hold. Never a log line on its own: each
-     * subscription that lost events gets a marker in their place — handed back
-     * to the queue, which puts it where the shed just made room — and the
-     * region being this far behind is worth someone's attention.
-     *
-     * One marker per (peer, subscription) at a time. A subscription still
-     * losing events while its marker waits has already been told, and a second
-     * marker would take a slot from a delivery; a marker that is itself shed
-     * frees the slot for the next one.
-     */
     #overflowed(peerId: string, dropped: ForwardItem[]): ForwardItem[] {
+        const markers = this.#markersFor(peerId, dropped);
+        this.clients.alarm.create(
+            'events_forward_overflow',
+            'Events queued for another region were dropped to stay inside the queue bound',
+            { peerId, dropped: dropped.length },
+            'info',
+            { channel: 'platform' },
+        );
+        return markers;
+    }
+
+    #markersFor(peerId: string, lost: ForwardItem[]): ForwardItem[] {
         const pending = this.#pendingMarkersFor(peerId);
         const markers: ForwardItem[] = [];
-        for (const item of dropped) {
+        for (const item of lost) {
             if (item.kind !== 'delivery') continue;
             if (item.event.op === 'gap') {
                 pending.delete(item.subId);
@@ -907,17 +925,48 @@ export class EventForwardService extends PuterService {
             pending.add(item.subId);
             // A gap always reaches the client's handler, like a local one.
             const { skipHandler, ...unmarked } = item;
-            markers.push({ ...unmarked, event: overflowGap(item.event) });
+            markers.push({ ...unmarked, event: forwardGap(item.event) });
         }
-
-        this.clients.alarm.create(
-            'events_forward_overflow',
-            'Events queued for another region were dropped to stay inside the queue bound',
-            { peerId, dropped: dropped.length },
-            'info',
-            { channel: 'platform' },
-        );
         return markers;
+    }
+
+    #sendFailed(peerId: string, lost: ForwardItem[]): ForwardItem[] {
+        const markers = this.#markersFor(
+            peerId,
+            lost.filter((item) => !isGapMarker(item)),
+        );
+        for (const item of lost) if (isGapMarker(item)) this.#owe(peerId, item);
+        return markers;
+    }
+
+    #owe(peerId: string, marker: ForwardDelivery): void {
+        let owed = this.#owedMarkers.get(peerId);
+        if (!owed) {
+            owed = new Map();
+            this.#owedMarkers.set(peerId, owed);
+        }
+        owed.delete(marker.subId);
+        if (owed.size >= EventForwardService.MAX_QUEUED) {
+            const oldest = owed.keys().next().value;
+            if (oldest !== undefined) owed.delete(oldest);
+        }
+        owed.set(marker.subId, marker);
+    }
+
+    #takeOwed(peerId: string): ForwardDelivery[] {
+        const owed = this.#owedMarkers.get(peerId);
+        if (!owed) return [];
+        const pending = this.#pendingMarkers.get(peerId);
+        const taken: ForwardDelivery[] = [];
+        for (const [subId, marker] of owed) {
+            if (pending?.has(subId)) owed.delete(subId);
+            else if (taken.length < FORWARD_MAX_ITEMS) {
+                owed.delete(subId);
+                taken.push(marker);
+            }
+        }
+        if (owed.size === 0) this.#owedMarkers.delete(peerId);
+        return taken;
     }
 
     #pendingMarkersFor(peerId: string): Set<string> {

@@ -19,7 +19,7 @@
 
 import type { EventKey, KvOp } from '../../clients/event/types.js';
 import { finalFlush } from '../../util/gracefulShutdown.js';
-import type { DeliverableEvent } from './registry.js';
+import type { DeliverableEvent, GapMarker } from './registry.js';
 
 /**
  * The addressed peer queue: one batch per peer per window, never one request
@@ -185,7 +185,7 @@ export interface ForwardReply {
  */
 export const FORWARD_FLUSH_MS = 25;
 
-/** Items and bytes one batch carries, whichever bound trips first. */
+/** Items and bytes one batch takes off the queue, whichever bound trips first. */
 export const FORWARD_MAX_ITEMS = 200;
 export const FORWARD_MAX_BYTES = 256 * 1024;
 
@@ -207,6 +207,11 @@ export interface ForwardQueueOptions {
     /** Ships one batch. Rejection is a lost batch, not a retry. */
     send: (peerId: string, items: ForwardItem[]) => Promise<void>;
     /**
+     * A batch whose send rejected. Whatever it returns is queued for the next
+     * window, the same way `onOverflow`'s markers are.
+     */
+    onSendFailed: (peerId: string, lost: ForwardItem[]) => ForwardItem[] | void;
+    /**
      * Items the queue could not hold. Never silent. Whatever it returns is
      * queued in their place — the markers that say something was lost — and is
      * not itself held to the bound, so a shed cannot cascade.
@@ -226,10 +231,7 @@ interface PeerQueue {
 
 export class PeerForwardQueue {
     readonly #peers = new Map<string, PeerQueue>();
-    readonly #options: Required<
-        Omit<ForwardQueueOptions, 'send' | 'onOverflow'>
-    > &
-        Pick<ForwardQueueOptions, 'send' | 'onOverflow'>;
+    readonly #options: Required<ForwardQueueOptions>;
     #stopped = false;
 
     constructor(options: ForwardQueueOptions) {
@@ -241,6 +243,7 @@ export class PeerForwardQueue {
             maxQueuedBytes: options.maxQueuedBytes ?? FORWARD_MAX_QUEUED_BYTES,
             send: options.send,
             onOverflow: options.onOverflow,
+            onSendFailed: options.onSendFailed,
         };
     }
 
@@ -265,12 +268,7 @@ export class PeerForwardQueue {
             // Appended here, past the bound check: a replacement sent back
             // through `push` would trip the bound it just made room under and
             // shed the next item, and so on down the whole queue.
-            const replacements = this.#options.onOverflow(peerId, dropped);
-            if (Array.isArray(replacements))
-                for (const item of replacements) {
-                    queue.items.push(item);
-                    queue.bytes += sizeOf(item);
-                }
+            append(queue, this.#options.onOverflow(peerId, dropped));
         }
 
         if (
@@ -315,6 +313,7 @@ export class PeerForwardQueue {
             // still has its lease to pace the next attempt. Re-queuing would
             // hand the client an event whose moment has passed.
             console.warn(`[events] forward to ${peerId} failed`, err);
+            append(queue, this.#options.onSendFailed(peerId, batch));
         } finally {
             queue.flushing = null;
             if (queue.items.length > 0 && !this.#stopped) {
@@ -370,6 +369,14 @@ export class PeerForwardQueue {
     }
 }
 
+const append = (queue: PeerQueue, items: ForwardItem[] | void): void => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+        queue.items.push(item);
+        queue.bytes += sizeOf(item);
+    }
+};
+
 const sizeOf = (item: ForwardItem): number => {
     try {
         return Buffer.byteLength(JSON.stringify(item));
@@ -396,7 +403,9 @@ const takeBatch = (
     return queue.items.splice(0, count);
 };
 
-const isGapMarker = (item: ForwardItem): boolean =>
+export const isGapMarker = (
+    item: ForwardItem,
+): item is ForwardDelivery & { event: GapMarker } =>
     item.kind === 'delivery' && item.event.op === 'gap';
 
 /**

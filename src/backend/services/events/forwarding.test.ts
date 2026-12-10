@@ -217,8 +217,7 @@ interface Region {
     alarms: ReturnType<typeof vi.fn>;
     /** Peers whose POSTs never come back — a timeout, not a refusal. */
     unreachable: Set<string>;
-    /** Peers whose next POST fails, and only that one. */
-    failOnce: Set<string>;
+    failNext: Map<string, number>;
     handlers: Map<string, (key: string, data: unknown, meta: unknown) => void>;
     /** `outer.*` emits held here instead of reaching peers, when `deferBus`. */
     busQueue: Array<{ key: string; data: unknown; meta: object }>;
@@ -316,7 +315,7 @@ const makeRegion = (
         invoked: [],
         alarms: vi.fn(),
         unreachable: new Set(),
-        failOnce: new Set(),
+        failNext: new Map(),
         handlers: new Map(),
         busQueue: [],
         deferBus: options.deferBus === true,
@@ -390,10 +389,9 @@ const makeRegion = (
         postToPeer: async (peerId: string, _path: string, payload: unknown) => {
             const batch = payload as ForwardBatch;
             region.posts.push({ peerId, batch });
-            if (
-                region.unreachable.has(peerId) ||
-                region.failOnce.delete(peerId)
-            )
+            const failures = region.failNext.get(peerId) ?? 0;
+            if (failures > 0) region.failNext.set(peerId, failures - 1);
+            if (region.unreachable.has(peerId) || failures > 0)
                 throw new Error('peer did not answer');
             const target = regions.get(peerId);
             if (!target) throw new Error(`no such peer ${peerId}`);
@@ -1782,31 +1780,41 @@ describe('a forward queue that cannot keep up', () => {
     });
 });
 
+const handOffWrite = (region: Region, subId: string, id: string): void =>
+    region.forward.handOff('east', {
+        holderUserId: userId,
+        appUid: null,
+        subId,
+        event: {
+            id,
+            subject: `fs:${anchorPath()}`,
+            op: 'write',
+            uid: `file-${id}`,
+            path: `${anchorPath()}/${id}.txt`,
+            self: true,
+            seq: 0,
+            ts: Date.now(),
+        },
+    });
+
+const received = (region: Region): string[] =>
+    region.sent.map((envelope) => `${envelope.subId}:${envelope.event.op}`);
+
 describe('a forward batch that never arrives', () => {
-    it('leaves a marker for each subscription that lost a delivery, and re-sends nothing', async () => {
+    const connected = async () => {
         const west = makeRegion('west', ['east']);
         const east = makeRegion('east', ['west']);
         east.rooms.add(String(userId));
         await east.forward.noteConnect(actorFor(), 'tab-1');
-        const row = await register(west);
-        west.failOnce.add('east');
+        return { west, east };
+    };
 
-        for (let i = 0; i < 3; i++)
-            west.forward.handOff('east', {
-                holderUserId: userId,
-                appUid: null,
-                subId: row.subId,
-                event: {
-                    id: `ev-${i}`,
-                    subject: `fs:${anchorPath()}`,
-                    op: 'write',
-                    uid: `file-${i}`,
-                    path: `${anchorPath()}/n${i}.txt`,
-                    self: true,
-                    seq: 0,
-                    ts: Date.now(),
-                },
-            });
+    it('leaves a marker for each subscription that lost a delivery, and re-sends nothing', async () => {
+        const { west, east } = await connected();
+        const row = await register(west);
+        west.failNext.set('east', 1);
+
+        for (let i = 0; i < 3; i++) handOffWrite(west, row.subId, `ev-${i}`);
 
         await posted(west, 2);
         await arrived(east);
@@ -1819,6 +1827,157 @@ describe('a forward batch that never arrives', () => {
             op: 'gap',
             reason: 'backlog_overflow',
         });
+        expect(west.alarms).not.toHaveBeenCalledWith(
+            'events_forward_overflow',
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+        );
+    });
+
+    it('reports a loss that outlasts several sends with the first batch after the peer answers again', async () => {
+        const { west, east } = await connected();
+        const one = await register(west);
+        const two = await register(west, { subId: 'two' });
+        west.unreachable.add('east');
+
+        for (let i = 0; i < 3; i++) handOffWrite(west, one.subId, `ev-${i}`);
+        await posted(west, 2);
+        await quiet(100);
+        const whileDown = west.posts.length;
+        await quiet(100);
+        expect(west.posts).toHaveLength(whileDown);
+
+        handOffWrite(west, two.subId, 'still-down');
+        await posted(west, whileDown + 2);
+        await quiet(100);
+
+        west.unreachable.delete('east');
+        handOffWrite(west, two.subId, 'after');
+        await arrived(east, 3);
+        await quiet(100);
+
+        expect(received(east)).toEqual([
+            `${one.subId}:gap`,
+            `${two.subId}:gap`,
+            `${two.subId}:write`,
+        ]);
+    });
+
+    it('sends each subscription one marker even when hundreds are owed', async () => {
+        const { west, east } = await connected();
+        const rows: DurableSubscription[] = [];
+        for (let i = 0; i < 450; i++)
+            rows.push(await register(west, { subId: `s${i}` }));
+        west.unreachable.add('east');
+
+        for (const row of rows) handOffWrite(west, row.subId, row.subId);
+        await quiet(300);
+
+        west.unreachable.delete('east');
+        west.failNext.set('east', 1);
+        handOffWrite(west, rows[400].subId, 'again');
+        await quiet(150);
+        for (let round = 0; round < 3; round++) {
+            handOffWrite(west, rows[0].subId, `drain-${round}`);
+            await quiet(80);
+        }
+
+        expect(
+            east.sent.filter(
+                (envelope) =>
+                    envelope.subId === rows[400].subId &&
+                    envelope.event.op === 'gap',
+            ),
+        ).toHaveLength(1);
+    });
+
+    it('owes a peer that never answers at most one queue bound of markers', async () => {
+        EventForwardService.MAX_QUEUED = 2;
+        try {
+            const { west, east } = await connected();
+            const rows = await Promise.all(
+                ['one', 'two', 'three'].map((subId) =>
+                    register(west, { subId }),
+                ),
+            );
+            west.unreachable.add('east');
+
+            for (const row of rows) handOffWrite(west, row.subId, row.subId);
+            await posted(west, 2);
+            await quiet(150);
+
+            west.unreachable.delete('east');
+            handOffWrite(west, rows[0].subId, 'after');
+            await arrived(east);
+            await quiet(100);
+
+            expect(
+                east.sent.filter((envelope) => envelope.event.op === 'gap'),
+            ).toHaveLength(2);
+        } finally {
+            EventForwardService.MAX_QUEUED = 5_000;
+        }
+    });
+
+    it('keeps a shed marker that rode the failed batch, and sends one marker per subscription', async () => {
+        EventForwardService.MAX_QUEUED = 2;
+        try {
+            const { west, east } = await connected();
+            const one = await register(west);
+            const two = await register(west, { subId: 'two' });
+            west.failNext.set('east', 1);
+
+            handOffWrite(west, one.subId, 'a0');
+            handOffWrite(west, two.subId, 'b0');
+            handOffWrite(west, two.subId, 'b1');
+
+            await posted(west, 2);
+            await quiet(150);
+
+            expect(west.posts[0].batch.items).toHaveLength(3);
+            expect(received(east).sort()).toEqual(
+                [`${one.subId}:gap`, `${two.subId}:gap`].sort(),
+            );
+        } finally {
+            EventForwardService.MAX_QUEUED = 5_000;
+        }
+    });
+
+    it('stops sending once a peer that never answers has nothing new to carry', async () => {
+        const { west, east } = await connected();
+        const row = await register(west);
+        west.unreachable.add('east');
+
+        for (let round = 0; round < 4; round++) {
+            for (let i = 0; i < 3; i++)
+                handOffWrite(west, row.subId, `ev-${round}-${i}`);
+            await quiet(40);
+        }
+        await quiet(150);
+        const settledPosts = west.posts.length;
+        await quiet(150);
+
+        expect(west.posts).toHaveLength(settledPosts);
+        expect(settledPosts).toBeLessThanOrEqual(8);
+        for (const post of west.posts)
+            expect(
+                post.batch.items.filter(
+                    (item) =>
+                        item.kind === 'delivery' && item.event.op === 'gap',
+                ).length,
+            ).toBeLessThanOrEqual(1);
+
+        west.unreachable.delete('east');
+        handOffWrite(west, row.subId, 'after');
+        await arrived(east, 2);
+        await quiet(100);
+
+        expect(received(east)).toEqual([
+            `${row.subId}:gap`,
+            `${row.subId}:write`,
+        ]);
     });
 });
 
