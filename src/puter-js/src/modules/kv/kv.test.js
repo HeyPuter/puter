@@ -597,6 +597,87 @@ describe('kv.incr / kv.decr driver payloads', () => {
         await kv.decr('n', 0);
         expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 0 } });
     });
+
+    it('incr(key, amount, ttl) sends the ttl', async () => {
+        await kv.incr('n', 1, 60);
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 1 }, ttl: 60 });
+    });
+
+    it('incr(key, undefined, ttl) defaults the amount and sends the ttl', async () => {
+        await kv.incr('n', undefined, 60);
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 1 }, ttl: 60 });
+    });
+
+    it('incr(key, amount, ttl, optConfig) sends both', async () => {
+        await kv.incr('n', 2, 60, { appUuid: 'u' });
+        expect(lastBody().args).toEqual({
+            key: 'n',
+            pathAndAmountMap: { '': 2 },
+            ttl: 60,
+            optConfig: { appUuid: 'u' },
+        });
+    });
+
+    it('incr(key, pathAndAmountMap, ttl) sends the map and the ttl', async () => {
+        await kv.incr('n', { 'hits.today': 1 }, 60);
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { 'hits.today': 1 }, ttl: 60 });
+    });
+
+    it('incr(key, amount, undefined, optConfig) sends optConfig and no ttl', async () => {
+        await kv.incr('n', 2, undefined, { appUuid: 'u' });
+        expect(lastBody().args).toEqual({
+            key: 'n',
+            pathAndAmountMap: { '': 2 },
+            optConfig: { appUuid: 'u' },
+        });
+    });
+
+    it('incr(key, amount, null) keeps null in the optConfig slot', async () => {
+        await kv.incr('n', 2, null);
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 2 }, optConfig: null });
+    });
+
+    it.each(['incr', 'decr'])('%s(key, amount, null, optConfig) sends optConfig and no ttl', async (op) => {
+        await kv[op]('n', 2, null, { appUuid: 'u' });
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 2 }, optConfig: { appUuid: 'u' } });
+    });
+
+    it.each(['', false])('incr(key, amount, %s) sends no ttl and no optConfig', async (ttl) => {
+        await kv.incr('n', 2, ttl);
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 2 } });
+    });
+
+    it('incr(options) forwards the ttl', async () => {
+        await kv.incr({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: 60 });
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: 60 });
+    });
+
+    it('incr(options) forwards a null ttl', async () => {
+        await kv.incr({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: null });
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: null });
+    });
+
+    it('decr(key, amount, ttl, optConfig) sends the ttl to the decr driver method', async () => {
+        await kv.decr('n', 2, 60, { appUuid: 'u' });
+        const body = lastBody();
+        expect(body.method).toBe('decr');
+        expect(body.args).toEqual({
+            key: 'n',
+            pathAndAmountMap: { '': 2 },
+            ttl: 60,
+            optConfig: { appUuid: 'u' },
+        });
+    });
+
+    it.each(['incr', 'decr'].flatMap((op) => [0, -1, 0.5, 1.5, NaN, Infinity, '60', true, []].map((ttl) => [op, ttl])))('%s(key, amount, %s) rejects with ttl_invalid without a request', async (op, ttl) => {
+        await expect(kv[op]('n', 1, ttl)).rejects.toMatchObject({ code: 'ttl_invalid' });
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
+
+    it.each(['incr', 'decr'].flatMap((op) => ['60', true, 0, 2.5].map((ttl) => [op, ttl])))('%s(options) with a ttl of %s rejects with ttl_invalid without a request', async (op, ttl) => {
+        await expect(kv[op]({ key: 'n', pathAndAmountMap: { '': 1 }, ttl })).rejects.toMatchObject({ code: 'ttl_invalid' });
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
 });
 
 describe('kv.add driver payloads', () => {

@@ -42,20 +42,24 @@ export const parseOptConfigThenCallbacks = (rest) => {
 };
 
 /**
- * incr()/decr() argument parsing: `(key, [amountOrMap], [optConfig])`, or a
- * single options object passed through to the driver as-is.
- *
  * @param {unknown} keyOrOptions
  * @param {unknown} [amountOrMap]
+ * @param {unknown} [ttlOrOptConfig]
  * @param {unknown} [optConfig]
  * @returns {Record<string, unknown>}
  */
-export const parseCounterArgs = (keyOrOptions, amountOrMap, optConfig) => {
-    if ( isObject(keyOrOptions) && amountOrMap === undefined && optConfig === undefined ) {
+export const parseCounterArgs = (keyOrOptions, amountOrMap, ttlOrOptConfig, optConfig) => {
+    if ( isObject(keyOrOptions) && amountOrMap === undefined && ttlOrOptConfig === undefined && optConfig === undefined ) {
         return { ...keyOrOptions };
     }
-    if ( keyOrOptions === undefined && amountOrMap === undefined && optConfig === undefined ) {
+    if ( keyOrOptions === undefined && amountOrMap === undefined && ttlOrOptConfig === undefined && optConfig === undefined ) {
         throw { message: 'Arguments are required', code: 'arguments_required' };
+    }
+    let ttl;
+    if ( isObject(ttlOrOptConfig) || typeof ttlOrOptConfig === 'function' || (ttlOrOptConfig === null && optConfig === undefined) ) {
+        optConfig = ttlOrOptConfig;
+    } else if ( ttlOrOptConfig !== '' && ttlOrOptConfig !== false ) {
+        ttl = ttlOrOptConfig;
     }
     if ( isOptConfigShorthand(amountOrMap) && optConfig === undefined ) {
         optConfig = amountOrMap;
@@ -64,6 +68,7 @@ export const parseCounterArgs = (keyOrOptions, amountOrMap, optConfig) => {
     return {
         key: keyOrOptions,
         pathAndAmountMap: amountOrMap === undefined || amountOrMap === null ? { '': 1 } : typeof amountOrMap === 'number' ? { '': amountOrMap } : amountOrMap,
+        ttl: ttl ?? undefined,
         optConfig,
     };
 };

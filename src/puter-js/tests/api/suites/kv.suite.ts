@@ -1,5 +1,8 @@
 import { suite } from '../harness/types.ts';
 
+const sleep = (ms: number): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, ms));
+
 export default suite('kv', {
     'set then get round-trips a string': async (t) => {
         t.assert.equal(await t.puter.kv.set('kv-suite-str', 'value'), true);
@@ -78,6 +81,39 @@ export default suite('kv', {
             'incr on text should be rejected',
         );
         t.assert.equal((err as { code?: string })?.code, 'value_not_a_number');
+    },
+
+    'incr and decr with a ttl expire a key that had no expiry and keep an existing one': async (t) => {
+        t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-new', 1, 1), 1);
+        t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-new', 1, 1), 2);
+        t.assert.equal(await t.puter.kv.decr('kv-suite-ttl-decr', 1, 1), -1);
+        t.assert.equal(
+            await t.puter.kv.incr({
+                key: 'kv-suite-ttl-object',
+                pathAndAmountMap: { '': 1 },
+                ttl: 1,
+            }),
+            1,
+        );
+        t.assert.deepEqual(
+            await t.puter.kv.incr('kv-suite-ttl-map', { 'hits.today': 2 }, 1),
+            { hits: { today: 2 } },
+        );
+        await t.puter.kv.set('kv-suite-ttl-plain', 5);
+        t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-plain', 1, 1), 6);
+        await t.puter.kv.incr('kv-suite-ttl-window', 1, 3600);
+        t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-window', 1, 1), 2);
+        await sleep(2100);
+        for (const key of [
+            'kv-suite-ttl-new',
+            'kv-suite-ttl-decr',
+            'kv-suite-ttl-object',
+            'kv-suite-ttl-map',
+            'kv-suite-ttl-plain',
+        ]) {
+            t.assert.equal(await t.puter.kv.get(key), null, key);
+        }
+        t.assert.equal(await t.puter.kv.get('kv-suite-ttl-window'), 2);
     },
 
     'update patches paths inside an object value': async (t) => {

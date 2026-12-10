@@ -1,7 +1,8 @@
 import * as utils from '../../lib/utils.js';
 import { parseCounterArgs } from './lib/args.js';
-import { assertKeyPresent, assertKeySize } from './lib/validate.js';
+import { assertCounterTtl, assertKeyPresent, assertKeySize } from './lib/validate.js';
 
+/** @typedef {import('./types.js').KVIncrementObject} KVIncrementObject */
 /** @typedef {import('./types.js').KVIncrementPath} KVIncrementPath */
 /** @typedef {import('./types.js').KVOptConfig} KVOptConfig */
 /** @typedef {import('./types.js').KVValue} KVValue */
@@ -28,6 +29,29 @@ import { assertKeyPresent, assertKeySize } from './lib/validate.js';
  * @returns {Promise<number>}
  */
 /**
+ * @template [T = KVValue]
+ * @overload
+ * @param {string} key
+ * @param {KVIncrementPath} pathAndAmount
+ * @param {number | null} [ttl] Seconds until the key expires, given only to a key with no expiry. `null` sets no expiry.
+ * @param {KVOptConfig} [optConfig]
+ * @returns {Promise<T>}
+ */
+/**
+ * @overload
+ * @param {string} key
+ * @param {number} [amount]
+ * @param {number | null} [ttl] Seconds until the key expires, given only to a key with no expiry. `null` sets no expiry.
+ * @param {KVOptConfig} [optConfig]
+ * @returns {Promise<number>}
+ */
+/**
+ * @template [T = KVValue]
+ * @overload
+ * @param {KVIncrementObject} options
+ * @returns {Promise<T>}
+ */
+/**
  * Decrements the value of a key, returning the new value. If the key does
  * not exist — or has expired — it is initialized to `0` first and loses any
  * TTL the old value had.
@@ -40,16 +64,22 @@ import { assertKeyPresent, assertKeySize } from './lib/validate.js';
  * runs through something that isn't an object or through a missing list
  * element.
  *
+ * `ttl` gives a key with no expiry one that many seconds from now, in the
+ * same atomic write as the decrement, and a key that already has an expiry
+ * keeps it. Rejects with `ttl_invalid` unless `ttl` is a whole number above 0.
+ *
  * @this {import('./index.js').KVModule}
- * @param {string | { key: string, pathAndAmountMap?: KVIncrementPath, optConfig?: KVOptConfig }} keyOrOptions
+ * @param {string | KVIncrementObject} keyOrOptions
  * @param {number | KVIncrementPath | KVOptConfig} [amountOrMap]
+ * @param {number | KVOptConfig | null} [ttlOrOptConfig]
  * @param {KVOptConfig} [optConfig]
  * @returns {Promise<unknown>}
  */
-export async function decr (keyOrOptions, amountOrMap, optConfig) {
-    const options = parseCounterArgs(keyOrOptions, amountOrMap, optConfig);
+export async function decr (keyOrOptions, amountOrMap, ttlOrOptConfig, optConfig) {
+    const options = parseCounterArgs(keyOrOptions, amountOrMap, ttlOrOptConfig, optConfig);
     assertKeyPresent(options.key);
     assertKeySize(options.key);
+    assertCounterTtl(options.ttl);
     this.guiCache.invalidate(options.key);
     return await utils.makeDriverMethod({ iface: 'puter-kvstore', method: 'decr', argNames: ['key'], puter: this.puter })(options);
 }

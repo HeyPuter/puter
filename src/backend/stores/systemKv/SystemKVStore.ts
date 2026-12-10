@@ -3310,7 +3310,15 @@ export class SystemKVStore extends PuterStore {
     }
 
     async decr<T extends Record<string, number>>(
-        { key, pathAndAmountMap }: { key: string; pathAndAmountMap: T },
+        {
+            key,
+            pathAndAmountMap,
+            expireAt,
+        }: {
+            key: string;
+            pathAndAmountMap: T;
+            expireAt?: number | null;
+        },
         opts?: KVOpts,
     ): Promise<
         KVResult<T extends { '': number } ? number : RecursiveRecord<number>>
@@ -3320,7 +3328,7 @@ export class SystemKVStore extends PuterStore {
         const negated = Object.fromEntries(
             Object.entries(pathAndAmountMap).map(([k, v]) => [k, -v]),
         ) as T;
-        return this.incr({ key, pathAndAmountMap: negated }, opts);
+        return this.incr({ key, pathAndAmountMap: negated, expireAt }, opts);
     }
 
     async add(
