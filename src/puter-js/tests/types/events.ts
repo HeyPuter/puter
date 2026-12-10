@@ -64,8 +64,8 @@ export const updateSchedules = async (puter: Puter): Promise<void> => {
     await puter.events.updateSchedule(id, { sendAt: true });
 };
 
-export const connectionVerbs = async (puter: Puter): Promise<void> => {
-    const sub = await puter.events.onLocal('fs:~/Documents', persistent, { timeout: 5000 });
+export const callMethods = async (puter: Puter): Promise<void> => {
+    const sub = await puter.events.onLocal('fs:~/Documents', ({ event }) => event.ts, { timeout: 5000 });
     await sub.off();
     const updated = await puter.events.update('sub-id', { context: null });
     const page = await puter.events.fetch({ subject: 'notif:', from: 'end' });

@@ -86,7 +86,5 @@ export const chainOnOff = (puter: Puter): void => {
         .on('dismiss', onDismiss)
         .off('click', onClick)
         .off('dismiss', onDismiss);
-    // @ts-expect-error Only click and dismiss are events.
-    puter.notifications.on('shown', () => {});
     void n;
 };
