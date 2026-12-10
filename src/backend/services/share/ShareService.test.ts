@@ -1256,9 +1256,11 @@ describe('ShareService', () => {
                 const prefixes = [`fs:${file.uuid}`, `manage:fs:${file.uuid}`];
                 expect(revokeUserGrants).toHaveBeenCalledWith(prefixes, {
                     primary: true,
+                    onlyRowsRead: true,
                 });
                 expect(revokeGroupGrants).toHaveBeenCalledWith(prefixes, {
                     primary: true,
+                    onlyRowsRead: true,
                 });
                 expect(deleteRows).toHaveBeenCalledWith([file.id], [file.uuid]);
                 // Grants go before the rows that record them.

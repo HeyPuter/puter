@@ -78,7 +78,7 @@ describe('FSEntryStore', () => {
             max: 654,
         });
         expect(queries).toEqual([
-            'SELECT COALESCE(SUM(size), 0) AS "totalUsage" FROM fsentries WHERE user_id = ?',
+            `SELECT COALESCE(SUM(size), 0) AS "totalUsage" FROM fsentries WHERE user_id = ? AND (path IS NULL OR path NOT LIKE ? ESCAPE '!')`,
         ]);
     });
 });

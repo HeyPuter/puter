@@ -140,7 +140,7 @@ export async function finishOidcLogin(
     deps: OidcFinishLoginDeps,
     options: OidcFinishLoginOptions,
 ): Promise<void> {
-    const origin = (deps.config.origin ?? '').replace(/\/$/, '');
+    const origin = deps.config.origin;
     if (user.otp_enabled) {
         const challenge = deps.token.sign(
             'otp',
@@ -208,13 +208,12 @@ export function completeOidcLoginReturn(
             legacyCode: 'bad_request',
         });
     }
-    const origin = (deps.config.origin ?? '').replace(/\/$/, '');
-    let target = data.redirectUri || origin || '/';
+    const origin = deps.config.origin;
+    let target = data.redirectUri || origin;
     try {
-        if (origin && new URL(target).origin !== new URL(origin).origin)
-            target = origin;
+        if (new URL(target).origin !== origin) target = origin;
     } catch {
-        target = origin || '/';
+        target = origin;
     }
     const append = (key: string, value: string) => {
         target += `${target.includes('?') ? '&' : '?'}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;

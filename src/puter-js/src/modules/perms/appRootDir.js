@@ -105,6 +105,7 @@ export async function pollAppRootDir (puter, appUid, access) {
  * user's apps. Tries the request first; if it fails, prompts for the
  * permission and retries (with a short backoff to ride out server-side cache
  * invalidation), returning the fs item on success or `undefined` if denied.
+ * Another app's root dir resolves `undefined` without a prompt.
  *
  * @param {Puter} puter
  * @param {PermsAccess} access
@@ -116,6 +117,8 @@ export async function requestAppRootDirAccess (puter, access, appUidOrObject) {
 
     const first = await statAppRootDir(puter, appUid, access);
     if ( ! first.error ) return first;
+    // Only the app itself may claim its root dir, and no grant changes that.
+    if ( first.reason === 'app_mismatch' ) return undefined;
 
     const granted = await puter.ui.requestPermission({
         permission: appRootDirPermission(appUid, access),

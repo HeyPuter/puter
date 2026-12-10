@@ -24,7 +24,11 @@ import type { Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { PuterServer } from '../../server.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
-import { createTestUser, setupTestServer } from '../../testUtil.js';
+import {
+    createTestUser,
+    lagReadReplica,
+    setupTestServer,
+} from '../../testUtil.js';
 
 describe('ShareService: deleting a shared item', () => {
     let server: PuterServer;
@@ -300,6 +304,141 @@ describe('ShareService: deleting a shared item', () => {
         ).toEqual([]);
     });
 
+    it('withdraws a share another node made that the replica has not seen', async () => {
+        const owner = await makeUser();
+        const recipient = await makeUser();
+        const file = await makeFile(owner.user);
+        // As another node writes a share: the grant and its row, but no mark
+        // on this node that the owner shared just now.
+        await runWithContext({ actor: owner.actor }, () =>
+            server.services.permission.grantUserUserPermission(
+                owner.actor,
+                recipient.user.username,
+                `fs:${file.uuid}:read`,
+            ),
+        );
+        await server.stores.share.upsertActive({
+            issuerUserId: owner.user.id,
+            holderUserId: recipient.user.id,
+            fsentryId: file.id,
+            mode: 'read',
+        });
+        const trash = await dirAt(`/${owner.user.username}/Trash`);
+
+        const replica = await lagReadReplica(
+            server,
+            /FROM `user_to_user_permissions`/u,
+        );
+        let moved;
+        try {
+            moved = await move(owner, file, trash);
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await canRead(recipient.actor, moved.path)).toBe(false);
+        expect(
+            await server.clients.db.pread(
+                'SELECT `permission` FROM `user_to_user_permissions` WHERE `holder_user_id` = ?',
+                [recipient.user.id],
+            ),
+        ).toEqual([]);
+        expect(await server.stores.share.listByFsentry(file.id)).toEqual([]);
+    });
+
+    /**
+     * Shares `file` as another node does: the grant and its row, but no mark on
+     * this node that the owner shared just now.
+     */
+    const shareFromAnotherNode = async (
+        owner: { user: { id: number }; actor: Actor },
+        recipient: { user: { id: number; username: string } },
+        file: FSEntry,
+    ) => {
+        await runWithContext({ actor: owner.actor }, () =>
+            server.services.permission.grantUserUserPermission(
+                owner.actor,
+                recipient.user.username,
+                `fs:${file.uuid}:read`,
+            ),
+        );
+        await server.stores.share.upsertActive({
+            issuerUserId: owner.user.id,
+            holderUserId: recipient.user.id,
+            fsentryId: file.id,
+            mode: 'read',
+        });
+    };
+
+    it('withdraws both shares when the replica has seen only one of them', async () => {
+        const owner = await makeUser();
+        const seen = await makeUser();
+        const unseen = await makeUser();
+        const file = await makeFile(owner.user);
+        await shareFromAnotherNode(owner, seen, file);
+        const trash = await dirAt(`/${owner.user.username}/Trash`);
+
+        const replica = await lagReadReplica(
+            server,
+            /FROM `user_to_user_permissions`/u,
+            { mode: 'frozen' },
+        );
+        let moved;
+        try {
+            await shareFromAnotherNode(owner, unseen, file);
+            moved = await move(owner, file, trash);
+        } finally {
+            replica.catchUp();
+        }
+
+        for (const recipient of [seen, unseen]) {
+            expect(await canRead(recipient.actor, moved.path)).toBe(false);
+        }
+        expect(
+            await server.clients.db.pread(
+                'SELECT `permission` FROM `user_to_user_permissions` WHERE `holder_user_id` IN (?, ?)',
+                [seen.user.id, unseen.user.id],
+            ),
+        ).toEqual([]);
+
+        const home = await dirAt(`/${owner.user.username}`);
+        const restored = await move(owner, moved, home);
+        for (const recipient of [seen, unseen]) {
+            expect(await canRead(recipient.actor, restored.path)).toBe(false);
+        }
+    });
+
+    it('removes both grant rows on a permanent delete when the replica has seen only one of them', async () => {
+        const owner = await makeUser();
+        const seen = await makeUser();
+        const unseen = await makeUser();
+        const file = await makeFile(owner.user);
+        await shareFromAnotherNode(owner, seen, file);
+
+        const replica = await lagReadReplica(
+            server,
+            /FROM `user_to_user_permissions`/u,
+            { mode: 'frozen' },
+        );
+        try {
+            await shareFromAnotherNode(owner, unseen, file);
+            await server.clients.event.emitAndWait(
+                'fs.remove.node',
+                { node: file },
+                {},
+            );
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(
+            await server.clients.db.pread(
+                'SELECT `permission` FROM `user_to_user_permissions` WHERE `permission` LIKE ?',
+                [`fs:${file.uuid}:%`],
+            ),
+        ).toEqual([]);
+    });
+
     it("does not honour a lagging replica's copy of a link the delete removed", async () => {
         const owner = await makeUser();
         const stranger = await makeUser();
@@ -395,7 +534,7 @@ describe('ShareService: deleting a shared item', () => {
         }
     });
 
-    it('does not answer whether a name is already in the owner\'s Trash', async () => {
+    it("does not answer whether a name is already in the owner's Trash", async () => {
         const owner = await makeUser();
         const recipient = await makeUser();
         const trash = await dirAt(`/${owner.user.username}/Trash`);

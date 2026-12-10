@@ -5,7 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const sockets = [];
 vi.mock('socket.io-client', () => ({
     io: (origin, options) => {
-        const socket = { options, on: vi.fn(), disconnect: vi.fn() };
+        const socket = {
+            options,
+            auth: options.auth,
+            connected: false,
+            on: vi.fn(),
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+        };
         sockets.push(socket);
         return socket;
     },
@@ -187,6 +194,57 @@ describe('auth state', () => {
         const notify = fs.puter.onAuthStateChanged.mock.calls[0][0];
         notify();
         expect(fs.socket).toBeUndefined();
+    });
+});
+
+describe('server hang-up', () => {
+    const emit = (socket, event, ...args) => {
+        for ( const [name, handler] of socket.on.mock.calls ) {
+            if ( name === event ) handler(...args);
+        }
+    };
+
+    it('reopens the socket with the current token, backing off while the server keeps closing it', () => {
+        const fs = makeModule('app');
+        const socket = fs.socket;
+        fs.puter.authToken = 'renewed-token';
+
+        emit(socket, 'disconnect', 'io server disconnect');
+        vi.advanceTimersByTime(999);
+        expect(socket.connect).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(socket.connect).toHaveBeenCalledOnce();
+        expect(socket.auth.auth_token).toBe('renewed-token');
+
+        emit(socket, 'connect');
+        emit(socket, 'disconnect', 'io server disconnect');
+        vi.advanceTimersByTime(1999);
+        expect(socket.connect).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(1);
+        expect(socket.connect).toHaveBeenCalledTimes(2);
+        expect(fs.socket).toBe(socket);
+    });
+
+    it('leaves a dropped transport to socket.io', () => {
+        const fs = makeModule('app');
+
+        emit(fs.socket, 'disconnect', 'transport close');
+        vi.advanceTimersByTime(120_000);
+        expect(fs.socket.connect).not.toHaveBeenCalled();
+    });
+
+    it('does not reopen a socket that was replaced or signed out', () => {
+        const fs = makeModule('app');
+        const replaced = fs.socket;
+        emit(replaced, 'disconnect', 'io server disconnect');
+        fs.initializeSocket();
+        const signedOut = fs.socket;
+        emit(signedOut, 'disconnect', 'io server disconnect');
+        fs.puter.authToken = null;
+
+        vi.advanceTimersByTime(120_000);
+        expect(replaced.connect).not.toHaveBeenCalled();
+        expect(signedOut.connect).not.toHaveBeenCalled();
     });
 });
 

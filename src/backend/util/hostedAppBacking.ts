@@ -27,6 +27,7 @@ import {
     type HostedDomainConfig as HostingDomainKeys,
 } from './hosts';
 import type { PrivateLaunchDecision } from './privateLaunchAccess';
+import { isPurgedPath } from './purgeRoot';
 
 /**
  * Launch-safety checks for puter-hosted `index_url`s.
@@ -53,9 +54,12 @@ import type { PrivateLaunchDecision } from './privateLaunchAccess';
 
 const HOSTED_BACKING_UNAVAILABLE_REASON = 'hosted_backing_unavailable';
 
-/** Inside some owner's top-level Trash, which is where Delete puts things. */
+/**
+ * Inside some owner's top-level Trash, which is where Delete puts things, or
+ * emptied out of it and waiting to be removed.
+ */
 export const isTrashedPath = (path: string): boolean =>
-    /^\/[^/]+\/Trash(\/|$)/u.test(path);
+    /^\/[^/]+\/Trash(\/|$)/u.test(path) || isPurgedPath(path);
 
 interface HostedDomainConfig extends HostingDomainKeys {
     protocol?: unknown;
@@ -127,7 +131,8 @@ export function extractPuterHostedSubdomain(
 
     let hostname: string;
     try {
-        hostname = new URL(indexUrl).hostname.toLowerCase();
+        // A trailing dot names the same host.
+        hostname = new URL(indexUrl).hostname.toLowerCase().replace(/\.+$/, '');
     } catch {
         return null;
     }

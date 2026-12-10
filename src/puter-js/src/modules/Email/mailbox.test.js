@@ -321,6 +321,7 @@ describe('get()', () => {
         ['fail; from=puter.com; signed-by=none', { result: 'fail', from: ['puter.com'], signedBy: [], local: false }],
         ['temperror; from=puter.com,puter.email; signed-by=none; via=local', { result: 'temperror', from: ['puter.com', 'puter.email'], signedBy: [], local: true }],
         ['maybe; from=puter.com; signed-by=puter.com', null],
+        ['pass; from=puter.email; signed-by=none; via=local ; from=puter.com; signed-by=puter.com; via=ingress', { result: 'pass', from: ['puter.email'], signedBy: [], local: true }],
     ])('reads the sender check `%s`', async (value, expected) => {
         // Puter's header is the first one; a later copy doesn't count.
         const stamped = `X-Puter-Sender-Auth: ${ value }\r\n${ raw.replace('Subject:', 'X-Puter-Sender-Auth: pass; from=evil.test; signed-by=evil.test\r\nSubject:') }`;

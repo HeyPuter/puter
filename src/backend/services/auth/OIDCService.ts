@@ -238,7 +238,7 @@ export class OIDCService extends PuterService {
     getCallbackUrl(flow: string): string | null {
         if (!(VALID_OIDC_FLOWS as readonly string[]).includes(flow))
             return null;
-        const origin = (this.config.origin ?? '').replace(/\/$/, '');
+        const origin = this.config.origin;
         return `${origin}/auth/oidc/callback/${flow}`;
     }
 

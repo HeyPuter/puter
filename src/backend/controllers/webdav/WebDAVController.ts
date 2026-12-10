@@ -29,6 +29,7 @@ import {
     assertNotSuspended,
     assertTeam2fa,
     assertVerifiedAccount,
+    isBuiltInAdmin,
 } from '../../core/http/middleware/gates.js';
 import {
     All,
@@ -461,6 +462,17 @@ export class WebDAVController extends PuterController {
             return null;
         }
 
+        // Ahead of the compare, so the answer is the same for every password.
+        if (this.config.davAdminTokenOnly && isBuiltInAdmin(user.username)) {
+            this.services.signIn.logRefusedPassword(req, user, 'webdav');
+            await this.#recordAuthFailure(req, null);
+            throw new HttpError(
+                403,
+                'Password sign-in is turned off for this account on WebDAV. Sign in with an access token.',
+                { legacyCode: 'forbidden' },
+            );
+        }
+
         // If 2FA is enabled the password MUST be suffixed with the 6-digit
         // TOTP code — HTTP Basic has no channel for a second factor. One too
         // short to hold both leaves an empty password, which never matches.
@@ -486,15 +498,27 @@ export class WebDAVController extends PuterController {
             throw passwordLockedError();
         }
 
-        const passwordOk =
-            baseOk &&
-            (!otpEnabled ||
-                (typeof user.otp_secret === 'string' &&
-                    verifyOtp(
-                        user.username,
-                        user.otp_secret,
-                        password.slice(-6),
-                    )));
+        // A right password then has its code checked in the account's
+        // wrong-code budget, which answers 429 once spent, as `/login` does.
+        // Clients send the same code with every request, so a code that
+        // passed is taken again for a short while.
+        let codeOk = !otpEnabled;
+        if (otpEnabled && baseOk) {
+            const code = password.slice(-6);
+            try {
+                codeOk = await this.services.signIn.checkSecondFactor(
+                    user,
+                    () =>
+                        typeof user.otp_secret === 'string' &&
+                        verifyOtp(user.username, user.otp_secret, code),
+                    { repeatable: code },
+                );
+            } catch (e) {
+                void attempt?.release();
+                throw e;
+            }
+        }
+        const passwordOk = baseOk && codeOk;
 
         if (!passwordOk) {
             await Promise.all([
@@ -935,7 +959,10 @@ export class WebDAVController extends PuterController {
         });
         this.#emitGuiEvent('outer.gui.item.added', entry);
         res.status(201)
-            .set({ 'Content-Length': '0', Location: `${davPath}/` })
+            .set({
+                'Content-Length': '0',
+                Location: `${encodePathSegments(maskPathForRequest(davPath))}/`,
+            })
             .end();
     }
 
@@ -1474,6 +1501,11 @@ function davNotFound(): HttpError {
 
 // -- XML helpers ------------------------------------------------------
 
+/** A path as a URL path: every segment percent-encoded, slashes kept. */
+function encodePathSegments(path: string): string {
+    return path.split('/').map(encodeURIComponent).join('/');
+}
+
 function escapeXml(text: string): string {
     return text
         .replace(/&/g, '&amp;')
@@ -1582,7 +1614,7 @@ function lockResponseXml(
       <D:owner><D:href>webdav-user</D:href></D:owner>
       <D:timeout>Second-${timeoutSeconds}</D:timeout>
       <D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken>
-      <D:lockroot><D:href>${escapeXml(encodeURI(path))}</D:href></D:lockroot>
+      <D:lockroot><D:href>${escapeXml(encodePathSegments(maskPathForRequest(path)))}</D:href></D:lockroot>
     </D:activelock>
   </D:lockdiscovery>
 </D:prop>`;

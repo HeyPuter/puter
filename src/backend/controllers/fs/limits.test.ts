@@ -44,6 +44,24 @@ const windows = flat.filter(([, s]) => 'window' in s) as Array<
 const concurrents = flat.filter(([, s]) => !('window' in s));
 
 describe('filesystem limit specs', () => {
+    // Only the reads and writes a worker makes for its visitors are doubled
+    // for it. A spec that bounds abuse must not pick the flag up.
+    it('doubles only the stat, readdir, read, write and multipart specs for a worker', () => {
+        const scaled = flat
+            .filter(([, spec]) => spec.workerScale === true)
+            .map(([name]) => name);
+        expect(scaled.sort()).toEqual([
+            'FS_MULTIPART_LIMIT',
+            'FS_READDIR_LIMIT[0]',
+            'FS_READDIR_LIMIT[1]',
+            'FS_READ_CONCURRENT',
+            'FS_READ_LIMIT',
+            'FS_STAT_LIMIT',
+            'FS_WRITE_CONCURRENT',
+            'FS_WRITE_LIMIT',
+        ]);
+    });
+
     // The whole point of this module is that the legacy and v2 controllers
     // import the same specs. That only ties the counters together if every
     // spec carries an explicit scope — without one the gate falls back to

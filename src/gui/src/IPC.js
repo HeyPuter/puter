@@ -368,6 +368,11 @@ const ipc_listener = async (event, handled) => {
     else if ( event.data.msg === 'socialShare' && event.data.url !== undefined ) {
         const window_position = $el_parent_window.position();
 
+        // `options` is optional in puter.ui.socialShare().
+        if ( typeof event.data.options !== 'object' || event.data.options === null ) {
+            event.data.options = {};
+        }
+
         // left position provided
         if ( event.data.options.left !== undefined ) {
             event.data.options.left = Math.abs(event.data.options.left);
@@ -437,6 +442,11 @@ const ipc_listener = async (event, handled) => {
 
             return false;
         });
+
+        target_iframe.contentWindow?.postMessage({
+            msg: 'socialShareOpened',
+            original_msg_id: msg_id,
+        }, '*');
     }
 
     //--------------------------------------------------------
@@ -551,6 +561,10 @@ const ipc_listener = async (event, handled) => {
         // Auth
         if ( !window.is_auth() && !(await UIAuthSignup({ referrer: app_name })) )
         {
+            target_iframe.contentWindow?.postMessage({
+                msg: 'fileOpenCancelled',
+                original_msg_id: msg_id,
+            }, '*');
             return;
         }
 
@@ -617,6 +631,10 @@ const ipc_listener = async (event, handled) => {
         // Auth
         if ( !window.is_auth() && !(await UIAuthSignup({ referrer: app_name })) )
         {
+            target_iframe.contentWindow?.postMessage({
+                msg: 'directoryOpenCancelled',
+                original_msg_id: msg_id,
+            }, '*');
             return;
         }
 
@@ -859,23 +877,16 @@ const ipc_listener = async (event, handled) => {
 
         $menubar.css('display', 'flex');
 
-        // disable system context menu
-        $menubar.on('contextmenu', (e) => {
+        // disable system context menu; namespaced so repeat calls bind it once
+        $menubar.off('contextmenu.setMenubar').on('contextmenu.setMenubar', (e) => {
             e.preventDefault();
         });
 
         // empty menubar
         $menubar.empty();
 
-        if ( ! window.menubars[event.data.appInstanceID] )
-        {
-            window.menubars[event.data.appInstanceID] = value.items;
-        }
-
-        // disable system context menu
-        $menubar.on('contextmenu', (e) => {
-            e.preventDefault();
-        });
+        // Each call replaces the app's menubar.
+        window.menubars[event.data.appInstanceID] = value.items;
 
         const sanitize_items = items => {
             return items.map(item => {
@@ -1575,6 +1586,11 @@ const ipc_listener = async (event, handled) => {
         // auth
         if ( !window.is_auth() && !(await UIAuthSignup({ referrer: app_name })) )
         {
+            target_iframe.contentWindow?.postMessage({
+                msg: 'fontPicked',
+                font: false,
+                original_msg_id: msg_id,
+            }, '*');
             return;
         }
 
@@ -1608,6 +1624,11 @@ const ipc_listener = async (event, handled) => {
         // Auth
         if ( !window.is_auth() && !(await UIAuthSignup({ referrer: app_name })) )
         {
+            target_iframe.contentWindow?.postMessage({
+                msg: 'colorPicked',
+                color: null,
+                original_msg_id: msg_id,
+            }, '*');
             return;
         }
 
@@ -1658,6 +1679,10 @@ const ipc_listener = async (event, handled) => {
         //auth
         if ( !window.is_auth() && !(await UIAuthSignup({ referrer: app_name })) )
         {
+            target_iframe.contentWindow?.postMessage({
+                msg: 'fileSaveCancelled',
+                original_msg_id: msg_id,
+            }, '*');
             return;
         }
 

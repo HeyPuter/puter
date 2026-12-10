@@ -33,3 +33,7 @@ A set of key/value pairs that configure the social share dialog. The following o
 |--------|------|-------------|
 | `left` | `Number` | The distance from the left edge of the window to the dialog. Defaults to `0`. |
 | `top` | `Number` | The distance from the top edge of the window to the dialog. Defaults to `0`. |
+
+## Return value
+
+A `Promise` that resolves once the dialog is open.

@@ -2200,9 +2200,12 @@ window.initgui = async function (options) {
         try {
             whoami = await puter.os.user();
         } catch (e) {
+            // A refused link token: drop it and boot with the stored session,
+            // or the sign-in prompt. Whoever holds a token has an account, so
+            // no temporary one is made for them.
             if (e.status === 401) {
-                window.logout();
-                return;
+                puter.setAuthToken(previous_auth_token);
+                window.first_visit_ever = false;
             }
         }
 
@@ -2405,8 +2408,7 @@ window.initgui = async function (options) {
      * @returns {Promise<void>} - This function does not return anything meaningful, but it performs an asynchronous operation.
      */
     $(document).on('logout', async function (event) {
-        // is temp user?
-        if (window.user && window.user.is_temp && !window.user.deleted) {
+        if (window.isUnsavedTempUser()) {
             const alert_resp = await UIAlert({
                 message:
                     '<strong>Save account before logging out!</strong><p>You are using a temporary account and logging out will erase all your data.</p>',
@@ -2431,14 +2433,16 @@ window.initgui = async function (options) {
                     send_confirmation_code: false,
                     default_username: window.user.username,
                 });
+                // Saving stores a new token, which a second logout() clears;
+                // its own run of this listener then logs the saved account out.
                 if (saved) {
                     window.logout();
                 }
-            } else if (alert_resp === 'log_out') {
-                window.logout();
-            } else {
+                return;
+            } else if (alert_resp !== 'log_out') {
                 return;
             }
+            window.clearLocalSession();
         }
 
         // The next account to sign in here confirms this browser for pushes itself.

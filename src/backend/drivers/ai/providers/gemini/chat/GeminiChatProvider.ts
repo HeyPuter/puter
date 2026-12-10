@@ -199,6 +199,8 @@ export class GeminiChatProvider extends OpenAICompatProvider {
             // inline for every model rather than maintain a version list.
             inlineImages: 'always',
             usageFields: GEMINI_USAGE_FIELDS,
+            // A grounded response is metered as a `grounding_requests` fee.
+            webSearch: true,
         });
         this.#native = !!native;
         if (native) {

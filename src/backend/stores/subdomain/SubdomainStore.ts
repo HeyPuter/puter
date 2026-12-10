@@ -725,12 +725,10 @@ export class SubdomainStore extends PuterStore {
             [...values, ...whereParams],
         );
 
-        // Not `{ ...before, ...allowed }`: `before` is the replica's, and a
-        // column it has stale would go into the cache.
+        // The primary's row as it stands, not this patch over it: a write
+        // committed since this one must not be overwritten in the cache.
         const after = await this.getByUuid(uuid, { userId, primary: true });
-        await this.#publishChanged(after ? [{ ...after, ...allowed }] : [], [
-            before?.subdomain,
-        ]);
+        await this.#publishChanged(after ? [after] : [], [before?.subdomain]);
         // FSEntry rows embed a `subdomains_agg` JSON of associated subdomains,
         // so any rename / root_dir reassignment must drop the stale entry
         // caches on both the old and new root_dir_id.
@@ -898,10 +896,18 @@ export class SubdomainStore extends PuterStore {
     /**
      * Drop cached state, here and on peers, for rows deleted outside this
      * store, and emit `subdomain.delete` for each as the driver does, so CDN
-     * purges, deployed-worker teardown and other site cleanup still run.
+     * purges, deployed-worker teardown and other site cleanup still run. A name
+     * another row holds by now is skipped: the call may come long after the
+     * delete.
      */
     async forgetCascadeDeleted(rows: CascadeRow[]): Promise<void> {
         if (rows.length === 0) return;
+        // Read before the caches are dropped, so the read leaves nothing
+        // cached behind it.
+        const live = await this.getBySubdomains(
+            rows.map((row) => row.subdomain),
+            { primary: true },
+        );
         await this.#publishChanged(
             [],
             rows.map((row) => row.subdomain),
@@ -915,6 +921,10 @@ export class SubdomainStore extends PuterStore {
             this.#invalidateRootDirEntry(id),
         );
         for (const row of rows) {
+            // A name held by another row was registered again since: someone
+            // else's site now, and the teardown listeners go by name.
+            const holder = live.get(row.subdomain);
+            if (holder && String(holder.uuid) !== String(row.uuid)) continue;
             try {
                 this.clients.event.emit(
                     'subdomain.delete',

@@ -252,6 +252,47 @@ describe('ReplicateImageGenerationProvider.generate credit gate', () => {
         );
     });
 
+    it('holds and bills grok-imagine-image-2 input image megapixels', async () => {
+        const actor = holdUser('grok-input');
+        secureFetchMock.mockResolvedValueOnce(imageResponse());
+        let heldDuringCall = -1;
+        createPredictionMock.mockImplementationOnce(async () => {
+            heldDuringCall = await server.stores.creditHold.outstanding(
+                actor.user!.uuid,
+            );
+            return {
+                id: 'grok-edit',
+                status: 'succeeded',
+                output: 'https://r.example/output.png',
+            };
+        });
+        await withTestActor(
+            () =>
+                makeProvider().generate({
+                    model: 'xai/grok-imagine-image-2',
+                    prompt: 'A cup',
+                    input_image: 'https://example.com/photo.png',
+                }),
+            actor,
+        );
+        expect(heldDuringCall).toBe(9_000_000);
+        expect(batchIncrementUsagesSpy).toHaveBeenCalledWith(
+            expect.anything(),
+            [
+                {
+                    usageType: 'replicate:xai/grok-imagine-image-2:output',
+                    usageAmount: 1,
+                    costOverride: 8_000_000,
+                },
+                {
+                    usageType: 'replicate:xai/grok-imagine-image-2:input_mp',
+                    usageAmount: 1,
+                    costOverride: 1_000_000,
+                },
+            ],
+        );
+    });
+
     it('holds credits for longer than a prediction can run', async () => {
         const provider = makeProvider();
         const actor = holdUser('ttl');

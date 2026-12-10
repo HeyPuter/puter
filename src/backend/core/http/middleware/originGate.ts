@@ -76,20 +76,6 @@ export const guiOriginGate = (config: IConfig): RequestHandler => {
             .filter((o) => o.length > 0),
     );
 
-    // `index.ts` computes `origin` from protocol/domain/port when it is
-    // *undefined*, but an explicit `"origin": null` in a config file slips past
-    // that check. The gate then has nothing to allow and every browser sign-in
-    // 403s — correct (fail closed) but baffling from the outside, so say so
-    // once at boot rather than leaving it to be discovered as "login broke".
-    if (allowed.size === 0) {
-        console.warn(
-            '[auth] `config.origin` is not set: every cross-origin-gated ' +
-                'route (/login, /signup, /session/sync-cookie) will reject ' +
-                'browser requests. Set `origin`, or list the GUI origin in ' +
-                '`allow_gui_origins`.',
-        );
-    }
-
     return (req, _res, next) => {
         const origin = req.headers.origin;
         // No `Origin` at all — not a browser page. Nothing to gate.

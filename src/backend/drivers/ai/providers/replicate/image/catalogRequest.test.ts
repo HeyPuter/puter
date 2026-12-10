@@ -170,6 +170,22 @@ describe('priced Replicate catalog', () => {
         ).toThrow(/quality/);
     });
 
+    it('prices grok-imagine-image-2 by quality and resolution', () => {
+        expect(cost('xai/grok-imagine-image-2', {})).toBe(8_000_000);
+        expect(
+            cost('xai/grok-imagine-image-2', { resolution: '1k' }),
+        ).toBe(6_000_000);
+        expect(cost('xai/grok-imagine-image-2', { quality: 'low' })).toBe(
+            6_000_000,
+        );
+        expect(
+            cost('xai/grok-imagine-image-2', {
+                quality: 'low',
+                resolution: '1k',
+            }),
+        ).toBe(4_000_000);
+    });
+
     it('feeds the input image to flux-kontext-fast as img_cond_path', () => {
         const input = buildCatalogInput(getModel('prunaai/flux-kontext-fast'), {
             prompt,

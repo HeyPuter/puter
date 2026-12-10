@@ -4886,6 +4886,10 @@ body.myapps-reordering .myapps-tile {
 .dashboard-content.files {
     padding: 0 env(safe-area-inset-right, 0px) 0 10px;
     overflow: hidden;
+    /* Not a scroll container: scrollIntoView() on a row near the end, whose
+       scroll-margin the list can't fully satisfy, would otherwise scroll this
+       box and shift the whole tab up under the toolbar. */
+    overflow: clip;
     display: flex;
     flex-direction: column;
 }

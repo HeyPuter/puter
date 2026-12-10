@@ -45,7 +45,7 @@ export function embedHostOrigin(
     config: EmbedFramingConfig,
     referer: string | undefined,
 ): string | null {
-    const gui = new URL(config.origin ?? `https://${config.domain}`);
+    const gui = new URL(config.origin);
     let parent: URL;
     try {
         parent = new URL(referer ?? '');

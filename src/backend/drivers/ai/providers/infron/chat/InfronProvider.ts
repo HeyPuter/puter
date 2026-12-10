@@ -219,6 +219,7 @@ export class InfronProvider extends OpenAICompatProvider {
             // Billed at the gateway's reported cost, which covers usage
             // fields the catalog prices don't.
             usageFields: null,
+            webSearch: true,
         });
         this.#apiKey = config.apiKey;
         this.#apiBaseUrl = apiBaseUrl;

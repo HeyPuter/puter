@@ -742,6 +742,33 @@ describe('Kimi K3.1 Pro', () => {
         },
     );
 
+    it('sends tool_choice only beside the tools it sends', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(response());
+        createMock.mockResolvedValueOnce(response());
+        const fn = { type: 'function', function: { name: 'lookup' } };
+        await withTestActor(async () => {
+            await provider.complete({
+                model: models[0]!,
+                messages: user('hi'),
+                tools: [{ type: 'web_search' }],
+                tool_choice: { type: 'auto' },
+            } as never);
+            await provider.complete({
+                model: models[0]!,
+                messages: user('hi'),
+                tools: [fn, { type: 'web_search' }],
+                tool_choice: { type: 'auto' },
+            } as never);
+        });
+        const [searchOnly] = createMock.mock.calls[0]!;
+        expect(searchOnly).not.toHaveProperty('tools');
+        expect(searchOnly).not.toHaveProperty('tool_choice');
+        const [withFunction] = createMock.mock.calls[1]!;
+        expect(withFunction.tools).toEqual([fn]);
+        expect(withFunction.tool_choice).toBe('auto');
+    });
+
     it('rejects an unsupported reasoning effort before inference', async () => {
         const { provider } = makeProvider();
         await expect(

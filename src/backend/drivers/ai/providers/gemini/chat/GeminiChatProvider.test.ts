@@ -279,6 +279,22 @@ describe('GeminiChatProvider.complete request shape', () => {
         expect('cache_control' in args.messages[0]).toBe(false);
     });
 
+    it('forwards a web_search tool, metered as a grounding request', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+
+        await withTestActor(() =>
+            provider.complete({
+                model: 'gemini-2.5-flash',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'web_search' }],
+            } as never),
+        );
+
+        const [args] = createMock.mock.calls[0]!;
+        expect(args.tools).toEqual([{ type: 'web_search' }]);
+    });
+
     it('replays a tool call with its thought signature', async () => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);

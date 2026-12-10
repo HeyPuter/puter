@@ -654,7 +654,6 @@ const OPTION_NAMES = [
 const key = { apiKey: 'fuzz-key' };
 const providers = {
     claude: key,
-    'azure-openai': { ...key, apiURL: 'https://azure.upstream.test/openai' },
     'openai-completion': key,
     gemini: key,
     meta: key,
@@ -768,8 +767,6 @@ describe('ChatCompletionDriver seeded fuzzing', () => {
     it('covers every configured provider', () => {
         expect([...routes.keys()].sort()).toEqual([
             'alibaba',
-            'azure-openai',
-            'azure-openai-responses',
             'byteplus',
             'claude',
             'deepseek',
@@ -1207,46 +1204,15 @@ describe('Responses replies without usage', () => {
         },
     );
 
-    it.each([undefined, null])(
-        'answers an Azure reply with usage %s from Azure alone and charges it there',
-        async (usage) => {
-            const { error, hosts, charges } = await runWithoutUsage(
-                {
-                    provider: 'azure-openai-responses',
-                    model: 'gpt-5.3-codex',
-                    fallback: true,
-                },
-                { usage, webSearch: false },
-            );
-
-            expect(error).toBeUndefined();
-            expect(hosts).toEqual(['azure.upstream.test']);
-            expect(estimated(charges, 'azure-openai:')).toHaveLength(2);
-            expect(
-                charges.filter((charge) =>
-                    charge.usageType.startsWith('openai:'),
-                ),
-            ).toEqual([]);
-        },
-    );
-
     const openai = {
         provider: 'openai-responses',
         model: 'gpt-6-luna',
         prefix: 'openai:',
         searchCost: 1_000_000,
     };
-    const azure = {
-        provider: 'azure-openai-responses',
-        model: 'gpt-5.3-codex',
-        prefix: 'azure-openai:',
-        searchCost: 1_400_000,
-    };
     it.each([
         { ...openai, stream: false },
         { ...openai, stream: true },
-        { ...azure, stream: false },
-        { ...azure, stream: true },
     ])(
         'bills the web search call of a $provider reply without usage (stream: $stream)',
         async ({ provider, model, prefix, searchCost, stream }) => {
@@ -1270,4 +1236,89 @@ describe('Responses replies without usage', () => {
             expect(estimated(charges, prefix)).toHaveLength(2);
         },
     );
+});
+
+describe('a Claude stream that ends early', () => {
+    const [messageStart, blockStart, , blockStop, messageDelta, messageStop] =
+        anthropicEvents;
+    const textDelta = {
+        ...anthropicEvents[2],
+        delta: { type: 'text_delta', text: 'word '.repeat(800) },
+    };
+    const usageDelta = { ...messageDelta, usage: { output_tokens: 700 } };
+
+    const outputCharge = async (events: { type: string }[]) => {
+        upstream.respond = (request: UpstreamRequest) =>
+            request.url.pathname.endsWith('/messages')
+                ? { sse: events.map((data) => ({ event: data.type, data })) }
+                : healthyUpstream(request);
+        clearUnhealthyRoutes();
+        const batch = vi.spyOn(
+            server.services.metering,
+            'batchIncrementUsages',
+        );
+        try {
+            expect(
+                await complete({
+                    messages: [{ role: 'user', content: 'hi' }],
+                    provider: 'claude',
+                    model: 'claude-fable-5',
+                    stream: true,
+                    fallback: false,
+                }),
+            ).toBeUndefined();
+            return await vi.waitFor(() => {
+                const output = batch.mock.calls
+                    .flatMap(([, usages]) => usages)
+                    .filter((usage) =>
+                        usage.usageType.endsWith('output_tokens'),
+                    );
+                expect(output).not.toHaveLength(0);
+                return output;
+            });
+        } finally {
+            batch.mockRestore();
+            upstream.respond = healthyUpstream;
+        }
+    };
+
+    it.each([
+        ['after a content delta', [messageStart, blockStart, textDelta]],
+        [
+            'after content_block_stop',
+            [messageStart, blockStart, textDelta, blockStop],
+        ],
+    ])('charges the estimate when cut %s', async (_, events) => {
+        expect(await outputCharge(events)).toEqual([
+            expect.objectContaining({
+                usageType: 'claude:claude-fable-5:estimated_output_tokens',
+                usageAmount: 1000,
+            }),
+        ]);
+    });
+
+    it.each([
+        [
+            'a full stream',
+            [
+                messageStart,
+                blockStart,
+                textDelta,
+                blockStop,
+                usageDelta,
+                messageStop,
+            ],
+        ],
+        [
+            'a stream cut after message_delta',
+            [messageStart, blockStart, textDelta, blockStop, usageDelta],
+        ],
+    ])('charges the reported output of %s', async (_, events) => {
+        expect(await outputCharge(events)).toEqual([
+            expect.objectContaining({
+                usageType: 'claude:claude-fable-5:output_tokens',
+                usageAmount: 700,
+            }),
+        ]);
+    });
 });

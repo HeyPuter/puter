@@ -33,6 +33,7 @@ import { sessionCookieFlags } from '../../util/cookieFlags.js';
 import {
     isCardOnFileStep,
     isPhoneOnFileStep,
+    PROOF_ON_FILE_OWED_META_KEY,
 } from '../../util/verificationOrder.js';
 import {
     issueDeviceCookie,
@@ -94,14 +95,17 @@ export async function startWebSession(
         method,
         device,
         openSession: async (sessionUser) => {
+            const owesProof = owesProofOnFile(sessionUser);
             const { session, token, gui_token } =
                 await deps.auth.createSessionToken(sessionUser, {
                     ip: req.ip || req.socket?.remoteAddress,
                     user_agent: req.headers?.['user-agent'],
                     origin: req.headers?.origin,
                     host: req.headers?.host,
+                    ...(owesProof
+                        ? { [PROOF_ON_FILE_OWED_META_KEY]: true }
+                        : {}),
                 });
-            const owesProof = owesProofOnFile(sessionUser);
             // A sign-in that still owes proof of the phone or card on file
             // hasn't shown it is the owner's, so its device isn't remembered
             // yet; the id is kept for the request that proves it.
@@ -143,7 +147,7 @@ export async function startWebSession(
     });
 }
 
-const owesProofOnFile = (user: UserRow): boolean =>
+export const owesProofOnFile = (user: Partial<UserRow>): boolean =>
     isPhoneOnFileStep(user) || isCardOnFileStep(user);
 
 /**

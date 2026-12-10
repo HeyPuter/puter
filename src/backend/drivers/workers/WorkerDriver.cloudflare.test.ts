@@ -368,6 +368,27 @@ describe('WorkerDriver.create with a configured deploy backend', () => {
             );
         });
 
+        it('keeps the binding for an app the cache and replica miss but the primary has', async () => {
+            const { name, first, deploy } = await seedBound();
+            const apps = server.stores.app;
+            const getByUid = apps.getByUid.bind(apps);
+            vi.spyOn(apps, 'getByUid').mockImplementation(
+                async (uid, options) =>
+                    options?.primary ? getByUid(uid, options) : null,
+            );
+
+            expect(await deploy(first.uid)).toMatchObject({
+                success: true,
+                app_uid: first.uid,
+            });
+
+            const row = await server.stores.subdomain.getBySubdomain(
+                `workers.puter.${name}`,
+                { primary: true },
+            );
+            expect(Number(row!.app_owner)).toBe(first.id);
+        });
+
         it('drops the binding when redeployed with no app', async () => {
             const { actor, name, deploy, firstToken } = await seedBound();
 

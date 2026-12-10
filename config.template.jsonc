@@ -457,10 +457,6 @@
         // ─ Chat / completion ─
         "claude": { "apiKey": "" },
         "openai-completion": { "apiKey": "" },
-        "azure-openai": {
-            "apiKey": "",
-            "apiURL": ""
-        },
         "gemini": { "apiKey": "" },
         // Meta Model API (Muse Spark). `muse-spark-1.2-contributor`
         // trades a ~12x discount for Meta training on its prompts and

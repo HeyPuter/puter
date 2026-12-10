@@ -128,11 +128,14 @@ function initS2w () {
             const cors = (response) =>
                 this.handleCors ? withCors(response) : response;
             if (!globalThis.me) {
+                // Reused by later requests: a socket or boot lookup started
+                // here is never settled once this first request ends.
                 globalThis.me = {
                     puter: init_puter_portable(
                         globalThis.puter_auth,
                         globalThis.puter_endpoint || 'https://api.puter.com',
                         'userPuter',
+                        { socket: false },
                     ),
                 };
                 globalThis.my = me;

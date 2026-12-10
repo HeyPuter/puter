@@ -760,6 +760,124 @@ describe('WebDAVController', () => {
         });
     });
 
+    describe('Basic-auth for built-in admin accounts', () => {
+        const davConfig = () =>
+            (controller as unknown as { config: { davAdminTokenOnly?: boolean } })
+                .config;
+
+        const ensureAdmin = async () => {
+            const password = await bcryptHash('correct-horse', 4);
+            const existing = await server.stores.user.getByUsername('admin');
+            if (existing) {
+                await server.stores.user.update(existing.id, { password });
+                return existing.id;
+            }
+            const created = await server.stores.user.create({
+                username: 'admin',
+                uuid: uuidv4(),
+                password,
+                email: 'admin@test.local',
+                free_storage: 100 * 1024 * 1024,
+                requires_email_confirmation: false,
+            });
+            return created.id;
+        };
+
+        const propfindFrom = async (ip: string, authorization: string) => {
+            const { res, captured } = makeRes();
+            await dispatchMiddleware(
+                makeReq({
+                    method: 'PROPFIND',
+                    headers: { authorization },
+                    ip,
+                }),
+                res,
+                noop,
+            );
+            return captured.statusCode;
+        };
+
+        const tokenOnly = async <T>(run: () => Promise<T>): Promise<T> => {
+            davConfig().davAdminTokenOnly = true;
+            try {
+                return await run();
+            } finally {
+                delete davConfig().davAdminTokenOnly;
+            }
+        };
+
+        it('takes the password while the setting is off', async () => {
+            await ensureAdmin();
+            const status = await propfindFrom(
+                '203.0.113.90',
+                basicAuth('admin', 'correct-horse'),
+            );
+            expect([401, 403, 429]).not.toContain(status);
+        });
+
+        it('answers 403 for a right and a wrong password alike when on', async () => {
+            await ensureAdmin();
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+            try {
+                const statuses = await tokenOnly(async () => [
+                    await propfindFrom(
+                        '203.0.113.91',
+                        basicAuth('admin', 'correct-horse'),
+                    ),
+                    await propfindFrom(
+                        '203.0.113.91',
+                        basicAuth('admin', 'not-the-password'),
+                    ),
+                ]);
+                expect(statuses).toEqual([403, 403]);
+                const lines = log.mock.calls.map((call) => String(call[0]));
+                expect(
+                    lines.filter((l) => l.startsWith('[auth] password-refused ')),
+                ).toHaveLength(2);
+                // Never compared, so never charged as a wrong password.
+                expect(
+                    lines.some((l) => l.startsWith('[auth] wrong-password ')),
+                ).toBe(false);
+            } finally {
+                log.mockRestore();
+            }
+        });
+
+        it('still takes an access token for the account when on', async () => {
+            const id = await ensureAdmin();
+            const user = (await server.stores.user.getById(id))!;
+            const token = await server.services.auth.createAccessToken(
+                makeActor({ user }),
+                [[FULL_API_ACCESS]],
+            );
+            const status = await tokenOnly(() =>
+                propfindFrom('203.0.113.92', basicAuth('-token', token)),
+            );
+            expect([401, 403, 429]).not.toContain(status);
+        });
+
+        it('leaves other accounts on their password when on', async () => {
+            const username = `webdav-plain-${Math.random()
+                .toString(36)
+                .slice(2, 10)}`;
+            await server.stores.user.create({
+                username,
+                uuid: uuidv4(),
+                password: await bcryptHash('correct-horse', 4),
+                email: `${username}@test.local`,
+                free_storage: 100 * 1024 * 1024,
+                requires_email_confirmation: false,
+            });
+            const status = await tokenOnly(() =>
+                propfindFrom(
+                    '203.0.113.93',
+                    basicAuth(username, 'correct-horse'),
+                ),
+            );
+            expect([401, 403, 429]).not.toContain(status);
+        });
+    });
+
     describe('Basic-auth sign-in decisions', () => {
         // Every case pins its own addresses: the client record is per address.
         const makeSignInUser = async () => {
@@ -3026,6 +3144,74 @@ describe('WebDAVController verbs', () => {
             const xml = String(captured.body);
             expect(xml).toContain(`<D:href>${masked}</D:href>`);
             expect(xml).not.toContain('/Documents/Secrets');
+        });
+
+        it('reports a collection made in a writable share at its masked path', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+
+            const masked = `/${owner.username}/${dirUuid}/Secrets`;
+            const captured = await davRequest(
+                'MKCOL',
+                `${masked}/child`,
+                recipient.actor,
+            );
+
+            expect(captured.statusCode).toBe(201);
+            expect(captured.headers.location).toBe(`${masked}/child/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/child`),
+            ).toBeTruthy();
+        });
+
+        it('names the lock root in a writable share by its masked path', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid } = await shareFolder(owner, recipient, 'write');
+
+            const masked = `/${owner.username}/${dirUuid}/Secrets/plan.txt`;
+            const captured = await davRequest('LOCK', masked, recipient.actor);
+
+            expect(captured.statusCode).toBe(200);
+            const xml = String(captured.body);
+            expect(xml).toContain(
+                `<D:lockroot><D:href>${masked}</D:href></D:lockroot>`,
+            );
+            expect(xml).not.toContain('/Documents/Secrets');
+        });
+
+        it('percent-encodes each segment of a Location or lock root', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirUuid, dirPath } = await shareFolder(
+                owner,
+                recipient,
+                'write',
+            );
+            const name = '東京 #1?';
+            const href = `/${owner.username}/${dirUuid}/Secrets/%E6%9D%B1%E4%BA%AC%20%231%3F`;
+
+            const made = await davRequest('MKCOL', href, recipient.actor);
+            expect(made.statusCode).toBe(201);
+            expect(made.headers.location).toBe(`${href}/`);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(`${dirPath}/${name}`),
+            ).toBeTruthy();
+
+            const locked = await davRequest(
+                'LOCK',
+                `${href}/note.txt`,
+                recipient.actor,
+            );
+            expect(locked.statusCode).toBe(200);
+            expect(String(locked.body)).toContain(
+                `<D:lockroot><D:href>${href}/note.txt</D:href></D:lockroot>`,
+            );
         });
 
         it('lists each sharer as a collection under the root', async () => {
