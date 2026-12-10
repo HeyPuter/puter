@@ -32,6 +32,10 @@ import { EventEmitter } from 'node:events';
 import { isSendingUndo } from '../../../clients/redis/commandTimeout.ts';
 import { Context, runWithContext } from '../../context.js';
 import { isHttpError } from '../HttpError.js';
+import {
+    WORKER_VISITOR_HEADER,
+    signWorkerVisitor,
+} from '../workerVisitor.ts';
 import { setupTestServer } from '../../../testUtil.ts';
 import {
     CONCURRENT_SLOT_TTL_MS,
@@ -46,6 +50,7 @@ import {
     configureRateLimit,
     listConfiguredRateLimitBackends,
     peekRateLimit,
+    peekRouteRateLimit,
     rateLimitGate,
     reserveRateLimit,
     sweepMemoryWindows,
@@ -611,6 +616,372 @@ describe('workerScale', () => {
         ];
         expect(held.map((slot) => slot.ok)).toEqual([true, true, false]);
         await Promise.all(held.map((slot) => slot.release()));
+    });
+});
+
+// -- A worker's calls for a visitor: own bucket, then the worker's cap --
+
+describe('worker visitors', () => {
+    const SECRET = 'visitor-secret';
+    beforeEach(() => configureRateLimit({ workerVisitorSecret: SECRET }));
+    afterEach(() => configureRateLimit());
+
+    let nextId = 5000;
+    const worker = () => ({
+        user: { id: nextId++, uuid: `u-${nextId}` },
+        effectiveApp: { uid: 'app-1' },
+        session: { kind: 'worker', uid: `w-${nextId}` },
+    });
+    const inAnHour = () => Math.floor(Date.now() / 1000) + 3600;
+    const header = (
+        visitor,
+        { secret = SECRET, expiresAt = inAnHour() } = {},
+    ) => ({
+        [WORKER_VISITOR_HEADER]: signWorkerVisitor(secret, visitor, expiresAt),
+    });
+    const visitor = (n) => `visitor-${String(n).padStart(4, '0')}`;
+
+    /** How many of `tries` hits the gate admits. */
+    const admitted = async (opts, actor, headers, tries = 10) => {
+        const gate = rateLimitGate(opts);
+        let n = 0;
+        for (let i = 0; i < tries; i++) {
+            const next = vi.fn();
+            await gate({ actor, headers }, {}, next);
+            const err = next.mock.calls[0][0];
+            if (err) expect(err.statusCode).toBe(429);
+            else n++;
+        }
+        return n;
+    };
+
+    const spec = (scope, extra = {}) => ({
+        limit: 3,
+        window: 60_000,
+        key: 'user',
+        scope,
+        workerScale: true,
+        ...extra,
+    });
+
+    it('gives each visitor the plain limit in a bucket of its own', async () => {
+        const opts = spec('wv-own');
+        const actor = worker();
+        expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+        expect(await admitted(opts, actor, header(visitor(2)))).toBe(3);
+    });
+
+    it('stops all visitors together at 20 times the limit', async () => {
+        const opts = spec('wv-cap', { limit: 1 });
+        const actor = worker();
+        let total = 0;
+        for (let n = 0; n < 25; n++) {
+            total += await admitted(opts, actor, header(visitor(n)), 1);
+        }
+        expect(total).toBe(20);
+    });
+
+    it('does not spend the cap on a visitor over its own limit', async () => {
+        const opts = spec('wv-fair', { limit: 1 });
+        const actor = worker();
+        expect(await admitted(opts, actor, header(visitor(0)), 30)).toBe(1);
+        let others = 0;
+        for (let n = 1; n < 20; n++) {
+            others += await admitted(opts, actor, header(visitor(n)), 1);
+        }
+        expect(others).toBe(19);
+    });
+
+    it('keeps calls without a visitor in the doubled worker bucket, apart from visitors', async () => {
+        const opts = spec('wv-apart');
+        const actor = worker();
+        expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+        expect(await admitted(opts, actor, {})).toBe(6);
+    });
+
+    it.each([
+        [
+            'signed with another secret',
+            () => header(visitor(1), { secret: 'x' }),
+        ],
+        ['expired', () => header(visitor(1), { expiresAt: 1 })],
+        ['unsigned', () => ({ [WORKER_VISITOR_HEADER]: visitor(1) })],
+    ])('treats a header that is %s as no visitor', async (_name, headers) => {
+        const opts = spec(`wv-bad-${_name}`);
+        const actor = worker();
+        expect(await admitted(opts, actor, headers())).toBe(6);
+        expect(await admitted(opts, actor, {})).toBe(0);
+    });
+
+    it('ignores the header when no secret is configured', async () => {
+        configureRateLimit();
+        const opts = spec('wv-nosecret');
+        const actor = worker();
+        expect(await admitted(opts, actor, header(visitor(1)))).toBe(6);
+        expect(await admitted(opts, actor, header(visitor(2)))).toBe(0);
+    });
+
+    it('ignores the header for a caller that is not a worker', async () => {
+        const opts = spec('wv-user');
+        const actor = { ...worker(), session: { kind: 'web' } };
+        expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+        expect(await admitted(opts, actor, header(visitor(2)))).toBe(0);
+    });
+
+    it('ignores the header on a limit that did not opt in', async () => {
+        const opts = spec('wv-optout', { workerScale: false });
+        const actor = worker();
+        expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+        expect(await admitted(opts, actor, header(visitor(2)))).toBe(0);
+    });
+
+    it('peeks both the visitor bucket and the cap', async () => {
+        const opts = spec('wv-peek', { limit: 1 });
+        const actor = worker();
+        const req = { actor, headers: header(visitor(1)) };
+        expect(await peekRouteRateLimit(req, opts)).toBe(true);
+        expect(await consumeRouteRateLimit(req, opts)).toBe(true);
+        expect(await peekRouteRateLimit(req, opts)).toBe(false);
+        const other = { actor, headers: header(visitor(2)) };
+        expect(await peekRouteRateLimit(other, opts)).toBe(true);
+    });
+
+    it('peeks a full cap as full for a visitor with room of its own', async () => {
+        const opts = spec('wv-peek-cap', { limit: 1 });
+        const actor = worker();
+        for (let n = 0; n < 20; n++) {
+            expect(await admitted(opts, actor, header(visitor(n)), 1)).toBe(1);
+        }
+        const fresh = { actor, headers: header(visitor(99)) };
+        expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+    });
+
+    it('gives a visitor its hit back when the cap refuses the call', async () => {
+        vi.useFakeTimers();
+        try {
+            const opts = spec('wv-refund', { limit: 1 });
+            const actor = worker();
+            for (let n = 0; n < 20; n++) {
+                await admitted(opts, actor, header(visitor(n)), 1);
+            }
+            vi.advanceTimersByTime(30_000);
+            expect(await admitted(opts, actor, header(visitor(99)), 3)).toBe(0);
+            // The cap's window has passed; the visitor's refused hits, made
+            // 31 s ago, would still fill its own bucket had they been kept.
+            vi.advanceTimersByTime(31_000);
+            expect(await admitted(opts, actor, header(visitor(99)), 1)).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    describe('when one bucket cannot be reached', () => {
+        const OWN = 'visitor:';
+        const CAP = 'visitors:';
+        let down;
+        let logged;
+        let redis;
+
+        /** A redis whose reads and writes fail on keys containing `down.at`. */
+        const wire = () => {
+            redis = new RedisMock();
+            const multi = redis.multi.bind(redis);
+            redis.multi = () => {
+                const chain = multi();
+                const first = chain.zremrangebyscore.bind(chain);
+                chain.zremrangebyscore = (key, ...rest) => {
+                    if (down.at && key.includes(down.at)) {
+                        chain.exec = async () => {
+                            throw new Error('redis down');
+                        };
+                    }
+                    return first(key, ...rest);
+                };
+                return chain;
+            };
+            const zrem = redis.zrem.bind(redis);
+            redis.zrem = async (key, ...rest) => {
+                if (down.undo && key.includes(down.undo)) {
+                    throw new Error('redis down');
+                }
+                return zrem(key, ...rest);
+            };
+            configureRateLimit({
+                default: 'redis',
+                redis,
+                workerVisitorSecret: SECRET,
+            });
+        };
+
+        beforeEach(() => {
+            down = {};
+            logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+            wire();
+        });
+        afterEach(async () => {
+            logged.mockRestore();
+            await redis.quit();
+        });
+
+        const hold = (actor, n, opts) =>
+            acquireDriverConcurrent(
+                { actor, headers: header(visitor(n)) },
+                'wv-down',
+                'c',
+                opts,
+            );
+
+        it('still stops at the cap without the visitor bucket', async () => {
+            down.at = OWN;
+            const opts = spec('wv-down-own', { limit: 1 });
+            expect(await admitted(opts, worker(), header(visitor(1)), 25)).toBe(
+                20,
+            );
+        });
+
+        it('still stops a visitor at its limit without the cap', async () => {
+            down.at = CAP;
+            const opts = spec('wv-down-cap');
+            expect(await admitted(opts, worker(), header(visitor(1)))).toBe(3);
+        });
+
+        it('peeks a full cap as full without the visitor bucket', async () => {
+            const opts = spec('wv-down-peek', { limit: 1 });
+            const actor = worker();
+            for (let n = 0; n < 20; n++) {
+                await admitted(opts, actor, header(visitor(n)), 1);
+            }
+            down.at = OWN;
+            const fresh = { actor, headers: header(visitor(99)) };
+            expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+        });
+
+        it('holds the visitor slot without the cap', async () => {
+            down.at = CAP;
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const first = await hold(actor, 1, opts);
+            const second = await hold(actor, 1, opts);
+            expect([first.ok, second.ok]).toEqual([true, false]);
+            await first.release();
+            const third = await hold(actor, 1, opts);
+            expect(third.ok).toBe(true);
+            await third.release();
+        });
+
+        it('holds the cap slot without the visitor bucket', async () => {
+            down.at = OWN;
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const held = [];
+            for (let n = 0; n < 21; n++) held.push(await hold(actor, 1, opts));
+            expect(held.filter((slot) => slot.ok)).toHaveLength(20);
+            await Promise.all(held.map((slot) => slot.release?.()));
+        });
+
+        it('refuses at a full cap even when the visitor slot cannot be given back', async () => {
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const held = [];
+            for (let n = 0; n < 20; n++) held.push(await hold(actor, n, opts));
+            down.undo = OWN;
+            const refused = await hold(actor, 99, opts);
+            expect(refused.ok).toBe(false);
+            down.undo = undefined;
+            await Promise.all(held.map((slot) => slot.release()));
+        });
+    });
+
+    describe.each([
+        ['redis', async () => ({ redis: new RedisMock() })],
+        [
+            'kv',
+            async () => {
+                const server = await setupTestServer();
+                return { kv: server.stores.kv, server };
+            },
+        ],
+    ])('on the %s backend', (name, wiring) => {
+        let wired;
+        beforeAll(async () => {
+            wired = await wiring();
+        });
+        beforeEach(() =>
+            configureRateLimit({
+                default: name,
+                redis: wired.redis,
+                kv: wired.kv,
+                workerVisitorSecret: SECRET,
+            }),
+        );
+        afterAll(async () => {
+            configureRateLimit();
+            await wired.redis?.quit?.();
+            await wired.server?.shutdown();
+        });
+
+        it('counts a visitor, the cap and the worker bucket apart', async () => {
+            expect(listConfiguredRateLimitBackends().default).toBe(name);
+            const opts = spec(`wv-${name}-apart`);
+            const actor = worker();
+            expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+            expect(await admitted(opts, actor, header(visitor(2)))).toBe(3);
+            expect(await admitted(opts, actor, {})).toBe(6);
+        });
+
+        it('stops all visitors together at 20 times the limit', async () => {
+            const opts = spec(`wv-${name}-cap`, { limit: 1 });
+            const actor = worker();
+            let total = 0;
+            for (let n = 0; n < 25; n++) {
+                total += await admitted(opts, actor, header(visitor(n)), 1);
+            }
+            expect(total).toBe(20);
+            const fresh = { actor, headers: header(visitor(99)) };
+            expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+        });
+    });
+
+    describe('concurrency', () => {
+        const hold = (actor, n, opts) =>
+            acquireDriverConcurrent(
+                { actor, headers: header(visitor(n)) },
+                'wv',
+                'c',
+                opts,
+            );
+
+        it('holds a slot per visitor at the plain limit', async () => {
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const a = await hold(actor, 1, opts);
+            expect(a.ok).toBe(true);
+            expect((await hold(actor, 1, opts)).ok).toBe(false);
+            const b = await hold(actor, 2, opts);
+            expect(b.ok).toBe(true);
+            await a.release();
+            const again = await hold(actor, 1, opts);
+            expect(again.ok).toBe(true);
+            await Promise.all([b.release(), again.release()]);
+        });
+
+        it('stops all visitors together at 20 times the limit and gives the refused slot back', async () => {
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const held = [];
+            for (let n = 0; n < 20; n++) held.push(await hold(actor, n, opts));
+            expect(held.every((slot) => slot.ok)).toBe(true);
+            expect((await hold(actor, 20, opts)).ok).toBe(false);
+            // Refused by the cap, so visitor 20 must not be left holding its
+            // own slot once the cap has room again.
+            await held[0].release();
+            const retry = await hold(actor, 20, opts);
+            expect(retry.ok).toBe(true);
+            await Promise.all([
+                retry.release(),
+                ...held.slice(1).map((slot) => slot.release()),
+            ]);
+        });
     });
 });
 

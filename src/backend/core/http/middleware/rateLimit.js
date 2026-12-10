@@ -28,6 +28,7 @@ import { handlerDepthOf } from '../../actor.js';
 import { Context } from '../../context.js';
 import { CallSlot } from '../callSlot.js';
 import { HttpError } from '../HttpError.js';
+import { workerVisitorOf } from '../workerVisitor.js';
 import { subscriptionOverride } from '../../../services/metering/consts.js';
 
 /**
@@ -655,6 +656,10 @@ let defaultBackendName = 'memory';
 // silently skipped (the top-level `limit` applies to everyone).
 let meteringService = null;
 
+// Verifies the visitor header on a worker's calls. Null leaves every worker
+// call in the worker's one bucket.
+let workerVisitorSecret = null;
+
 /**
  * Wire backend implementations. Call once during server boot, after
  * clients/stores are built. All backends with their dependency available are
@@ -678,6 +683,7 @@ export function configureRateLimit({
     redis,
     kv,
     metering,
+    workerVisitorSecret: visitorSecret,
 } = {}) {
     // Reset (test reconfigure clears stale wiring).
     for (const name of Object.keys(backends)) delete backends[name];
@@ -712,6 +718,7 @@ export function configureRateLimit({
     }
 
     meteringService = metering ?? null;
+    workerVisitorSecret = visitorSecret || null;
 
     if (defaultName) {
         if (!backends[defaultName]) {
@@ -865,9 +872,20 @@ async function charge(
 ) {
     try {
         const limit = await resolveSubscriptionLimit(req, spec);
-        return mode === 'acquire'
-            ? await backend.acquire(key, limit)
-            : await backend[mode](key, limit, spec.window);
+        const run = (bucket, max) =>
+            mode === 'acquire'
+                ? backend.acquire(bucket, max)
+                : backend[mode](bucket, max, spec.window);
+        if (!isScaledWorker(req, spec)) return await run(key, limit);
+        const visitor = workerVisitorSecret
+            ? workerVisitorOf(req, workerVisitorSecret)
+            : null;
+        if (!visitor) return await run(key, limit * WORKER_LIMIT_MULTIPLIER);
+        return await chargeForVisitor(backend, mode, key, visitor, limit, {
+            windowMs: spec.window,
+            failOpen,
+            label,
+        });
     } catch (err) {
         if (!failOpen) throw err;
         console.error(`${label} failed, failing open:`, err);
@@ -875,7 +893,89 @@ async function charge(
     }
 }
 
-/** Bucket key for a route-shaped spec: its `key` strategy within its scope. */
+/**
+ * A worker's call for one visitor: the visitor's own bucket at the plain limit,
+ * then the worker's cap across all of its visitors. The visitor's bucket goes
+ * first, so a visitor over its limit doesn't spend the cap. A backend error on
+ * one bucket admits for that bucket only; the other still decides.
+ */
+async function chargeForVisitor(
+    backend,
+    mode,
+    key,
+    visitor,
+    limit,
+    { windowMs, failOpen, label },
+) {
+    // Prefixed, not suffixed: the kv backend counts a bucket by key prefix.
+    const own = `visitor:${visitor}:${key}`;
+    const all = `visitors:${key}`;
+    const cap = limit * WORKER_VISITOR_CAP_MULTIPLIER;
+    const attempt = async (call, admitted) => {
+        try {
+            return await call();
+        } catch (err) {
+            if (!failOpen) throw err;
+            console.error(`${label} failed, failing open:`, err);
+            return admitted;
+        }
+    };
+    // A refusal stands even when what the visitor's bucket took can't be undone.
+    const giveBack = async (undo) => {
+        try {
+            await undo();
+        } catch (err) {
+            console.error(`${label} could not undo a visitor's charge:`, err);
+        }
+    };
+
+    if (mode === 'peek') {
+        const [mine, shared] = await Promise.all([
+            attempt(() => backend.peek(own, limit, windowMs), true),
+            attempt(() => backend.peek(all, cap, windowMs), true),
+        ]);
+        return mine && shared;
+    }
+    if (mode === 'rate') {
+        // Reserved, so a call the cap refuses doesn't cost the visitor a hit.
+        const refund = await attempt(
+            () => backend.reserve(own, limit, windowMs),
+            noop,
+        );
+        if (!refund) return false;
+        let admitted;
+        try {
+            admitted = await attempt(
+                () => backend.rate(all, cap, windowMs),
+                true,
+            );
+        } finally {
+            if (!admitted) await giveBack(refund);
+        }
+        return admitted;
+    }
+
+    const mine = await attempt(() => backend.acquire(own, limit), null);
+    if (mine && !mine.ok) return mine;
+    let shared;
+    try {
+        shared = await attempt(() => backend.acquire(all, cap), null);
+    } finally {
+        if (mine && shared !== null && !shared?.ok) {
+            await giveBack(() => mine.release());
+        }
+    }
+    if (shared && !shared.ok) return shared;
+    // Either slot may be missing after a backend error; hold what was acquired.
+    if (!mine || !shared) return mine ?? shared;
+    return {
+        ok: true,
+        releaseInOrder: mine.releaseInOrder && shared.releaseInOrder,
+        release: () => Promise.all([mine.release(), shared.release()]),
+        renew: () => Promise.all([mine.renew?.(), shared.renew?.()]),
+    };
+}
+
 function routeKey(req, spec) {
     return resolveKey(
         req,
@@ -1211,31 +1311,39 @@ export const CONCURRENT_SLOT_TTL_MS = ORPHAN_SAFETY_TTL_MS;
 
 // -- Subscription-aware limit resolution -----------------------------
 
-/** How many times over a `workerScale` limit applies to a worker's session. */
+/** How many times over a `workerScale` limit applies to a worker's own calls. */
 const WORKER_LIMIT_MULTIPLIER = 2;
+/** How many times over it all of a worker's visitors may go together. */
+const WORKER_VISITOR_CAP_MULTIPLIER = 20;
+
+/**
+ * Whether `spec` is scaled for this caller: a `workerScale` spec and a worker's
+ * own session. An events handler's token acts for one user and isn't scaled.
+ */
+function isScaledWorker(req, spec) {
+    const actor = req?.actor;
+    return (
+        spec.workerScale === true &&
+        actor?.session?.kind === 'worker' &&
+        handlerDepthOf(actor) === 0
+    );
+}
 
 /**
  * Per-request limit resolution shared by every entry point: `opts.limit`, or
  * the actor's `bySubscription` entry when metering can name their plan. Any
  * failure to resolve falls back to the base, so limiting never amplifies a
- * request failure. A `workerScale` spec is doubled for a worker's own session;
- * an events handler's token acts for one user and keeps the plain limit.
+ * request failure.
  */
 async function resolveSubscriptionLimit(req, opts) {
-    const actor = req?.actor;
-    const factor =
-        opts.workerScale === true &&
-        actor?.session?.kind === 'worker' &&
-        handlerDepthOf(actor) === 0
-            ? WORKER_LIMIT_MULTIPLIER
-            : 1;
-    const base = opts.limit * factor;
+    const base = opts.limit;
     if (!opts.bySubscription || !meteringService) return base;
+    const actor = req?.actor;
     if (!actor?.user?.uuid) return base;
     try {
         const sub = await meteringService.getActorSubscription(actor);
         const override = subscriptionOverride(opts.bySubscription, sub.id);
-        return typeof override === 'number' ? override * factor : base;
+        return typeof override === 'number' ? override : base;
     } catch {
         return base;
     }

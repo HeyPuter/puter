@@ -32,16 +32,26 @@ Where a table shows three numbers, they are **paid / free / anonymous**. Paid is
 
 ### Workers
 
-A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors from one budget. That budget belongs to the worker. It's separate from the budget of the app the worker runs as and from the budgets of the account's other workers.
+A [worker](/Workers/) makes its own calls (`me.puter`) from budgets that belong to the worker. They're separate from the budget of the app the worker runs as and from the budgets of the account's other workers. The numbers come from the plan of the account that deployed the worker.
 
-A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
+For the limits in the list below, a worker's own calls are counted per visitor:
+
+| Calls                                   | Budget                                                |
+| --------------------------------------- | ----------------------------------------------------- |
+| Made while handling a visitor's request | The listed number for each visitor                    |
+| All visitors together                   | 20 times the listed number                            |
+| Made outside a visitor's request        | Twice the listed number, shared by all of those calls |
+
+A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
+
+A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request, and so do calls made more than 15 minutes after a visitor's request arrived.
 
 - [AI](#ai) requests per 10 s and concurrent requests.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
 - [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
 - [All driver calls](#all-driver-calls).
 
-Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
+Every other limit stays as listed, with one budget for the worker. A free account's worker can make 30 AI requests per 10 seconds for each visitor and 600 for all of its visitors together, for example.
 
 The OpenAI- and Anthropic-compatible endpoints are the exception. A worker's requests to them count against the account's budget, at the listed limits.
 
@@ -1014,7 +1024,7 @@ An account can also hold at most **150** open connections from one origin, so a 
 
 ### All driver calls
 
-Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. For a [worker](#workers) it's 16,000 calls/min.
+Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. A [worker](#workers) gets this number for each visitor.
 
 JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
 
