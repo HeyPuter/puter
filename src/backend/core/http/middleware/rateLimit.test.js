@@ -496,6 +496,124 @@ describe('rateLimitGate — bySubscription overrides', () => {
     });
 });
 
+// -- workerScale: a worker session gets double the limit --
+
+describe('workerScale', () => {
+    const PLANS = { free: 'user_free', paid: 'pro' };
+    beforeEach(() =>
+        configureRateLimit({
+            metering: {
+                getActorSubscription: async (actor) => ({
+                    id: PLANS[actor.user.uuid],
+                }),
+            },
+        }),
+    );
+    afterEach(() => configureRateLimit());
+
+    let nextId = 1000;
+    /** A fresh deployer on `plan`, so every case counts from an empty bucket. */
+    const actorOn = (plan, { worker = true, app = true } = {}) => ({
+        user: { id: nextId++, uuid: plan },
+        ...(app ? { effectiveApp: { uid: 'app-1' } } : {}),
+        session: worker
+            ? { kind: 'worker', uid: `w-${nextId}` }
+            : { kind: 'web' },
+    });
+
+    /** How many hits the gate admits for one actor before it refuses. */
+    const admitted = async (opts, actor) => {
+        const gate = rateLimitGate(opts);
+        for (let n = 0; n < 50; n++) {
+            const next = vi.fn();
+            await gate({ actor, headers: {} }, {}, next);
+            const err = next.mock.calls[0][0];
+            if (!err) continue;
+            expect(err.statusCode).toBe(429);
+            return n;
+        }
+        throw new Error('the gate never refused');
+    };
+
+    const spec = (scope, extra = {}) => ({
+        limit: 3,
+        window: 60_000,
+        key: 'user',
+        scope,
+        workerScale: true,
+        ...extra,
+    });
+
+    it('doubles the limit on every plan', async () => {
+        const opts = spec('ws-plans');
+        expect(await admitted(opts, actorOn('paid'))).toBe(6);
+        expect(await admitted(opts, actorOn('free'))).toBe(6);
+    });
+
+    it('doubles the per-plan limit, not the base', async () => {
+        const opts = spec('ws-override', { bySubscription: { user_free: 2 } });
+        expect(await admitted(opts, actorOn('free'))).toBe(4);
+        expect(await admitted(opts, actorOn('paid'))).toBe(6);
+    });
+
+    it('doubles the limit for a worker bound to no app', async () => {
+        const opts = spec('ws-appless');
+        expect(await admitted(opts, actorOn('paid', { app: false }))).toBe(6);
+    });
+
+    it('doubles the limit when no metering service is configured', async () => {
+        configureRateLimit();
+        const opts = spec('ws-nometering');
+        expect(await admitted(opts, actorOn('paid'))).toBe(6);
+    });
+
+    it('leaves the token an events handler runs with at the plain limit', async () => {
+        const opts = spec('ws-handler');
+        const handler = { ...actorOn('paid'), handlerDepth: 1 };
+        expect(await admitted(opts, handler)).toBe(3);
+    });
+
+    it('counts a worker apart from its app', async () => {
+        const opts = spec('ws-detached');
+        const worker = actorOn('paid');
+        const app = { ...worker, session: { kind: 'app' } };
+        expect(await admitted(opts, worker)).toBe(6);
+        expect(await admitted(opts, app)).toBe(3);
+    });
+
+    it('leaves a caller that is not a worker at the plain limit', async () => {
+        const opts = spec('ws-user');
+        expect(await admitted(opts, actorOn('paid', { worker: false }))).toBe(
+            3,
+        );
+    });
+
+    it('leaves a limit that did not opt in at the plain limit', async () => {
+        const opts = spec('ws-optout', { workerScale: false });
+        expect(await admitted(opts, actorOn('paid'))).toBe(3);
+    });
+
+    it('applies to a driver method limit', async () => {
+        const req = { actor: actorOn('free') };
+        const opts = { limit: 1, window: 60_000, workerScale: true };
+        expect(await checkDriverRateLimit(req, 'ws', 'm', opts)).toBe(true);
+        expect(await checkDriverRateLimit(req, 'ws', 'm', opts)).toBe(true);
+        expect(await checkDriverRateLimit(req, 'ws', 'm', opts)).toBe(false);
+    });
+
+    it('applies to a concurrency limit', async () => {
+        const req = { actor: actorOn('free') };
+        const opts = { limit: 1, workerScale: true };
+        const held = [
+            await acquireDriverConcurrent(req, 'ws', 'c', opts),
+            await acquireDriverConcurrent(req, 'ws', 'c', opts),
+            await acquireDriverConcurrent(req, 'ws', 'c', opts),
+        ];
+        expect(held.map((slot) => slot.ok)).toEqual([true, true, false]);
+        await Promise.all(held.map((slot) => slot.release()));
+    });
+});
+
 // ── Redis backend (ioredis-mock) ────────────────────────────────────
 
 describe('rateLimitGate — redis backend', () => {
@@ -916,6 +1034,21 @@ describe('concurrencyGate — memory backend', () => {
         await runGate(opts, baseReq(), res);
         await new Promise((resolve) => setImmediate(resolve));
         expect((await runGate(opts, baseReq())).err).toBeUndefined();
+    });
+
+    it('doubles a `workerScale` limit for a worker session', async () => {
+        const opts = {
+            limit: 1,
+            key: 'user',
+            scope: 'cg-worker',
+            workerScale: true,
+        };
+        const req = baseReq({
+            actor: { user: { id: 7 }, session: { kind: 'worker', uid: 'w' } },
+        });
+        expect((await runGate(opts, req)).err).toBeUndefined();
+        expect((await runGate(opts, req)).err).toBeUndefined();
+        expect((await runGate(opts, req)).err.statusCode).toBe(429);
     });
 
     it('admits up to `limit` in-flight requests and 429s the next one', async () => {

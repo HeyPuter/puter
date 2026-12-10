@@ -24,6 +24,7 @@ import {
     sendAsUndo,
 } from '../../../clients/redis/commandTimeout.js';
 import { withSpan } from '../../../util/span.js';
+import { handlerDepthOf } from '../../actor.js';
 import { Context } from '../../context.js';
 import { CallSlot } from '../callSlot.js';
 import { HttpError } from '../HttpError.js';
@@ -976,6 +977,7 @@ export async function checkDriverRateLimit(req, ifaceName, method, opts = {}) {
             limit: opts.limit ?? 600,
             window: opts.window ?? 60_000,
             bySubscription: opts.bySubscription,
+            workerScale: opts.workerScale,
         },
         {
             mode: 'rate',
@@ -1209,23 +1211,31 @@ export const CONCURRENT_SLOT_TTL_MS = ORPHAN_SAFETY_TTL_MS;
 
 // -- Subscription-aware limit resolution -----------------------------
 
+/** How many times over a `workerScale` limit applies to a worker's session. */
+const WORKER_LIMIT_MULTIPLIER = 2;
+
 /**
- * Per-request limit resolution shared by every entry point. The base value is
- * `opts.limit`; if `bySubscription` is set and we have an authenticated actor
- * plus a metering service, we look up the actor's subscription policy and
- * prefer the matching entry. Failure to resolve (no actor, no metering,
- * metering throws) falls through to the base — rate / concurrency limiting
- * should never _amplify_ a request failure path.
+ * Per-request limit resolution shared by every entry point: `opts.limit`, or
+ * the actor's `bySubscription` entry when metering can name their plan. Any
+ * failure to resolve falls back to the base, so limiting never amplifies a
+ * request failure. A `workerScale` spec is doubled for a worker's own session;
+ * an events handler's token acts for one user and keeps the plain limit.
  */
 async function resolveSubscriptionLimit(req, opts) {
-    const base = opts.limit;
-    if (!opts.bySubscription || !meteringService) return base;
     const actor = req?.actor;
+    const factor =
+        opts.workerScale === true &&
+        actor?.session?.kind === 'worker' &&
+        handlerDepthOf(actor) === 0
+            ? WORKER_LIMIT_MULTIPLIER
+            : 1;
+    const base = opts.limit * factor;
+    if (!opts.bySubscription || !meteringService) return base;
     if (!actor?.user?.uuid) return base;
     try {
         const sub = await meteringService.getActorSubscription(actor);
         const override = subscriptionOverride(opts.bySubscription, sub.id);
-        return typeof override === 'number' ? override : base;
+        return typeof override === 'number' ? override * factor : base;
     } catch {
         return base;
     }
