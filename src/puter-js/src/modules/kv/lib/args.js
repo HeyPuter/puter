@@ -58,7 +58,7 @@ export const parseCounterArgs = (keyOrOptions, amountOrMap, ttlOrOptConfig, optC
     let ttl;
     if ( isObject(ttlOrOptConfig) || typeof ttlOrOptConfig === 'function' || (ttlOrOptConfig === null && optConfig === undefined) ) {
         optConfig = ttlOrOptConfig;
-    } else if ( ttlOrOptConfig !== '' && ttlOrOptConfig !== false ) {
+    } else {
         ttl = ttlOrOptConfig;
     }
     if ( isOptConfigShorthand(amountOrMap) && optConfig === undefined ) {

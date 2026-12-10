@@ -58,9 +58,9 @@
  * @property {string} key The key to increment or decrement.
  * @property {KVIncrementPath} pathAndAmountMap Maps dot-separated paths to the amount to change each
  * by. `{ '': n }` changes the whole value.
- * @property {number | null} [ttl] Seconds until the key expires, set in the same write as the
- * change. Only a key with no expiry gets it; a key that already has one keeps it. Omit or pass
- * `null` to leave the expiry as it is.
+ * @property {number | string | null} [ttl] Seconds until the key expires, as a number or numeric
+ * string, set in the same write as the change. Only a key with no expiry gets it; a key that
+ * already has one keeps it. Omit or pass `null` to leave the expiry as it is.
  * @property {KVOptConfig} [optConfig]
  */
 

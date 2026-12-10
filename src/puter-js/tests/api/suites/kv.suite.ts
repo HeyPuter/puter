@@ -87,6 +87,7 @@ export default suite('kv', {
         t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-new', 1, 1), 1);
         t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-new', 1, 1), 2);
         t.assert.equal(await t.puter.kv.decr('kv-suite-ttl-decr', 1, 1), -1);
+        t.assert.equal(await t.puter.kv.incr('kv-suite-ttl-string', 1, '1'), 1);
         t.assert.equal(
             await t.puter.kv.incr({
                 key: 'kv-suite-ttl-object',
@@ -107,6 +108,7 @@ export default suite('kv', {
         for (const key of [
             'kv-suite-ttl-new',
             'kv-suite-ttl-decr',
+            'kv-suite-ttl-string',
             'kv-suite-ttl-object',
             'kv-suite-ttl-map',
             'kv-suite-ttl-plain',

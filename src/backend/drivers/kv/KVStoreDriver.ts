@@ -34,6 +34,7 @@ import {
     appDataSharingAllowed,
 } from '../../services/permission/appDataScopes.js';
 import {
+    coerceTtlSeconds,
     KV_GLOBAL_APP_KEY,
     KV_MAX_KEY_BYTES,
     KvPrivateEntryError,
@@ -246,15 +247,16 @@ const assertObjectArg = (name: string, value: unknown): void => {
 };
 
 const parseCounterExpireAt = (ttl: unknown): number | null => {
-    if (ttl === undefined || ttl === null) return null;
-    if (typeof ttl !== 'number' || !Number.isInteger(ttl) || ttl <= 0) {
+    const seconds = coerceTtlSeconds(ttl);
+    if (seconds === undefined || seconds === null) return null;
+    if (!Number.isInteger(seconds) || seconds <= 0) {
         throw new HttpError(
             400,
             'kv: ttl must be a whole number of seconds above 0',
             { code: 'ttl_invalid' },
         );
     }
-    return nowSeconds() + ttl;
+    return nowSeconds() + seconds;
 };
 
 /** `onlyIfAbsent` as a boolean, refusing anything else a raw body sends. */
@@ -1102,7 +1104,7 @@ export class KVStoreDriver extends PuterDriver {
     async incr(args: {
         key: unknown;
         pathAndAmountMap: Record<string, number>;
-        ttl?: number | null;
+        ttl?: number | string | null;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
         const expireAt = parseCounterExpireAt(args.ttl);
@@ -1122,7 +1124,7 @@ export class KVStoreDriver extends PuterDriver {
     async decr(args: {
         key: unknown;
         pathAndAmountMap: Record<string, number>;
-        ttl?: number | null;
+        ttl?: number | string | null;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
         const expireAt = parseCounterExpireAt(args.ttl);

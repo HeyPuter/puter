@@ -647,6 +647,21 @@ describe('kv.incr / kv.decr driver payloads', () => {
         expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 2 } });
     });
 
+    it.each(['incr', 'decr'])('%s(key, amount, numeric string) sends the ttl as a number', async (op) => {
+        await kv[op]('n', 2, '60');
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { '': 2 }, ttl: 60 });
+    });
+
+    it('incr(options) sends a numeric-string ttl as a number', async () => {
+        await kv.incr({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: '60' });
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: 60 });
+    });
+
+    it.each(['', false])('incr(options) with a ttl of %s sends no ttl', async (ttl) => {
+        await kv.incr({ key: 'n', pathAndAmountMap: { x: 3 }, ttl });
+        expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { x: 3 } });
+    });
+
     it('incr(options) forwards the ttl', async () => {
         await kv.incr({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: 60 });
         expect(lastBody().args).toEqual({ key: 'n', pathAndAmountMap: { x: 3 }, ttl: 60 });
@@ -669,12 +684,12 @@ describe('kv.incr / kv.decr driver payloads', () => {
         });
     });
 
-    it.each(['incr', 'decr'].flatMap((op) => [0, -1, 0.5, 1.5, NaN, Infinity, '60', true, []].map((ttl) => [op, ttl])))('%s(key, amount, %s) rejects with ttl_invalid without a request', async (op, ttl) => {
+    it.each(['incr', 'decr'].flatMap((op) => [0, -1, 0.5, 1.5, NaN, Infinity, 'soon', '0', '1.5', ' ', true, []].map((ttl) => [op, ttl])))('%s(key, amount, %s) rejects with ttl_invalid without a request', async (op, ttl) => {
         await expect(kv[op]('n', 1, ttl)).rejects.toMatchObject({ code: 'ttl_invalid' });
         expect(FakeXHR.requests).toHaveLength(0);
     });
 
-    it.each(['incr', 'decr'].flatMap((op) => ['60', true, 0, 2.5].map((ttl) => [op, ttl])))('%s(options) with a ttl of %s rejects with ttl_invalid without a request', async (op, ttl) => {
+    it.each(['incr', 'decr'].flatMap((op) => ['soon', '0', '1.5', true, 0, 2.5].map((ttl) => [op, ttl])))('%s(options) with a ttl of %s rejects with ttl_invalid without a request', async (op, ttl) => {
         await expect(kv[op]({ key: 'n', pathAndAmountMap: { '': 1 }, ttl })).rejects.toMatchObject({ code: 'ttl_invalid' });
         expect(FakeXHR.requests).toHaveLength(0);
     });

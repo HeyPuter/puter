@@ -1,6 +1,6 @@
 import * as utils from '../../lib/utils.js';
 import { parseCounterArgs } from './lib/args.js';
-import { assertCounterTtl, assertKeyPresent, assertKeySize } from './lib/validate.js';
+import { assertKeyPresent, assertKeySize, parseCounterTtl } from './lib/validate.js';
 
 /** @typedef {import('./types.js').KVIncrementObject} KVIncrementObject */
 /** @typedef {import('./types.js').KVIncrementPath} KVIncrementPath */
@@ -33,7 +33,7 @@ import { assertCounterTtl, assertKeyPresent, assertKeySize } from './lib/validat
  * @overload
  * @param {string} key
  * @param {KVIncrementPath} pathAndAmount
- * @param {number | null} [ttl] Seconds until the key expires, given only to a key with no expiry. `null` sets no expiry.
+ * @param {number | string | null} [ttl] Seconds until the key expires, as a number or numeric string, given only to a key with no expiry. `null` sets no expiry.
  * @param {KVOptConfig} [optConfig]
  * @returns {Promise<T>}
  */
@@ -41,7 +41,7 @@ import { assertCounterTtl, assertKeyPresent, assertKeySize } from './lib/validat
  * @overload
  * @param {string} key
  * @param {number} [amount]
- * @param {number | null} [ttl] Seconds until the key expires, given only to a key with no expiry. `null` sets no expiry.
+ * @param {number | string | null} [ttl] Seconds until the key expires, as a number or numeric string, given only to a key with no expiry. `null` sets no expiry.
  * @param {KVOptConfig} [optConfig]
  * @returns {Promise<number>}
  */
@@ -71,7 +71,7 @@ import { assertCounterTtl, assertKeyPresent, assertKeySize } from './lib/validat
  * @this {import('./index.js').KVModule}
  * @param {string | KVIncrementObject} keyOrOptions
  * @param {number | KVIncrementPath | KVOptConfig} [amountOrMap]
- * @param {number | KVOptConfig | null} [ttlOrOptConfig]
+ * @param {number | string | KVOptConfig | null} [ttlOrOptConfig]
  * @param {KVOptConfig} [optConfig]
  * @returns {Promise<unknown>}
  */
@@ -79,7 +79,7 @@ export async function incr (keyOrOptions, amountOrMap, ttlOrOptConfig, optConfig
     const options = parseCounterArgs(keyOrOptions, amountOrMap, ttlOrOptConfig, optConfig);
     assertKeyPresent(options.key);
     assertKeySize(options.key);
-    assertCounterTtl(options.ttl);
+    options.ttl = parseCounterTtl(options.ttl);
     this.guiCache.invalidate(options.key);
     return await utils.makeDriverMethod({ iface: 'puter-kvstore', method: 'incr', argNames: ['key'], puter: this.puter })(options);
 }

@@ -337,7 +337,7 @@ const coerceExpiry = (value: unknown, label: string): number | null => {
  * An `update` ttl in seconds: `null` clears it; omitted, `''` or `false` keep
  * it (`undefined`).
  */
-const coerceTtlSeconds = (value: unknown): number | null | undefined => {
+export const coerceTtlSeconds = (value: unknown): number | null | undefined => {
     if (value === null) return null;
     if (value === undefined || value === '' || value === false)
         return undefined;

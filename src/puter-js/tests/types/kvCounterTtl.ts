@@ -16,11 +16,12 @@ export const count = async (puter: Puter): Promise<void> => {
     await puter.kv.incr({ key: 'hits', pathAndAmountMap: { '': 1 }, ttl: 60 });
     await puter.kv.decr({ key: 'hits', pathAndAmountMap: { '': 1 }, ttl: null });
     const plain: number = await puter.kv.incr('hits', 2, { appUuid: 'app-uuid' });
-    // @ts-expect-error A ttl is a number of seconds.
-    await puter.kv.incr('hits', 1, '60');
-    // @ts-expect-error A ttl is a number of seconds.
+    const fromString: number = await puter.kv.incr('hits', 1, '60');
+    await puter.kv.decr('hits', 1, '60', { appUuid: 'app-uuid' });
     await puter.kv.incr({ key: 'hits', pathAndAmountMap: { '': 1 }, ttl: '60' });
+    // @ts-expect-error A ttl is a number of seconds or a numeric string.
+    await puter.kv.incr('hits', 1, true);
     // @ts-expect-error The options form needs pathAndAmountMap.
     await puter.kv.incr({ key: 'hits', ttl: 60 });
-    void [hits, left, today, plain];
+    void [hits, left, today, plain, fromString];
 };

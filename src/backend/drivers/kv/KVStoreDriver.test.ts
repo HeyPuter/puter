@@ -746,16 +746,36 @@ describe('KVStoreDriver', () => {
                 );
             });
 
+            it('reads a numeric-string ttl as seconds', async () => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        expect(
+                            await target.incr({
+                                key: 'stringTtl',
+                                pathAndAmountMap: { '': 1 },
+                                ttl: '60' as never,
+                            }),
+                        ).toBe(1);
+                        at(59);
+                        expect(await target.get({ key: 'stringTtl' })).toBe(1);
+                        at(61);
+                        expect(await target.get({ key: 'stringTtl' })).toBeNull();
+                    }),
+                );
+            });
+
             it.each([
                 ['omitted', undefined],
                 ['null', null],
+                ['an empty string', ''],
+                ['false', false],
             ])('leaves the key without an expiry when ttl is %s', async (_label, ttl) => {
                 await onClock((at) =>
                     inCtx(async () => {
                         await target.incr({
                             key: 'forever',
                             pathAndAmountMap: { '': 1 },
-                            ttl,
+                            ttl: ttl as never,
                         });
                         at(10 * 365 * 24 * 60 * 60);
                         expect(await target.get({ key: 'forever' })).toBe(1);
@@ -765,7 +785,7 @@ describe('KVStoreDriver', () => {
 
             it.each(
                 (['incr', 'decr'] as const).flatMap((op) =>
-                    [0, -1, 0.5, 1.5, NaN, Infinity, '60', true, false].map(
+                    [0, -1, 0.5, 1.5, NaN, Infinity, 'soon', '0', '1.5', ' ', true].map(
                         (ttl) => [op, ttl] as const,
                     ),
                 ),

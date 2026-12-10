@@ -37,9 +37,9 @@ The amount must be within **±9,007,199,254,740,991** (`Number.MAX_SAFE_INTEGER`
 
 Paths support dot notation, array indexes at any level (`[0]`, `items[0]`, or `some.path[1].to.value`), and quoted property names (`["key.with.dots"]`). An empty path (`""`) targets the whole stored value. Use non-negative integer indexes in brackets to address arrays. When a path continues through an array element (for example, `[0].score`), that element must already exist. Missing object parents are created automatically, but sparse array elements aren't. A path may chain at most 31 levels, and a deeper one rejects with `bad_request`. Quoted names can't be empty. All of a call's paths go into one write, so a call fits at most 1,500 path segments and, with short field names, about 60 paths. Split larger changes across calls. See [Rate Limits and Quotas](/rate-limits-and-quotas/).
 
-#### `ttl` (Number) (optional)
+#### `ttl` (Number | String) (optional)
 
-Time-to-live in seconds, set in the same write as the decrement. Pass a whole number above 0. Leave it out, or pass `null`, to set no TTL. As the third argument, `false` or an empty string also sets no TTL. Any other value, such as `0`, `1.5`, `Infinity`, or `'60'`, rejects with `ttl_invalid`.
+Time-to-live in seconds, set in the same write as the decrement. Pass a whole number above 0. A numeric string such as `'60'` is read as that number. Leave it out, or pass `null`, `false`, or an empty string, to set no TTL. Any other value, such as `0`, `'1.5'`, `Infinity`, or `'soon'`, rejects with `ttl_invalid`.
 
 The TTL applies only when the key has none. A new key, a key that had expired, or a key stored without a TTL gets it. A key that already has a TTL keeps it, so a counter's TTL counts from its first decrement.
 
@@ -69,7 +69,7 @@ A rejection carries an `Error` with a stable `code`:
 | `key_undefined` | No key was given. |
 | `key_too_large` | The key is over the 1 KB limit. |
 | `arguments_required` | Called with no arguments at all. |
-| `ttl_invalid` | `ttl` isn't a whole number of seconds above 0 or `null`. |
+| `ttl_invalid` | `ttl` isn't a whole number of seconds above 0, a numeric string of one, `null`, `false`, or an empty string. |
 | `value_not_a_number` | The value, or with a path map the field at a path, isn't a number. |
 | `invalid_path` | A path map addressed a field inside a stored number, boolean, null, string, or array, or went through a missing array element. |
 | `value_too_large` | The write would take the stored value over 399 KB. |
