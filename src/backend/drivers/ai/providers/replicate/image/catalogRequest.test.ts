@@ -186,6 +186,16 @@ describe('priced Replicate catalog', () => {
         ).toBe(4_000_000);
     });
 
+    it('charges grok-imagine-image-2 one cent per input image', () => {
+        expect(
+            cost('xai/grok-imagine-image-2', {
+                quality: 'low',
+                resolution: '1k',
+                input_image: 'https://example.com/photo.png',
+            }),
+        ).toBe(5_000_000);
+    });
+
     it('feeds the input image to flux-kontext-fast as img_cond_path', () => {
         const input = buildCatalogInput(getModel('prunaai/flux-kontext-fast'), {
             prompt,

@@ -252,9 +252,11 @@ describe('ReplicateImageGenerationProvider.generate credit gate', () => {
         );
     });
 
-    it('holds and bills grok-imagine-image-2 input image megapixels', async () => {
+    it('holds and bills grok-imagine-image-2 per input image, whatever its size', async () => {
         const actor = holdUser('grok-input');
-        secureFetchMock.mockResolvedValueOnce(imageResponse());
+        secureFetchMock.mockResolvedValueOnce(
+            imageResponse(await png(2000, 2000)),
+        );
         let heldDuringCall = -1;
         createPredictionMock.mockImplementationOnce(async () => {
             heldDuringCall = await server.stores.creditHold.outstanding(
@@ -285,7 +287,7 @@ describe('ReplicateImageGenerationProvider.generate credit gate', () => {
                     costOverride: 8_000_000,
                 },
                 {
-                    usageType: 'replicate:xai/grok-imagine-image-2:input_mp',
+                    usageType: 'replicate:xai/grok-imagine-image-2:input_image',
                     usageAmount: 1,
                     costOverride: 1_000_000,
                 },
