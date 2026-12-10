@@ -398,6 +398,18 @@ const heldFromSession = (
 /** One entry a copy makes: `source` copied into `parent` as `name`. */
 type CopyItem = { source: FSEntry; parent: FSEntry; name: string };
 
+type RemoveInput = {
+    entry: FSEntry;
+    recursive?: boolean;
+    descendantsOnly?: boolean;
+    /**
+     * Set by internal repair (ghost-fsentry cleanup), which runs during an
+     * unrelated caller's read and is not that caller's action — otherwise the
+     * guard refuses it and the orphan is never reaped.
+     */
+    systemInitiated?: boolean;
+};
+
 interface WriteTargetResolutionInput {
     index: number;
     normalizedInput: NormalizedWriteInput;
@@ -4586,7 +4598,10 @@ export class FSService extends PuterService {
         });
         if (!confirmed) return;
         try {
-            await this.remove(entry.userId, { entry, systemInitiated: true });
+            await this.#removeEntry(entry.userId, {
+                entry,
+                systemInitiated: true,
+            });
         } catch (cleanupErr) {
             console.error(
                 'prodfsv2 ghost fsentry cleanup failed',
@@ -4714,7 +4729,7 @@ export class FSService extends PuterService {
                     childPath(parent.path, name),
                 );
                 if (occupant) {
-                    await this.remove(userId, {
+                    await this.#removeEntry(userId, {
                         entry: occupant,
                         recursive: false,
                     });
@@ -5201,22 +5216,23 @@ export class FSService extends PuterService {
      * entry, after its row is deleted, so listeners can clean up side state.
      *
      * The caller checks `write` on the entry; the parent check that governs
-     * restructuring is enforced here.
+     * restructuring is enforced here. Does nothing when the primary no longer
+     * has the entry, and refuses with 409 when it is at another path.
      */
-    async remove(
-        userId: number,
-        input: {
-            entry: FSEntry;
-            recursive?: boolean;
-            descendantsOnly?: boolean;
-            /**
-             * Set by internal repair (ghost-fsentry cleanup), which runs during
-             * an unrelated caller's read and is not that caller's action —
-             * otherwise the guard refuses it and the orphan is never reaped.
-             */
-            systemInitiated?: boolean;
-        },
-    ): Promise<void> {
+    async remove(userId: number, input: RemoveInput): Promise<void> {
+        const entry = await this.stores.fsEntry.getEntryByUuidFromPrimary(
+            input.entry.uuid,
+        );
+        if (!entry) return;
+        if (!entryNamesMatch(entry.path, input.entry.path)) {
+            throw new HttpError(409, 'Delete target has moved', {
+                legacyCode: 'conflict',
+            });
+        }
+        await this.#removeEntry(userId, { ...input, entry });
+    }
+
+    async #removeEntry(userId: number, input: RemoveInput): Promise<void> {
         const { entry } = input;
         if (!input.systemInitiated) {
             // Emptying a home leaves it in place; only removing it is refused.
@@ -5243,7 +5259,10 @@ export class FSService extends PuterService {
             } else if (input.descendantsOnly && this.#isOwnTrash(entry)) {
                 await this.#emptyTrash(entry);
             } else {
-                await this.#removeDescendants(entry, { survivors });
+                await this.#removeDescendants(entry, {
+                    survivors,
+                    fromPrimary: true,
+                });
             }
 
             if (!input.descendantsOnly) {
@@ -6042,7 +6061,10 @@ export class FSService extends PuterService {
             );
         }
         if (replaced) {
-            await this.remove(userId, { entry: replaced, recursive: true });
+            await this.#removeEntry(userId, {
+                entry: replaced,
+                recursive: true,
+            });
         }
 
         let metadataPatch: string | null | undefined;
@@ -6086,7 +6108,7 @@ export class FSService extends PuterService {
                     { intoRestrictedTrash },
                 );
                 if (plan.replacing) {
-                    await this.remove(userId, {
+                    await this.#removeEntry(userId, {
                         entry: plan.replacing,
                         recursive: true,
                     });
@@ -6293,7 +6315,7 @@ export class FSService extends PuterService {
             if (replacesCollision) {
                 if (replaced) {
                     this.#assertNotReplacingAncestor(source, replaced);
-                    await this.remove(userId, {
+                    await this.#removeEntry(userId, {
                         entry: replaced,
                         recursive: true,
                     });
