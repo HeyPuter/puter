@@ -217,6 +217,8 @@ interface Region {
     alarms: ReturnType<typeof vi.fn>;
     /** Peers whose POSTs never come back — a timeout, not a refusal. */
     unreachable: Set<string>;
+    /** Peers whose next POST fails, and only that one. */
+    failOnce: Set<string>;
     handlers: Map<string, (key: string, data: unknown, meta: unknown) => void>;
     /** `outer.*` emits held here instead of reaching peers, when `deferBus`. */
     busQueue: Array<{ key: string; data: unknown; meta: object }>;
@@ -314,6 +316,7 @@ const makeRegion = (
         invoked: [],
         alarms: vi.fn(),
         unreachable: new Set(),
+        failOnce: new Set(),
         handlers: new Map(),
         busQueue: [],
         deferBus: options.deferBus === true,
@@ -387,7 +390,10 @@ const makeRegion = (
         postToPeer: async (peerId: string, _path: string, payload: unknown) => {
             const batch = payload as ForwardBatch;
             region.posts.push({ peerId, batch });
-            if (region.unreachable.has(peerId))
+            if (
+                region.unreachable.has(peerId) ||
+                region.failOnce.delete(peerId)
+            )
                 throw new Error('peer did not answer');
             const target = regions.get(peerId);
             if (!target) throw new Error(`no such peer ${peerId}`);
@@ -1773,6 +1779,46 @@ describe('a forward queue that cannot keep up', () => {
         } finally {
             EventForwardService.MAX_QUEUED = 5_000;
         }
+    });
+});
+
+describe('a forward batch that never arrives', () => {
+    it('leaves a marker for each subscription that lost a delivery, and re-sends nothing', async () => {
+        const west = makeRegion('west', ['east']);
+        const east = makeRegion('east', ['west']);
+        east.rooms.add(String(userId));
+        await east.forward.noteConnect(actorFor(), 'tab-1');
+        const row = await register(west);
+        west.failOnce.add('east');
+
+        for (let i = 0; i < 3; i++)
+            west.forward.handOff('east', {
+                holderUserId: userId,
+                appUid: null,
+                subId: row.subId,
+                event: {
+                    id: `ev-${i}`,
+                    subject: `fs:${anchorPath()}`,
+                    op: 'write',
+                    uid: `file-${i}`,
+                    path: `${anchorPath()}/n${i}.txt`,
+                    self: true,
+                    seq: 0,
+                    ts: Date.now(),
+                },
+            });
+
+        await posted(west, 2);
+        await arrived(east);
+        await quiet(100);
+
+        expect(west.posts[0].batch.items).toHaveLength(3);
+        expect(east.sent).toHaveLength(1);
+        expect(east.sent[0].subId).toBe(row.subId);
+        expect(east.sent[0].event).toMatchObject({
+            op: 'gap',
+            reason: 'backlog_overflow',
+        });
     });
 });
 
