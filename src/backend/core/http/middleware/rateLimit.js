@@ -881,7 +881,11 @@ async function charge(
             ? workerVisitorOf(req, workerVisitorSecret)
             : null;
         if (!visitor) return await run(key, limit * WORKER_LIMIT_MULTIPLIER);
-        return await chargeForVisitor(run, mode, key, visitor, limit);
+        return await chargeForVisitor(backend, mode, key, visitor, limit, {
+            windowMs: spec.window,
+            failOpen,
+            label,
+        });
     } catch (err) {
         if (!failOpen) throw err;
         console.error(`${label} failed, failing open:`, err);
@@ -892,32 +896,78 @@ async function charge(
 /**
  * A worker's call for one visitor: the visitor's own bucket at the plain limit,
  * then the worker's cap across all of its visitors. The visitor's bucket goes
- * first, so a visitor over its limit doesn't spend the cap.
+ * first, so a visitor over its limit doesn't spend the cap. A backend error on
+ * one bucket admits for that bucket only; the other still decides.
  */
-async function chargeForVisitor(run, mode, key, visitor, limit) {
+async function chargeForVisitor(
+    backend,
+    mode,
+    key,
+    visitor,
+    limit,
+    { windowMs, failOpen, label },
+) {
     // Prefixed, not suffixed: the kv backend counts a bucket by key prefix.
     const own = `visitor:${visitor}:${key}`;
     const all = `visitors:${key}`;
     const cap = limit * WORKER_VISITOR_CAP_MULTIPLIER;
+    const attempt = async (call, admitted) => {
+        try {
+            return await call();
+        } catch (err) {
+            if (!failOpen) throw err;
+            console.error(`${label} failed, failing open:`, err);
+            return admitted;
+        }
+    };
+    // A refusal stands even when what the visitor's bucket took can't be undone.
+    const giveBack = async (undo) => {
+        try {
+            await undo();
+        } catch (err) {
+            console.error(`${label} could not undo a visitor's charge:`, err);
+        }
+    };
+
     if (mode === 'peek') {
         const [mine, shared] = await Promise.all([
-            run(own, limit),
-            run(all, cap),
+            attempt(() => backend.peek(own, limit, windowMs), true),
+            attempt(() => backend.peek(all, cap, windowMs), true),
         ]);
         return mine && shared;
     }
     if (mode === 'rate') {
-        return (await run(own, limit)) && (await run(all, cap));
+        // Reserved, so a call the cap refuses doesn't cost the visitor a hit.
+        const refund = await attempt(
+            () => backend.reserve(own, limit, windowMs),
+            noop,
+        );
+        if (!refund) return false;
+        let admitted;
+        try {
+            admitted = await attempt(
+                () => backend.rate(all, cap, windowMs),
+                true,
+            );
+        } finally {
+            if (!admitted) await giveBack(refund);
+        }
+        return admitted;
     }
-    const mine = await run(own, limit);
-    if (!mine.ok) return mine;
+
+    const mine = await attempt(() => backend.acquire(own, limit), null);
+    if (mine && !mine.ok) return mine;
     let shared;
     try {
-        shared = await run(all, cap);
+        shared = await attempt(() => backend.acquire(all, cap), null);
     } finally {
-        if (!shared?.ok) await mine.release();
+        if (mine && shared !== null && !shared?.ok) {
+            await giveBack(() => mine.release());
+        }
     }
-    if (!shared.ok) return shared;
+    if (shared && !shared.ok) return shared;
+    // Either slot may be missing after a backend error; hold what was acquired.
+    if (!mine || !shared) return mine ?? shared;
     return {
         ok: true,
         releaseInOrder: mine.releaseInOrder && shared.releaseInOrder,

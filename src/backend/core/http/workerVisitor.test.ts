@@ -80,6 +80,11 @@ describe('workerVisitorOf', () => {
         ['a visitor with other characters', 'visitor:0001.123.sig'],
         ['a visitor that is too short', 'short.123.sig'],
         ['a repeated header', ['a', 'b']],
+        ['a signature of the wrong length', `visitor-0001.${later()}.sig`],
+        [
+            'more characters than a signed header has',
+            `visitor-0001.${later()}.${'a'.repeat(4096)}`,
+        ],
     ])('rejects a header with %s', (_name, value) => {
         expect(workerVisitorOf(req(value), SECRET)).toBeNull();
     });

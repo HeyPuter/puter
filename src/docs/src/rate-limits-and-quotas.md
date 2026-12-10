@@ -42,9 +42,9 @@ For the limits in the list below, a worker's own calls are counted per visitor:
 | All visitors together                   | 20 times the listed number                            |
 | Made outside a visitor's request        | Twice the listed number, shared by all of those calls |
 
-A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
+A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
 
-A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request.
+A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request, and so do calls made more than 15 minutes after a visitor's request arrived.
 
 - [AI](#ai) requests per 10 s and concurrent requests.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.

@@ -756,6 +756,142 @@ describe('worker visitors', () => {
         expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
     });
 
+    it('gives a visitor its hit back when the cap refuses the call', async () => {
+        vi.useFakeTimers();
+        try {
+            const opts = spec('wv-refund', { limit: 1 });
+            const actor = worker();
+            for (let n = 0; n < 20; n++) {
+                await admitted(opts, actor, header(visitor(n)), 1);
+            }
+            vi.advanceTimersByTime(30_000);
+            expect(await admitted(opts, actor, header(visitor(99)), 3)).toBe(0);
+            // The cap's window has passed; the visitor's refused hits, made
+            // 31 s ago, would still fill its own bucket had they been kept.
+            vi.advanceTimersByTime(31_000);
+            expect(await admitted(opts, actor, header(visitor(99)), 1)).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    describe('when one bucket cannot be reached', () => {
+        const OWN = 'visitor:';
+        const CAP = 'visitors:';
+        let down;
+        let logged;
+        let redis;
+
+        /** A redis whose reads and writes fail on keys containing `down.at`. */
+        const wire = () => {
+            redis = new RedisMock();
+            const multi = redis.multi.bind(redis);
+            redis.multi = () => {
+                const chain = multi();
+                const first = chain.zremrangebyscore.bind(chain);
+                chain.zremrangebyscore = (key, ...rest) => {
+                    if (down.at && key.includes(down.at)) {
+                        chain.exec = async () => {
+                            throw new Error('redis down');
+                        };
+                    }
+                    return first(key, ...rest);
+                };
+                return chain;
+            };
+            const zrem = redis.zrem.bind(redis);
+            redis.zrem = async (key, ...rest) => {
+                if (down.undo && key.includes(down.undo)) {
+                    throw new Error('redis down');
+                }
+                return zrem(key, ...rest);
+            };
+            configureRateLimit({
+                default: 'redis',
+                redis,
+                workerVisitorSecret: SECRET,
+            });
+        };
+
+        beforeEach(() => {
+            down = {};
+            logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+            wire();
+        });
+        afterEach(async () => {
+            logged.mockRestore();
+            await redis.quit();
+        });
+
+        const hold = (actor, n, opts) =>
+            acquireDriverConcurrent(
+                { actor, headers: header(visitor(n)) },
+                'wv-down',
+                'c',
+                opts,
+            );
+
+        it('still stops at the cap without the visitor bucket', async () => {
+            down.at = OWN;
+            const opts = spec('wv-down-own', { limit: 1 });
+            expect(await admitted(opts, worker(), header(visitor(1)), 25)).toBe(
+                20,
+            );
+        });
+
+        it('still stops a visitor at its limit without the cap', async () => {
+            down.at = CAP;
+            const opts = spec('wv-down-cap');
+            expect(await admitted(opts, worker(), header(visitor(1)))).toBe(3);
+        });
+
+        it('peeks a full cap as full without the visitor bucket', async () => {
+            const opts = spec('wv-down-peek', { limit: 1 });
+            const actor = worker();
+            for (let n = 0; n < 20; n++) {
+                await admitted(opts, actor, header(visitor(n)), 1);
+            }
+            down.at = OWN;
+            const fresh = { actor, headers: header(visitor(99)) };
+            expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+        });
+
+        it('holds the visitor slot without the cap', async () => {
+            down.at = CAP;
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const first = await hold(actor, 1, opts);
+            const second = await hold(actor, 1, opts);
+            expect([first.ok, second.ok]).toEqual([true, false]);
+            await first.release();
+            const third = await hold(actor, 1, opts);
+            expect(third.ok).toBe(true);
+            await third.release();
+        });
+
+        it('holds the cap slot without the visitor bucket', async () => {
+            down.at = OWN;
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const held = [];
+            for (let n = 0; n < 21; n++) held.push(await hold(actor, 1, opts));
+            expect(held.filter((slot) => slot.ok)).toHaveLength(20);
+            await Promise.all(held.map((slot) => slot.release?.()));
+        });
+
+        it('refuses at a full cap even when the visitor slot cannot be given back', async () => {
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const held = [];
+            for (let n = 0; n < 20; n++) held.push(await hold(actor, n, opts));
+            down.undo = OWN;
+            const refused = await hold(actor, 99, opts);
+            expect(refused.ok).toBe(false);
+            down.undo = undefined;
+            await Promise.all(held.map((slot) => slot.release()));
+        });
+    });
+
     describe.each([
         ['redis', async () => ({ redis: new RedisMock() })],
         [

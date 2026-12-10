@@ -27,7 +27,9 @@ import { secretsEqual } from '../../util/secureCompare.js';
  */
 export const WORKER_VISITOR_HEADER = 'x-puter-worker-visitor';
 
-const VISITOR_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+// `<visitor>.<unix seconds>.<HMAC-SHA256, base64url>`
+const TOKEN_PATTERN = /^([A-Za-z0-9_-]{8,64})\.(\d{1,12})\.[A-Za-z0-9_-]{43}$/;
+const TOKEN_MAX_LENGTH = 128;
 
 /** Signs `visitor` until `expiresAt` (unix seconds). */
 export const signWorkerVisitor = (
@@ -61,12 +63,13 @@ export function workerVisitorOf(
 }
 
 function verify(header: unknown, secret: string): string | null {
-    if (typeof header !== 'string') return null;
-    const [visitor, expiry, signature, ...rest] = header.split('.');
-    if (!signature || rest.length > 0) return null;
-    if (!VISITOR_PATTERN.test(visitor)) return null;
+    if (typeof header !== 'string' || header.length > TOKEN_MAX_LENGTH) {
+        return null;
+    }
+    const match = TOKEN_PATTERN.exec(header);
+    if (!match) return null;
+    const [, visitor, expiry] = match;
     const expiresAt = Number(expiry);
-    if (!Number.isSafeInteger(expiresAt)) return null;
     if (expiresAt * 1000 <= Date.now()) return null;
     return secretsEqual(header, signWorkerVisitor(secret, visitor, expiresAt))
         ? visitor
