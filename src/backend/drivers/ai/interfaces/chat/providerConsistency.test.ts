@@ -38,6 +38,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { BedrockProvider } from '../../providers/aws/chat/BedrockProvider.js';
 
 import type { MeteringService } from '../../../../services/metering/MeteringService.js';
 import { withTestActor } from '../../shared/integrationTestUtil.js';
@@ -171,7 +173,7 @@ const canonicalModel = (id: string): IChatModel => ({
     max_tokens: 1024,
 });
 
-type Dialect = 'chat' | 'responses' | 'mistral' | 'anthropic' | 'fake';
+type Dialect = 'chat' | 'responses' | 'mistral' | 'anthropic' | 'bedrock' | 'fake';
 
 interface ProviderCase {
     name: string;
@@ -180,6 +182,7 @@ interface ProviderCase {
 }
 
 const PROVIDERS: ProviderCase[] = [
+    { name: 'bedrock', dialect: 'bedrock', make: () => new BedrockProvider({ apiKey: 'test' }, metering()) },
     {
         name: 'alibaba',
         dialect: 'chat',
@@ -318,6 +321,11 @@ const fixtures: Record<
     Exclude<Dialect, 'fake'>,
     { text: () => unknown; tool: () => unknown; reasoning?: () => unknown }
 > = {
+    bedrock: {
+        text: () => ({ output: { message: { role: 'assistant', content: [{ text: TEXT }] } }, usage: { inputTokens: 3, outputTokens: 5 }, stopReason: 'end_turn' }),
+        tool: () => ({ output: { message: { role: 'assistant', content: [{ toolUse: { toolUseId: 'call_1', name: 'get_weather', input: { city: 'Paris' } } }] } }, usage: { inputTokens: 3, outputTokens: 5 }, stopReason: 'tool_use' }),
+        reasoning: () => ({ output: { message: { role: 'assistant', content: [{ text: TEXT }, { reasoningContent: { reasoningText: { text: REASONING } } }] } }, usage: { inputTokens: 3, outputTokens: 5 }, stopReason: 'end_turn' }),
+    },
     chat: {
         text: () => ({
             choices: [
@@ -524,6 +532,7 @@ const armUpstream = (dialect: Dialect, kind: 'text' | 'tool' | 'reasoning') => {
     const fixture = fixtures[dialect][kind];
     if (!fixture) throw new Error(`${dialect} has no ${kind} fixture`);
     const value = fixture();
+    if (dialect === 'bedrock') { vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockResolvedValueOnce(value as never); return; }
     if (dialect === 'responses') responsesCreateMock.mockResolvedValueOnce(value);
     else if (dialect === 'mistral') mistralCompleteMock.mockResolvedValueOnce(value);
     else if (dialect === 'anthropic') anthropicCreateMock.mockResolvedValueOnce(value);

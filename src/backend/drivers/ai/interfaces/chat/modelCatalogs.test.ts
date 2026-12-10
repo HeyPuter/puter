@@ -57,6 +57,7 @@ import type { IChatModel } from './types.js';
 import { buildCostsOverride, costKeys } from './utils/pricing.js';
 import { ALIBABA_MODELS } from '../../providers/alibaba/chat/models.js';
 import { BYTEPLUS_MODELS } from '../../providers/byteplus/chat/models.js';
+import { BEDROCK_MODELS } from '../../providers/aws/chat/models.js';
 import { CLAUDE_MODELS } from '../../providers/claude/chat/models.js';
 import { DEEPSEEK_MODELS } from '../../providers/deepseek/chat/models.js';
 import { GEMINI_MODELS } from '../../providers/gemini/chat/models.js';
@@ -78,6 +79,7 @@ import { ZAI_MODELS } from '../../providers/zai/chat/models.js';
 const CATALOGS: [name: string, models: readonly IChatModel[]][] = [
     ['ALIBABA_MODELS', ALIBABA_MODELS],
     ['BYTEPLUS_MODELS', BYTEPLUS_MODELS],
+    ['BEDROCK_MODELS', BEDROCK_MODELS],
     ['CLAUDE_MODELS', CLAUDE_MODELS],
     ['DEEPSEEK_MODELS', DEEPSEEK_MODELS],
     ['GEMINI_MODELS', GEMINI_MODELS],
@@ -390,6 +392,10 @@ const OPENAI_BOUNDARY = {
 
 // Keyed by CATALOGS row; the first test below fails for a row with no entry.
 const VENDOR_TIER_THRESHOLDS: Record<string, TierPolicy> = {
+    BEDROCK_MODELS: {
+        kind: 'noTier',
+        source: 'https://aws.amazon.com/bedrock/pricing/',
+    },
     ALIBABA_MODELS: {
         kind: 'unverified',
         reason:

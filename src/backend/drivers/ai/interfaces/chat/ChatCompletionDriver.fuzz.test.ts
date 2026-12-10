@@ -24,6 +24,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 
 import { isHttpError } from '../../../../core/http/HttpError.js';
 import type { PuterServer } from '../../../../server.js';
@@ -192,6 +193,10 @@ const healthyUpstream = ({
     json,
 }: UpstreamRequest): UpstreamReply | undefined => {
     const path = url.pathname;
+    if (/\/model\/.*\/converse(?:-stream)?$/.test(path)) return { body: {
+        output: { message: { role: 'assistant', content: [{ text: TEXT }] } },
+        stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 5 },
+    } };
     if (path.endsWith('/api/tags'))
         return { body: { models: [{ name: 'gpt-oss:20b', size: 8192 }] } };
     if (path.endsWith('/quota'))
@@ -653,6 +658,7 @@ const OPTION_NAMES = [
 
 const key = { apiKey: 'fuzz-key' };
 const providers = {
+    bedrock: key,
     claude: key,
     'openai-completion': key,
     gemini: key,
@@ -686,6 +692,23 @@ let routes: Map<string, { provider: string; id: string }[]>;
 beforeAll(async () => {
     upstream.install();
     upstream.respond = healthyUpstream;
+    vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockImplementation(async (command) => {
+        const input = command.input as { modelId: string };
+        const streaming = command.constructor.name === 'ConverseStreamCommand';
+        const response = await upstream.fetch(`https://bedrock-runtime.us-east-1.amazonaws.com/model/${input.modelId}/converse${streaming ? '-stream' : ''}`, { method: 'POST', body: JSON.stringify(input) });
+        if (!response.ok) throw Object.assign(new Error('refused'), { $metadata: { httpStatusCode: response.status } });
+        let body;
+        try { body = await response.json(); } catch { throw Object.assign(new Error('unreadable response'), { $metadata: { httpStatusCode: 502 } }); }
+        if (!streaming) return body;
+        return { stream: (async function* () {
+            if (!Array.isArray(body?.output?.message?.content)) return;
+            for (const block of body.output.message.content) {
+                if (block?.text !== undefined) yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: block.text } } };
+            }
+            yield { messageStop: { stopReason: body.stopReason } };
+            yield { metadata: { usage: body.usage } };
+        })() };
+    });
     server = await setupTestServer();
     const metering = server.services.metering as unknown as Record<string, any>;
     const realBatch = metering.batchIncrementUsages.bind(metering);
@@ -767,6 +790,7 @@ describe('ChatCompletionDriver seeded fuzzing', () => {
     it('covers every configured provider', () => {
         expect([...routes.keys()].sort()).toEqual([
             'alibaba',
+            'bedrock',
             'byteplus',
             'claude',
             'deepseek',

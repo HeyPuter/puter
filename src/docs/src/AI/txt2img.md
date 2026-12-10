@@ -99,6 +99,29 @@ Absolute paths (`/username/Pictures/sunset.png`) and home-relative paths (`~/Pic
 
 ## Model-specific features
 
+### AWS Bedrock models
+
+Select Bedrock with `provider: 'bedrock'` or one of these model IDs:
+
+| Model | ID |
+| --- | --- |
+| Stable Image Core | `bedrock:stability.stable-image-core-v1:1` |
+| Stable Image Ultra | `bedrock:stability.stable-image-ultra-v1:1` |
+| Stable Diffusion 3.5 Large | `bedrock:stability.sd3-5-large-v1:0` |
+
+These options apply to Bedrock image models:
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `ratio` | `Object` | Chooses the closest supported aspect ratio. Supported ratios are 1:1, 16:9, 21:9, 2:3, 3:2, 4:5, 5:4, 9:16, and 9:21. Exact dimensions select an aspect ratio. |
+| `seed` | `Number` | Integer from 0 to 4,294,967,294. Omit it to use the model's default. |
+| `negative_prompt` | `String` | Content to exclude, up to 10,000 characters. |
+| `response_format` | `String` | Image encoding. Accepts `png`, `jpeg`, or `webp`. Defaults to `png`. |
+| `input_image` | `String` | Stable Diffusion 3.5 Large accepts one PNG, JPEG, or WebP reference up to 10 MiB. Core and Ultra accept text only. |
+| `strength` | `Number` | Stable Diffusion 3.5 Large reference transformation strength from 0 to 1. Defaults to 0.7. The reference determines output dimensions. |
+
+Prompts accept up to 10,000 characters. Each call returns one image. A safety-filtered result rejects with `content_filter`.
+
 ### OpenAI models
 
 Available when `provider: 'openai'` or inferred from model (`gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2`):

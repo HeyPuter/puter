@@ -37,6 +37,7 @@ import { ModelCatalog } from '../../shared/modelCatalog.js';
 import { CATALOG_TTL_MS } from '../../shared/cachedRemoteCatalog.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';
 import { BytePlusImageProvider } from '../../providers/byteplus/image/BytePlusImageProvider.js';
+import { BedrockImageProvider } from '../../providers/aws/image/BedrockImageProvider.js';
 import { CloudflareImageProvider } from '../../providers/cloudflare/image/CloudflareImageProvider.js';
 import { GeminiImageProvider } from '../../providers/gemini/image/GeminiImageProvider.js';
 import { OpenAiImageProvider } from '../../providers/openai/image/OpenAiImageProvider.js';
@@ -66,6 +67,7 @@ export class ImageGenerationDriver extends PuterDriver {
     // ids here. `generate` falls back to `Context.driverName` when
     // `args.provider` isn't supplied.
     readonly driverAliases = [
+        'bedrock-image-generation',
         'openai-image-generation',
         'gemini-image-generation',
         'together-image-generation',
@@ -389,6 +391,21 @@ export class ImageGenerationDriver extends PuterDriver {
     }
 
     #registerProviders() {
+        const bedrock =
+            this.config.providers?.['bedrock-image-generation'] ??
+            this.config.providers?.bedrock;
+        const bedrockKey = readProviderKey(bedrock);
+        if (bedrockKey) {
+            this.#providers['bedrock-image-generation'] =
+                new BedrockImageProvider(
+                    {
+                        apiKey: bedrockKey,
+                        region: bedrock?.region,
+                        apiBaseUrl: bedrock?.apiBaseUrl,
+                    },
+                    this.#aiMetering,
+                );
+        }
         const providers = this.config.providers ?? {};
         const m = this.#aiMetering;
 

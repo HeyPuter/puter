@@ -57,6 +57,7 @@ import {
 } from '../../../util/upstreamErrors.js';
 import { AlibabaProvider } from '../../providers/alibaba/chat/AlibabaProvider.js';
 import { BytePlusProvider } from '../../providers/byteplus/chat/BytePlusProvider.js';
+import { BedrockProvider } from '../../providers/aws/chat/BedrockProvider.js';
 import { ClaudeProvider } from '../../providers/claude/chat/ClaudeProvider.js';
 import { DeepSeekProvider } from '../../providers/deepseek/chat/DeepSeekProvider.js';
 import { FakeChatProvider } from '../../providers/fake/chat/FakeChatProvider.js';
@@ -183,6 +184,7 @@ const KEYED_PROVIDERS: {
     ) => IChatProvider;
 }[] = [
     { name: 'gemini', Class: GeminiChatProvider },
+    { name: 'bedrock', Class: BedrockProvider },
     { name: 'meta', Class: MetaProvider },
     { name: 'groq', Class: GroqAIProvider },
     { name: 'deepseek', Class: DeepSeekProvider },
@@ -2347,7 +2349,7 @@ export class ChatCompletionDriver extends PuterDriver {
         const readHeadroom = () =>
             metering.getUsageHeadroom(actor, { versioned: true });
         let headroom = await readHeadroom();
-        for (let relieved = false; ; ) {
+        for (let relieved = false; ;) {
             const available = Math.max(
                 0,
                 headroom.balance + (headroom.overdraft ?? 0) - headroom.held,
@@ -2789,6 +2791,13 @@ export class ChatCompletionDriver extends PuterDriver {
                 {
                     apiKey,
                     apiBaseUrl: config?.apiBaseUrl as string | undefined,
+                    ...(name === 'bedrock'
+                        ? {
+                              region: config?.region,
+                              inferenceProfilePrefix:
+                                  config?.inferenceProfilePrefix,
+                          }
+                        : {}),
                 },
                 metering,
             );

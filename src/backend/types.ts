@@ -281,12 +281,7 @@ export interface IPreludeConfig {
      * an RCS agent provisioned in the Prelude account to actually use RCS.
      */
     preferredChannel?:
-        | 'sms'
-        | 'rcs'
-        | 'whatsapp'
-        | 'viber'
-        | 'zalo'
-        | 'telegram';
+        'sms' | 'rcs' | 'whatsapp' | 'viber' | 'zalo' | 'telegram';
 }
 
 /**
@@ -326,6 +321,13 @@ export interface IAIProviderConfig {
      * ElevenLabs, Ollama).
      */
     apiBaseUrl?: string;
+    /** AWS Bedrock runtime region. Defaults to us-east-1. */
+    region?: string;
+    /**
+     * Bedrock cross-region profile geography. Empty string uses direct
+     * inference.
+     */
+    inferenceProfilePrefix?: 'us' | 'eu' | 'apac' | '';
     /** Cloudflare account id. */
     accountId?: string;
     /** ElevenLabs default voice id. */
@@ -1487,7 +1489,8 @@ export interface ServerDrainInfo {
 }
 
 export interface WithCostsReporting extends WithLifecycle {
-    getReportedCosts?: () => // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    getReportedCosts?: () =>
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         | Promise<Record<string, any>[]>
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         | Record<string, any>[];

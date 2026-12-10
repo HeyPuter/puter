@@ -383,6 +383,12 @@ The `usageDetails.serviceSpeed` field reports the served speed. Billing uses the
 
 ## Model-specific features
 
+### AWS Bedrock models
+
+Select Bedrock with `provider: 'bedrock'` or a model ID such as `bedrock:amazon.nova-micro-v1:0`. Available models include Nova Micro, Nova Lite, Nova Pro, Claude Haiku 4.5, and Claude Sonnet 4.5. These models support text, streaming, and function tools. Nova Lite, Nova Pro, and the Claude models also accept PNG, JPEG, GIF, and WebP images. Each request accepts up to 20 images, each at most 3.75 MiB.
+
+The supported sampling options are `temperature` and `top_p`. Use `stopSequences` for stop strings and `tool_choice` to choose automatic, required, named, or disabled function tools. Bedrock models use standard service speed. Claude-specific thinking, caching, server tools, and compaction options aren't forwarded on Bedrock routes.
+
 ### OpenAI models
 
 GPT-5.6 Sol uses regular prices of $5 per million input tokens and $30 per million output tokens.

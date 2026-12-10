@@ -24,7 +24,7 @@ import { usdToUcents } from '../../shared/catalogPrice.js';
  * An AWS service whose public price list we bill from; its offer code is
  * `Amazon<service>`.
  */
-export type AwsPriceListService = 'Polly' | 'Textract';
+export type AwsPriceListService = 'Polly' | 'Textract' | 'Bedrock';
 
 const PRICE_LIST_BASE_URL =
     'https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws';

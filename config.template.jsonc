@@ -458,6 +458,8 @@
         "claude": { "apiKey": "" },
         "openai-completion": { "apiKey": "" },
         "gemini": { "apiKey": "" },
+        // Bedrock bearer key. Short-term keys are scoped to their region.
+        "bedrock": { "apiKey": "", "region": "us-east-1" },
         // Meta Model API (Muse Spark). `muse-spark-1.2-contributor`
         // trades a ~12x discount for Meta training on its prompts and
         // completions, so it is only served to callers that name it.
@@ -509,6 +511,8 @@
         },
 
         // ─ Image generation ─
+        // Stability image models require us-west-2 and a key valid there.
+        "bedrock-image-generation": { "apiKey": "", "region": "us-west-2" },
         "openai-image-generation": { "apiKey": "" },
         "gemini-image-generation": { "apiKey": "" },
         "together-image-generation": { "apiKey": "" },

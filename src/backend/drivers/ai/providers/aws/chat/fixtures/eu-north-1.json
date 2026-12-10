@@ -1,0 +1,865 @@
+{
+  "formatVersion": "v1.0",
+  "disclaimer": "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+  "offerCode": "AmazonBedrock",
+  "version": "20261204184017",
+  "publicationDate": "2026-12-04T18:40:17Z",
+  "products": {
+    "HRFF6D9GG4ER3VQT": {
+      "sku": "HRFF6D9GG4ER3VQT",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-input-tokens-priority",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Input tokens priority",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "4N3QBVM5KXMXWDJU": {
+      "sku": "4N3QBVM5KXMXWDJU",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaMicro-output-tokens-batch",
+        "operation": "",
+        "feature": "Batch Inference",
+        "inferenceType": "Output tokens",
+        "model": "Nova Micro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "E4Z3PKDHV45PZQMB": {
+      "sku": "E4Z3PKDHV45PZQMB",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaLite-output-tokens",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Output tokens",
+        "model": "Nova Lite",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "ZJ4WQHMRYTF5BB35": {
+      "sku": "ZJ4WQHMRYTF5BB35",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaMicro-output-tokens",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Output tokens",
+        "model": "Nova Micro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "3GCVVR3UVFR6X5Q3": {
+      "sku": "3GCVVR3UVFR6X5Q3",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-output-tokens-flex",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Output tokens flex",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "UWXJSU9FMU6PPYKF": {
+      "sku": "UWXJSU9FMU6PPYKF",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaMicro-input-tokens",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Input tokens",
+        "model": "Nova Micro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "B9N552NSSVNU3P9P": {
+      "sku": "B9N552NSSVNU3P9P",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-input-tokens-batch",
+        "operation": "",
+        "feature": "Batch Inference",
+        "inferenceType": "Input tokens",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "TDJ4XJ5FADSJSZ3P": {
+      "sku": "TDJ4XJ5FADSJSZ3P",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-cache-read-input-token-count-priority",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache read input tokens priority",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "XRCYGG2JAWQDUXC5": {
+      "sku": "XRCYGG2JAWQDUXC5",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-input-tokens",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Input tokens",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "9E5TMZ4Y8ZWM98MM": {
+      "sku": "9E5TMZ4Y8ZWM98MM",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-output-tokens-batch",
+        "operation": "",
+        "feature": "Batch Inference",
+        "inferenceType": "Output tokens",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "BDUW9UHY9G7KXD3Z": {
+      "sku": "BDUW9UHY9G7KXD3Z",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaLite-input-tokens-batch",
+        "operation": "",
+        "feature": "Batch Inference",
+        "inferenceType": "Input tokens",
+        "model": "Nova Lite",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "EZ4JBV7JBEP6T96P": {
+      "sku": "EZ4JBV7JBEP6T96P",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-output-tokens",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Output tokens",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "MBSDYWTYR8RNCKE8": {
+      "sku": "MBSDYWTYR8RNCKE8",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-input-tokens-flex",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Input tokens flex",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "YWWDRQCFAMHSD6FB": {
+      "sku": "YWWDRQCFAMHSD6FB",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaMicro-input-tokens-batch",
+        "operation": "",
+        "feature": "Batch Inference",
+        "inferenceType": "Input tokens",
+        "model": "Nova Micro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "5B2T2U8FNRYYV6G4": {
+      "sku": "5B2T2U8FNRYYV6G4",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaLite-input-tokens",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Input tokens",
+        "model": "Nova Lite",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "JFMXV4W6F54BBSJC": {
+      "sku": "JFMXV4W6F54BBSJC",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-cache-read-input-token-count",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache read input tokens",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "3V5ATCXG5VEDVFW2": {
+      "sku": "3V5ATCXG5VEDVFW2",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-cache-write-input-token-count-flex",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache write input tokens flex",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "K5QUDDA4BCYN7Z8B": {
+      "sku": "K5QUDDA4BCYN7Z8B",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-cache-read-input-token-count-flex",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache read input tokens flex",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "CP2HBAUDGYKPGRVD": {
+      "sku": "CP2HBAUDGYKPGRVD",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaMicro-cache-read-input-token-count",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache read input tokens",
+        "model": "Nova Micro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "6GMMPM5MNSF44XTE": {
+      "sku": "6GMMPM5MNSF44XTE",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-cache-write-input-token-count-priority",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache write input tokens priority",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "GPVYHXFZMFQ9DWRN": {
+      "sku": "GPVYHXFZMFQ9DWRN",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaPro-output-tokens-priority",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Output tokens priority",
+        "model": "Nova Pro",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "XQ633BGFG3H2UPMX": {
+      "sku": "XQ633BGFG3H2UPMX",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaLite-output-tokens-batch",
+        "operation": "",
+        "feature": "Batch Inference",
+        "inferenceType": "Output tokens",
+        "model": "Nova Lite",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    },
+    "HEQGH4Y2RN7S9YU8": {
+      "sku": "HEQGH4Y2RN7S9YU8",
+      "productFamily": "Amazon Bedrock",
+      "attributes": {
+        "servicecode": "AmazonBedrock",
+        "location": "EU (Stockholm)",
+        "locationType": "AWS Region",
+        "usagetype": "EUN1-NovaLite-cache-read-input-token-count",
+        "operation": "",
+        "feature": "On-demand Inference",
+        "inferenceType": "Prompt cache read input tokens",
+        "model": "Nova Lite",
+        "regionCode": "eu-north-1",
+        "servicename": "Amazon Bedrock"
+      }
+    }
+  },
+  "terms": {
+    "OnDemand": {
+      "GPVYHXFZMFQ9DWRN": {
+        "GPVYHXFZMFQ9DWRN.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "GPVYHXFZMFQ9DWRN",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "GPVYHXFZMFQ9DWRN.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "GPVYHXFZMFQ9DWRN.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00609 per 1K tokens for EUN1-NovaPro-output-tokens-priority in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0060900000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "9E5TMZ4Y8ZWM98MM": {
+        "9E5TMZ4Y8ZWM98MM.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "9E5TMZ4Y8ZWM98MM",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "9E5TMZ4Y8ZWM98MM.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "9E5TMZ4Y8ZWM98MM.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00174 per 1K tokens for EUN1-NovaPro-output-tokens-batch in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0017400000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "TDJ4XJ5FADSJSZ3P": {
+        "TDJ4XJ5FADSJSZ3P.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "TDJ4XJ5FADSJSZ3P",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "TDJ4XJ5FADSJSZ3P.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "TDJ4XJ5FADSJSZ3P.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000380625 per 1K tokens for EUN1-NovaPro-cache-read-input-token-count-priority in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0003806250"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "3GCVVR3UVFR6X5Q3": {
+        "3GCVVR3UVFR6X5Q3.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "3GCVVR3UVFR6X5Q3",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "3GCVVR3UVFR6X5Q3.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "3GCVVR3UVFR6X5Q3.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00174 per 1K tokens for EUN1-NovaPro-output-tokens-flex in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0017400000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "MBSDYWTYR8RNCKE8": {
+        "MBSDYWTYR8RNCKE8.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "MBSDYWTYR8RNCKE8",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "MBSDYWTYR8RNCKE8.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "MBSDYWTYR8RNCKE8.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000435 per 1K tokens for EUN1-NovaPro-input-tokens-flex in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0004350000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "4N3QBVM5KXMXWDJU": {
+        "4N3QBVM5KXMXWDJU.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "4N3QBVM5KXMXWDJU",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "4N3QBVM5KXMXWDJU.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "4N3QBVM5KXMXWDJU.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000076 per 1K tokens for EUN1-NovaMicro-output-tokens-batch in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000760000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "UWXJSU9FMU6PPYKF": {
+        "UWXJSU9FMU6PPYKF.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "UWXJSU9FMU6PPYKF",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "UWXJSU9FMU6PPYKF.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "UWXJSU9FMU6PPYKF.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000038 per 1K tokens for EUN1-NovaMicro-input-tokens in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000380000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "CP2HBAUDGYKPGRVD": {
+        "CP2HBAUDGYKPGRVD.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "CP2HBAUDGYKPGRVD",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "CP2HBAUDGYKPGRVD.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "CP2HBAUDGYKPGRVD.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0000095 per 1K tokens for EUN1-NovaMicro-cache-read-input-token-count in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000095000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "YWWDRQCFAMHSD6FB": {
+        "YWWDRQCFAMHSD6FB.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "YWWDRQCFAMHSD6FB",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "YWWDRQCFAMHSD6FB.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "YWWDRQCFAMHSD6FB.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000019 per 1K tokens for EUN1-NovaMicro-input-tokens-batch in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000190000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "6GMMPM5MNSF44XTE": {
+        "6GMMPM5MNSF44XTE.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "6GMMPM5MNSF44XTE",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "6GMMPM5MNSF44XTE.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "6GMMPM5MNSF44XTE.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00 per 1K tokens for EUN1-NovaPro-cache-write-input-token-count-priority in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "3V5ATCXG5VEDVFW2": {
+        "3V5ATCXG5VEDVFW2.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "3V5ATCXG5VEDVFW2",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "3V5ATCXG5VEDVFW2.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "3V5ATCXG5VEDVFW2.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00 per 1K tokens for EUN1-NovaPro-cache-write-input-token-count-flex in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "HRFF6D9GG4ER3VQT": {
+        "HRFF6D9GG4ER3VQT.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "HRFF6D9GG4ER3VQT",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "HRFF6D9GG4ER3VQT.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "HRFF6D9GG4ER3VQT.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0015225 per 1K tokens for EUN1-NovaPro-input-tokens-priority in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0015225000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "K5QUDDA4BCYN7Z8B": {
+        "K5QUDDA4BCYN7Z8B.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "K5QUDDA4BCYN7Z8B",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "K5QUDDA4BCYN7Z8B.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "K5QUDDA4BCYN7Z8B.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00010875 per 1K tokens for EUN1-NovaPro-cache-read-input-token-count-flex in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0001087500"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "XRCYGG2JAWQDUXC5": {
+        "XRCYGG2JAWQDUXC5.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "XRCYGG2JAWQDUXC5",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "XRCYGG2JAWQDUXC5.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "XRCYGG2JAWQDUXC5.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00087 per 1K tokens for EUN1-NovaPro-input-tokens in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0008700000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "XQ633BGFG3H2UPMX": {
+        "XQ633BGFG3H2UPMX.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "XQ633BGFG3H2UPMX",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "XQ633BGFG3H2UPMX.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "XQ633BGFG3H2UPMX.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00013 per 1K tokens for EUN1-NovaLite-output-tokens-batch in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0001300000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "E4Z3PKDHV45PZQMB": {
+        "E4Z3PKDHV45PZQMB.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "E4Z3PKDHV45PZQMB",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "E4Z3PKDHV45PZQMB.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "E4Z3PKDHV45PZQMB.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00026 per 1K tokens for EUN1-NovaLite-output-tokens in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0002600000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "B9N552NSSVNU3P9P": {
+        "B9N552NSSVNU3P9P.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "B9N552NSSVNU3P9P",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "B9N552NSSVNU3P9P.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "B9N552NSSVNU3P9P.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000435 per 1K tokens for EUN1-NovaPro-input-tokens-batch in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0004350000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "5B2T2U8FNRYYV6G4": {
+        "5B2T2U8FNRYYV6G4.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "5B2T2U8FNRYYV6G4",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "5B2T2U8FNRYYV6G4.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "5B2T2U8FNRYYV6G4.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000065 per 1K tokens for EUN1-NovaLite-input-tokens in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000650000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "EZ4JBV7JBEP6T96P": {
+        "EZ4JBV7JBEP6T96P.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "EZ4JBV7JBEP6T96P",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "EZ4JBV7JBEP6T96P.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "EZ4JBV7JBEP6T96P.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00348 per 1K tokens for EUN1-NovaPro-output-tokens in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0034800000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "JFMXV4W6F54BBSJC": {
+        "JFMXV4W6F54BBSJC.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "JFMXV4W6F54BBSJC",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "JFMXV4W6F54BBSJC.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "JFMXV4W6F54BBSJC.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0002175 per 1K tokens for EUN1-NovaPro-cache-read-input-token-count in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0002175000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "HEQGH4Y2RN7S9YU8": {
+        "HEQGH4Y2RN7S9YU8.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "HEQGH4Y2RN7S9YU8",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "HEQGH4Y2RN7S9YU8.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "HEQGH4Y2RN7S9YU8.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00001625 per 1K tokens for EUN1-NovaLite-cache-read-input-token-count in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000162500"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "ZJ4WQHMRYTF5BB35": {
+        "ZJ4WQHMRYTF5BB35.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "ZJ4WQHMRYTF5BB35",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "ZJ4WQHMRYTF5BB35.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "ZJ4WQHMRYTF5BB35.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000152 per 1K tokens for EUN1-NovaMicro-output-tokens in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0001520000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "BDUW9UHY9G7KXD3Z": {
+        "BDUW9UHY9G7KXD3Z.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "BDUW9UHY9G7KXD3Z",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "BDUW9UHY9G7KXD3Z.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "BDUW9UHY9G7KXD3Z.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0000325 per 1K tokens for EUN1-NovaLite-input-tokens-batch in EU (Stockholm)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "1K tokens",
+              "pricePerUnit": {
+                "USD": "0.0000325000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    }
+  },
+  "attributesList": {}
+}

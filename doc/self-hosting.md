@@ -416,6 +416,55 @@ Any provider with a key set is auto-enabled. Same shape as `ollama` above:
 
 Full provider list (chat, image, video, TTS, OCR) is in the template.
 
+#### AWS Bedrock
+
+Bedrock uses a bearer API key under `providers.bedrock`. Set the region where
+the key was generated. The region defaults to `us-east-1`.
+
+```json
+"providers": {
+    "bedrock": {
+        "apiKey": "YOUR_BEDROCK_API_KEY",
+        "region": "eu-north-1"
+    },
+    "bedrock-image-generation": {
+        "apiKey": "YOUR_US_WEST_2_BEDROCK_API_KEY",
+        "region": "us-west-2"
+    }
+}
+```
+
+Chat supports Nova Micro, Nova Lite, Nova Pro, Claude Haiku 4.5, and Claude
+Sonnet 4.5. Use `model: 'bedrock:amazon.nova-micro-v1:0'` with
+[`puter.ai.chat()`](https://docs.puter.com/AI/chat/). Streaming and function
+tools use the same options as other chat providers. Nova prices come from
+AWS's regional price list. Claude rates include the geographic inference
+premium. If Nova pricing is unavailable, only the priced Claude models are
+offered.
+
+US and EU chat regions use `us.` and `eu.` inference profiles respectively.
+Set `inferenceProfilePrefix` to `"us"`, `"eu"`, `"apac"`, or `""` to choose
+a geography or direct in-region inference. Model availability depends on the
+source region and profile.
+
+The key's IAM identity needs `bedrock:InvokeModel` for normal requests and
+`bedrock:InvokeModelWithResponseStream` for streaming. Cross-region chat also
+needs access to its inference profile and destination foundation models.
+Creating an API key doesn't grant these permissions. See
+[AWS's inference prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html).
+
+Image generation supports Stable Image Core, Stable Image Ultra, and Stable
+Diffusion 3.5 Large in `us-west-2`. Use
+`model: 'bedrock:stability.stable-image-core-v1:1'` with
+[`puter.ai.txt2img()`](https://docs.puter.com/AI/txt2img/). The image-specific
+config overrides the shared Bedrock config. With only a shared config, image
+models are offered when its region is `us-west-2`. A short-term key generated
+in another region can't authenticate image requests there.
+
+Live provider tests are opt-in. Set `PUTER_TEST_AI_BEDROCK_API_KEY` and
+`PUTER_TEST_AI_BEDROCK_REGION` for chat, or
+`PUTER_TEST_AI_BEDROCK_IMAGE_API_KEY` for an image key in `us-west-2`.
+
 ### Per-user storage quota
 
 Storage is unlimited by default (bounded by host disk). To cap each user:

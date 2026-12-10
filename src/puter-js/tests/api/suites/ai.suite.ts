@@ -1204,6 +1204,19 @@ export default suite('ai', {
         t.assert.equal(objectForm.message, 'Model not found: ai-suite-model');
     },
 
+    'txt2img routes the Bedrock driver alias from either call form': async (t) => {
+        useApiToken(t);
+        const options = { driver: 'bedrock-image-generation', model: 'bedrock:unavailable-test-model', seed: 7, response_format: 'png' };
+        for (const call of [
+            () => t.puter.ai.txt2img('A red cube', options),
+            () => t.puter.ai.txt2img({ ...options, prompt: 'A red cube' }),
+        ]) {
+            const error = await errorOf(t, call);
+            t.assert.equal(error.code, 'bad_request');
+            t.assert.equal(error.message, 'Model not found: bedrock:unavailable-test-model');
+        }
+    },
+
     'txt2img sends the driver hint in the driver slot': async (t) => {
         useApiToken(t);
         const error = await errorOf(t, () =>

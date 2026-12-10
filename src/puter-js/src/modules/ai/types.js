@@ -322,7 +322,7 @@
  * default applies: `'gpt-image-2.6-flare'` (OpenAI, preferred when no provider is given),
  * `'gemini-3.1-flash-image'` (Gemini), `'@cf/black-forest-labs/flux-1-schnell'` (Cloudflare),
  * `'grok-imagine-image'` (xAI), `'black-forest-labs/flux-schnell'` (Replicate),
- * `'seedream-5-0-lite-260128'` (BytePlus).
+ * `'seedream-5-0-lite-260128'` (BytePlus), `'bedrock:stability.stable-image-core-v1:1'` (Bedrock).
  * @property {string} [quality] Image quality / output size tier. Interpretation is provider- and
  * model-specific: OpenAI GPT models take `'high'` | `'medium'` | `'low'` (default `'low'`),
  * `gpt-image-2` also accepts `'auto'`, and the `gpt-image-2.5-*` / `gpt-image-2.6-*` models also
@@ -340,7 +340,7 @@
  * as a fallback when the type cannot be auto-detected (Gemini).
  * @property {string} [driver] Legacy driver ID, e.g. `'xai-image-generation'`.
  * @property {string} [provider] Provider name: `'openai'`, `'gemini'`, `'together'`, `'cloudflare'`,
- * `'xai'`, `'replicate'`, or `'byteplus'`. Full `*-image-generation` IDs also work.
+ * `'xai'`, `'replicate'`, `'byteplus'`, or `'bedrock'`. Full `*-image-generation` IDs also work.
  * Prefers this provider when it offers the model; otherwise a known model selects its provider.
  * Routes excluded by data policy reject with `bad_request`; Together image routes are currently excluded.
  * @property {string} [service] Ignored; retained for compatibility. Use `provider` or `driver` to select a provider.
@@ -351,9 +351,9 @@
  * @property {string} [aspect_ratio] Alternative aspect ratio, e.g. `'16:9'`.
  * @property {number} [steps] Number of generation/inference steps (Together default varies by model; Replicate
  * models with sampling controls; Cloudflare limits vary by model).
- * @property {number} [seed] Seed used for generation; reuse to reproduce results (Together, Replicate).
+ * @property {number} [seed] Seed used for generation; reuse to reproduce results (Together, Replicate, Bedrock).
  * @property {string} [negative_prompt] Prompt describing what NOT to guide the image generation toward
- * (Together, supported Cloudflare and Replicate models).
+ * (Together, supported Cloudflare, Replicate, and Bedrock models).
  * @property {number} [n] Reserved for compatibility. Image generation currently returns one image; this option is ignored.
  * @property {string} [image_url] URL of an input image for models that support it (Together; no effect while Together routes are excluded).
  * @property {string} [image_base64] Base64-encoded input image for image-to-image generation (Together; no effect while Together routes are excluded).
@@ -363,12 +363,13 @@
  * models, in any form `input_image` takes. Supply an input image as well.
  * @property {Record<string, unknown>} [providerOptions] Native options for Replicate catalog models,
  * validated against the selected model's API schema. Common options take precedence.
- * @property {number} [strength] Transformation strength for supported Cloudflare and Replicate image editing models.
+ * @property {number} [strength] Transformation strength for supported Cloudflare, Replicate, and Bedrock image editing models.
  * @property {number} [prompt_strength] How strongly the prompt influences the output (Together; no effect while Together routes are excluded).
  * @property {boolean} [disable_safety_checker] When `true`, disables the safety checker (Together,
  * Replicate).
  * @property {string} [response_format] Format of the image response. Together: `'base64'` | `'url'`.
  * Replicate: output format, e.g. `'webp'` | `'jpg'` | `'png'`.
+ * Bedrock: `'png'` (default), `'jpeg'`, or `'webp'`.
  * @property {number} [guidance] Guidance scale (Cloudflare and supported Replicate models).
  * @property {boolean} [go_fast] Use the model's optimized fast mode (Replicate `flux-2-dev`). Defaults
  * to `true` for that model, and affects pricing.
