@@ -115,6 +115,18 @@ export const GEMINI_USAGE_FIELDS: ReadonlySet<string> = new Set([
     'totalTokenCount',
 ]);
 
+const BILLED_COUNT_MODALITY_BREAKDOWNS = [
+    'candidatesTokensDetails[].modality',
+    'candidatesTokensDetails[].tokenCount',
+    'toolUsePromptTokensDetails[].modality',
+    'toolUsePromptTokensDetails[].tokenCount',
+];
+
+const GEMINI_LOGGED_AS_READ: ReadonlySet<string> = new Set([
+    ...GEMINI_USAGE_FIELDS,
+    ...BILLED_COUNT_MODALITY_BREAKDOWNS,
+]);
+
 export class GeminiChatProvider extends OpenAICompatProvider {
     /** Set for Google's own endpoint; a proxy may not serve `countTokens`. */
     readonly countTokens?: IChatProvider['countTokens'];
@@ -200,7 +212,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
             // OpenAI-compatible endpoint (bodiless 400) but accepts data URLs;
             // inline for every model rather than maintain a version list.
             inlineImages: 'always',
-            usageFields: GEMINI_USAGE_FIELDS,
+            usageFields: GEMINI_LOGGED_AS_READ,
             // A grounded response is metered as a `grounding_requests` fee.
             webSearch: true,
         });
@@ -362,8 +374,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
             | Array<{ message?: { extra_content?: GroundingContent } }>
             | undefined;
         const extraContent = source.extra_content as
-            | GroundingContent
-            | undefined;
+            GroundingContent | undefined;
         const grounded = Boolean(
             choices?.[0]?.message?.extra_content?.grounding_metadata ??
             extraContent?.grounding_metadata,
@@ -371,8 +382,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
         // Only the OpenAI-compatible endpoint reports these counts or
         // grounding; every other response came from the native API.
         const compat = source.usage as
-            | Partial<UsageSource['usage']>
-            | undefined;
+            Partial<UsageSource['usage']> | undefined;
         if (
             GEMINI_NATIVE_MODELS.has(model.id) ||
             (!grounded &&
@@ -382,8 +392,7 @@ export class GeminiChatProvider extends OpenAICompatProvider {
         ) {
             return nativeMeteredUsage(
                 source.usage as unknown as
-                    | GenerateContentResponseUsageMetadata
-                    | undefined,
+                    GenerateContentResponseUsageMetadata | undefined,
                 model.costs.audio_tokens !== undefined,
             );
         }
