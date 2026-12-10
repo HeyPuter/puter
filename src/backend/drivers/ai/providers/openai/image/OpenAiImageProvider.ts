@@ -46,6 +46,7 @@ import {
     type AiMeteringService,
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { SAMPLE_IMAGE_URL } from '../../../shared/testMode.js';
 
 interface OpenAIImageUsage {
@@ -57,6 +58,19 @@ interface OpenAIImageUsage {
     cachedInputTextTokens: number;
     cachedInputImageTokens: number;
 }
+
+const OPENAI_IMAGE_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens',
+    'output_tokens',
+    'input_tokens_details.text_tokens',
+    'input_tokens_details.image_tokens',
+    'cached_input_tokens',
+    'input_tokens_details.cached_tokens',
+    'input_tokens_details.cached_tokens_details.text_tokens',
+    'input_tokens_details.cached_tokens_details.image_tokens',
+    'input_tokens_details.cache_tokens_details.text_tokens',
+    'input_tokens_details.cache_tokens_details.image_tokens',
+]);
 
 /**
  * OpenAI image generation provider for v2. Supports the GPT Image models
@@ -253,6 +267,11 @@ export class OpenAiImageProvider implements IImageProvider {
                               ),
                 );
 
+                warnUnreadUsageFields(
+                    `openai:${selectedModel.id}`,
+                    result?.usage,
+                    OPENAI_IMAGE_USAGE_FIELDS,
+                );
                 const usage = this.#extractUsage(result);
                 const hasInputTokenUsage =
                     usage.inputTokens > 0 ||

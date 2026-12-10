@@ -34,6 +34,7 @@ import {
     type TestUserCredentials,
     withAiCostFactorHook,
 } from '../../testUtil';
+import { unreadUsageWarnings } from '../../util/aiUnreadUsageTestUtil';
 import { kv } from '../../util/kvSingleton';
 import {
     MAX_REALTIME_MESSAGE_BYTES,
@@ -1284,6 +1285,215 @@ describe('OpenAIRealtimeRelayService relay', () => {
             error: { code: 'subscription_required' },
         });
         expect((await c.closed).code).toBe(1008);
+    });
+
+    describe('unread usage fields', () => {
+        const RESPONSE_KEY = 'openai:gpt-realtime-mini:realtime';
+        const TRANSCRIPTION_KEY =
+            'openai:gpt-4o-transcribe:realtime:transcription';
+        const unread = (key: string, path: string) =>
+            `[ai-chat] usage field ${path} on ${key} is not read by metering`;
+        const RESPONSE_READ_FIELDS = {
+            input_token_details: {
+                text_tokens: 30,
+                audio_tokens: 20,
+                image_tokens: 10,
+                cached_tokens_details: {
+                    text_tokens: 3,
+                    audio_tokens: 2,
+                    image_tokens: 1,
+                },
+            },
+            output_token_details: { text_tokens: 5, audio_tokens: 40 },
+        };
+        const TRANSCRIPTION_READ_FIELDS = {
+            input_tokens: 14,
+            output_tokens: 6,
+            input_token_details: { text_tokens: 4, audio_tokens: 10 },
+            seconds: 3,
+        };
+
+        const session = async () => {
+            const recorded = vi.spyOn(
+                server.services.metering,
+                'batchIncrementUsages',
+            );
+            const c = open(
+                `${relayUrl}?model=gpt-realtime-mini&auth_token=${user.token}`,
+            );
+            await c.waitFor('session.created');
+            const fromUpstream = (event: object) =>
+                c.ws.send(
+                    JSON.stringify({
+                        type: 'test.upstream',
+                        payload: JSON.stringify(event),
+                    }),
+                );
+            const rows = (kind: 'response' | 'transcription') =>
+                recorded.mock.calls
+                    .flatMap(([, usages]) => usages)
+                    .filter(
+                        (row) =>
+                            row.usageType.includes(':transcription_') ===
+                            (kind === 'transcription'),
+                    );
+            const charged = async (
+                kind: 'response' | 'transcription',
+                count: number,
+            ) => {
+                await vi.waitFor(() => expect(rows(kind)).toHaveLength(count));
+                return rows(kind);
+            };
+            let items = 0;
+            const respond = (usage: object) =>
+                fromUpstream({ type: 'response.done', response: { usage } });
+            const transcribe = (usage: object) => {
+                const itemId = `unread_${++items}`;
+                fromUpstream({
+                    type: 'session.updated',
+                    session: {
+                        audio: {
+                            input: {
+                                transcription: { model: 'gpt-4o-transcribe' },
+                            },
+                        },
+                    },
+                });
+                fromUpstream({
+                    type: 'input_audio_buffer.committed',
+                    item_id: itemId,
+                });
+                fromUpstream({
+                    type: 'conversation.item.input_audio_transcription.completed',
+                    item_id: itemId,
+                    usage,
+                });
+            };
+            return { c, recorded, charged, respond, transcribe };
+        };
+
+        it('stays quiet for a response usage of only the fields metering reads', async () => {
+            const { c, charged, respond } = await session();
+            expect(
+                await unreadUsageWarnings(async () => {
+                    respond(RESPONSE_READ_FIELDS);
+                    await charged('response', 8);
+                }),
+            ).toEqual([]);
+            c.ws.close();
+        });
+
+        it('names the documented response usage fields metering does not read', async () => {
+            const { c, charged, respond } = await session();
+            const documented = {
+                total_tokens: 124,
+                input_tokens: 79,
+                output_tokens: 45,
+                input_token_details: {
+                    text_tokens: 30,
+                    audio_tokens: 20,
+                    image_tokens: 10,
+                    cached_tokens: 6,
+                    cached_tokens_details: {
+                        text_tokens: 3,
+                        audio_tokens: 2,
+                        image_tokens: 1,
+                    },
+                },
+                output_token_details: { text_tokens: 5, audio_tokens: 40 },
+            };
+            expect(
+                await unreadUsageWarnings(async () => {
+                    respond(documented);
+                    await charged('response', 8);
+                }),
+            ).toEqual([
+                unread(RESPONSE_KEY, 'total_tokens'),
+                unread(RESPONSE_KEY, 'input_tokens'),
+                unread(RESPONSE_KEY, 'output_tokens'),
+                unread(RESPONSE_KEY, 'input_token_details.cached_tokens'),
+            ]);
+            c.ws.close();
+        });
+
+        it('warns once about an unknown response count and charges the same', async () => {
+            const { c, charged, respond } = await session();
+            respond(RESPONSE_READ_FIELDS);
+            const plain = await charged('response', 8);
+            const probe = {
+                ...RESPONSE_READ_FIELDS,
+                output_token_details: {
+                    ...RESPONSE_READ_FIELDS.output_token_details,
+                    probe_tokens: 7,
+                },
+            };
+            const warnings = await unreadUsageWarnings(async () => {
+                respond(probe);
+                respond(probe);
+                await charged('response', 24);
+            });
+            expect(warnings).toEqual([
+                unread(RESPONSE_KEY, 'output_token_details.probe_tokens'),
+            ]);
+            expect(await charged('response', 24)).toEqual([
+                ...plain,
+                ...plain,
+                ...plain,
+            ]);
+            c.ws.close();
+        });
+
+        it('stays quiet for a transcription usage of only the fields metering reads', async () => {
+            const { c, charged, transcribe } = await session();
+            expect(
+                await unreadUsageWarnings(async () => {
+                    transcribe(TRANSCRIPTION_READ_FIELDS);
+                    await charged('transcription', 3);
+                }),
+            ).toEqual([]);
+            c.ws.close();
+        });
+
+        it('names the documented transcription usage fields metering does not read', async () => {
+            const { c, charged, transcribe } = await session();
+            const documentedTokens = {
+                type: 'tokens',
+                input_tokens: 14,
+                output_tokens: 6,
+                total_tokens: 20,
+                input_token_details: { text_tokens: 4, audio_tokens: 10 },
+            };
+            const documentedDuration = { type: 'duration', seconds: 3 };
+            expect(
+                await unreadUsageWarnings(async () => {
+                    transcribe(documentedTokens);
+                    transcribe(documentedDuration);
+                    await charged('transcription', 4);
+                }),
+            ).toEqual([unread(TRANSCRIPTION_KEY, 'total_tokens')]);
+            c.ws.close();
+        });
+
+        it('warns once about an unknown transcription count and charges the same', async () => {
+            const { c, charged, transcribe } = await session();
+            transcribe(TRANSCRIPTION_READ_FIELDS);
+            const plain = await charged('transcription', 3);
+            const probe = { ...TRANSCRIPTION_READ_FIELDS, probe_seconds: 2 };
+            const warnings = await unreadUsageWarnings(async () => {
+                transcribe(probe);
+                transcribe(probe);
+                await charged('transcription', 9);
+            });
+            expect(warnings).toEqual([
+                unread(TRANSCRIPTION_KEY, 'probe_seconds'),
+            ]);
+            expect(await charged('transcription', 9)).toEqual([
+                ...plain,
+                ...plain,
+                ...plain,
+            ]);
+            c.ws.close();
+        });
     });
 
     describe('when the plan lookup fails', () => {

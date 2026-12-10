@@ -50,6 +50,7 @@ import {
     type AiMeteringService,
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 
 interface MistralOcrResponse {
     model?: string;
@@ -62,6 +63,10 @@ interface MistralOcrResponse {
     documentAnnotation?: string | null;
     usageInfo?: { pagesProcessed?: number };
 }
+
+const MISTRAL_OCR_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'pagesProcessed',
+]);
 
 interface MistralOcrClient {
     ocr: {
@@ -275,6 +280,11 @@ export class MistralOcrProvider implements IOcrProvider {
         annotations: boolean,
     ) {
         try {
+            warnUnreadUsageFields(
+                aiModelKey(model.pageUsageType),
+                response?.usageInfo,
+                MISTRAL_OCR_USAGE_FIELDS,
+            );
             const reported = response?.usageInfo?.pagesProcessed;
             // The count Mistral reports, when it is one, and never more pages
             // than a document may have.

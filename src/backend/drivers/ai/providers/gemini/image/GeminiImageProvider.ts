@@ -25,6 +25,7 @@ import {
     type AiMeteringService,
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import {
     GEMINI_DEFAULT_RATIO,
     GEMINI_ESTIMATED_IMAGE_TOKENS,
@@ -69,6 +70,23 @@ interface GeminiUsageMetadata {
     candidatesImageTokenCount: number;
     thoughtsTokenCount: number;
 }
+
+const GEMINI_IMAGE_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'promptTokenCount',
+    'candidatesTokenCount',
+    'candidatesTokensDetails',
+    'thoughtsTokenCount',
+]);
+
+const GEMINI_IMAGE_BILLED_COUNT_MODALITY_BREAKDOWNS = [
+    'promptTokensDetails[].modality',
+    'promptTokensDetails[].tokenCount',
+];
+
+const GEMINI_IMAGE_LOGGED_AS_READ: ReadonlySet<string> = new Set([
+    ...GEMINI_IMAGE_USAGE_FIELDS,
+    ...GEMINI_IMAGE_BILLED_COUNT_MODALITY_BREAKDOWNS,
+]);
 
 export class GeminiImageProvider implements IImageProvider {
     #meteringService: AiMeteringService;
@@ -273,6 +291,11 @@ export class GeminiImageProvider implements IImageProvider {
                 }
 
                 // --- Actual cost calculation from response usage ---
+                warnUnreadUsageFields(
+                    usagePrefix,
+                    response.usageMetadata,
+                    GEMINI_IMAGE_LOGGED_AS_READ,
+                );
                 const usage = this.#extractUsageMetadata(response);
                 const inputTokenCount =
                     usage.promptTokenCount || estimatedPromptTokenCount;

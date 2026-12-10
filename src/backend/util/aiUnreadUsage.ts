@@ -24,7 +24,10 @@ import { BoundedTtlMap } from './boundedTtlMap.js';
  * fields, an open set behind aggregators, so past 1,000 pairs the least
  * recently seen is forgotten and can warn once more.
  */
-const warnedUnread = new BoundedTtlMap<string, true>({ maxEntries: 1000 });
+export const UNREAD_WARNINGS_REMEMBERED = 1000;
+const warnedUnread = new BoundedTtlMap<string, true>({
+    maxEntries: UNREAD_WARNINGS_REMEMBERED,
+});
 
 /** Depth, entries visited and warnings per call: vendor usage is shallow. */
 const MAX_DEPTH = 6;

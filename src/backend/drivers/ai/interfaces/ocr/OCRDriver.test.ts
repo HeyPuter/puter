@@ -57,6 +57,7 @@ import { PuterServer } from '../../../../server.js';
 import type { MeteringService } from '../../../../services/metering/MeteringService.js';
 import { buildPdf } from '../../../../testFixtures/pdf.js';
 import { setupTestServer } from '../../../../testUtil.js';
+import { unreadUsageWarnings } from '../../../../util/aiUnreadUsageTestUtil.js';
 import { generateDefaultFsentries } from '../../../../util/userProvisioning.js';
 import type { OCRDriver } from './OCRDriver.js';
 import { OCR_COSTS } from './costs.js';
@@ -1649,5 +1650,61 @@ describe('OCRDriver.recognize request cost', () => {
             expect(cost.completionId).toBe(logged!.completionId);
             expect(cost.ucents).toBeGreaterThan(0);
         }
+    });
+});
+
+describe('OCRDriver.recognize (mistral) unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on mistral-ocr:mistral-ocr-4-1 is not read by metering`;
+    const recognizeWith = async (
+        actor: Actor,
+        usageInfo: Record<string, number>,
+    ) => {
+        mistralOcrProcessMock.mockResolvedValueOnce({
+            model: 'mistral-ocr-latest',
+            pages: [{ index: 0, markdown: 'a' }],
+            usageInfo,
+        });
+        await withActor(actor, () =>
+            driver.recognize({
+                source: dataUrl(Buffer.from('imgdata'), 'image/png'),
+                provider: 'mistral',
+            }),
+        );
+    };
+    const pageCharges = () =>
+        incrementUsageSpy.mock.calls.filter(
+            ([, type]) => type === 'mistral-ocr:mistral-ocr-4-1:page',
+        );
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        const { actor } = await makeUser();
+        expect(
+            await unreadUsageWarnings(() =>
+                recognizeWith(actor, { pagesProcessed: 1 }),
+            ),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const { actor } = await makeUser();
+        expect(
+            await unreadUsageWarnings(() =>
+                recognizeWith(actor, { pagesProcessed: 1, docSizeBytes: 3 }),
+            ),
+        ).toEqual([unread('docSizeBytes')]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        const { actor } = await makeUser();
+        await recognizeWith(actor, { pagesProcessed: 1 });
+        const [plain] = pageCharges();
+        incrementUsageSpy.mockClear();
+        const warnings = await unreadUsageWarnings(async () => {
+            await recognizeWith(actor, { pagesProcessed: 1, probePages: 2 });
+            await recognizeWith(actor, { pagesProcessed: 1, probePages: 2 });
+        });
+        expect(warnings).toEqual([unread('probePages')]);
+        expect(pageCharges()).toEqual([plain, plain]);
     });
 });

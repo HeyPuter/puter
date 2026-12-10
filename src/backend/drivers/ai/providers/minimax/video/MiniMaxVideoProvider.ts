@@ -23,6 +23,7 @@ import { HttpError } from '../../../../../core/http/HttpError.js';
 import { insufficientCreditsError } from '../../../../../services/metering/enforcement.js';
 import type { CreditHold } from '../../../../../services/metering/types.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { toUrlOrDataUri } from '../../../shared/imageInput.js';
 import {
     fetchBoundedJson,
@@ -95,6 +96,10 @@ interface H3Task {
     duration?: number;
     usage?: { output_seconds?: number };
 }
+
+const MINIMAX_VIDEO_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'output_seconds',
+]);
 
 interface HailuoTask {
     task_id?: string;
@@ -405,6 +410,11 @@ export class MiniMaxVideoProvider extends VideoProvider {
                 // finished task without them is billed its clip length, or
                 // the one it was asked for; a failed one only what it reports.
                 meter: async (task, settled) => {
+                    warnUnreadUsageFields(
+                        `minimax-video-generation:${model.id}`,
+                        task?.usage,
+                        MINIMAX_VIDEO_USAGE_FIELDS,
+                    );
                     const succeeded = task?.status === 'succeeded';
                     const outputSeconds =
                         task?.usage?.output_seconds ??

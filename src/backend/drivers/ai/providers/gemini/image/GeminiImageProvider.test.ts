@@ -44,6 +44,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import {
     GEMINI_IMAGE_TIMEOUT_MS,
     GeminiImageProvider,
@@ -725,5 +726,82 @@ describe('Gemini Nano Banana image generation', () => {
 
     it('keeps the existing provider default', () => {
         expect(makeProvider().getDefaultModel()).toBe('gemini-3.1-flash-image');
+    });
+});
+
+describe('GeminiImageProvider unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on gemini:gemini-3.1-flash-lite-image is not read by metering`;
+    const readFields = {
+        promptTokenCount: 12,
+        candidatesTokenCount: 1500,
+        candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1290 }],
+        thoughtsTokenCount: 20,
+    };
+    const generate = async (usageMetadata: Record<string, unknown>) => {
+        generateContentMock.mockResolvedValueOnce({
+            candidates: [
+                {
+                    content: {
+                        parts: [
+                            {
+                                inlineData: {
+                                    mimeType: 'image/png',
+                                    data: 'AAAA',
+                                },
+                            },
+                        ],
+                    },
+                },
+            ],
+            usageMetadata,
+        });
+        await withTestActor(() =>
+            makeProvider().generate({
+                model: 'gemini-3.1-flash-lite-image',
+                prompt: 'hi',
+            }),
+        );
+    };
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        expect(await unreadUsageWarnings(() => generate(readFields))).toEqual(
+            [],
+        );
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const documented = {
+            promptTokenCount: 12,
+            cachedContentTokenCount: 4,
+            candidatesTokenCount: 1500,
+            toolUsePromptTokenCount: 3,
+            thoughtsTokenCount: 20,
+            totalTokenCount: 1535,
+            promptTokensDetails: [{ modality: 'TEXT', tokenCount: 12 }],
+            cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 4 }],
+            candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1290 }],
+            toolUsePromptTokensDetails: [{ modality: 'TEXT', tokenCount: 3 }],
+            serviceTier: 'STANDARD',
+        };
+        expect(await unreadUsageWarnings(() => generate(documented))).toEqual([
+            unread('cachedContentTokenCount'),
+            unread('toolUsePromptTokenCount'),
+            unread('totalTokenCount'),
+            unread('cacheTokensDetails[].tokenCount'),
+            unread('toolUsePromptTokensDetails[].tokenCount'),
+        ]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        await generate(readFields);
+        const plain = batchIncrementUsagesSpy.mock.calls[0];
+        batchIncrementUsagesSpy.mockClear();
+        const warnings = await unreadUsageWarnings(async () => {
+            await generate({ ...readFields, probeImageTokenCount: 9 });
+            await generate({ ...readFields, probeImageTokenCount: 9 });
+        });
+        expect(warnings).toEqual([unread('probeImageTokenCount')]);
+        expect(batchIncrementUsagesSpy.mock.calls).toEqual([plain, plain]);
     });
 });

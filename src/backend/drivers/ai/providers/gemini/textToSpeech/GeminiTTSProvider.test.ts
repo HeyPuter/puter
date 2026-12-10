@@ -46,6 +46,7 @@ import { Context } from '../../../../../core/context.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type { UsageInput } from '../../../../../services/metering/types.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import {
@@ -1350,5 +1351,73 @@ describe('GeminiTTSProvider.synthesize standard rates', () => {
         } finally {
             GEMINI_TTS_COSTS['gemini-3.8-flash-tts'] = stash;
         }
+    });
+});
+
+describe('GeminiTTSProvider unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on gemini:gemini-3.8-flash-tts is not read by metering`;
+    const READ_FIELDS = {
+        input_tokens_by_modality: [{ modality: 'text', tokens: 7 }],
+        total_input_tokens: 7,
+        output_tokens_by_modality: [{ modality: 'audio', tokens: 68 }],
+        total_output_tokens: 68,
+    };
+    const synthesizeWith = async (usage: Record<string, unknown>) => {
+        replyWith(interaction({ usage }));
+        await withTestActor(() =>
+            makeProvider().synthesize({
+                text: 'hi',
+                model: 'gemini-3.8-flash-tts',
+            }),
+        );
+    };
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        expect(
+            await unreadUsageWarnings(() => synthesizeWith(READ_FIELDS)),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const documented = {
+            total_input_tokens: 7,
+            initial_input_tokens: 7,
+            input_tokens_by_modality: [{ modality: 'text', tokens: 7 }],
+            total_cached_tokens: 2,
+            cached_tokens_by_modality: [{ modality: 'text', tokens: 2 }],
+            total_output_tokens: 68,
+            output_tokens_by_modality: [{ modality: 'audio', tokens: 68 }],
+            total_tool_use_tokens: 1,
+            tool_use_tokens_by_modality: [{ modality: 'text', tokens: 1 }],
+            total_thought_tokens: 3,
+            total_tokens: 79,
+            grounding_tool_count: [{ type: 'google_search', count: 1 }],
+        };
+        expect(
+            await unreadUsageWarnings(() => synthesizeWith(documented)),
+        ).toEqual([
+            unread('initial_input_tokens'),
+            unread('total_cached_tokens'),
+            unread('cached_tokens_by_modality[].tokens'),
+            unread('total_tool_use_tokens'),
+            unread('tool_use_tokens_by_modality[].tokens'),
+            unread('total_thought_tokens'),
+            unread('total_tokens'),
+            unread('grounding_tool_count[].count'),
+        ]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        await synthesizeWith(READ_FIELDS);
+        expect(meteredUsages()).toEqual(SETTLED_USAGE);
+        batchIncrementUsagesSpy.mockClear();
+        const probe = { ...READ_FIELDS, total_probe_audio_seconds: 2 };
+        const warnings = await unreadUsageWarnings(async () => {
+            await synthesizeWith(probe);
+            await synthesizeWith(probe);
+        });
+        expect(warnings).toEqual([unread('total_probe_audio_seconds')]);
+        expect(meteredUsages()).toEqual([...SETTLED_USAGE, ...SETTLED_USAGE]);
     });
 });

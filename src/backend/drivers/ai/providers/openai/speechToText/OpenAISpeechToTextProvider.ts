@@ -20,6 +20,7 @@
 import OpenAI, { toFile } from 'openai';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import { withAiCreditHold } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import { withUpstreamConnection } from '../../../../util/upstreamErrors.js';
 import { SPEECH_TO_TEXT_COSTS } from './costs.js';
@@ -266,6 +267,11 @@ export class OpenAISpeechToTextProvider extends SpeechToTextProvider {
                             }),
                 );
 
+                warnUnreadUsageFields(
+                    `openai:${selectedModel}`,
+                    (result as { usage?: unknown } | null)?.usage,
+                    OPENAI_TRANSCRIPTION_USAGE_FIELDS,
+                );
                 const billedSeconds = billableAudioSeconds(
                     reportedSeconds(result),
                     estimatedSeconds,
@@ -289,6 +295,10 @@ export class OpenAISpeechToTextProvider extends SpeechToTextProvider {
         );
     }
 }
+
+const OPENAI_TRANSCRIPTION_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'seconds',
+]);
 
 /** The seconds of audio OpenAI reports billing for, if it reports them. */
 function reportedSeconds(result: unknown): unknown {

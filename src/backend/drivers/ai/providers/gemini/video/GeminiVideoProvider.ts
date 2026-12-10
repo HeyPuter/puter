@@ -32,6 +32,7 @@ import {
     type AiMeteringService,
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import {
     countGeminiTokens,
@@ -181,6 +182,23 @@ interface InteractionUsage {
     output_tokens_by_modality?: InteractionModalityTokens[];
     total_thought_tokens?: number;
 }
+
+const GEMINI_VIDEO_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'total_input_tokens',
+    'total_output_tokens',
+    'total_thought_tokens',
+    'output_tokens_by_modality',
+]);
+
+const GEMINI_VIDEO_BILLED_COUNT_MODALITY_BREAKDOWNS = [
+    'input_tokens_by_modality[].modality',
+    'input_tokens_by_modality[].tokens',
+];
+
+const GEMINI_VIDEO_LOGGED_AS_READ: ReadonlySet<string> = new Set([
+    ...GEMINI_VIDEO_USAGE_FIELDS,
+    ...GEMINI_VIDEO_BILLED_COUNT_MODALITY_BREAKDOWNS,
+]);
 
 interface InteractionContent {
     type?: string;
@@ -377,6 +395,11 @@ export class GeminiVideoProvider extends VideoProvider {
                 );
                 const videoBlock = this.#findVideo(interaction);
 
+                warnUnreadUsageFields(
+                    usagePrefix,
+                    interaction.usage,
+                    GEMINI_VIDEO_LOGGED_AS_READ,
+                );
                 // Usage the reply reports is charged before the reply is checked,
                 // so a failed or videoless generation still pays for its tokens.
                 const billed = billedTokens(
