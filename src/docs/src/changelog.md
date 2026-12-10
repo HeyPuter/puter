@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 10, 2026
 
+- Fixed [`puter.events`](/Events/) subscriptions missing events without a [gap marker](/Events/subjects/#gaps) when a delivery between Puter servers failed. The subscription gets a gap marker with `reason: 'backlog_overflow'` in place of what it missed.
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
 
 ## December 9, 2026
