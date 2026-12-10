@@ -44,10 +44,8 @@ import {
     isToolChoice,
     toolChoiceFromWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
-import {
-    warnUnpricedUsage,
-    warnUnreadUsageFields,
-} from '../../../interfaces/chat/utils/meterChatUsage.js';
+import { warnUnpricedUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import {
     buildCostsOverride,
     priceTrackedUsage,

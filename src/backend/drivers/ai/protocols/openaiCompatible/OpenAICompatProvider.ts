@@ -39,8 +39,8 @@ import { modelSupportsVision } from '../../interfaces/chat/utils/mediaParts.js';
 import {
     meterChatUsage,
     type MeterChatUsageOptions,
-    warnUnreadUsageFields,
 } from '../../interfaces/chat/utils/meterChatUsage.js';
+import { warnUnreadUsageFields } from '../../../../util/aiUnreadUsage.js';
 import { servedServiceSpeed } from '../../interfaces/chat/utils/serviceSpeed.js';
 import { costKeys } from '../../interfaces/chat/utils/pricing.js';
 import { catalogPrice } from '../../shared/catalogPrice.js';
