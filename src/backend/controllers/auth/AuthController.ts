@@ -80,6 +80,7 @@ import {
     isPhoneOnFileStep,
     PHONE_ON_FILE_PROVEN_TTL_SECONDS,
     phoneOnFileProvenKey,
+    PROOF_ON_FILE_OWED_META_KEY,
 } from '../../util/verificationOrder.js';
 import { sessionCookieFlags } from '../../util/cookieFlags.js';
 import {
@@ -153,6 +154,7 @@ import {
 import { secretsEqual } from '../../util/secureCompare.js';
 import { knownDeviceStatus } from './knownDevice.js';
 import {
+    owesProofOnFile,
     rememberProvenDevice,
     runAfterResponse,
     signInOf,
@@ -1966,6 +1968,7 @@ if (window.opener) {
         } catch {
             // ignore — listeners are best-effort
         }
+        await this.#unmarkSessionsOnceNothingIsOwed(user);
         // Notify other tabs/devices for this user so they refresh + drop the gate.
         try {
             await this.services.socket?.send(
@@ -2090,9 +2093,13 @@ if (window.opener) {
                         ` fallback-eligible user ${user.uuid} remains` +
                         ' phone-gated with no working verification path',
                 );
+            await this.#unmarkSessionsIfLiftingLeavesNothingOwed(user, {
+                requires_card_verification: false,
+            });
             await this.stores.user.update(user.id, {
                 requires_card_verification: 0,
             });
+            await this.#unmarkSessionsOnceNothingIsOwed(user);
             await this.sendDeferredConfirmation(user.id);
             res.json({ card_verified: true, disabled: true });
             return;
@@ -2210,9 +2217,13 @@ if (window.opener) {
                         ` fallback-eligible user ${user.uuid} remains` +
                         ' phone-gated with no working verification path',
                 );
+            await this.#unmarkSessionsIfLiftingLeavesNothingOwed(user, {
+                requires_card_verification: false,
+            });
             await this.stores.user.update(user.id, {
                 requires_card_verification: 0,
             });
+            await this.#unmarkSessionsOnceNothingIsOwed(user);
             await this.sendDeferredConfirmation(user.id);
             res.json({ card_verified: true, disabled: true });
             return;
@@ -2991,6 +3002,39 @@ if (window.opener) {
      */
     async #beforeProofOnFile(req: Request): Promise<void> {
         await this.services.auth.revokeAllSessions(req.actor!);
+        const signIn = signInOf(req);
+        if (signIn)
+            await this.stores.session.deleteMetaKey(
+                signIn,
+                PROOF_ON_FILE_OWED_META_KEY,
+            );
+    }
+
+    async #unmarkSessionsIfLiftingLeavesNothingOwed(
+        user: UserRow,
+        lifted: Partial<UserRow>,
+    ): Promise<void> {
+        if (owesProofOnFile(user) && !owesProofOnFile({ ...user, ...lifted }))
+            await this.stores.session.deleteMetaKeyFromWebSessions(
+                user.id,
+                PROOF_ON_FILE_OWED_META_KEY,
+            );
+    }
+
+    async #unmarkSessionsOnceNothingIsOwed(before: UserRow): Promise<void> {
+        if (!owesProofOnFile(before)) return;
+        try {
+            const user = await this.stores.user.getById(before.id, {
+                force: true,
+            });
+            if (user && !owesProofOnFile(user))
+                await this.stores.session.deleteMetaKeyFromWebSessions(
+                    before.id,
+                    PROOF_ON_FILE_OWED_META_KEY,
+                );
+        } catch (e) {
+            console.warn('[known-device] sessions not unmarked:', e);
+        }
     }
 
     /**

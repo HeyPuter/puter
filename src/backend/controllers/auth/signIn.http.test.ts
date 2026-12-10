@@ -39,9 +39,12 @@ import {
     type PuterTestEnv,
 } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
+import { PROOF_ON_FILE_OWED_META_KEY } from '../../util/verificationOrder.js';
 import {
     KNOWN_DEVICE_COOKIE_NAME,
+    knownDeviceKey,
     knownDevicesMarkerKey,
+    readDeviceCookie,
 } from './knownDevice.js';
 
 const SIGNAL_SECRET = 'edge-proxy-secret';
@@ -1254,6 +1257,529 @@ describe('sign-in pipeline', () => {
             await login(username, { cookie: owner.deviceCookie });
             await login(username, { cookie: other.deviceCookie });
             expect(seen).toEqual([true, false]);
+        });
+
+        describe('when the browser that has not proved it loads the desktop', () => {
+            const requestDesktop = (
+                signedIn: Awaited<ReturnType<typeof login>>,
+            ) =>
+                fetch(new URL('/', env.origin), {
+                    headers: {
+                        cookie: [
+                            ...signedIn.sessionCookies.map(
+                                (c) => c.split(';')[0],
+                            ),
+                            signedIn.deviceCookie,
+                        ].join('; '),
+                        'sec-fetch-dest': 'document',
+                    },
+                });
+            const loadDesktop = async (
+                signedIn: Awaited<ReturnType<typeof login>>,
+            ) => {
+                expect((await requestDesktop(signedIn)).status).toBe(200);
+                await afterResponseWork();
+            };
+            const knownAtSignIn = async (
+                username: string,
+                userUuid: string,
+                deviceCookies: (string | undefined)[],
+            ) => {
+                const seen: boolean[] = [];
+                listen('puter.signin.validate', (event) => {
+                    if (event.user.uuid === userUuid)
+                        seen.push(event.known_device);
+                });
+                for (const cookie of deviceCookies)
+                    await login(username, { cookie });
+                return seen;
+            };
+            const gatedAccount = async () => {
+                stubSms();
+                const { username, user } = await account();
+                await env.server.stores.user.update(user.id, {
+                    phone: ON_FILE,
+                    requires_phone_verification: 1,
+                });
+                return { username, user };
+            };
+            const proves = async (signedIn: Awaited<ReturnType<typeof login>>) =>
+                expect(
+                    await (await confirmPhone(signedIn.body.token)).json(),
+                ).toMatchObject({ phone_verified: true });
+            it('remembers only the device that then proves it', async () => {
+                const { username, user } = await gatedAccount();
+                const other = await login(username);
+                const owner = await login(username);
+                await loadDesktop(other);
+                await proves(owner);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                        other.deviceCookie,
+                    ]),
+                ).toEqual([true, false]);
+            });
+
+            it('keeps that browser in the wrong-password lock', async () => {
+                const { username } = await gatedAccount();
+                const other = await login(username);
+                const owner = await login(username);
+                await loadDesktop(other);
+                await proves(owner);
+
+                for (let i = 0; i < 20; i++) {
+                    const guess = await login(username, {
+                        body: { password: `guess-${i}` },
+                    });
+                    expect(guess.status).toBe(401);
+                }
+                const fromOther = await login(username, {
+                    cookie: other.deviceCookie,
+                    body: { password: 'another-guess' },
+                });
+                expect(fromOther.status).toBe(429);
+            });
+
+            it('remembers that browser once it proves it itself', async () => {
+                const { username, user } = await gatedAccount();
+                const signedIn = await login(username);
+                await loadDesktop(signedIn);
+                await proves(signedIn);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        signedIn.deviceCookie,
+                    ]),
+                ).toEqual([true]);
+            });
+
+            it('does not remember one that signed in while the proof was landing', async () => {
+                const { username, user } = await gatedAccount();
+                const owner = await login(username);
+                let late: Awaited<ReturnType<typeof login>> | undefined;
+                const update = env.server.stores.user.update.bind(
+                    env.server.stores.user,
+                );
+                vi.spyOn(env.server.stores.user, 'update').mockImplementation(
+                    async (...args) => {
+                        const patch = args[1] as Record<string, unknown>;
+                        const clearing =
+                            !late &&
+                            args[0] === user.id &&
+                            patch.requires_phone_verification === 0;
+                        if (clearing) late = await login(username);
+                        const result = await update(
+                            ...(args as Parameters<typeof update>),
+                        );
+                        if (clearing) await loadDesktop(late!);
+                        return result;
+                    },
+                );
+                await proves(owner);
+                vi.restoreAllMocks();
+                expect(late?.body.user?.requires_phone_verification).toBe(true);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                        late!.deviceCookie,
+                    ]),
+                ).toEqual([true, false]);
+            });
+
+            it('does not remember it from a page load the proof overtakes', async () => {
+                const { username, user } = await gatedAccount();
+                const other = await login(username);
+                const owner = await login(username);
+                const getByUuid = env.server.stores.user.getByUuid.bind(
+                    env.server.stores.user,
+                );
+                let held: (() => void) | undefined;
+                const reached = new Promise<void>((reach) => {
+                    vi.spyOn(
+                        env.server.stores.user,
+                        'getByUuid',
+                    ).mockImplementation(async (...args) => {
+                        if (!held && args[0] === user.uuid) {
+                            const released = new Promise<void>(
+                                (release) => (held = release),
+                            );
+                            reach();
+                            await released;
+                        }
+                        return getByUuid(
+                            ...(args as Parameters<typeof getByUuid>),
+                        );
+                    });
+                });
+                const page = requestDesktop(other);
+                await reached;
+                const update = env.server.stores.user.update.bind(
+                    env.server.stores.user,
+                );
+                vi.spyOn(env.server.stores.user, 'update').mockImplementation(
+                    async (...args) => {
+                        const result = await update(
+                            ...(args as Parameters<typeof update>),
+                        );
+                        const patch = args[1] as Record<string, unknown>;
+                        if (
+                            args[0] === user.id &&
+                            patch.requires_phone_verification === 0
+                        ) {
+                            held!();
+                            expect((await page).status).toBe(200);
+                            await afterResponseWork();
+                        }
+                        return result;
+                    },
+                );
+                await proves(owner);
+                vi.restoreAllMocks();
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                        other.deviceCookie,
+                    ]),
+                ).toEqual([true, false]);
+            });
+
+            describe('of a card on file', () => {
+                const cardGatedAccount = async () => {
+                    const { username, user } = await account();
+                    await env.server.stores.user.update(user.id, {
+                        card_fingerprint: 'fp_on_file',
+                        requires_card_verification: 1,
+                    });
+                    return { username, user };
+                };
+                const provesCard = async (
+                    signedIn: Awaited<ReturnType<typeof login>>,
+                ) => {
+                    listen('puter.card-verification.confirm', (event) => {
+                        event.enabled = true;
+                        event.verified = true;
+                        event.card_entered = true;
+                        event.fingerprint = event.required_fingerprint;
+                    });
+                    const response = await fetch(
+                        new URL('/card-verification/confirm', env.apiOrigin),
+                        {
+                            method: 'POST',
+                            headers: {
+                                'content-type': 'application/json',
+                                authorization: `Bearer ${String(signedIn.body.token)}`,
+                            },
+                            body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                        },
+                    );
+                    expect(await response.json()).toMatchObject({
+                        card_verified: true,
+                    });
+                };
+
+                it('does not remember it while the card is owed', async () => {
+                    const { username, user } = await cardGatedAccount();
+                    const other = await login(username);
+                    expect(other.body.user?.requires_card_verification).toBe(
+                        true,
+                    );
+                    await loadDesktop(other);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            other.deviceCookie,
+                        ]),
+                    ).toEqual([false]);
+                });
+
+                it.each([
+                    ['/card-verification/setup', 'puter.card-verification.setup'],
+                    [
+                        '/card-verification/confirm',
+                        'puter.card-verification.confirm',
+                    ],
+                ] as const)('remembers it once %s finds card verification switched off', async (route, hook) => {
+                    const { username, user } = await cardGatedAccount();
+                    const signedIn = await login(username);
+                    listen(hook, (event) => {
+                        event.enabled = false;
+                    });
+                    const response = await fetch(new URL(route, env.apiOrigin), {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            authorization: `Bearer ${String(signedIn.body.token)}`,
+                        },
+                        body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                    });
+                    expect(await response.json()).toMatchObject({
+                        card_verified: true,
+                        disabled: true,
+                    });
+                    await loadDesktop(signedIn);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            signedIn.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
+                it.each([
+                    ['/card-verification/setup', 'puter.card-verification.setup'],
+                    [
+                        '/card-verification/confirm',
+                        'puter.card-verification.confirm',
+                    ],
+                ] as const)('keeps the card gate when %s cannot unmark the sessions, and lifts it on retry', async (route, hook) => {
+                    const { username, user } = await cardGatedAccount();
+                    const signedIn = await login(username);
+                    listen(hook, (event) => {
+                        event.enabled = false;
+                    });
+                    vi.spyOn(
+                        env.server.stores.session,
+                        'deleteMetaKeyFromWebSessions',
+                    ).mockRejectedValueOnce(new Error('session store down'));
+                    const switchOff = () =>
+                        fetch(new URL(route, env.apiOrigin), {
+                            method: 'POST',
+                            headers: {
+                                'content-type': 'application/json',
+                                authorization: `Bearer ${String(signedIn.body.token)}`,
+                            },
+                            body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                        });
+                    expect((await switchOff()).status).toBe(500);
+                    expect(
+                        (
+                            await env.server.stores.user.getById(user.id, {
+                                force: true,
+                            })
+                        )?.requires_card_verification,
+                    ).toBe(true);
+
+                    expect(await (await switchOff()).json()).toMatchObject({
+                        disabled: true,
+                    });
+                    await loadDesktop(signedIn);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            signedIn.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
+                it.each([
+                    ['/card-verification/setup', 'puter.card-verification.setup'],
+                    [
+                        '/card-verification/confirm',
+                        'puter.card-verification.confirm',
+                    ],
+                ] as const)('remembers one that signs in while %s switches the card gate off', async (route, hook) => {
+                    const { username, user } = await cardGatedAccount();
+                    const owner = await login(username);
+                    listen(hook, (event) => {
+                        event.enabled = false;
+                    });
+                    let late: Awaited<ReturnType<typeof login>> | undefined;
+                    const update = env.server.stores.user.update.bind(
+                        env.server.stores.user,
+                    );
+                    vi.spyOn(env.server.stores.user, 'update').mockImplementation(
+                        async (...args: Parameters<typeof update>) => {
+                            if (
+                                !late &&
+                                args[0] === user.id &&
+                                args[1].requires_card_verification === 0
+                            )
+                                late = await login(username);
+                            return update(...args);
+                        },
+                    );
+                    const response = await fetch(new URL(route, env.apiOrigin), {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            authorization: `Bearer ${String(owner.body.token)}`,
+                        },
+                        body: JSON.stringify({ setup_intent_id: 'seti_1' }),
+                    });
+                    expect(await response.json()).toMatchObject({
+                        disabled: true,
+                    });
+                    vi.mocked(env.server.stores.user.update).mockRestore();
+                    await loadDesktop(late!);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            late!.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
+                it('remembers it once a phone-verified listener waives the card', async () => {
+                    stubSms();
+                    const { username, user } = await cardGatedAccount();
+                    await env.server.stores.user.update(user.id, {
+                        requires_phone_verification: 1,
+                    });
+                    const signedIn = await login(username);
+                    await env.server.stores.kv.set({
+                        key: `phone-verify-pending:${user.id}`,
+                        value: '+14155550999',
+                    });
+                    listen('user.phone-verified' as never, (async (event: {
+                        user_id: number;
+                    }) => {
+                        if (event.user_id === user.id)
+                            await env.server.stores.user.update(user.id, {
+                                requires_card_verification: 0,
+                            });
+                    }) as never);
+                    await proves(signedIn);
+                    await loadDesktop(signedIn);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            signedIn.deviceCookie,
+                        ]),
+                    ).toEqual([true]);
+                });
+
+                it('remembers only the device that then proves the card', async () => {
+                    const { username, user } = await cardGatedAccount();
+                    const other = await login(username);
+                    const owner = await login(username);
+                    await loadDesktop(other);
+                    await provesCard(owner);
+                    expect(
+                        await knownAtSignIn(username, user.uuid, [
+                            owner.deviceCookie,
+                            other.deviceCookie,
+                        ]),
+                    ).toEqual([true, false]);
+                });
+            });
+
+            it('does not remember it from a session opened before sessions were marked', async () => {
+                const { username, user } = await gatedAccount();
+                const other = await login(username);
+                for (const row of await env.server.stores.session.getByUserId(
+                    user.id,
+                ))
+                    await env.server.stores.session.deleteMetaKey(
+                        row.uuid,
+                        PROOF_ON_FILE_OWED_META_KEY,
+                    );
+                await loadDesktop(other);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        other.deviceCookie,
+                    ]),
+                ).toEqual([false]);
+            });
+
+            it('refuses the proof while the proving session cannot be unmarked, and takes it on retry', async () => {
+                const { username, user } = await gatedAccount();
+                const owner = await login(username);
+                vi.spyOn(
+                    env.server.stores.session,
+                    'deleteMetaKey',
+                ).mockRejectedValueOnce(new Error('session store down'));
+                expect((await confirmPhone(owner.body.token)).status).toBe(500);
+                expect(
+                    (
+                        await env.server.stores.user.getById(user.id, {
+                            force: true,
+                        })
+                    )?.requires_phone_verification,
+                ).toBe(true);
+
+                await proves(owner);
+                await loadDesktop(owner);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                    ]),
+                ).toEqual([true]);
+            });
+
+            it('answers a proof that landed even when the sessions cannot be unmarked after it', async () => {
+                const { username, user } = await gatedAccount();
+                const owner = await login(username);
+                vi.spyOn(
+                    env.server.stores.session,
+                    'deleteMetaKeyFromWebSessions',
+                ).mockRejectedValueOnce(new Error('session store down'));
+                await proves(owner);
+                await loadDesktop(owner);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                    ]),
+                ).toEqual([true]);
+            });
+
+            it('keeps the mark out of the session list a gated session reads', async () => {
+                const { username, user } = await gatedAccount();
+                const spare = await login(username);
+                const viewer = await login(username);
+                const headers = {
+                    'content-type': 'application/json',
+                    authorization: `Bearer ${String(viewer.body.token)}`,
+                };
+                const { token: antiCsrf } = (await (
+                    await fetch(new URL('/get-anticsrf-token', env.origin), {
+                        headers,
+                    })
+                ).json()) as { token: string };
+                const spareSession = (
+                    (await env.server.stores.session.getByUserId(user.id, {
+                        primary: true,
+                    })) as Array<{ uuid: string; meta: { ip?: string } }>
+                ).find((row) => row.meta?.ip === spare.ip)!;
+                const reply = await fetch(
+                    new URL('/auth/revoke-session', env.apiOrigin),
+                    {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                            uuid: spareSession.uuid,
+                            anti_csrf: antiCsrf,
+                        }),
+                    },
+                );
+                const { sessions } = (await reply.json()) as {
+                    sessions: Record<string, unknown>[];
+                };
+                expect(sessions.some((s) => s.current)).toBe(true);
+                for (const session of sessions)
+                    expect(session).not.toHaveProperty(
+                        PROOF_ON_FILE_OWED_META_KEY,
+                    );
+            });
+
+            it('keeps renewing the device of the browser that proved it', async () => {
+                const { username, user } = await gatedAccount();
+                const owner = await login(username);
+                await proves(owner);
+                const deviceId = readDeviceCookie(
+                    {
+                        cookies: {
+                            [KNOWN_DEVICE_COOKIE_NAME]: owner.deviceCookie!.slice(
+                                `${KNOWN_DEVICE_COOKIE_NAME}=`.length,
+                            ),
+                        },
+                    } as never,
+                    env.server.services.token,
+                )!.deviceId;
+                await env.server.stores.kv.del({
+                    key: knownDeviceKey(user.uuid, deviceId),
+                });
+                await loadDesktop(owner);
+                expect(
+                    await knownAtSignIn(username, user.uuid, [
+                        owner.deviceCookie,
+                    ]),
+                ).toEqual([true]);
+            });
         });
 
         it('signs the other sessions out before the gate clears', async () => {

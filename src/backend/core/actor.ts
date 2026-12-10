@@ -87,6 +87,7 @@ export interface Actor {
         uid: string;
         kind?: string | null;
         parentUid?: string | null;
+        openedOwingProofOnFile?: boolean;
     } | null;
     /**
      * Events handler runs behind this actor's writes; set only from an events
