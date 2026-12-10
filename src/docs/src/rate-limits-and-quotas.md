@@ -30,6 +30,25 @@ When a quota has both a per-app and an all-apps number, both apply: one app can 
 
 Where a table shows three numbers, they are **paid / free / anonymous**. Paid is any subscription tier. Anonymous is a temporary (guest) account.
 
+### Workers that run as an app
+
+A [worker](/Workers/) that runs as an app, including its own sandbox app, makes its calls for all of its visitors from one budget. For the calls such a worker makes as itself (`me.puter`), these limits are multiplied by the plan of the account that deployed it:
+
+| Deployer's plan | Limit     |
+| --------------- | --------- |
+| Paid            | 4 times   |
+| Free            | 2 times   |
+| Anonymous       | No change |
+
+- [AI](#ai) requests per 10 s and concurrent requests.
+- [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
+- [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
+- [All driver calls](#all-driver-calls).
+
+Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
+
+A worker that doesn't run as an app (deployed with a user token and `sandbox: false`) keeps the listed limits. Calls a worker makes for a visitor through `user.puter` count against that visitor's own budget and aren't multiplied.
+
 ## Usage credit
 
 Usage is charged against the account's monthly allowance at real cost.

@@ -107,5 +107,14 @@ export const subscriptionOverride = (
         : undefined;
 };
 
+/**
+ * How many times over a `workerScale` limit applies to an app's worker, by the
+ * deployer's plan. Guest accounts are free to mint, so they get no multiple.
+ */
+export const workerLimitMultiplier = (id: string): number => {
+    if (id === DEFAULT_TEMP_SUBSCRIPTION) return 1;
+    return isFreeSubscription(id) ? 2 : 4;
+};
+
 // WARNING: DO NOT USE THESE IN PROD
 export const UNLIMITED_SUBSCRIPTION = 'unlimited';

@@ -27,7 +27,10 @@ import { withSpan } from '../../../util/span.js';
 import { Context } from '../../context.js';
 import { CallSlot } from '../callSlot.js';
 import { HttpError } from '../HttpError.js';
-import { subscriptionOverride } from '../../../services/metering/consts.js';
+import {
+    subscriptionOverride,
+    workerLimitMultiplier,
+} from '../../../services/metering/consts.js';
 
 /**
  * Sliding-window rate limiter with swappable, **co-resident** backends.
@@ -976,6 +979,7 @@ export async function checkDriverRateLimit(req, ifaceName, method, opts = {}) {
             limit: opts.limit ?? 600,
             window: opts.window ?? 60_000,
             bySubscription: opts.bySubscription,
+            workerScale: opts.workerScale,
         },
         {
             mode: 'rate',
@@ -1216,16 +1220,27 @@ export const CONCURRENT_SLOT_TTL_MS = ORPHAN_SAFETY_TTL_MS;
  * prefer the matching entry. Failure to resolve (no actor, no metering,
  * metering throws) falls through to the base — rate / concurrency limiting
  * should never _amplify_ a request failure path.
+ *
+ * A `workerScale` spec is then multiplied for an app's worker, whose one bucket
+ * serves every visitor of the worker. The multiple comes from the deployer's
+ * plan; a worker bound to no app keeps the plain limit.
  */
 async function resolveSubscriptionLimit(req, opts) {
     const base = opts.limit;
-    if (!opts.bySubscription || !meteringService) return base;
     const actor = req?.actor;
+    const scaled =
+        opts.workerScale === true &&
+        actor?.session?.kind === 'worker' &&
+        !!actor.effectiveApp?.uid;
+    if ((!opts.bySubscription && !scaled) || !meteringService) return base;
     if (!actor?.user?.uuid) return base;
     try {
         const sub = await meteringService.getActorSubscription(actor);
-        const override = subscriptionOverride(opts.bySubscription, sub.id);
-        return typeof override === 'number' ? override : base;
+        const override = opts.bySubscription
+            ? subscriptionOverride(opts.bySubscription, sub.id)
+            : undefined;
+        const limit = typeof override === 'number' ? override : base;
+        return scaled ? limit * workerLimitMultiplier(sub.id) : limit;
     } catch {
         return base;
     }

@@ -77,6 +77,8 @@ export interface DriverRateLimitSpec {
     window: number;
     /** Per-`SubscriptionPolicy.id` overrides for `limit`. */
     bySubscription?: Record<string, number>;
+    /** Multiply the limit for an app's worker; see `workerLimitMultiplier`. */
+    workerScale?: boolean;
     /** Defaults to `config.rate_limit.backend`. */
     backend?: RateLimitBackend;
 }
@@ -86,6 +88,8 @@ export interface DriverConcurrentSpec {
     limit: number;
     /** Per-`SubscriptionPolicy.id` overrides for `limit`. */
     bySubscription?: Record<string, number>;
+    /** Multiply the limit for an app's worker; see `workerLimitMultiplier`. */
+    workerScale?: boolean;
     /** `memory` is per-process; use `redis` on multi-node deployments. */
     backend?: RateLimitBackend;
 }
@@ -142,6 +146,12 @@ function validateLimitSpec(
     }
     if (spec.bySubscription !== undefined) {
         validateBySubscription(spec.bySubscription, label);
+    }
+    if (
+        spec.workerScale !== undefined &&
+        typeof spec.workerScale !== 'boolean'
+    ) {
+        throw new Error(`${label}.workerScale: expected a boolean`);
     }
 }
 

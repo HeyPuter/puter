@@ -105,6 +105,12 @@ export interface RouteRateLimit {
      * there is no match.
      */
     bySubscription?: Record<string, number>;
+    /**
+     * Multiply the limit for an app's worker, whose one bucket serves every
+     * visitor of the worker; see `workerLimitMultiplier`. For capacity limits
+     * only, never one that bounds abuse (sends, shares, deploys).
+     */
+    workerScale?: boolean;
     key?: 'fingerprint' | 'ip' | 'user' | ((req: Request) => string);
     scope?: string;
     backend?: 'memory' | 'redis' | 'kv';
@@ -266,11 +272,13 @@ export interface RouteOptions {
      * Cap simultaneous in-flight requests per key; a slot is released once the
      * response is done and any work the handler kept it for has settled.
      * `bySubscription` overrides `limit` per `SubscriptionPolicy.id` when
-     * metering is wired in. `key`, `scope`, `backend` as in `rateLimit`.
+     * metering is wired in. `workerScale`, `key`, `scope`, `backend` as in
+     * `rateLimit`.
      */
     concurrent?: {
         limit: number;
         bySubscription?: Record<string, number>;
+        workerScale?: boolean;
         key?: 'fingerprint' | 'ip' | 'user' | ((req: Request) => string);
         scope?: string;
         backend?: 'memory' | 'redis' | 'kv';

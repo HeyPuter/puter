@@ -82,6 +82,15 @@ const userConcurrent = (
 });
 
 /**
+ * Marks a limit an app's worker gets a multiple of (`workerScale`): the reads
+ * and writes a worker makes for all of its visitors out of one bucket.
+ */
+const workerScaled = <T extends object>(spec: T): T => ({
+    ...spec,
+    workerScale: true,
+});
+
+/**
  * Per-network window, for the signature-authenticated routes with no session.
  *
  * `fingerprint` rather than `ip`: without an actor the only alternative is the
@@ -101,7 +110,9 @@ const networkWindow = (
 // -- Metadata reads --------------------------------------------------
 
 /** Chattiest call in the GUI; high enough to only ever catch a loop. */
-export const FS_STAT_LIMIT = userWindow('fs:stat', 1200, 600, 300);
+export const FS_STAT_LIMIT = workerScaled(
+    userWindow('fs:stat', 1200, 600, 300),
+);
 
 /**
  * Desktop boot fans out hard, so the minute budget is generous — the short
@@ -111,7 +122,7 @@ export const FS_STAT_LIMIT = userWindow('fs:stat', 1200, 600, 300);
 export const FS_READDIR_LIMIT: RouteRateLimit[] = [
     userWindow('fs:readdir', 600, 300, 120),
     userWindow('fs:readdir-burst', 120, 60, 30, 10_000),
-];
+].map(workerScaled);
 
 /**
  * Unindexed scan across the user's tree, and close to unmetered — a result set
@@ -132,11 +143,17 @@ export const FS_DF_LIMIT = userWindow('fs:df', 60, 30, 15);
  * connection exhaustion, which is why the concurrency slot matters more than
  * the window.
  */
-export const FS_READ_LIMIT = userWindow('fs:read', 600, 300, 120);
-export const FS_READ_CONCURRENT = userConcurrent('fs:read', 10, 5, 3);
+export const FS_READ_LIMIT = workerScaled(userWindow('fs:read', 600, 300, 120));
+export const FS_READ_CONCURRENT = workerScaled(
+    userConcurrent('fs:read', 10, 5, 3),
+);
 
-export const FS_WRITE_LIMIT = userWindow('fs:write', 300, 120, 30);
-export const FS_WRITE_CONCURRENT = userConcurrent('fs:write', 15, 6, 3);
+export const FS_WRITE_LIMIT = workerScaled(
+    userWindow('fs:write', 300, 120, 30),
+);
+export const FS_WRITE_CONCURRENT = workerScaled(
+    userConcurrent('fs:write', 15, 6, 3),
+);
 
 /**
  * Multipart handshake — several calls per upload, so a multiple of the write
@@ -148,7 +165,9 @@ export const FS_WRITE_CONCURRENT = userConcurrent('fs:write', 15, 6, 3);
  * gesture. `FS_WRITE_LIMIT` and storage quota already bound what actually gets
  * written, so this only has to stay out of the way of a real upload.
  */
-export const FS_MULTIPART_LIMIT = userWindow('fs:multipart', 2400, 1200, 600);
+export const FS_MULTIPART_LIMIT = workerScaled(
+    userWindow('fs:multipart', 2400, 1200, 600),
+);
 
 // -- Metadata mutations ----------------------------------------------
 

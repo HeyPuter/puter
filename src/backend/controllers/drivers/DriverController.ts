@@ -74,6 +74,8 @@ export const DRIVERS_CALL_LIMIT = {
     limit: 8000,
     window: 60_000,
     key: 'user' as const,
+    // Scaled with the per-driver budgets, or it would cap them for a worker.
+    workerScale: true,
 };
 
 // Every driver call is timed here already, for the lifecycle events below.
