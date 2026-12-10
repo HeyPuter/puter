@@ -385,6 +385,66 @@ describe.each(engines.filter((engine) => !engine.skip))(
             expect(await names(dir)).toEqual(['notes.txt']);
         });
 
+        it('keeps the one of two new case-only spellings a refused signed batch landed, once the upload retries each and aborts the rest', async () => {
+            const dir = await freshDir();
+            const contents = ['UPPER', 'lower'];
+            const started = await fs.batchStartUrlWrites(
+                userId,
+                ['README.md', 'readme.md'].map((name) => ({
+                    fileMetadata: {
+                        path: `${dir}/${name}`,
+                        size: 5,
+                        contentType: 'text/plain',
+                    },
+                })),
+            );
+            await Promise.all(
+                started.map((item, i) =>
+                    fetch(item.url!, { method: 'PUT', body: contents[i] }),
+                ),
+            );
+
+            const error = await caught(() =>
+                fs.batchCompleteUrlWrite(
+                    userId,
+                    started.map((item) => ({ uploadId: item.sessionId })),
+                ),
+            );
+            expect(error.statusCode).toBe(409);
+
+            const retried = await Promise.allSettled(
+                started.map((item) =>
+                    fs.completeUrlWrite(userId, { uploadId: item.sessionId }),
+                ),
+            );
+            for (const [i, result] of retried.entries()) {
+                if (result.status === 'rejected') {
+                    await fs.abortUrlWrite(userId, started[i]!.sessionId);
+                }
+            }
+
+            const listed = await names(dir);
+            expect({
+                retried: retried.map((result) =>
+                    result.status === 'fulfilled'
+                        ? 'completed'
+                        : (result.reason as HttpError).statusCode,
+                ),
+                listed,
+                read: await Promise.all(
+                    listed.map(async (name) =>
+                        readBack((await at(`${dir}/${name}`))!).catch(
+                            (e: HttpError) => e.statusCode,
+                        ),
+                    ),
+                ),
+            }).toEqual({
+                retried: ['completed', 409],
+                listed: ['README.md'],
+                read: ['UPPER'],
+            });
+        });
+
         it('writes into a folder spelled in another case or form, under its stored path', async () => {
             const dir = await freshDir();
             await fs.mkdir(userId, { path: `${dir}/Café` });
