@@ -313,7 +313,7 @@ export class NotificationsModule extends EventListener {
      * @template {'click' | 'dismiss'} K
      * @param {K} eventName
      * @param {(event: { click: import('./types.js').NotificationClick, dismiss: import('./types.js').NotificationDismissal }[K]) => void} handler
-     * @returns {this | undefined}
+     * @returns {this}
      */
     on(eventName, handler) {
         const result = super.on(eventName, handler);
@@ -340,7 +340,7 @@ export class NotificationsModule extends EventListener {
      * @template {'click' | 'dismiss'} K
      * @param {K} eventName
      * @param {(event: { click: import('./types.js').NotificationClick, dismiss: import('./types.js').NotificationDismissal }[K]) => void} handler
-     * @returns {this | undefined}
+     * @returns {this}
      */
     off(eventName, handler) {
         const result = super.off(eventName, handler);

@@ -77,3 +77,16 @@ export const callMethods = async (puter: Puter): Promise<void> => {
     const removed: void = await n.removeDevice('device-uid');
     void [marked, dismissed, feed, disabled, state, push, asked, held, offered, devices, removed];
 };
+
+export const chainOnOff = (puter: Puter): void => {
+    const onClick = () => {};
+    const onDismiss = () => {};
+    const n: Puter['notifications'] = puter.notifications
+        .on('click', onClick)
+        .on('dismiss', onDismiss)
+        .off('click', onClick)
+        .off('dismiss', onDismiss);
+    // @ts-expect-error Only click and dismiss are events.
+    puter.notifications.on('shown', () => {});
+    void n;
+};
