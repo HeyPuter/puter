@@ -1577,10 +1577,15 @@ export class ClaudeProvider implements IChatProvider {
             }
         }
 
+        if (!finalUsage) {
+            chatStream.end();
+            return;
+        }
+
         // Metered before `end`: handing usage to `end` is what tells the
         // driver this completion has been charged for, so anything that
         // throws between the two would leave it charged to nobody.
-        const metered = this.#meter(finalUsage ?? {}, modelUsed, stop);
+        const metered = this.#meter(finalUsage, modelUsed, stop);
         const { usage, costs, details } = metered;
         this.#record(metered, modelUsed, actor);
         chatStream.setUsageDetails(details);
