@@ -245,7 +245,6 @@ export async function buildUserDetails(
         feature_flags,
         created_ts: toUnixSeconds(user.timestamp),
         metadata,
-        hasDevAccountAccess: !!user.metadata?.hasDevAccountAccess,
     };
 
     const revalidateUrl = async () =>

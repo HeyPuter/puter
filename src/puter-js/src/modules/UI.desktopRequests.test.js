@@ -172,16 +172,6 @@ describe('dialogs the desktop shows for an app', () => {
         await expect(result).resolves.toMatchObject({ msg: 'socialShareDone' });
     });
 
-    it('openDevPaymentsAccount() resolves once the desktop acknowledges', async () => {
-        const ui = makeUI();
-        const result = ui.openDevPaymentsAccount();
-
-        expect(posted('openDevPaymentsAccount')).toBeDefined();
-        await expect(settled(result)).resolves.toBe(PENDING);
-        await reply({ msg: 'devPaymentsAccountOpened' });
-        await expect(result).resolves.toMatchObject({ msg: 'devPaymentsAccountOpened' });
-    });
-
     it.each([
         [{ response: true }, true],
         [{ response: false }, false],
