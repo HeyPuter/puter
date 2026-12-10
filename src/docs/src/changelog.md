@@ -5,6 +5,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 10, 2026
 
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
+- Fixed the TypeScript types rejecting documented calls to [`puter.events.onLocal()`](/Events/onLocal/), [`puter.events.update()`](/Events/update/), [`puter.events.fetch()`](/Events/fetch/), and [`puter.fs.move()`](/FS/move/) with `dedupeName`, and chained calls to [`puter.notifications.on()`](/Notifications/on/) and [`off()`](/Notifications/on/) under `strict`. These calls type-check now, and they behave as before.
 
 ## December 9, 2026
 

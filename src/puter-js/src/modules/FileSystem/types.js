@@ -44,6 +44,8 @@
  * exists. Defaults to `false`.
  * @property {string} [newName] The new name to use for the moved file or directory. Defaults to
  * `undefined`.
+ * @property {boolean} [dedupeName] Whether to deduplicate the file or directory name if it already
+ * exists. Defaults to `false`.
  * @property {boolean} [createMissingParents] Whether to create missing parent directories. Defaults to
  * `false`.
  * @property {Record<string, unknown>} [newMetadata]
