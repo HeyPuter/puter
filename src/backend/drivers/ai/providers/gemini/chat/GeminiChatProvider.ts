@@ -108,8 +108,10 @@ export const GEMINI_USAGE_FIELDS: ReadonlySet<string> = new Set([
     'thoughtsTokenCount',
     'cachedContentTokenCount',
     'toolUsePromptTokenCount',
-    'promptTokensDetails',
-    'cacheTokensDetails',
+    'promptTokensDetails[].modality',
+    'promptTokensDetails[].tokenCount',
+    'cacheTokensDetails[].modality',
+    'cacheTokensDetails[].tokenCount',
     'totalTokenCount',
 ]);
 

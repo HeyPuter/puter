@@ -288,6 +288,64 @@ describe('unread usage fields', () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
+    it('warns about an unread field inside array elements, once per path', () => {
+        const warn = warnings();
+        warnUnreadUsageFields(
+            'arrays:m',
+            {
+                passes: [
+                    { input_tokens: 5, cache_read_input_tokens: 3 },
+                    { input_tokens: 6, cache_read_input_tokens: 4 },
+                ],
+            },
+            new Set(['passes[].input_tokens']),
+        );
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field passes[].cache_read_input_tokens on arrays:m is not read by metering',
+        ]);
+    });
+
+    it('stays quiet for read fields inside array elements and arrays read whole', () => {
+        const warn = warnings();
+        warnUnreadUsageFields(
+            'arrays-read:m',
+            {
+                passes: [{ input_tokens: 5, details: { cached: 2 } }],
+                breakdown: [{ modality: 'AUDIO', tokenCount: 9 }],
+            },
+            new Set(['passes[].input_tokens', 'passes[].details', 'breakdown']),
+        );
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('walks nested and empty arrays without throwing', () => {
+        const warn = warnings();
+        expect(() =>
+            warnUnreadUsageFields(
+                'nested-arrays:m',
+                { empty: [], grid: [[], [{ cell_tokens: 1 }], null, 'x'] },
+                read,
+            ),
+        ).not.toThrow();
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field grid[][].cell_tokens on nested-arrays:m is not read by metering',
+        ]);
+    });
+
+    it('visits only the first elements of a long array', () => {
+        const warn = warnings();
+        const passes: Record<string, number>[] = Array.from(
+            { length: 100_000 },
+            () => ({}),
+        );
+        passes[31] = { last_visited_tokens: 1 };
+        passes[32] = { past_cap_tokens: 1 };
+        warnUnreadUsageFields('long-array:m', { passes }, read);
+        expect(warn.mock.calls.flat()).toEqual([
+            '[ai-chat] usage field passes[].last_visited_tokens on long-array:m is not read by metering',
+        ]);
+    });
+
     it('survives a cyclic usage object, following it only to the depth limit', () => {
         const warn = warnings();
         const cyclic: Record<string, unknown> = { cycle_tokens: 3 };

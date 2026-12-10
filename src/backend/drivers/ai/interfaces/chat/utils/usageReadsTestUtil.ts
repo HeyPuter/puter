@@ -53,6 +53,9 @@ export const unreadWarningsFor = async (
         .filter((line) => line.includes('is not read by metering'));
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /**
  * Serves vendor usage fixtures through proxies that record each field path
  * read. The proxies enumerate no keys, so a walk over every field (the
@@ -68,13 +71,15 @@ export const usageReadRecorder = () => {
                     if (typeof key !== 'string') return undefined;
                     read.add(prefix + key);
                     const field = value[key];
-                    return field &&
-                        typeof field === 'object' &&
-                        !Array.isArray(field)
-                        ? serve(
-                              field as Record<string, unknown>,
-                              `${prefix}${key}.`,
-                          )
+                    if (Array.isArray(field)) {
+                        return field.map((item) =>
+                            isRecord(item)
+                                ? serve(item, `${prefix}${key}[].`)
+                                : item,
+                        );
+                    }
+                    return isRecord(field)
+                        ? serve(field, `${prefix}${key}.`)
                         : field;
                 },
                 has: (_target, key) => {
@@ -91,8 +96,10 @@ export const usageReadRecorder = () => {
             [...read]
                 .filter(
                     (path) =>
-                        ![...read].some((other) =>
-                            other.startsWith(`${path}.`),
+                        ![...read].some(
+                            (other) =>
+                                other.startsWith(`${path}.`) ||
+                                other.startsWith(`${path}[].`),
                         ),
                 )
                 .sort(),
