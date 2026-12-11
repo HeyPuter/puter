@@ -128,10 +128,10 @@ const DEFAULT_SIGNED_UPLOAD_EXPIRY_SECONDS = 60 * 15;
 const EVENT_DISPATCH_CONCURRENCY = 8;
 /** Inserts and S3 copies one page of a copy runs at once. */
 const COPY_CONCURRENCY = 8;
-/** A directory copy that runs longer stops holding its destination. */
+/** An overwriting directory copy that runs longer stops holding its destination. */
 const COPY_LOCK_TTL_MS = 5 * 60_000;
-/** A directory copy waits this long for another onto the same destination. */
-const COPY_LOCK_ATTEMPTS = 20;
+/** It waits 5 seconds for another one onto the same destination. */
+const COPY_LOCK_ATTEMPTS = 21;
 const COPY_LOCK_RETRY_MS = 250;
 
 /**
@@ -6273,10 +6273,10 @@ export class FSService extends PuterService {
         this.#assertUsableName(name);
         const copy = () => this.#copyOnto(userId, input, name);
         try {
-            if (!source.isDir) return await copy();
-            // Two directory copies onto one path would each remove what the
-            // other is still writing. Redis is per region, so a pair split
-            // across regions is caught by the insert failure below instead.
+            if (!source.isDir || !input.overwrite) return await copy();
+            // Two overwriting directory copies onto one path would each
+            // remove what the other is still writing. Redis is per region, so
+            // a pair split across regions is caught by the catch below.
             return await withRedisLock(
                 this.clients.redis,
                 `fs:copy:${destinationParent.uuid}:${foldCase(name)}`,
@@ -6296,11 +6296,12 @@ export class FSService extends PuterService {
                 },
             );
         } catch (err) {
-            // A directory the copy was writing into was deleted under it.
+            // A row the copy refers to, such as the directory it was writing
+            // into, was deleted under it.
             if (isMissingParentViolation(err)) {
                 throw new HttpError(
                     409,
-                    'The destination was removed during the copy',
+                    'An item this copy depends on was removed while it ran',
                     { legacyCode: 'conflict', cause: err },
                 );
             }

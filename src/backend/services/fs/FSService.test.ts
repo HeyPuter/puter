@@ -6248,20 +6248,46 @@ describe('FSService copies racing onto one destination', () => {
         await seedTree('race-src', 'new');
         await seedTree('race-dst/race-src', 'old');
         const source = (await entryAt(user, '/Documents/race-src'))!;
-        const destinationParent = (await entryAt(
-            user,
-            '/Documents/race-dst',
-        ))!;
+        const destinationParent = (await entryAt(user, '/Documents/race-dst'))!;
 
-        const outcomes = await Promise.allSettled(
-            [0, 1].map(() =>
-                fs.copy(user.userId, {
-                    source,
-                    destinationParent,
-                    overwrite: true,
-                }),
-            ),
-        );
+        const copy = () =>
+            fs.copy(user.userId, {
+                source,
+                destinationParent,
+                overwrite: true,
+            });
+
+        // Hold the first copy after it removed the old tree, where a second
+        // one would find no destination and start writing its own.
+        const store = server.stores.fsEntry;
+        const insert = store.createNonFileEntry.bind(store);
+        let reached = () => {};
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (reached = resolve));
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const spy = vi
+            .spyOn(store, 'createNonFileEntry')
+            .mockImplementation(async (...args: Parameters<typeof insert>) => {
+                if (spy.mock.calls.length === 1) {
+                    reached();
+                    await gate;
+                }
+                return insert(...args);
+            });
+
+        let outcomes: PromiseSettledResult<unknown>[];
+        try {
+            const first = copy();
+            await held;
+            const second = copy();
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            expect(spy).toHaveBeenCalledTimes(1);
+            release();
+            outcomes = await Promise.allSettled([first, second]);
+        } finally {
+            release();
+            spy.mockRestore();
+        }
 
         expect(outcomes.map((outcome) => outcome.status)).toEqual([
             'fulfilled',
@@ -6275,6 +6301,28 @@ describe('FSService copies racing onto one destination', () => {
             '/Documents/race-dst/race-src/icons/c.txt',
         );
         expect(await readBack(leaf!)).toBe('new');
+    });
+
+    it('lets a copy that keeps both run while the destination is held', async () => {
+        await seedTree('both-src', 'x');
+        const source = (await entryAt(user, '/Documents/both-src'))!;
+        const destinationParent = (await entryAt(user, '/Documents'))!;
+        const redis = server.clients.redis as unknown as {
+            set: (key: string, value: string) => Promise<unknown>;
+            del: (key: string) => Promise<number>;
+        };
+        const key = `fs:copy:${destinationParent.uuid}:both-src`;
+        await redis.set(key, 'another-copy');
+        try {
+            const copied = await fs.copy(user.userId, {
+                source,
+                destinationParent,
+                dedupeName: true,
+            });
+            expect(copied.name).toBe('both-src (1)');
+        } finally {
+            await redis.del(key);
+        }
     });
 
     it('answers 409 when the destination stays held by another copy', async () => {
@@ -6291,7 +6339,11 @@ describe('FSService copies racing onto one destination', () => {
         vi.useFakeTimers({ toFake: ['setTimeout'] });
         try {
             const pending = caught(() =>
-                fs.copy(user.userId, { source, destinationParent }),
+                fs.copy(user.userId, {
+                    source,
+                    destinationParent,
+                    overwrite: true,
+                }),
             );
             await vi.advanceTimersByTimeAsync(10_000);
             const refused = await pending;
