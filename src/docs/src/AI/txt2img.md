@@ -117,9 +117,9 @@ Available when `provider: 'gemini'` or inferred from model:
 
 | Option | Type | Description |
 | -------- | ------ | ------------- |
-| `model` | `String` | One of `'gemini-3.1-flash-image'` (default), `'gemini-nano-banana-2.1'` (Nano Banana 2.1), `'gemini-3.1-flash-lite-image'`, or `'gemini-3-pro-image'`. |
+| `model` | `String` | One of `'gemini-3.1-flash-image'` (default), `'gemini-nano-banana-3'` (Nano Banana 3), `'gemini-nano-banana-2.1'` (Nano Banana 2.1), `'gemini-3.1-flash-lite-image'`, or `'gemini-3-pro-image'`. |
 | `ratio` | `Object` | Aspect ratio as `{ w, h }` (e.g., `{ w: 16, h: 9 }`). Gemini chooses the closest supported aspect ratio. |
-| `quality` | `String` | Nano Banana 2.1 and 3 Pro: `'1K'`, `'2K'`, `'4K'`; 3.1 Flash: `'512'`, `'1K'`, `'2K'`, `'4K'`; 3.1 Flash Lite: `'1K'`. Case-insensitive; a tier the model does not offer returns `bad_request` before any credits are checked. Defaults to the first supported tier: `'512'` on 3.1 Flash, `'1K'` on Nano Banana 2.1, 3 Pro, and 3.1 Flash Lite. |
+| `quality` | `String` | Nano Banana 3: `'1K'`, `'2K'`, `'4K'`, `'8K'`; Nano Banana 2.1 and 3 Pro: `'1K'`, `'2K'`, `'4K'`; 3.1 Flash: `'512'`, `'1K'`, `'2K'`, `'4K'`; 3.1 Flash Lite: `'1K'`. Case-insensitive; a tier the model does not offer returns `bad_request` before any credits are checked. Defaults to the first supported tier: `'512'` on 3.1 Flash, `'1K'` on the other models. |
 
 ### xAI (Grok) models
 
@@ -135,19 +135,17 @@ Available when `provider: 'xai'` or inferred from model (`grok-imagine-image`, a
 
 ### Cloudflare models
 
-Use `provider: 'cloudflare'`, a `@cf/...` model ID, or its `workers-ai:...` alias. Available models are FLUX.1 Schnell (`@cf/black-forest-labs/flux-1-schnell`, default), FLUX.2 Dev, FLUX.2 Klein 4B/9B, Lucid Origin, Phoenix 1.0, SDXL Lightning, SDXL Base 1.0, and Stable Diffusion 1.5 Inpainting.
+Use `provider: 'cloudflare'`, a `@cf/...` model ID, or its `workers-ai:...` alias. Available models are FLUX.1 Schnell (`@cf/black-forest-labs/flux-1-schnell`, default), FLUX.2 Dev, FLUX.2 Klein 4B/9B, Lucid Origin, and Phoenix 1.0.
 
 | Option | Type | Description |
 | -------- | ------ | ------------- |
-| `steps` | `Number` | Schnell: 1–8, default 4. Lucid Origin: 1–40, default 25. Phoenix and FLUX.2 Dev: 1–50, default 25. Klein models always use 4 steps. SDXL and Inpainting: 1–20, default 20. |
-| `width` | `Number` | Output width in pixels. Ignored by Schnell, which always generates 1024×1024 images. Clamped to 256–1920 per side for FLUX.2, 64–2500 for Lucid Origin, 64–2048 for Phoenix, and 256–2048 for SDXL and Inpainting. An aspect ratio is expanded to about one megapixel, then scaled to fit; shapes wider or taller than the bounds permit are clamped. |
+| `steps` | `Number` | Schnell: 1–8, default 4. Lucid Origin: 1–40, default 25. Phoenix and FLUX.2 Dev: 1–50, default 25. Klein models always use 4 steps. |
+| `width` | `Number` | Output width in pixels. Ignored by Schnell, which always generates 1024×1024 images. Clamped to 256–1920 per side for FLUX.2, 64–2500 for Lucid Origin, 64–2048 for Phoenix. An aspect ratio is expanded to about one megapixel, then scaled to fit; shapes wider or taller than the bounds permit are clamped. |
 | `height` | `Number` | Output height in pixels. Works the same way as `width`. |
 | `seed` | `Number` | Reproducibility seed on models other than Schnell. |
 | `guidance` | `Number` | Prompt guidance on models other than Schnell. |
-| `negative_prompt` | `String` | Content to exclude (Phoenix, SDXL, and Inpainting). |
-| `input_images` | `Array<String>` | One reference image for FLUX.2 and Inpainting models. More than one is rejected with HTTP 400. Inpainting requires an image; SDXL, Schnell, Lucid Origin and Phoenix reject one. |
-| `maskImage` | `String \| Blob` | Mask for Inpainting, in any [input image](#input-images-image-to-image) form; requires an input image. |
-| `strength` | `Number` | Transformation strength for Inpainting image editing. |
+| `negative_prompt` | `String` | Content to exclude on Phoenix. |
+| `input_images` | `Array<String>` | One reference image for FLUX.2 models. More than one is rejected with HTTP 400. Schnell, Lucid Origin and Phoenix accept text input only. |
 
 Output encoding is selected by the model; `response_format` does not change Cloudflare output.
 
@@ -178,6 +176,8 @@ Available when `provider: 'replicate'` or inferred from model:
 #### Per-model options
 
 Available options depend on the model. The expanded catalog includes FLUX variants, Nano Banana, Seedream, Ideogram, Recraft, Qwen, Hunyuan, Wan, Riverflow, and community models. Use a `replicate:`-prefixed ID to select Replicate explicitly.
+
+Nano Banana 3 uses `model: 'replicate:google/nano-banana-3'` and accepts `quality: '1K'`, `'2K'`, `'4K'` or `'8K'`. Set `providerOptions.transparentBackground: true` for a PNG with a transparent background. The `providerOptions.thinkingLevel` option accepts `'high'` (default) or `'minimal'`.
 
 For the additional models, `quality` (or the model's own `resolution` field, where it has one) selects a native quality or resolution tier, and `ratio`/`width`/`height` select supported dimensions. The `steps`, `guidance`, `negative_prompt`, and `strength` options map to the corresponding native controls when supported. The `maskImage` option supplies an inpainting mask. Explicit pixel controls round to multiples of 8 and obey model bounds, defaulting to 64–4096 per side when the schema omits a bound. Pass additional native options in `providerOptions`; native snake_case and camelCase spellings work. Common options take precedence, unsupported fields are omitted, and invalid values return `bad_request`. Image counts are fixed at one where the model exposes a count option. Models returning SVG still use the same image return shape.
 

@@ -704,7 +704,7 @@ describe('whoami extension — handleWhoami', () => {
         const user = await seedUser();
         await server.stores.user.updateMetadata(user.id as number, {
             tmp_password: 'bootstrap-secret',
-            hasDevAccountAccess: true,
+            theme: 'dark',
         });
 
         const { res, captured } = makeRes();
@@ -717,8 +717,7 @@ describe('whoami extension — handleWhoami', () => {
         const metadata = body.metadata as Record<string, unknown>;
         expect(metadata.tmp_password).toBeUndefined();
         // Other metadata keys still reach the user's own client.
-        expect(metadata.hasDevAccountAccess).toBe(true);
-        expect(body.hasDevAccountAccess).toBe(true);
+        expect(metadata.theme).toBe('dark');
     });
 
     it('never sends user metadata to app actors', async () => {

@@ -267,8 +267,12 @@ describe('CATALOGS', () => {
 describe('provider catalog additions', () => {
     it.each([
         [MISTRAL_MODELS, 'zai-glm-5-3-flash', 15, 50, 3],
+        [MISTRAL_MODELS, 'zai-glm-5-4', 140, 440, 14],
         [MISTRAL_MODELS, 'deepseek-v4-1-flash-1017', 30, 120, 0.7],
         [ZAI_MODELS, 'glm-5.3-flashx-legal', 37, 125, 7.5],
+        [ZAI_MODELS, 'glm-5.4', 140, 440, 26],
+        [BYTEPLUS_MODELS, 'glm-5-4-261123', 140, 440, 26],
+        [MINIMAX_MODELS, 'minimax-m4', 80, 310, 5],
         [MINIMAX_MODELS, 'minimax-m3.1-flash', 15, 60, 1.5],
         [BYTEPLUS_MODELS, 'deepseek-v4-1-flash-261017', 30, 120, 0.6],
         [BYTEPLUS_MODELS, 'deepseek-v4-1-flash-economy-261017', 24, 96, 0.5],
@@ -276,11 +280,9 @@ describe('provider catalog additions', () => {
         'publishes verified prices for %s / %s',
         (models, id, input, output, cached) => {
             const model = models.find((entry) => entry.id === id);
-            expect(model?.costs).toMatchObject({
-                prompt_tokens: input,
-                completion_tokens: output,
-                cached_tokens: cached,
-            });
+            expect(model?.costs.prompt_tokens).toBeCloseTo(input);
+            expect(model?.costs.completion_tokens).toBeCloseTo(output);
+            expect(model?.costs.cached_tokens).toBeCloseTo(cached);
             expect(model?.modalities?.input).toContain('image');
         },
     );
@@ -499,6 +501,7 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
         'deepseek-v4-pro-260425': BYTEPLUS_FLAT,
         'deepseek-v4-flash-260425': BYTEPLUS_FLAT,
         'glm-5-3-flash-260828': BYTEPLUS_FLAT,
+        'glm-5-4-261123': BYTEPLUS_FLAT,
         'glm-5-2-260617': BYTEPLUS_FLAT,
     },
     CLAUDE_MODELS: {
@@ -565,6 +568,10 @@ const TIER_EXEMPTIONS: Record<string, Record<string, TierExemption>> = {
         },
     },
     MINIMAX_MODELS: {
+        'minimax-m4': {
+            reason: 'one rate row with no long-context premium',
+            source: MINIMAX_PRICING,
+        },
         'minimax-m3.1-flash': {
             reason: 'one rate row; only MiniMax-M3 has the 512k split',
             source: MINIMAX_PRICING,

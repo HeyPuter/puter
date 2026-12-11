@@ -70,6 +70,24 @@ beforeEach(() => {
 });
 
 describe('XAI_CHAT_MODELS (curated fallback)', () => {
+    it('omits the retired coding model and keeps the current build alias', () => {
+        const names = XAI_CHAT_MODELS.flatMap((model) => [
+            model.id,
+            ...(model.aliases ?? []),
+        ]);
+        for (const name of [
+            'grok-build-0.1',
+            'grok-code-fast-1',
+            'grok-code-fast',
+            'grok-code-fast-1-0825',
+            'x-ai/grok-build-0.1',
+            'x-ai/grok-code-fast-1',
+        ]) {
+            expect(names).not.toContain(name);
+        }
+        expect(curated('grok-4.5').aliases).toContain('grok-build-latest');
+    });
+
     it('turns every multiplier tier into an explicit tier starting at the threshold', () => {
         for (const source of XAI_MODELS) {
             const model = curated(source.id);

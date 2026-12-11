@@ -159,11 +159,6 @@ $(document).on('click', '.create-an-app-btn', async function (e) {
     }
 });
 
-if ( ! (await puter.auth.getUser()).hasDevAccountAccess ) $('.setup-account-btn').hide();
-$('.setup-account-btn').on('click', async () => {
-    await puter.ui.openDevPaymentsAccount();
-});
-
 async function create_app (title, source_path = null, items = null) {
     // name
     let name = slugify(title, {

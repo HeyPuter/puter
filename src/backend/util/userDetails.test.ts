@@ -168,7 +168,7 @@ describe('buildUserDetails lookups', () => {
 
     const tailKeys = (details: Record<string, unknown>) => {
         const keys = Object.keys(details);
-        return keys.slice(keys.indexOf('hasDevAccountAccess') + 1);
+        return keys.slice(keys.indexOf('metadata') + 1);
     };
 
     it('reads the linked provider and seat together, listed in a fixed order', async () => {

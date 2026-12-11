@@ -212,6 +212,20 @@ describe('email digests', () => {
         ]);
     });
 
+    it('words a single unnamed item in the singular', () => {
+        expect(
+            digestLines([{ username: 'alice', count: 1, items: [] }]),
+        ).toEqual([
+            {
+                sender: 'alice',
+                what: 'an item',
+                lead: 'an item',
+                items: [],
+                trail: '',
+            },
+        ]);
+    });
+
     // The linked form has to read as the sentence form: whatever the template
     // renders between `lead` and `trail`, the two must not describe different
     // shares.

@@ -172,16 +172,6 @@ describe('dialogs the desktop shows for an app', () => {
         await expect(result).resolves.toMatchObject({ msg: 'socialShareDone' });
     });
 
-    it('openDevPaymentsAccount() resolves once the desktop acknowledges', async () => {
-        const ui = makeUI();
-        const result = ui.openDevPaymentsAccount();
-
-        expect(posted('openDevPaymentsAccount')).toBeDefined();
-        await expect(settled(result)).resolves.toBe(PENDING);
-        await reply({ msg: 'devPaymentsAccountOpened' });
-        await expect(result).resolves.toMatchObject({ msg: 'devPaymentsAccountOpened' });
-    });
-
     it.each([
         [{ response: true }, true],
         [{ response: false }, false],
@@ -215,6 +205,13 @@ describe('dialogs the desktop shows for an app', () => {
         await vi.waitFor(() => expect(posted('requestPermission')).toBeDefined());
         await reply({ granted: 'yes' });
         await expect(result).resolves.toBe(false);
+    });
+
+    it('authenticateWithPuter() resolves in a Puter app', async () => {
+        const ui = makeUI();
+        const result = ui.authenticateWithPuter();
+
+        await expect(result).resolves.toBeUndefined();
     });
 });
 
@@ -552,8 +549,11 @@ describe('environments with no desktop to ask', () => {
         expect(hostPostMessage).not.toHaveBeenCalled();
     });
 
-    it('authenticateWithPuter() does nothing outside a website', () => {
-        expect(makeUI().authenticateWithPuter()).toBeUndefined();
+    it('authenticateWithPuter() resolves without a prompt outside a website', async () => {
+        const ui = makeUI({ env: 'gui' });
+
+        await expect(ui.authenticateWithPuter()).resolves.toBeUndefined();
+        expect(hostPostMessage).not.toHaveBeenCalled();
     });
 
     it('showFeedbackDialog() resolves false in a worker', async () => {

@@ -593,12 +593,20 @@ describe('Gemini image standard pricing', () => {
 
 describe('Gemini Nano Banana image generation', () => {
     it.each([
-        ['gemini-nano-banana-2.1', '1K', 1200],
-        ['google/gemini-nano-banana-2.1', '2K', 1680],
-        ['nano-banana-2.1', '4K', 3780],
+        ['gemini-nano-banana-2.1', '1K', 1200, 'gemini-nano-banana-2.1'],
+        ['google/gemini-nano-banana-2.1', '2K', 1680, 'gemini-nano-banana-2.1'],
+        ['nano-banana-2.1', '4K', 3780, 'gemini-nano-banana-2.1'],
+        ['gemini-nano-banana-3', '1K', 1120, 'gemini-nano-banana-3'],
+        ['google/gemini-nano-banana-3', '2K', 1680, 'gemini-nano-banana-3'],
+        ['nano-banana-3', '4K', 3780, 'gemini-nano-banana-3'],
+        ['nano-banana-3', '8K', 11340, 'gemini-nano-banana-3'],
     ])(
         'routes %s and meters %s image output',
-        async (model, quality, imageTokens) => {
+        async (model, quality, imageTokens, canonicalId) => {
+            const actor = makeActor({
+                user: { id: 95, uuid: `${canonicalId}-${quality}`, username: 'nano-test' },
+            });
+            await server.services.metering.updateAddonCredit(actor.user!.uuid!, 100_000_000);
             generateContentMock.mockResolvedValueOnce({
                 candidates: [
                     {
@@ -626,11 +634,12 @@ describe('Gemini Nano Banana image generation', () => {
             });
             const result = await withTestActor(() =>
                 makeProvider().generate({ model, quality, prompt: 'A cup' }),
+                actor,
             );
             expect(result).toBe('data:image/png;base64,AAAA');
             expect(generateContentMock).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    model: 'gemini-nano-banana-2.1',
+                    model: canonicalId,
                     config: expect.objectContaining({
                         imageConfig: { aspectRatio: '1:1', imageSize: quality },
                     }),
@@ -640,15 +649,15 @@ describe('Gemini Nano Banana image generation', () => {
                 expect.anything(),
                 expect.arrayContaining([
                     expect.objectContaining({
-                        usageType: 'gemini:gemini-nano-banana-2.1:input',
+                        usageType: `gemini:${canonicalId}:input`,
                         costOverride: 15000,
                     }),
                     expect.objectContaining({
-                        usageType: 'gemini:gemini-nano-banana-2.1:output:text',
+                        usageType: `gemini:${canonicalId}:output:text`,
                         costOverride: 75000,
                     }),
                     expect.objectContaining({
-                        usageType: 'gemini:gemini-nano-banana-2.1:output:image',
+                        usageType: `gemini:${canonicalId}:output:image`,
                         costOverride: imageTokens * 3000,
                     }),
                 ]),
