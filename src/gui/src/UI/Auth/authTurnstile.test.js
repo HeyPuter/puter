@@ -90,6 +90,17 @@ describe('mountTurnstile', () => {
         expect(await state(turnstile.waitForToken())).toBe('pending');
     });
 
+    it('keeps rejecting after an error Turnstile does not retry, until a token comes', async () => {
+        fakeTurnstile();
+        const turnstile = mount();
+        const waiting = turnstile.waitForToken();
+        options()['error-callback']('200100');
+        expect(await state(waiting)).toEqual({ reason: 'captcha_failed' });
+        expect(await state(turnstile.waitForToken())).toEqual({ reason: 'captcha_failed' });
+        options().callback('tok');
+        expect(await turnstile.waitForToken()).toBe('tok');
+    });
+
     it('rejects on a timed-out challenge', async () => {
         fakeTurnstile();
         const turnstile = mount();

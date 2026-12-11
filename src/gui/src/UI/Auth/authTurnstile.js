@@ -23,6 +23,9 @@
 const TURNSTILE_POLL_MS = 100;
 // How long a submit waits for the captcha script before calling it blocked.
 const SCRIPT_WAIT_MS = 10_000;
+// The error codes Turnstile retries on its own: challenge timeouts, a failed
+// iframe load and generic challenge failures. Any other failure is final.
+const RETRIED_ERRORS = /^(1106|2005|300|600)/;
 
 /**
  * The widget's place in a form, above the submit button.
@@ -83,8 +86,9 @@ export const mountTurnstile = ($form, siteKey, isClosed) => {
         settled = true;
         resolveToken(token);
     };
-    // Turnstile retries on its own after most failures, so a later submit
-    // waits on that retry instead of seeing this failure again.
+    // When Turnstile retries on its own, a later submit waits on that retry
+    // instead of seeing this failure again. Otherwise the failure stands
+    // until the widget says something new.
     const failWith = (reason, { retries = true } = {}) => {
         if ( settled ) nextToken();
         settled = true;
@@ -102,8 +106,8 @@ export const mountTurnstile = ($form, siteKey, isClosed) => {
             sitekey: siteKey,
             callback: answer,
             'expired-callback': nextToken,
-            'error-callback': () => {
-                failWith('captcha_failed');
+            'error-callback': (code) => {
+                failWith('captcha_failed', { retries: RETRIED_ERRORS.test(String(code)) });
                 return true;
             },
             'timeout-callback': () => failWith('captcha_timeout'),
