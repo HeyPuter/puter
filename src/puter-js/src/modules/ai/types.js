@@ -154,7 +154,17 @@
  * `ChatOptions` with streaming turned on, which changes what `chat()` resolves
  * to.
  *
- * @typedef {ChatOptions & { stream: boolean }} StreamingChatOptions
+ * @typedef {ChatOptions & { stream: true }} StreamingChatOptions
+ */
+
+/**
+ * What `chat()` resolves to for a `stream` option of type `S`: a stream for `true`, a
+ * `ChatResponse` for `false` or no `stream`, and either one for a plain `boolean`.
+ *
+ * @template {boolean | undefined} S
+ * @typedef {[S] extends [true] ? ChatResponseStream
+ *     : [S] extends [false | undefined] ? ChatResponse
+ *     : ChatResponse | ChatResponseStream} ChatResult
  */
 
 /**
