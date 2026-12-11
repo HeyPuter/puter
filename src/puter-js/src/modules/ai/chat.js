@@ -5,7 +5,10 @@ import { hasTestModeFlag, isPlainObject } from './lib/args.js';
 /** @typedef {import('./types.js').ChatOptions} ChatOptions */
 /** @typedef {import('./types.js').ChatResponse} ChatResponse */
 /** @typedef {import('./types.js').ChatResponseStream} ChatResponseStream */
-/** @typedef {import('./types.js').StreamingChatOptions} StreamingChatOptions */
+/**
+ * @template {boolean | undefined} S
+ * @typedef {import('./types.js').ChatResult<S>} ChatResult
+ */
 
 // Parameters copied from the caller's options object onto the driver
 // request, under the same name on both sides. `compaction` (provider-neutral
@@ -63,90 +66,54 @@ export const normalizeToolChoice = (toolChoice) =>
         : toolChoice;
 
 /**
+ * @template {boolean | undefined} [S=undefined]
  * @overload
  * @param {string} prompt
+ * @param {ChatOptions & { stream?: S }} [options]
  * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
+ * @returns {Promise<ChatResult<S>>}
  */
 /**
+ * @template {boolean | undefined} [S=undefined]
  * @overload
  * @param {string} prompt
- * @param {StreamingChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponseStream>}
+ * @param {boolean} testMode
+ * @param {ChatOptions & { stream?: S }} [options]
+ * @returns {Promise<ChatResult<S>>}
  */
 /**
+ * @template {boolean | undefined} [S=undefined]
  * @overload
  * @param {string} prompt
- * @param {ChatOptions} options
+ * @param {string | File | string[]} media
+ * @param {ChatOptions & { stream?: S }} [options]
  * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
+ * @returns {Promise<ChatResult<S>>}
  */
 /**
+ * @template {boolean | undefined} [S=undefined]
  * @overload
  * @param {string} prompt
- * @param {string | File} imageURL
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
+ * @param {string | File | string[]} media
+ * @param {boolean} testMode
+ * @param {ChatOptions & { stream?: S }} [options]
+ * @returns {Promise<ChatResult<S>>}
  */
 /**
- * @overload
- * @param {string} prompt
- * @param {string[]} imageURLArray
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
- */
-/**
- * @overload
- * @param {string} prompt
- * @param {string | File} imageURL
- * @param {StreamingChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponseStream>}
- */
-/**
- * @overload
- * @param {string} prompt
- * @param {string | File} imageURL
- * @param {ChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
- */
-/**
- * @overload
- * @param {string} prompt
- * @param {string[]} imageURLArray
- * @param {StreamingChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponseStream>}
- */
-/**
- * @overload
- * @param {string} prompt
- * @param {string[]} imageURLArray
- * @param {ChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
- */
-/**
+ * @template {boolean | undefined} [S=undefined]
  * @overload
  * @param {ChatMessage[]} messages
+ * @param {ChatOptions & { stream?: S }} [options]
  * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
+ * @returns {Promise<ChatResult<S>>}
  */
 /**
+ * @template {boolean | undefined} [S=undefined]
  * @overload
  * @param {ChatMessage[]} messages
- * @param {StreamingChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponseStream>}
- */
-/**
- * @overload
- * @param {ChatMessage[]} messages
- * @param {ChatOptions} options
- * @param {boolean} [testMode]
- * @returns {Promise<ChatResponse>}
+ * @param {boolean} testMode
+ * @param {ChatOptions & { stream?: S }} [options]
+ * @returns {Promise<ChatResult<S>>}
  */
 /**
  * Documented forms:
