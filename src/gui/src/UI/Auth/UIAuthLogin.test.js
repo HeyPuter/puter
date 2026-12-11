@@ -260,22 +260,62 @@ describe('login captcha', () => {
         expect(JSON.parse(calls[0].data)).not.toHaveProperty('cf-turnstile-response');
     });
 
-    it('asks for it when the server flag is on, and gets a fresh one after a refusal', async () => {
+    it('waits for the token when the server flag is on, and gets a fresh one after a refusal', async () => {
         turnstileOn({ turnstileLogin: true });
         const calls = captureAjax();
         void UIAuthLogin({ reload_on_success: false });
         expect(window.turnstile.render).toHaveBeenCalledWith($('.cf-turnstile').get(0), expect.objectContaining({ sitekey: 'key' }));
         expect($('.cf-turnstile').attr('data-appearance')).toBe('interaction-only');
         submitLogin();
-        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_required');
+        await tick();
+        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_checking');
+        expect($('.login-btn').prop('disabled')).toBe(true);
+        submitLogin();
         window.turnstile.render.mock.calls[0][1].callback('tok');
-        submitLogin('user', 'wrong-password');
         await sent(calls);
+        await tick();
+        expect(calls).toHaveLength(1);
         expect(JSON.parse(calls[0].data)['cf-turnstile-response']).toBe('tok');
         calls[0].error({ status: 401, responseText: JSON.stringify({ message: 'Incorrect password.' }) });
         await tick();
         expect(window.turnstile.reset).toHaveBeenCalledWith('widget');
-        expect($('.cf-turnstile').attr('data-token')).toBeUndefined();
+        submitLogin();
+        await tick();
+        expect(calls).toHaveLength(1);
+        window.turnstile.render.mock.calls[0][1].callback('tok-2');
+        await sent(calls, 2);
+        expect(JSON.parse(calls[1].data)['cf-turnstile-response']).toBe('tok-2');
+    });
+
+    it('asks for the click while Cloudflare shows a challenge', async () => {
+        turnstileOn({ turnstileLogin: true });
+        captureAjax();
+        void UIAuthLogin({ reload_on_success: false });
+        const options = window.turnstile.render.mock.calls[0][1];
+        submitLogin();
+        await tick();
+        options['before-interactive-callback']();
+        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_interactive');
+        options['after-interactive-callback']();
+        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_checking');
+    });
+
+    it('says what went wrong when the widget fails, and lets a retry through', async () => {
+        turnstileOn({ turnstileLogin: true });
+        const calls = captureAjax();
+        void UIAuthLogin({ reload_on_success: false });
+        const options = window.turnstile.render.mock.calls[0][1];
+        submitLogin();
+        await tick();
+        expect(options['error-callback']('300030')).toBe(true);
+        await tick();
+        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_failed');
+        expect($('.login-btn').prop('disabled')).toBe(false);
+        expect(calls).toHaveLength(0);
+        submitLogin();
+        options.callback('tok');
+        await sent(calls);
+        expect(JSON.parse(calls[0].data)['cf-turnstile-response']).toBe('tok');
     });
 
     it('needs a site key as well as the flag', () => {

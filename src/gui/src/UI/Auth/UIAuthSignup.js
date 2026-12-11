@@ -293,12 +293,20 @@ export function pushSignupScreen (flow, options = {}) {
         if ( ! confirm_password ) return fail(i18n('confirm_password_required', [], false), 'confirm_password');
         if ( password !== confirm_password ) return fail(i18n('passwords_do_not_match', [], false), 'confirm_password');
 
-        const turnstile_token = turnstile?.token() ?? null;
-        if ( turnstile_token === '' ) return fail(i18n('captcha_required', [], false));
-        setAuthStatus($screen, '');
-
         flow.setBusy(true);
         setFormBusy($form, true);
+
+        let turnstile_token = null;
+        if ( turnstile ) {
+            try {
+                turnstile_token = await turnstile.waitForToken((key) => setAuthStatus($screen, i18n(key, [], false)));
+            } catch ( reason ) {
+                setFormBusy($form, false);
+                flow.setBusy(false);
+                return fail(i18n(reason, [], false));
+            }
+        }
+        setAuthStatus($screen, '');
 
         const fingerprint = await deviceFingerprint();
 
