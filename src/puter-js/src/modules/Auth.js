@@ -19,7 +19,6 @@ import { ancestorsAllowGuiEmbed, canFrameGuiEmbed, showPopupFrame } from '../lib
  *   seconds. Only returned to user tokens — apps acting on a user's behalf do
  *   not receive it.
  * @property {Record<string, unknown>} [feature_flags]
- * @property {boolean} [hasDevAccountAccess]
  * @property {boolean} [is_temp] Whether the user's account is temporary.
  * @property {number} [last_activity_ts] The user's last active timestamp.
  * @property {boolean} [otp]
