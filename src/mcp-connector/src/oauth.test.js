@@ -175,4 +175,52 @@ describe('mcp oauth bridge', () => {
             expect(body.error).toBe('invalid_redirect_uri');
         }
     });
+
+    it("refuses redirect_uris on the deployment's own hosts", async () => {
+        for (const uri of [
+            'https://puter.com/callback',
+            'https://api.puter.com/callback',
+            'https://API.Puter.com/callback',
+            'https://api.puter.com./callback',
+            'https://puter.com:8443/callback',
+            'https://a.b.puter.com/callback',
+        ]) {
+            const { status, body } = await registerClient([uri]);
+            expect(status).toBe(400);
+            expect(body.error).toBe('invalid_redirect_uri');
+        }
+        expect((await registerClient(['https://notputer.com/callback'])).status).toBe(201);
+        expect((await registerClient(['https://puter.com.example/callback'])).status).toBe(201);
+    });
+
+    it('refuses a client_id sealed with a deployment-host redirect_uri', async () => {
+        const redirectUri = 'https://api.puter.com/callback';
+        globalThis.puter_gui_origin = 'https://other.example';
+        let client;
+        try {
+            ({ body: client } = await registerClient([redirectUri]));
+        } finally {
+            delete globalThis.puter_gui_origin;
+        }
+        expect(client.client_id).toBeTruthy();
+
+        const res = await authorize({ client_id: client.client_id, redirect_uri: redirectUri });
+        expect(res.status).toBe(400);
+        expect(res.headers.get('Location')).toBeNull();
+    });
+
+    it('keeps loopback redirects working when the GUI runs on loopback', async () => {
+        globalThis.puter_gui_origin = 'http://localhost:4100';
+        try {
+            const { status, body: client } = await registerClient(['http://localhost:8123/callback']);
+            expect(status).toBe(201);
+            const res = await authorize({
+                client_id: client.client_id,
+                redirect_uri: 'http://localhost:50123/callback',
+            });
+            expect(res.status).toBe(302);
+        } finally {
+            delete globalThis.puter_gui_origin;
+        }
+    });
 });
