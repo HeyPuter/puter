@@ -5,6 +5,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 11, 2026
 
 - Fixed [`puter.fs.copy()`](/FS/copy/) failing with a server error and leaving part of the directory behind when two calls copied a directory to the same destination at once with `overwrite: true`. The calls run one after the other.
+- Fixed [`puter.ui.authenticateWithPuter()`](/UI/authenticateWithPuter/) returning `undefined` instead of a promise in a Puter app, which made chaining with `.then()` throw. It resolves immediately because the app's user is already signed in.
 
 ## December 10, 2026
 
