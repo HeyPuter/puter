@@ -19,7 +19,7 @@
 
 // Upper-casing first folds ß/SS and the Greek final sigma. Dotted capital I
 // lower-cases to i + U+0307, so it maps to I first, as the unique key does.
-const foldCase = (value: string): string =>
+export const foldCase = (value: string): string =>
     value
         .normalize('NFC')
         .replace(/\u0130/g, 'I')

@@ -71,8 +71,12 @@ import {
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
-import { isUniqueViolation } from '../../util/dbError.js';
-import { entryNamesMatch } from '../../util/entryNames.js';
+import {
+    isMissingParentViolation,
+    isUniqueViolation,
+} from '../../util/dbError.js';
+import { entryNamesMatch, foldCase } from '../../util/entryNames.js';
+import { withRedisLock } from '../../util/redisLock.js';
 import { AclMode } from '../acl/ACLService.js';
 import type { puterServices } from '../index.js';
 import {
@@ -124,6 +128,11 @@ const DEFAULT_SIGNED_UPLOAD_EXPIRY_SECONDS = 60 * 15;
 const EVENT_DISPATCH_CONCURRENCY = 8;
 /** Inserts and S3 copies one page of a copy runs at once. */
 const COPY_CONCURRENCY = 8;
+/** A directory copy that runs longer stops holding its destination. */
+const COPY_LOCK_TTL_MS = 5 * 60_000;
+/** A directory copy waits this long for another onto the same destination. */
+const COPY_LOCK_ATTEMPTS = 20;
+const COPY_LOCK_RETRY_MS = 250;
 
 /**
  * Storage-allowance sentinel meaning "don't enforce a quota on this write".
@@ -6260,12 +6269,54 @@ export class FSService extends PuterService {
         }
         await this.#assertCarriesNoClosedAppData(source, 'copy');
 
-        let name = input.newName ?? source.name;
+        const name = input.newName ?? source.name;
         this.#assertUsableName(name);
-        const targetPath =
-            destinationParent.path === '/'
-                ? `/${name}`
-                : `${destinationParent.path}/${name}`;
+        const copy = () => this.#copyOnto(userId, input, name);
+        try {
+            if (!source.isDir) return await copy();
+            // Two directory copies onto one path would each remove what the
+            // other is still writing. Redis is per region, so a pair split
+            // across regions is caught by the insert failure below instead.
+            return await withRedisLock(
+                this.clients.redis,
+                `fs:copy:${destinationParent.uuid}:${foldCase(name)}`,
+                copy,
+                {
+                    ttlMs: COPY_LOCK_TTL_MS,
+                    attempts: COPY_LOCK_ATTEMPTS,
+                    retryMs: COPY_LOCK_RETRY_MS,
+                    onUnavailable: 'run',
+                    onBusy: () => {
+                        throw new HttpError(
+                            409,
+                            'Another copy to this destination is in progress',
+                            { legacyCode: 'conflict' },
+                        );
+                    },
+                },
+            );
+        } catch (err) {
+            // A directory the copy was writing into was deleted under it.
+            if (isMissingParentViolation(err)) {
+                throw new HttpError(
+                    409,
+                    'The destination was removed during the copy',
+                    { legacyCode: 'conflict', cause: err },
+                );
+            }
+            throw err;
+        }
+    }
+
+    /** {@link copy} once its input is checked and the destination is held. */
+    async #copyOnto(
+        userId: number,
+        input: Parameters<FSService['copy']>[1],
+        requestedName: string,
+    ): Promise<FSEntry> {
+        const { source, destinationParent } = input;
+        let name = requestedName;
+        const targetPath = childPath(destinationParent.path, name);
 
         const collision = await this.stores.fsEntry.getEntryByPath(targetPath, {
             foldedNames: true,

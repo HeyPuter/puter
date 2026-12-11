@@ -48,6 +48,10 @@ If the source file or directory does not exist, the promise will be rejected wit
 
 If the destination already holds an item other than the source whose name differs from the new name only by accents or emoji, such as `😀.txt` for `😁.txt`, that item is never replaced. With `overwrite: true` the promise rejects with a `conflict` error, and otherwise with `item_with_same_name_exists`. To copy the item under a new name instead, set `dedupeName: true`.
 
+Calls that copy a directory to the same destination at the same time run one after the other. A call that waits more than 5 seconds for an earlier one rejects with a `conflict` error.
+
+If a directory is deleted while a copy is writing into it, the promise rejects with a `conflict` error.
+
 ## Examples
 
 ### Copy a file

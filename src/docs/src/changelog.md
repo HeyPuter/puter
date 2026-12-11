@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 11, 2026
+
+- Fixed [`puter.fs.copy()`](/FS/copy/) failing with a server error and leaving part of the directory behind when two calls copied a directory to the same destination at once with `overwrite: true`. The calls run one after the other.
+
 ## December 10, 2026
 
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
