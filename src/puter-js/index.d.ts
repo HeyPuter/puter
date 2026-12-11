@@ -63,6 +63,7 @@ export type {
     RealtimeSpeakerOptions,
     RealtimeServerEvent,
     RealtimeClientEvent,
+    RefusalFallback,
     Speech2SpeechOptions,
     Speech2TxtOptions,
     Speech2TxtResult,
@@ -76,6 +77,7 @@ export type {
     Txt2ImgOptions,
     Txt2SpeechOptions,
     Txt2VidOptions,
+    UsageDetails,
 } from './types/modules/ai/types.js';
 export type { Txt2Speech } from './types/modules/ai/index.js';
 

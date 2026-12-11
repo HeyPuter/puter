@@ -64,7 +64,7 @@ Extra detail on why generation stopped (e.g. a refusal classification). Provider
 
 #### `refusalFallbacks` (Array)
 
-Present when a Claude model declined the request and it ran again on another Claude model. It has one entry for each switch, in order, in the form `{ type: "fallback", from: { model }, to: { model }, trigger: { type, category } }`. See [Refusal fallback](/AI/chat#refusal-fallback).
+Present when a Claude model declined the request and it ran again on another Claude model. It has one entry for each switch, in order, in the form `{ type: "fallback", from: { model }, to: { model }, trigger: { type: "refusal", category } }`. See [Refusal fallback](/AI/chat#refusal-fallback).
 
 #### `usageDetails` (Object)
 

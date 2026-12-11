@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 11, 2026
 
+- Fixed the TypeScript types of [`puter.ai.chat()`](/AI/chat/) responses. Each `refusalFallbacks` entry has `type: "fallback"`, and `trigger.type` is `"refusal"` on those entries and on [`refusal_fallback` chunks](/Objects/chatresponsechunk/). The `RefusalFallback` and `UsageDetails` types can be imported from the package.
 - Fixed [`puter.ui.authenticateWithPuter()`](/UI/authenticateWithPuter/) returning `undefined` instead of a promise in a Puter app, which made chaining with `.then()` throw. It resolves immediately because the app's user is already signed in.
 
 ## December 10, 2026

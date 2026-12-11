@@ -185,9 +185,10 @@
  * A handoff of a declined request from one model to another.
  *
  * @typedef {Object} RefusalFallback
+ * @property {'fallback'} type
  * @property {{ model: string }} from The model that declined.
  * @property {{ model: string }} to The model that took over.
- * @property {{ type: string, category: string | null }} trigger Why `from` declined.
+ * @property {{ type: 'refusal', category: string | null }} trigger Why `from` declined.
  */
 
 /**
@@ -254,7 +255,7 @@
  * chunks.
  * @property {{ model: string }} [to] The model the request runs again on. Present on
  * `"refusal_fallback"` chunks.
- * @property {{ type: string, category: string | null }} [trigger] Why `from` declined. Present on
+ * @property {RefusalFallback['trigger']} [trigger] Why `from` declined. Present on
  * `"refusal_fallback"` chunks.
  * @property {string} [encrypted_content] Opaque/encrypted compaction summary. Present on
  * `"compaction"` chunks — the same shape regardless of which provider served the request. Resend it in

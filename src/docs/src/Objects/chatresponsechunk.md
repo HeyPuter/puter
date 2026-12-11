@@ -87,7 +87,7 @@ The model that produces the output after this chunk, in the form `{ model }`. Pr
 
 #### `trigger` (Object)
 
-Why the `from` model declined, in the form `{ type, category }`. Present on `refusal_fallback` chunks.
+Why the `from` model declined, in the form `{ type: "refusal", category }`. Present on `refusal_fallback` chunks.
 
 #### `extra_content`
 
