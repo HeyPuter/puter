@@ -8136,6 +8136,62 @@ describe('AuthController user-protected mutations (validation paths)', () => {
         expect(after!.email).not.toBe(markup);
     });
 
+    it('change-email: refuses an address carrying an invisible character', async () => {
+        const { actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await expect(
+            controller.handleChangeEmail(
+                makeReq(
+                    { new_email: `ch_${uniq()}@test.local\u00AD` },
+                    { actor },
+                ),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it('change_email/confirm: refuses a staged address on a blocked domain', async () => {
+        const cfg = (
+            controller as unknown as {
+                config: { blockedEmailDomains?: string[] };
+            }
+        ).config;
+        const prev = cfg.blockedEmailDomains;
+        cfg.blockedEmailDomains = ['blocked.example'];
+        try {
+            const { user } = await makeUserAndActor();
+            const staged = `ch_${uniq()}@Blocked.Example`;
+            const token = uuidv4();
+            await server.stores.user.update(user.id, {
+                unconfirmed_change_email: staged,
+                change_email_confirm_token: token,
+            });
+            const linkJwt = server.services.token.sign(
+                'otp',
+                { token, user_id: user.id, purpose: 'change-email' },
+                { expiresIn: '1h' },
+            );
+            const req = makeReq({});
+            (req as unknown as { query: Record<string, string> }).query = {
+                token: linkJwt,
+            };
+            await expect(
+                controller.handleChangeEmailConfirm(req, makeRes()),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'email_not_allowed',
+            });
+            const after = await server.stores.user.getById(user.id, {
+                force: true,
+            });
+            expect(after!.email).not.toBe(staged);
+        } finally {
+            cfg.blockedEmailDomains = prev;
+        }
+    });
+
     it('change_email/confirm: completes the swap when the token matches the staged row', async () => {
         const { user, actor } = await makeUserAndActor({
             email_confirmed: 1,

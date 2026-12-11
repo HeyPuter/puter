@@ -25,6 +25,7 @@
  * isBlockedEmail('temp@mailinator.com', ['mailinator.com']) === true
  */
 
+import { domainToASCII } from 'node:url';
 import validator from 'validator';
 import type { EventClient } from '../clients/event/EventClient';
 import type {
@@ -166,11 +167,20 @@ export function isSameAddress(
     );
 }
 
+/**
+ * Controls, format characters (soft hyphen, zero-width, bidi marks), separators
+ * and other default-ignorables. They render as nothing and mail systems drop
+ * them, so `a@x.com\u00AD` is delivered to `a@x.com`.
+ */
+const INVISIBLE_CHAR = /[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]/u;
+const INVISIBLE_CHARS = new RegExp(INVISIBLE_CHAR.source, 'gu');
+
 /** Storage gate; `isEmail` alone throws on non-strings and passes quoted parts. */
 export function isStorableEmail(email: unknown): boolean {
     return (
         typeof email === 'string' &&
         !/["<>]/u.test(email) &&
+        !INVISIBLE_CHAR.test(email) &&
         validator.isEmail(email)
     );
 }
@@ -187,17 +197,30 @@ export function isProviderCanonicalized(email: string): boolean {
     return Boolean(DOMAIN_TO_PROVIDER[DOMAIN_NONDISTINCT[domain] ?? domain]);
 }
 
+/** The domain as a mailer resolves it: ASCII (UTS 46), no trailing dot. */
+function deliveryDomain(domain: string): string {
+    return (domainToASCII(domain) || domain.toLowerCase()).replace(/\.+$/, '');
+}
+
 /**
  * Returns true when the (cleaned) email's domain equals a blocked entry or is a
  * subdomain of it, case-insensitively. Entries containing `@` or starting with
  * `.` already carry a boundary and match the address suffix as written.
+ * Compares the domain a mailer would deliver to, so stored addresses with
+ * invisible characters or a trailing dot match too.
  */
 export function isBlockedEmail(
     email: string,
     blockedDomains: readonly string[] | undefined,
 ): boolean {
     if (!blockedDomains || blockedDomains.length === 0) return false;
-    const clean = cleanEmail(email);
+    const stripped = email.replace(INVISIBLE_CHARS, '');
+    const at = stripped.lastIndexOf('@');
+    const clean = cleanEmail(
+        at === -1
+            ? stripped
+            : `${stripped.slice(0, at)}@${deliveryDomain(stripped.slice(at + 1))}`,
+    );
     const domain = clean.slice(clean.lastIndexOf('@') + 1);
     return blockedDomains.some((entry) => {
         const blocked = entry.toLowerCase();
