@@ -34,6 +34,7 @@ import {
     normalizeOffset,
 } from '../../util/pagination';
 import { runWithConcurrencyLimit } from '../../util/concurrency';
+import { coerceTtlSeconds } from '../../util/ttl';
 import { PuterStore } from '../types';
 import {
     cacheTtlSecondsFor,
@@ -330,24 +331,6 @@ const coerceExpiry = (value: unknown, label: string): number | null => {
     }
     throw new HttpError(400, `kv: ${label} must be a number`, {
         legacyCode: 'bad_request',
-    });
-};
-
-/**
- * An `update` ttl in seconds: `null` clears it; omitted, `''` or `false` keep
- * it (`undefined`).
- */
-export const coerceTtlSeconds = (value: unknown): number | null | undefined => {
-    if (value === null) return null;
-    if (value === undefined || value === '' || value === false)
-        return undefined;
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-    if (typeof value === 'string' && value.trim() !== '') {
-        const n = Number(value);
-        if (Number.isFinite(n)) return n;
-    }
-    throw new HttpError(400, 'kv: ttl must be a number', {
-        code: 'ttl_invalid',
     });
 };
 

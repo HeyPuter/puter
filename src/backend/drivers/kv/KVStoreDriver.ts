@@ -34,7 +34,6 @@ import {
     appDataSharingAllowed,
 } from '../../services/permission/appDataScopes.js';
 import {
-    coerceTtlSeconds,
     KV_GLOBAL_APP_KEY,
     KV_MAX_KEY_BYTES,
     KvPrivateEntryError,
@@ -64,6 +63,7 @@ import {
 } from '../../util/pagination.js';
 import { predatesApp } from '../../util/appGeneration.js';
 import { nowSeconds } from '../../util/time.js';
+import { coerceTtlSeconds } from '../../util/ttl.js';
 import { KV_COSTS } from './costs.js';
 import type { UsageInput } from '../../services/metering/types.js';
 import {
