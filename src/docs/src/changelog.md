@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 11, 2026
 
+- Fixed the OpenAI-compatible Chat Completions, Completions, and Responses APIs reading some `null` settings as `0` or `false`. A `null` output token limit could be refused with `insufficient_funds`, and `null` for `temperature`, `top_p`, or `parallel_tool_calls` works like leaving the setting out.
 - Fixed [`puter.fs.copy()`](/FS/copy/) failing with a server error and leaving part of the directory behind when two calls copied a directory to the same destination at once with `overwrite: true`. The calls run one after the other.
 - Fixed [`puter.ui.authenticateWithPuter()`](/UI/authenticateWithPuter/) returning `undefined` instead of a promise in a Puter app, which made chaining with `.then()` throw. It resolves immediately because the app's user is already signed in.
 
