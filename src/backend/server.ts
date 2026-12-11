@@ -393,12 +393,14 @@ export class PuterServer {
         // `bySubscription` overrides per actor. Optional — without it,
         // the base `limit` applies uniformly.
         const metering = this.services?.metering as unknown;
+        const workerVisitorSecret = this.#config.workers?.visitorSecret;
         try {
             configureRateLimit({
                 default: defaultBackend,
                 redis: this.clients.redis,
                 kv: this.stores.kv,
                 metering,
+                workerVisitorSecret,
             });
         } catch (e) {
             console.warn(
@@ -409,6 +411,7 @@ export class PuterServer {
                 redis: this.clients.redis,
                 kv: this.stores.kv,
                 metering,
+                workerVisitorSecret,
             });
         }
     }

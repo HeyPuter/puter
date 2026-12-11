@@ -193,7 +193,7 @@ describe('signup form', () => {
         expect(calls).toHaveLength(0);
     });
 
-    it('asks for the CAPTCHA when Turnstile is on', async () => {
+    it('waits for the CAPTCHA token when Turnstile is on', async () => {
         window.gui_params = { turnstileSiteKey: 'key' };
         window.turnstile = { render: vi.fn(() => 'widget'), reset: vi.fn() };
         const calls = captureAjax();
@@ -201,14 +201,29 @@ describe('signup form', () => {
         expect(window.turnstile.render).toHaveBeenCalledWith($('.cf-turnstile').get(0), expect.objectContaining({ sitekey: 'key' }));
         fillForm();
         $('.signup-form').trigger('submit');
-        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_required');
+        await tick();
+        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_checking');
+        expect(calls).toHaveLength(0);
         window.turnstile.render.mock.calls[0][1].callback('tok');
-        $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
         expect(JSON.parse(calls[0].data)['cf-turnstile-response']).toBe('tok');
         calls[0].error({ responseText: '{"message":"no"}' });
         await tick();
         expect(window.turnstile.reset).toHaveBeenCalledWith('widget');
+    });
+
+    it('says when the browser cannot run the CAPTCHA', async () => {
+        window.gui_params = { turnstileSiteKey: 'key' };
+        window.turnstile = { render: vi.fn(() => 'widget'), reset: vi.fn() };
+        const calls = captureAjax();
+        void UIAuthSignup();
+        fillForm();
+        $('.signup-form').trigger('submit');
+        await tick();
+        window.turnstile.render.mock.calls[0][1]['unsupported-callback']();
+        await tick();
+        expect(screen().find('.dashboard-form-status').text()).toBe('captcha_unsupported');
+        expect(calls).toHaveLength(0);
     });
 
     it('sends the honeypot, referrer, bonus code and confirmation setting', async () => {

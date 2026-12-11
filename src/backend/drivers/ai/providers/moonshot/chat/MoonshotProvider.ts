@@ -39,12 +39,11 @@ import { MOONSHOT_MODELS } from './models.js';
  * The K3-series request shape: reasoning always on, capped by
  * `max_completion_tokens`.
  */
-const K31_MODEL_IDS = new Set(['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed']);
 const K31_REASONING_EFFORTS = ['low', 'high', 'max'];
 /** Moonshot's own output cap when the request names none. */
 const K31_DEFAULT_MAX_COMPLETION_TOKENS = 131_072;
 
-const isK31 = (model: IChatModel) => K31_MODEL_IDS.has(model.id);
+const isK31 = (model: IChatModel) => model.id === 'kimi-k3.1-pro';
 
 /** A replayed assistant turn's reasoning, under the wire key or Puter's. */
 const replayedReasoning = (message: PuterMessage): string | undefined => {

@@ -843,32 +843,34 @@ it('meters the bounded FLUX.2 dimensions sent upstream', async () => {
     ]);
 });
 
-describe('Cloudflare priced legacy models', () => {
-    it('sends image and mask bytes to inpainting and preserves a published zero price', async () => {
-        fetchSpy.mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } }));
-        await withTestActor(() => makeProvider().generate({
-            model: '@cf/runwayml/stable-diffusion-v1-5-inpainting', prompt: 'A cup',
-            input_images: ['data:image/png;base64,AQID'], maskImage: 'data:image/png;base64,BAUG',
-            imageSize: { kind: 'pixels', w: 512, h: 512 },
-        }));
-        expect(JSON.parse(fetchSpy.mock.calls[0]![1]!.body as string)).toMatchObject({ image: [1, 2, 3], mask: [4, 5, 6], num_steps: 20, width: 512, height: 512 });
-        expect(admitSpy).toHaveBeenCalledWith(expect.anything(), 0, undefined);
+describe('Cloudflare model availability', () => {
+    it('lists only available models through the image driver', async () => {
+        const driver = new ImageGenerationDriver(
+            {
+                providers: {
+                    'cloudflare-image-generation': {
+                        apiToken: 'cf-test-token',
+                        accountId: 'acct-test',
+                    },
+                },
+            } as never,
+            server.clients,
+            server.stores,
+            server.services,
+        );
+        await driver.onServerStart();
+        const models = await driver.models();
+        for (const id of [
+            '@cf/bytedance/stable-diffusion-xl-lightning',
+            '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+            '@cf/runwayml/stable-diffusion-v1-5-inpainting',
+        ]) {
+            expect(models.some((model) => model.id === id)).toBe(false);
+        }
+        expect(models.some(
+            (model) => model.id === '@cf/black-forest-labs/flux-2-klein-9b',
+        )).toBe(true);
     });
-
-    it('rejects missing inpainting inputs before credit checks', async () => {
-        await expect(withTestActor(() => makeProvider().generate({ model: '@cf/runwayml/stable-diffusion-v1-5-inpainting', prompt: 'A cup' }))).rejects.toMatchObject({ statusCode: 400 });
-        expect(admitSpy).not.toHaveBeenCalled();
-        expect(fetchSpy).not.toHaveBeenCalled();
-    });
-
-    it.each(['@cf/bytedance/stable-diffusion-xl-lightning', '@cf/stabilityai/stable-diffusion-xl-base-1.0'])(
-        'rejects an input image on %s, which Cloudflare serves text-to-image only', async (model) => {
-            await expect(withTestActor(() => makeProvider().generate({
-                model, prompt: 'A cup', input_image: 'data:image/png;base64,AQID',
-            }))).rejects.toMatchObject({ statusCode: 400 });
-            expect(fetchSpy).not.toHaveBeenCalled();
-        },
-    );
 
     it('charges Lucid at the price returned by the model API', async () => {
         fetchSpy.mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } }));

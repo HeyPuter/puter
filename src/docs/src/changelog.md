@@ -2,12 +2,21 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 11, 2026
+
+- Fixed [`puter.ui.authenticateWithPuter()`](/UI/authenticateWithPuter/) returning `undefined` instead of a promise in a Puter app, which made chaining with `.then()` throw. It resolves immediately because the app's user is already signed in.
+
 ## December 10, 2026
 
 - Fixed [`puter.fs.upload()`](/FS/upload/) leaving a file in the folder that failed to open with `File contents are missing` after the upload reported it as failed. This happened when another file in the same upload was refused, such as a second new name that differs only in case. A file that was saved reads back its contents, and is reported as uploaded unless its own retry is refused, for example by a rate limit.
 - Fixed the TypeScript types rejecting documented calls to [`puter.events.onLocal()`](/Events/onLocal/), [`puter.events.update()`](/Events/update/), [`puter.events.fetch()`](/Events/fetch/), and [`puter.fs.move()`](/FS/move/) with `dedupeName`, and chained calls to [`puter.notifications.on()`](/Notifications/on/) and [`off()`](/Notifications/on/) under `strict`. These calls type-check now, and they behave as before.
 
 ## December 9, 2026
+
+- Removed the retired MiniMax M2, M2.1, M2.5 and M2.7 chat models, including their Highspeed variants. Use `minimax-m4`, `minimax-m3.1-flash` or `minimax-m3` with [`puter.ai.chat()`](/AI/chat/). The MiniMax default is `minimax-m3.1-flash`.
+- Removed `grok-build-0.1` and its `grok-code-fast` aliases from xAI. Use `grok-4.5` or `grok-build-latest` with [`puter.ai.chat()`](/AI/chat/).
+- Removed Moonshot's `kimi-k3.1-pro-highspeed`. Use `kimi-k3.1-pro` with [`puter.ai.chat()`](/AI/chat/). Fast service is available on Kimi K2.7 Code.
+- Removed Cloudflare's SDXL Lightning, SDXL Base 1.0 and Stable Diffusion 1.5 Inpainting models. Use `@cf/black-forest-labs/flux-2-klein-9b` with [`puter.ai.txt2img()`](/AI/txt2img/).
 
 - Changed the default model of [`puter.ai.chat()`](/AI/chat/) from `gpt-5.4-nano` to `gpt-6-luna`. To keep the earlier model, pass `model: 'gpt-5.4-nano'`.
 - Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with `Model not found: undefined` when called without a `model`.

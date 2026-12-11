@@ -232,7 +232,7 @@ export const digestLines = (entries: DigestEntry[]): DigestLine[] =>
         if (entry.count === 1 && named.length === 1) {
             lead = '';
         } else if (named.length === 0) {
-            lead = `${entry.count} items`;
+            lead = entry.count === 1 ? 'an item' : `${entry.count} items`;
         } else {
             const rest = entry.count - named.length;
             lead = `${entry.count} items — `;

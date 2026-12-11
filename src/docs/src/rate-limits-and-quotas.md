@@ -32,16 +32,26 @@ Where a table shows three numbers, they are **paid / free / anonymous**. Paid is
 
 ### Workers
 
-A [worker](/Workers/) makes its own calls (`me.puter`) for all of its visitors from one budget. That budget belongs to the worker. It's separate from the budget of the app the worker runs as and from the budgets of the account's other workers.
+A [worker](/Workers/) makes its own calls (`me.puter`) from budgets that belong to the worker. They're separate from the budget of the app the worker runs as and from the budgets of the account's other workers. The numbers come from the plan of the account that deployed the worker.
 
-A worker gets twice the listed number for these limits, on the plan of the account that deployed it:
+For the limits in the list below, a worker's own calls are counted per visitor:
+
+| Calls                                   | Budget                                                |
+| --------------------------------------- | ----------------------------------------------------- |
+| Made while handling a visitor's request | The listed number for each visitor                    |
+| All visitors together                   | 20 times the listed number                            |
+| Made outside a visitor's request        | Twice the listed number, shared by all of those calls |
+
+A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
+
+A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request, and so do calls made more than 15 minutes after a visitor's request arrived.
 
 - [AI](#ai) requests per 10 s and concurrent requests.
 - [Key-value store](#key-value-store) calls, `list` calls, and both concurrency limits.
 - [Filesystem](#filesystem) `stat`, `readdir`, `readdir` burst, `read`, `write` and multipart upload calls, and `read` and `write` concurrency.
 - [All driver calls](#all-driver-calls).
 
-Every other limit stays as listed. A free account's worker can make 60 AI requests per 10 seconds and run 6 at once, for example.
+Every other limit stays as listed, with one budget for the worker. A free account's worker can make 30 AI requests per 10 seconds for each visitor and 600 for all of its visitors together, for example.
 
 The OpenAI- and Anthropic-compatible endpoints are the exception. A worker's requests to them count against the account's budget, at the listed limits.
 
@@ -118,6 +128,8 @@ The standard chat timeout is 10 minutes for a response to start, or to finish if
 GPT-6.2 Astra, GPT-6.2 Sol, and GPT-6.1 Terra have a 1,050,000-token context window and a maximum output of 128,000 tokens. Requests with more than 272,000 input tokens are charged at twice the input and cache rates and 1.5 times the output rate for the whole request.
 
 Gemini 4 Carbon, Gemini 4 Hydrogen and Gemini 4 Neon accept text and images within a shared 1,048,576-token window and generate up to 65,536 tokens, including thinking.
+
+MiniMax M4 has a 1,000,000-token context window and generates up to 262,144 tokens. GLM-5.4 on Z.ai, BytePlus and Mistral has a 1,000,000-token context window and generates up to 128,000 tokens.
 
 A `gemini-4-argon` or `gemini-4-carbon` response that isn't streamed is capped at 32,768 output tokens, and a larger `max_tokens` is lowered to that cap. Streaming uses the model-directory limit.
 
@@ -222,10 +234,10 @@ A web search is metered at a flat per-request rate in addition to the tokens it 
 | All | Up to 16 reference images; more fails with `bad_request`. A reference given as a URL is fetched with a 30-second timeout and capped at 30 MB. |
 | xAI | Up to 5 reference images; more fails with `bad_request`. |
 | Together | Image routes are excluded because they require third-party data sharing; generation fails before any upstream call. |
-| Cloudflare | Output dimensions are clamped per side: FLUX.2 256–1920; Lucid Origin 64–2500; Phoenix 64–2048; SDXL and Inpainting 256–2048. Schnell is fixed at 1024×1024. One reference image on FLUX.2 and Inpainting models. Steps: Schnell 1–8; Lucid Origin 1–40; Phoenix and FLUX.2 Dev 1–50; Klein exactly 4; SDXL and Inpainting 1–20. A call times out after 5 minutes and fails with `504 upstream_timeout`. A reply over 64 MiB fails with `502 upstream_failed`. Neither is charged. |
+| Cloudflare | Output dimensions are clamped per side: FLUX.2 256–1920; Lucid Origin 64–2500; Phoenix 64–2048. Schnell is fixed at 1024×1024. One reference image on FLUX.2 models. Steps: Schnell 1–8; Lucid Origin 1–40; Phoenix and FLUX.2 Dev 1–50; Klein exactly 4. A call times out after 5 minutes and fails with `504 upstream_timeout`. A reply over 64 MiB fails with `502 upstream_failed`. Neither is charged. |
 | Replicate | At most 10 references, or the model's lower limit; FLUX 1.1 Pro accepts one. Each fetched reference is capped at 30 MB. Riverflow accepts at most two fonts. Native options follow each model's schema. For other models with width/height controls, dimensions round to multiples of 8 and clamp to the schema bounds (64–4096 per side if none are given). A call has 10 minutes for its predictions, which are polled every 2 seconds. A prediction that a model's safety checker rejects is run again up to two more times when no `seed` is set. Cancellation cleanup polls for up to 30 seconds, plus an in-flight request. Network timeouts: 90 seconds for creation, 30 seconds for other requests. |
 | BytePlus | Pro: 10 references; other Seedream models: 14. |
-| Gemini | A call times out after 5 minutes and fails with `504 upstream_timeout`. It isn't charged. |
+| Gemini | Nano Banana 3 supports 1K, 2K, 4K and 8K output. A call times out after 5 minutes and fails with `504 upstream_timeout`. It isn't charged. |
 | BytePlus explicit output size | Pro: 921,600–4,624,220 total pixels. Lite and 4.5: 3,686,400–16,777,216. 4.0: 921,600–16,777,216. All require integer dimensions and an aspect ratio between 1:16 and 16:1. Sizes under 921,600 total pixels are treated as aspect-ratio hints, not exact sizes. |
 
 See [`txt2img()`](/AI/txt2img) for provider-specific options and supported models.
@@ -1014,7 +1026,7 @@ An account can also hold at most **150** open connections from one origin, so a 
 
 ### All driver calls
 
-Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. For a [worker](#workers) it's 16,000 calls/min.
+Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. A [worker](#workers) gets this number for each visitor.
 
 JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
 

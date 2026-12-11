@@ -594,7 +594,7 @@ for await (const part of resp) {
 
 ### Moonshot Kimi models
 
-Models with an equivalent Highspeed variant select that variant for fast service. Other models use standard service.
+Kimi K2.7 Code selects its Highspeed variant for fast service. Other Kimi models use standard service.
 
 #### `reasoning_effort`
 
@@ -616,7 +616,7 @@ Fast service requests Priority processing. Token charges, including cached input
 
 ### MiniMax models
 
-MiniMax M3 uses Priority admission for fast service. Earlier models with an equivalent Highspeed variant use that variant. Other models use standard service.
+MiniMax M3 uses Priority admission for fast service. MiniMax M4 and M3.1 Flash use standard service.
 
 ### Mistral models
 

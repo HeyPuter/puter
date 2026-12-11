@@ -1481,18 +1481,6 @@ export class UIModule extends EventListener {
     };
 
     /**
-     * Opens the developer payments account page. Resolves once the desktop
-     * acknowledges the request.
-     *
-     * @returns {Promise<unknown>}
-     */
-    openDevPaymentsAccount () {
-        return new Promise((resolve) => {
-            this.#postMessageWithCallback('openDevPaymentsAccount', resolve, { });
-        });
-    }
-
-    /**
      * Resolves to the instances of this app that are currently open.
      * `callback` is vestigial and never invoked.
      *
@@ -3270,7 +3258,7 @@ export class UIModule extends EventListener {
      */
     authenticateWithPuter () {
         if ( this.env !== 'web' ) {
-            return;
+            return Promise.resolve();
         }
 
         // The GUI that opened this tab may be about to hand over a token.

@@ -419,17 +419,17 @@ describe('XAIProvider model resolution', () => {
 
         await withTestActor(() =>
             provider.complete({
-                model: 'grok-build-0.1',
+                model: 'grok-4.5',
                 messages: [{ role: 'user', content: 'hi' }],
             }),
         );
 
-        expect(createMock.mock.calls[0]![0].model).toBe('grok-build-0.1');
+        expect(createMock.mock.calls[0]![0].model).toBe('grok-4.5');
         // Metering namespace mirrors the resolved canonical id.
         expect(recordSpy).toHaveBeenCalledWith(
             expect.any(Object),
             expect.anything(),
-            'xai:grok-build-0.1',
+            'xai:grok-4.5',
             expect.any(Object),
         );
     });
@@ -1057,7 +1057,7 @@ describe('XAIProvider.complete streaming', () => {
 
         const result = await withTestActor(() =>
             provider.complete({
-                model: 'grok-build-0.1',
+                model: 'grok-4.5',
                 messages: [{ role: 'user', content: 'say hi' }],
                 stream: true,
             }),
@@ -1084,14 +1084,14 @@ describe('XAIProvider.complete streaming', () => {
             cached_tokens: 1,
         });
 
-        // grok-build-0.1 costs: prompt=100, completion=200, cached=20.
+        // grok-4.5 costs: prompt=200, completion=600, cached=30.
         expect(recordSpy).toHaveBeenCalledTimes(1);
         const [, , prefix, overrides] = recordSpy.mock.calls[0]!;
-        expect(prefix).toBe('xai:grok-build-0.1');
+        expect(prefix).toBe('xai:grok-4.5');
         expect(overrides).toEqual({
-            prompt_tokens: 3 * 100,
-            completion_tokens: 2 * 200,
-            cached_tokens: 1 * 20,
+            prompt_tokens: 3 * 200,
+            completion_tokens: 2 * 600,
+            cached_tokens: 1 * 30,
         });
     });
 });
