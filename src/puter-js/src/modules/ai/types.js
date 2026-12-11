@@ -288,13 +288,20 @@
  */
 
 /**
- * A Mistral OCR annotation format: the JSON schema the annotation must follow.
- * `jsonSchema` / `schemaDefinition` are accepted as aliases of `json_schema` / `schema`.
+ * The JSON schema of an OCR annotation, with `schema` or its alias `schemaDefinition`.
  *
- * @typedef {Object} OcrAnnotationFormat
- * @property {'json_schema'} [type]
- * @property {{ name?: string, description?: string, schema: Record<string, unknown>, strict?: boolean }} [json_schema]
- * @property {{ name?: string, description?: string, schemaDefinition: Record<string, unknown>, strict?: boolean }} [jsonSchema]
+ * @typedef {{ name?: string, description?: string, strict?: boolean }
+ *     & ({ schema: Record<string, unknown>, schemaDefinition?: never }
+ *     | { schemaDefinition: Record<string, unknown>, schema?: never })} OcrJsonSchema
+ */
+
+/**
+ * A Mistral OCR annotation format: the JSON schema the annotation must follow, under
+ * `json_schema` or its alias `jsonSchema`.
+ *
+ * @typedef {{ type?: 'json_schema' }
+ *     & ({ json_schema: OcrJsonSchema, jsonSchema?: never }
+ *     | { jsonSchema: OcrJsonSchema, json_schema?: never })} OcrAnnotationFormat
  */
 
 /**
