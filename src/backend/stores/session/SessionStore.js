@@ -199,27 +199,17 @@ export class SessionStore extends PuterStore {
 
     /**
      * `getByUserId` for several users in one query. The caller bounds the list.
-     * `dropRecentlyEnded` leaves out rows that ended moments ago and that a
-     * lagging replica still shows live.
      *
      * @param {number[]} userIds
-     * @param {{
-     *     includeRevoked?: boolean;
-     *     primary?: boolean;
-     *     dropRecentlyEnded?: boolean;
-     * }} [options]
+     * @param {{ includeRevoked?: boolean; primary?: boolean }} [options]
      */
     async getByUserIds(
         userIds,
-        {
-            includeRevoked = false,
-            primary = false,
-            dropRecentlyEnded = false,
-        } = {},
+        { includeRevoked = false, primary = false } = {},
     ) {
         const ids = [...new Set(userIds.filter(Boolean))];
         if (ids.length === 0) return [];
-        const rows = (
+        return (
             await this.clients.db[primary ? 'pread' : 'read'](
                 `SELECT * FROM \`sessions\` WHERE \`user_id\` IN (${ids.map(() => '?').join(', ')})` +
                     (includeRevoked ? '' : ' AND `revoked_at` IS NULL'),
@@ -228,30 +218,6 @@ export class SessionStore extends PuterStore {
         )
             .map((r) => this.#normalizeRow(r))
             .filter(Boolean);
-        if (!dropRecentlyEnded || rows.length === 0) return rows;
-        const marked = await this.tombstonedCacheKeys(
-            rows.map((r) => this.#cacheKey(r.uuid)),
-        );
-        if (marked.size === 0) return rows;
-        // A tombstone also marks a row that only changed (a rename), so the
-        // primary says which of them are still live.
-        const live = new Map();
-        const uuids = rows
-            .filter((r) => marked.has(this.#cacheKey(r.uuid)))
-            .map((r) => r.uuid);
-        for (const batch of chunk(uuids, REVOKE_CHUNK_SIZE)) {
-            const found = await this.clients.db.pread(
-                `SELECT * FROM \`sessions\` WHERE \`uuid\` IN (${batch.map(() => '?').join(', ')}) AND \`revoked_at\` IS NULL`,
-                batch,
-            );
-            for (const r of found) {
-                const row = this.#normalizeRow(r);
-                if (row) live.set(row.uuid, row);
-            }
-        }
-        return rows.flatMap((r) =>
-            marked.has(this.#cacheKey(r.uuid)) ? (live.get(r.uuid) ?? []) : r,
-        );
     }
 
     /**
