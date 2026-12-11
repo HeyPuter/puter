@@ -2567,4 +2567,24 @@ describe('Gemini usage fields', () => {
             '[ai-chat] usage field audioOutputTokenCount on gemini:gemini-4-argon is not read by metering',
         ]);
     });
+
+    it('does not warn about the modality breakdowns of the counts it bills', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        generateContent.mockResolvedValueOnce(
+            textResponse('OK', {
+                ...LIVE_USAGE,
+                toolUsePromptTokenCount: 4,
+                candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 1 }],
+                toolUsePromptTokensDetails: [{ modality: 'TEXT', tokenCount: 4 }],
+            }),
+        );
+
+        await complete({});
+
+        expect(
+            warn.mock.calls
+                .flat()
+                .filter((line) => String(line).includes('is not read by metering')),
+        ).toEqual([]);
+    });
 });

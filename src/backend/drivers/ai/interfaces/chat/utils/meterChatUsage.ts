@@ -49,14 +49,16 @@ const warnedUnread = new BoundedTtlMap<string, true>({ maxEntries: 1000 });
 /** Depth, entries visited and warnings per call: vendor usage is shallow. */
 const MAX_DEPTH = 6;
 const MAX_VISITS = 1000;
+const MAX_ARRAY_ITEMS = 32;
 const MAX_WARNINGS = 20;
 
 /**
  * Warns, once per process for each provider (the metering key's prefix) and
  * field path, that a vendor's raw usage carries a count its metering doesn't
- * read: usage the catalog has no rate for yet. `read` holds dotted paths; a
- * listed path covers everything under it. The walk is iterative, bounded and
- * guarded, so no payload can throw or flood the log.
+ * read: usage the catalog has no rate for yet. `read` holds dotted paths, with
+ * `[]` for an array's elements (`iterations[].input_tokens`); a listed path
+ * covers everything under it. The walk is iterative, bounded and guarded, so no
+ * payload can throw or flood the log.
  */
 export const warnUnreadUsageFields = (
     meteringKey: string,
@@ -65,14 +67,30 @@ export const warnUnreadUsageFields = (
 ): void => {
     try {
         const provider = meteringKey.split(':', 1)[0];
-        const objectEntries = (value: unknown) =>
-            typeof value === 'object' && value !== null && !Array.isArray(value)
-                ? Object.entries(value).values()
+        const isObject = (value: unknown): value is object =>
+            typeof value === 'object' && value !== null;
+        const childLevel = (value: unknown, path: string) => {
+            if (Array.isArray(value)) {
+                const items = value.slice(0, MAX_ARRAY_ITEMS).filter(isObject);
+                return {
+                    entries: items
+                        .map((item): [string, unknown] => ['[]', item])
+                        .values(),
+                    prefix: path,
+                };
+            }
+            return isObject(value)
+                ? {
+                      entries: Object.entries(value).values(),
+                      prefix: `${path}.`,
+                  }
                 : undefined;
-        const root = objectEntries(usage);
-        if (!root) return;
+        };
+        if (!isObject(usage) || Array.isArray(usage)) return;
         // One entry iterator per level, so fields come out in the vendor's order.
-        const levels = [{ entries: root, prefix: '' }];
+        const levels = [
+            { entries: Object.entries(usage).values(), prefix: '' },
+        ];
         let visits = 0;
         let warnings = 0;
         for (let level = levels.at(-1); level; level = levels.at(-1)) {
@@ -95,9 +113,9 @@ export const warnUnreadUsageFields = (
                 if (++warnings >= MAX_WARNINGS) return;
                 continue;
             }
-            const entries =
-                levels.length < MAX_DEPTH ? objectEntries(value) : undefined;
-            if (entries) levels.push({ entries, prefix: `${path}.` });
+            const child =
+                levels.length < MAX_DEPTH ? childLevel(value, path) : undefined;
+            if (child) levels.push(child);
         }
     } catch {
         // A diagnostic: it never fails a completion whose usage is recorded.

@@ -4494,7 +4494,26 @@ describe('ClaudeProvider usage warnings', () => {
                     web_search_requests: 1,
                     web_fetch_requests: 1,
                 },
-                iterations: [],
+                iterations: [
+                    { type: 'message', input_tokens: 10, output_tokens: 5 },
+                    {
+                        type: 'compaction',
+                        input_tokens: 6,
+                        output_tokens: 2,
+                        cache_creation_input_tokens: 1,
+                        cache_creation: {
+                            ephemeral_5m_input_tokens: 1,
+                            ephemeral_1h_input_tokens: 0,
+                        },
+                        cache_read_input_tokens: 3,
+                    },
+                    {
+                        type: 'advisor_message',
+                        model: 'claude-opus-4-7',
+                        input_tokens: 4,
+                        output_tokens: 1,
+                    },
+                ],
                 speed: 'standard',
                 service_tier: 'standard',
                 inference_geo: 'us',
