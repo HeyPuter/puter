@@ -182,8 +182,7 @@ describe('service speed selection', () => {
         ).toBe('fast');
     });
     it.each([
-        ['minimax', 'minimax-m2.7', 'minimax-m2.7-highspeed'],
-        ['moonshotai', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'],
+        ['moonshotai', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed'],
         ['alibaba', 'glm-5.3', 'glm-5.3-prime'],
         ['alibaba', 'glm-5.2', 'glm-5.2-fast-preview'],
         ['infron', 'infron:vendor/model', 'infron:vendor/model:priority'],

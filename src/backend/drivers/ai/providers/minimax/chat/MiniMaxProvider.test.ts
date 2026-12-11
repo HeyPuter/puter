@@ -122,9 +122,9 @@ describe('MiniMaxProvider construction', () => {
 });
 
 describe('MiniMaxProvider model catalog', () => {
-    it('returns minimax-m2.7 as the default', () => {
+    it('returns minimax-m3.1-flash as the default', () => {
         const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('minimax-m2.7');
+        expect(provider.getDefaultModel()).toBe('minimax-m3.1-flash');
     });
 
     it('list() flattens canonical ids and aliases', () => {
@@ -136,21 +136,26 @@ describe('MiniMaxProvider model catalog', () => {
                 expect(ids).toContain(alias);
             }
         }
-        expect(ids).toContain('minimax-m2.7');
-        expect(ids).toContain('MiniMax-M2.7');
-        expect(ids).toContain('minimax/minimax-m2.7');
+        expect(ids).toContain('minimax-m3');
+        expect(ids).toContain('MiniMax-M3');
+        expect(ids).toContain('minimax/minimax-m3');
     });
 
-    it('uses MiniMax completion-token limits instead of the context window', () => {
-        for (const model of MINIMAX_MODELS) {
-            if (['minimax-m3', 'minimax-m3.1-flash'].includes(model.id)) {
-                expect(model.context).toBe(1_048_576);
-                expect(model.max_tokens).toBe(512_000);
-                continue;
-            }
-            expect(model.context).toBe(204_800);
-            expect(model.max_tokens).toBe(196_608);
+    it('uses the documented context and output limits', () => {
+        expect(MINIMAX_MODELS.find(
+            (model) => model.id === 'minimax-m4',
+        )).toMatchObject({ context: 1_000_000, max_tokens: 262_144 });
+        for (const model of MINIMAX_MODELS.filter(
+            (model) => model.id !== 'minimax-m4',
+        )) {
+            expect(model.context).toBe(1_048_576);
+            expect(model.max_tokens).toBe(512_000);
         }
+    });
+
+    it('omits retired M2 models and their aliases', () => {
+        const names = modelLookupNames(makeProvider().provider.models());
+        expect(names.some((name) => /minimax-m2/i.test(name))).toBe(false);
     });
 });
 
@@ -165,19 +170,22 @@ describe('MiniMaxProvider.complete request shape', () => {
         usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
 
-    it('sends the case-sensitive upstream MiniMax model id', async () => {
+    it.each([
+        ['minimax-m3', 'MiniMax-M3'],
+        ['minimax-m4', 'MiniMax-M4'],
+    ])('sends the case-sensitive upstream model id for %s', async (model, apiModel) => {
         const { provider } = makeProvider();
         createMock.mockResolvedValueOnce(baseCompletion);
 
         await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.7',
+                model,
                 messages: [{ role: 'user', content: 'hello' }],
             }),
         );
 
         const [args] = createMock.mock.calls[0]!;
-        expect(args.model).toBe('MiniMax-M2.7');
+        expect(args.model).toBe(apiModel);
         expect(args.messages).toEqual([{ role: 'user', content: 'hello' }]);
         expect(args.max_tokens).toBe(1000);
     });
@@ -188,18 +196,18 @@ describe('MiniMaxProvider.complete request shape', () => {
 
         await withTestActor(() =>
             provider.complete({
-                model: 'MiniMax-M2.7-highspeed',
+                model: 'MiniMax-M3.1-Flash',
                 messages: [{ role: 'user', content: 'hello' }],
             }),
         );
 
         expect(createMock.mock.calls[0]![0].model).toBe(
-            'MiniMax-M2.7-highspeed',
+            'MiniMax-M3.1-Flash',
         );
         expect(recordSpy).toHaveBeenCalledWith(
             expect.any(Object),
             expect.anything(),
-            'minimax:minimax-m2.7-highspeed',
+            'minimax:minimax-m3.1-flash',
             expect.any(Object),
         );
     });
@@ -219,7 +227,7 @@ describe('MiniMaxProvider.complete request shape', () => {
 
         await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.7',
+                model: 'minimax-m3',
                 messages: [{ role: 'user', content: 'hi' }],
                 tools,
                 tool_choice: { type: 'auto' },
@@ -243,7 +251,7 @@ describe('MiniMaxProvider.complete request shape', () => {
 
         await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.7',
+                model: 'minimax-m3',
                 messages: [{ role: 'user', content: 'hi' }],
                 tools: [
                     {
@@ -276,15 +284,15 @@ describe('MiniMaxProvider.complete request shape', () => {
 
         await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.1',
+                model: 'minimax-m3',
                 messages: [{ role: 'user', content: 'hi' }],
-                max_tokens: 200_000,
+                max_tokens: 600_000,
             }),
         );
 
         const [args] = createMock.mock.calls[0]!;
-        expect(args.model).toBe('MiniMax-M2.1');
-        expect(args.max_tokens).toBe(196_608);
+        expect(args.model).toBe('MiniMax-M3');
+        expect(args.max_tokens).toBe(512_000);
     });
 
     it('only sets stream_options.include_usage when streaming', async () => {
@@ -293,7 +301,7 @@ describe('MiniMaxProvider.complete request shape', () => {
 
         await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.7',
+                model: 'minimax-m3',
                 messages: [{ role: 'user', content: 'hi' }],
                 stream: false,
             }),
@@ -305,7 +313,7 @@ describe('MiniMaxProvider.complete request shape', () => {
         createMock.mockReturnValueOnce(asAsyncIterable([]));
         await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.7',
+                model: 'minimax-m3',
                 messages: [{ role: 'user', content: 'hi' }],
                 stream: true,
             }),
@@ -335,7 +343,7 @@ describe('MiniMaxProvider.complete output and metering', () => {
 
         const result = await withTestActor(() =>
             provider.complete({
-                model: 'minimax-m2.7',
+                model: 'minimax-m3',
                 messages: [{ role: 'user', content: 'hi' }],
             }),
         );
@@ -358,7 +366,7 @@ describe('MiniMaxProvider.complete output and metering', () => {
             cached_tokens: 10,
         });
         expect(actor).toBe(SYSTEM_ACTOR);
-        expect(prefix).toBe('minimax:minimax-m2.7');
+        expect(prefix).toBe('minimax:minimax-m3');
         expect(overrides).toEqual({
             prompt_tokens: 90 * 30,
             completion_tokens: 50 * 120,
@@ -429,7 +437,7 @@ describe('MiniMaxProvider.complete output and metering', () => {
         await expect(
             withTestActor(() =>
                 provider.complete({
-                    model: 'minimax-m2.7',
+                    model: 'minimax-m3',
                     messages: [{ role: 'user', content: 'boom' }],
                 }),
             ),

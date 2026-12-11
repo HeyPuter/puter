@@ -74,7 +74,7 @@ const cases: Case[] = [
         name: 'Moonshot Highspeed',
         env: 'PUTER_TEST_AI_MOONSHOT_API_KEY',
         provider: 'moonshotai',
-        model: 'kimi-k3.1-pro',
+        model: 'kimi-k2.7-code',
         build: (key) =>
             new MoonshotProvider({ apiKey: key }, makeMeteringStub()),
     },

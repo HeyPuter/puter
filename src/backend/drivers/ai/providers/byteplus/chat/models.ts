@@ -75,6 +75,14 @@ const SEED_2_0_LONG_PROMPT = {
 // left out of `modalities` to keep metering honest.
 export const BYTEPLUS_MODELS: IChatModel[] = [
     bytePlusModel(
+        'glm-5-4-261123',
+        'GLM-5.4',
+        1_000 * K,
+        128 * K,
+        usdPerMToken(1.4, 4.4, 0.26),
+        { input: ['text', 'image'] },
+    ),
+    bytePlusModel(
         'deepseek-v4-1-flash-261017',
         'DeepSeek V4.1 Flash 1017',
         1_024 * K,

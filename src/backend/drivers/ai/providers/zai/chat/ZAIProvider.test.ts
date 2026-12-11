@@ -209,7 +209,7 @@ describe('ZAIProvider model catalog', () => {
         });
     });
 
-    it('advertises image input, and no video or file input, only on the GLM-5.3 flash models', async () => {
+    it('advertises image input on GLM-5.4 and the GLM-5.3 flash models', async () => {
         const { provider } = makeProvider();
         const models = await provider.models();
 
@@ -217,6 +217,7 @@ describe('ZAIProvider model catalog', () => {
             .filter((m) => modelSupportsModality(m, 'image'))
             .map((m) => m.id);
         expect(imageIds).toEqual([
+            'glm-5.4',
             'glm-5.3-flashx-legal',
             'glm-5.3-flash',
             'glm-5.3-flashx',
@@ -228,7 +229,7 @@ describe('ZAIProvider model catalog', () => {
         }
     });
 
-    it('passes the driver input gate for a puter.js image message on the flash models only', async () => {
+    it('passes the driver image input gate for GLM-5.4 and the flash models', async () => {
         const { provider } = makeProvider();
         const models = await provider.models();
         // The SDK image overload omits an explicit part type.
@@ -249,6 +250,7 @@ describe('ZAIProvider model catalog', () => {
                     modality,
                 ),
             );
+        expect(accepts('glm-5.4')).toBe(true);
         expect(accepts('glm-5.3-flash')).toBe(true);
         expect(accepts('glm-5.3-flashx')).toBe(true);
         expect(accepts('glm-5.3')).toBe(false);
@@ -607,6 +609,27 @@ describe('ZAIProvider model resolution', () => {
         ],
         usage: { prompt_tokens: 1, completion_tokens: 1 },
     };
+
+    it('resolves the GLM-5.4 canonical id', async () => {
+        const model = 'glm-5.4';
+        const { provider } = makeProvider();
+        createMock.mockResolvedValueOnce(baseCompletion);
+
+        await withTestActor(() =>
+            provider.complete({
+                model,
+                messages: [{ role: 'user', content: 'hi' }],
+            }),
+        );
+
+        expect(createMock.mock.calls[0]![0].model).toBe(model);
+        expect(recordSpy).toHaveBeenCalledWith(
+            expect.any(Object),
+            expect.anything(),
+            `zai:${model}`,
+            expect.any(Object),
+        );
+    });
 
     it('resolves an alias to its canonical id (alias rewriting)', async () => {
         const { provider } = makeProvider();

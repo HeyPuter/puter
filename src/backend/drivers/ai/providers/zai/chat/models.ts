@@ -51,6 +51,14 @@ const textModel = (
 // Hardcoded from live Z.AI /models and https://docs.z.ai/guides/overview/pricing.
 export const ZAI_MODELS: IChatModel[] = [
     textModel(
+        'glm-5.4',
+        'GLM-5.4',
+        1_000 * K,
+        128 * K,
+        usdPerMToken(1.4, 4.4, 0.26),
+        imageInput,
+    ),
+    textModel(
         'glm-5.3-flashx-legal',
         'GLM-5.3-FlashX Legal',
         1_000 * K,

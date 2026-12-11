@@ -43,6 +43,28 @@ const cost = (id: string, params: Partial<IGenerateParams>, seconds = 12.5) => {
 };
 
 describe('priced Replicate catalog', () => {
+    it.each([
+        ['1K', 3.36],
+        ['2K', 5.04],
+        ['4K', 11.34],
+        ['8K', 34.02],
+    ])('prices Nano Banana 3 at %s and accepts native editing options', (quality, cents) => {
+        const model = getModel('google/nano-banana-3');
+        const params = {
+            prompt,
+            quality,
+            input_image: image,
+            providerOptions: { transparentBackground: true, thinkingLevel: 'minimal' },
+        };
+        expect(buildCatalogInput(model, params)).toMatchObject({
+            resolution: quality,
+            image_input: [image],
+            transparent_background: true,
+            thinking_level: 'minimal',
+        });
+        expect(cost(model.id, params)).toBeCloseTo(Number(cents) * 1_000_000);
+    });
+
     it.each(
         ADDITIONAL_REPLICATE_IMAGE_MODELS.map(
             (model) => [model.id, model] as const,

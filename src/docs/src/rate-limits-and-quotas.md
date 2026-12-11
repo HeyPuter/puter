@@ -129,6 +129,8 @@ GPT-6.2 Astra, GPT-6.2 Sol, and GPT-6.1 Terra have a 1,050,000-token context win
 
 Gemini 4 Carbon, Gemini 4 Hydrogen and Gemini 4 Neon accept text and images within a shared 1,048,576-token window and generate up to 65,536 tokens, including thinking.
 
+MiniMax M4 has a 1,000,000-token context window and generates up to 262,144 tokens. GLM-5.4 on Z.ai, BytePlus and Mistral has a 1,000,000-token context window and generates up to 128,000 tokens.
+
 A `gemini-4-argon` or `gemini-4-carbon` response that isn't streamed is capped at 32,768 output tokens, and a larger `max_tokens` is lowered to that cap. Streaming uses the model-directory limit.
 
 Text-to-speech calls to AWS Polly, OpenAI, ElevenLabs, xAI, Speechify and Gemini time out after 2 minutes. xAI speech-to-text and voice-changer calls time out after 10 minutes, upload included. A call that times out before any audio or transcript comes back fails with `504 upstream_timeout`. A text-to-speech call to AWS Polly, OpenAI, ElevenLabs, xAI or Speechify that times out isn't charged. For Gemini, the 2 minutes cover the whole reply, audio included. For AWS Polly, the 2 minutes end when the response starts, and audio that stops arriving after that has no timeout. When no `voice` is given, AWS Polly looks one up first, and that lookup has its own 2-minute timeout.
@@ -232,10 +234,10 @@ A web search is metered at a flat per-request rate in addition to the tokens it 
 | All | Up to 16 reference images; more fails with `bad_request`. A reference given as a URL is fetched with a 30-second timeout and capped at 30 MB. |
 | xAI | Up to 5 reference images; more fails with `bad_request`. |
 | Together | Image routes are excluded because they require third-party data sharing; generation fails before any upstream call. |
-| Cloudflare | Output dimensions are clamped per side: FLUX.2 256–1920; Lucid Origin 64–2500; Phoenix 64–2048; SDXL and Inpainting 256–2048. Schnell is fixed at 1024×1024. One reference image on FLUX.2 and Inpainting models. Steps: Schnell 1–8; Lucid Origin 1–40; Phoenix and FLUX.2 Dev 1–50; Klein exactly 4; SDXL and Inpainting 1–20. A call times out after 5 minutes and fails with `504 upstream_timeout`. A reply over 64 MiB fails with `502 upstream_failed`. Neither is charged. |
+| Cloudflare | Output dimensions are clamped per side: FLUX.2 256–1920; Lucid Origin 64–2500; Phoenix 64–2048. Schnell is fixed at 1024×1024. One reference image on FLUX.2 models. Steps: Schnell 1–8; Lucid Origin 1–40; Phoenix and FLUX.2 Dev 1–50; Klein exactly 4. A call times out after 5 minutes and fails with `504 upstream_timeout`. A reply over 64 MiB fails with `502 upstream_failed`. Neither is charged. |
 | Replicate | At most 10 references, or the model's lower limit; FLUX 1.1 Pro accepts one. Each fetched reference is capped at 30 MB. Riverflow accepts at most two fonts. Native options follow each model's schema. For other models with width/height controls, dimensions round to multiples of 8 and clamp to the schema bounds (64–4096 per side if none are given). A call has 10 minutes for its predictions, which are polled every 2 seconds. A prediction that a model's safety checker rejects is run again up to two more times when no `seed` is set. Cancellation cleanup polls for up to 30 seconds, plus an in-flight request. Network timeouts: 90 seconds for creation, 30 seconds for other requests. |
 | BytePlus | Pro: 10 references; other Seedream models: 14. |
-| Gemini | A call times out after 5 minutes and fails with `504 upstream_timeout`. It isn't charged. |
+| Gemini | Nano Banana 3 supports 1K, 2K, 4K and 8K output. A call times out after 5 minutes and fails with `504 upstream_timeout`. It isn't charged. |
 | BytePlus explicit output size | Pro: 921,600–4,624,220 total pixels. Lite and 4.5: 3,686,400–16,777,216. 4.0: 921,600–16,777,216. All require integer dimensions and an aspect ratio between 1:16 and 16:1. Sizes under 921,600 total pixels are treated as aspect-ratio hints, not exact sizes. |
 
 See [`txt2img()`](/AI/txt2img) for provider-specific options and supported models.
