@@ -3270,7 +3270,7 @@ export class UIModule extends EventListener {
      */
     authenticateWithPuter () {
         if ( this.env !== 'web' ) {
-            return;
+            return Promise.resolve();
         }
 
         // The GUI that opened this tab may be about to hand over a token.

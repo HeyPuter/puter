@@ -216,6 +216,13 @@ describe('dialogs the desktop shows for an app', () => {
         await reply({ granted: 'yes' });
         await expect(result).resolves.toBe(false);
     });
+
+    it('authenticateWithPuter() resolves in a Puter app', async () => {
+        const ui = makeUI();
+        const result = ui.authenticateWithPuter();
+
+        await expect(result).resolves.toBeUndefined();
+    });
 });
 
 describe('desktop features an app can ask for', () => {
@@ -552,8 +559,11 @@ describe('environments with no desktop to ask', () => {
         expect(hostPostMessage).not.toHaveBeenCalled();
     });
 
-    it('authenticateWithPuter() does nothing outside a website', () => {
-        expect(makeUI().authenticateWithPuter()).toBeUndefined();
+    it('authenticateWithPuter() resolves without a prompt outside a website', async () => {
+        const ui = makeUI({ env: 'gui' });
+
+        await expect(ui.authenticateWithPuter()).resolves.toBeUndefined();
+        expect(hostPostMessage).not.toHaveBeenCalled();
     });
 
     it('showFeedbackDialog() resolves false in a worker', async () => {
