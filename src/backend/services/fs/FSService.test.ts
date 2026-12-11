@@ -6203,6 +6203,193 @@ describe('FSService copy', () => {
     });
 });
 
+describe('FSService copies racing onto one destination', () => {
+    let user: TestUser;
+    beforeAll(async () => {
+        user = await makeUser();
+    });
+
+    const seedTree = async (root: string, content: string) => {
+        for (const dir of ['', '/assets', '/icons']) {
+            await fs.mkdir(user.userId, {
+                path: `${user.home}/Documents/${root}${dir}`,
+                createMissingParents: true,
+            });
+            for (const name of ['a.txt', 'b.txt', 'c.txt']) {
+                await writeFile(
+                    user,
+                    `${user.home}/Documents/${root}${dir}/${name}`,
+                    content,
+                );
+            }
+        }
+    };
+
+    const treeUnder = async (path: string): Promise<string[]> => {
+        const root = (await entryAt(user, path))!;
+        const found: string[] = [];
+        let level = [root];
+        while (level.length > 0) {
+            const children = await server.stores.fsEntry.listChildrenOfParents(
+                level,
+                { limit: 1000 },
+            );
+            found.push(
+                ...children.map((entry) =>
+                    entry.path.slice(root.path.length),
+                ),
+            );
+            level = children.filter((entry) => entry.isDir);
+        }
+        return found.sort();
+    };
+
+    it('runs two overwriting directory copies one after the other', async () => {
+        await seedTree('race-src', 'new');
+        await seedTree('race-dst/race-src', 'old');
+        const source = (await entryAt(user, '/Documents/race-src'))!;
+        const destinationParent = (await entryAt(user, '/Documents/race-dst'))!;
+
+        const copy = () =>
+            fs.copy(user.userId, {
+                source,
+                destinationParent,
+                overwrite: true,
+            });
+
+        // Hold the first copy after it removed the old tree, where a second
+        // one would find no destination and start writing its own.
+        const store = server.stores.fsEntry;
+        const insert = store.createNonFileEntry.bind(store);
+        let reached = () => {};
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (reached = resolve));
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const spy = vi
+            .spyOn(store, 'createNonFileEntry')
+            .mockImplementation(async (...args: Parameters<typeof insert>) => {
+                if (spy.mock.calls.length === 1) {
+                    reached();
+                    await gate;
+                }
+                return insert(...args);
+            });
+
+        let outcomes: PromiseSettledResult<unknown>[];
+        try {
+            const first = copy();
+            await held;
+            const second = copy();
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            expect(spy).toHaveBeenCalledTimes(1);
+            release();
+            outcomes = await Promise.allSettled([first, second]);
+        } finally {
+            release();
+            spy.mockRestore();
+        }
+
+        expect(outcomes.map((outcome) => outcome.status)).toEqual([
+            'fulfilled',
+            'fulfilled',
+        ]);
+        expect(await treeUnder('/Documents/race-dst/race-src')).toEqual(
+            await treeUnder('/Documents/race-src'),
+        );
+        const leaf = await entryAt(
+            user,
+            '/Documents/race-dst/race-src/icons/c.txt',
+        );
+        expect(await readBack(leaf!)).toBe('new');
+    });
+
+    it('lets a copy that keeps both run while the destination is held', async () => {
+        await seedTree('both-src', 'x');
+        const source = (await entryAt(user, '/Documents/both-src'))!;
+        const destinationParent = (await entryAt(user, '/Documents'))!;
+        const redis = server.clients.redis as unknown as {
+            set: (key: string, value: string) => Promise<unknown>;
+            del: (key: string) => Promise<number>;
+        };
+        const key = `fs:copy:${destinationParent.uuid}:both-src`;
+        await redis.set(key, 'another-copy');
+        try {
+            const copied = await fs.copy(user.userId, {
+                source,
+                destinationParent,
+                dedupeName: true,
+            });
+            expect(copied.name).toBe('both-src (1)');
+        } finally {
+            await redis.del(key);
+        }
+    });
+
+    it('answers 409 when the destination stays held by another copy', async () => {
+        await seedTree('held-src', 'x');
+        const source = (await entryAt(user, '/Documents/held-src'))!;
+        const destinationParent = (await entryAt(user, '/Desktop'))!;
+        const redis = server.clients.redis as unknown as {
+            set: (key: string, value: string) => Promise<unknown>;
+            del: (key: string) => Promise<number>;
+        };
+        const key = `fs:copy:${destinationParent.uuid}:held-src`;
+        await redis.set(key, 'another-copy');
+
+        vi.useFakeTimers({ toFake: ['setTimeout'] });
+        try {
+            const pending = caught(() =>
+                fs.copy(user.userId, {
+                    source,
+                    destinationParent,
+                    overwrite: true,
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(10_000);
+            const refused = await pending;
+            expect(refused.statusCode).toBe(409);
+            expect(refused.legacyCode).toBe('conflict');
+        } finally {
+            vi.useRealTimers();
+            await redis.del(key);
+        }
+        expect(await entryAt(user, '/Desktop/held-src')).toBeNull();
+    });
+
+    // SQLite declares no foreign keys on `fsentries`, so the refusal MySQL
+    // gives a row whose parent is gone is forced here.
+    it('answers 409 when a directory the copy is filling was deleted', async () => {
+        await seedTree('gone-src', 'x');
+        const source = (await entryAt(user, '/Documents/gone-src'))!;
+        const destinationParent = (await entryAt(user, '/Desktop'))!;
+        const store = server.stores.fsEntry;
+        const insert = store.createNonFileEntry.bind(store);
+        let calls = 0;
+        const spy = vi
+            .spyOn(store, 'createNonFileEntry')
+            .mockImplementation(async (...args: Parameters<typeof insert>) => {
+                calls += 1;
+                // The first row is the copy's own root.
+                if (calls === 1) return insert(...args);
+                throw Object.assign(
+                    new Error('Cannot add or update a child row'),
+                    { code: 'ER_NO_REFERENCED_ROW_2', errno: 1452 },
+                );
+            });
+
+        let refused: HttpError;
+        try {
+            refused = await caught(() =>
+                fs.copy(user.userId, { source, destinationParent }),
+            );
+        } finally {
+            spy.mockRestore();
+        }
+        expect(refused.statusCode).toBe(409);
+        expect(refused.legacyCode).toBe('conflict');
+    });
+});
+
 describe('FSService copy event dispatch', () => {
     let eventsServer: PuterServer;
     let eventsFs: FSService;
