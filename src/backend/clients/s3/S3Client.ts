@@ -32,9 +32,10 @@ import { NodeHttpHandler } from '@smithy/node-http-handler';
 import type { FauxqsServer } from 'fauxqs';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
-import { IncomingMessage } from 'node:http';
-import type { AgentOptions } from 'node:https';
+import { Agent as HttpAgent, IncomingMessage } from 'node:http';
+import { Agent as HttpsAgent, type AgentOptions } from 'node:https';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import type { IConfig } from '../../types';
 import { nativeImport } from '../../util/nativeImport.js';
 import { PuterClient } from '../types';
@@ -73,11 +74,52 @@ const AGENT_OPTIONS: AgentOptions = {
  */
 export const S3_BODY_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 
+/** Connect, and the wait for a response once a request has been sent. */
+const S3_SOCKET_TIMEOUT_MS = 5000;
+
+/**
+ * How long a streamed request body may go without data. The caller feeds it, so
+ * a slow one must not be read as the store failing. S3 gives up on a request
+ * idle for about 20 s, so this ends first.
+ */
+export const S3_UPLOAD_BODY_IDLE_TIMEOUT_MS = 15 * 1000;
+
+/** Name of the error a streamed upload fails with when its source went idle. */
+export const UPLOAD_BODY_STALLED = 'UploadBodyStalled';
+
+const namedError = (name: string, message: string, cause?: unknown): Error =>
+    Object.assign(new Error(message, { cause }), { name });
+
+type HandleArgs = Parameters<NodeHttpHandler['handle']>;
+type HandleResult = Awaited<ReturnType<NodeHttpHandler['handle']>>;
+
 class ObjectStoreHttpHandler extends NodeHttpHandler {
-    override async handle(
-        ...args: Parameters<NodeHttpHandler['handle']>
-    ): ReturnType<NodeHttpHandler['handle']> {
-        const result = await super.handle(...args);
+    #streamedUploads: NodeHttpHandler;
+
+    constructor() {
+        // One pool for both handlers; plain-HTTP endpoints get the same limits.
+        const agents = {
+            httpAgent: new HttpAgent(AGENT_OPTIONS),
+            httpsAgent: new HttpsAgent(AGENT_OPTIONS),
+        };
+        super({ socketTimeout: S3_SOCKET_TIMEOUT_MS, ...agents });
+        this.#streamedUploads = new NodeHttpHandler({
+            connectionTimeout: S3_SOCKET_TIMEOUT_MS,
+            socketTimeout: S3_UPLOAD_BODY_IDLE_TIMEOUT_MS,
+            ...agents,
+        });
+    }
+
+    override async handle(...args: HandleArgs): Promise<HandleResult> {
+        const [request, options] = args;
+        const result =
+            request.body instanceof Readable
+                ? await this.#handleStreamedUpload(
+                      request,
+                      request.body,
+                      options,
+                  )
+                : await super.handle(...args);
         const body: unknown = result.response.body;
         // The pool puts its idle timeout back when the connection is released.
         if (body instanceof IncomingMessage && !body.complete) {
@@ -85,15 +127,79 @@ class ObjectStoreHttpHandler extends NodeHttpHandler {
         }
         return result;
     }
+
+    /**
+     * The longer idle allowance covers the body only: once it has ended, the
+     * response is due within the usual socket timeout.
+     */
+    async #handleStreamedUpload(
+        request: HandleArgs[0],
+        body: Readable,
+        options: HandleArgs[1],
+    ): Promise<HandleResult> {
+        const startedAt = Date.now();
+        const responseWait = new AbortController();
+        const signals = [responseWait.signal];
+        if (options?.abortSignal instanceof AbortSignal) {
+            signals.push(options.abortSignal);
+        }
+        let responseTimer: NodeJS.Timeout | undefined;
+        const onBodyEnd = () => {
+            responseTimer = setTimeout(
+                () => responseWait.abort(),
+                S3_SOCKET_TIMEOUT_MS,
+            );
+        };
+        body.once('end', onBodyEnd);
+        try {
+            return await this.#streamedUploads.handle(request, {
+                ...options,
+                abortSignal: AbortSignal.any(signals),
+            });
+        } catch (error) {
+            if (responseWait.signal.aborted) {
+                throw namedError(
+                    'TimeoutError',
+                    `No response within ${S3_SOCKET_TIMEOUT_MS} ms of the upload body ending`,
+                    error,
+                );
+            }
+            // The handler's own idle timeout carries no `code`, and only it
+            // waits this long. Bytes still buffered mean the store stopped
+            // reading, which is not the source's doing.
+            const failure = error as { name?: unknown; code?: unknown } | null;
+            if (
+                failure?.name === 'TimeoutError' &&
+                failure.code === undefined &&
+                Date.now() - startedAt >= S3_UPLOAD_BODY_IDLE_TIMEOUT_MS &&
+                !body.readableEnded &&
+                body.readableLength === 0
+            ) {
+                throw namedError(
+                    UPLOAD_BODY_STALLED,
+                    `Upload body sent no data for ${S3_UPLOAD_BODY_IDLE_TIMEOUT_MS} ms`,
+                    error,
+                );
+            }
+            throw error;
+        } finally {
+            clearTimeout(responseTimer);
+            body.off('end', onBodyEnd);
+        }
+    }
+
+    override destroy(): void {
+        this.#streamedUploads.destroy();
+        super.destroy();
+    }
 }
 
-/** One connection pool per client; plain-HTTP endpoints get the same limits. */
-const createRequestHandler = () =>
-    new ObjectStoreHttpHandler({
-        socketTimeout: 5000,
-        httpAgent: AGENT_OPTIONS,
-        httpsAgent: AGENT_OPTIONS,
-    });
+/**
+ * The request handler every object-store client uses: its own connection pool
+ * of `AGENT_OPTIONS.maxSockets`, with the timeouts above.
+ */
+export const createObjectStoreRequestHandler = () =>
+    new ObjectStoreHttpHandler();
 
 type CredentialChain = ReturnType<typeof fromNodeProviderChain>;
 
@@ -283,7 +389,7 @@ export class S3Client extends PuterClient {
             // retry where S3's 301 says the bucket actually lives.
             followRegionRedirects: true,
             requestStreamBufferSize: 32 * 1024,
-            requestHandler: createRequestHandler(),
+            requestHandler: createObjectStoreRequestHandler(),
             ...this.awsConfig,
         });
 
@@ -309,7 +415,7 @@ export class S3Client extends PuterClient {
         const client = new AwsS3Client({
             region,
             requestStreamBufferSize: 32 * 1024,
-            requestHandler: createRequestHandler(),
+            requestHandler: createObjectStoreRequestHandler(),
             ...this.presignAwsConfig,
         });
 

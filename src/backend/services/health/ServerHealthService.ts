@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { describeInFlightRequests } from '../../core/http/inFlightRequests';
 import { PuterService } from '../types';
 import type { SocketService } from '../socket/SocketService';
 import { kv } from '../../util/kvSingleton';
@@ -99,6 +100,8 @@ interface LoopStalls {
     /** Time blocked beyond the timer's interval, summed over every stall. */
     totalMs: number;
     longestMs: number;
+    /** Requests in flight as the longest stall ended; empty when none. */
+    inFlight: string;
 }
 
 /**
@@ -111,15 +114,22 @@ const watchLoopStalls = (): (() => LoopStalls) => {
     let lastTick = startedAt;
     let totalMs = 0;
     let longestMs = 0;
+    let inFlight = '';
     let expired = false;
     // Gaps under twice the interval are timer jitter, not a stall.
     const blockedIn = (gap: number) =>
         gap < LOOP_WATCH_INTERVAL_MS * 2 ? 0 : gap - LOOP_WATCH_INTERVAL_MS;
+    // Whatever blocked the loop has not answered yet on the tick that follows.
+    const record = (blocked: number) => {
+        if (blocked <= longestMs) return;
+        longestMs = blocked;
+        inFlight = describeInFlightRequests();
+    };
     const timer = setInterval(() => {
         const now = Date.now();
         const blocked = blockedIn(now - lastTick);
         totalMs += blocked;
-        longestMs = Math.max(longestMs, blocked);
+        record(blocked);
         lastTick = now;
         // A probe that never settles must not leave this running.
         if (now - startedAt > CHECK_TIMEOUT_MS) {
@@ -131,15 +141,13 @@ const watchLoopStalls = (): (() => LoopStalls) => {
     return () => {
         clearInterval(timer);
         const open = expired ? 0 : blockedIn(Date.now() - lastTick);
-        return {
-            totalMs: totalMs + open,
-            longestMs: Math.max(longestMs, open),
-        };
+        record(open);
+        return { totalMs: totalMs + open, longestMs, inFlight };
     };
 };
 
-const describeStalls = ({ totalMs, longestMs }: LoopStalls): string =>
-    `event loop blocked ${totalMs}ms total, longest ${longestMs}ms`;
+const describeStalls = ({ totalMs, longestMs, inFlight }: LoopStalls): string =>
+    `event loop blocked ${totalMs}ms total, longest ${longestMs}ms${inFlight ? `; ${inFlight}` : ''}`;
 
 type CheckFn = () => Promise<unknown> | unknown;
 

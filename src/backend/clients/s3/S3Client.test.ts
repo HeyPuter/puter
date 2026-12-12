@@ -18,7 +18,7 @@
  * [https://www.gnu.org/licenses/](https://www.gnu.org/licenses/).
  */
 
-import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -28,11 +28,14 @@ import {
     type Server as TcpServer,
 } from 'node:net';
 import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
 import {
     S3_BODY_IDLE_TIMEOUT_MS,
+    S3_UPLOAD_BODY_IDLE_TIMEOUT_MS,
+    UPLOAD_BODY_STALLED,
     S3_IDLE_SOCKET_TIMEOUT_MS,
     S3Client,
     withPresignHeadroom,
@@ -761,4 +764,114 @@ describe('S3Client — streaming a response body', () => {
         expect(requests).toBe(2);
         expect(Date.now() - started).toBeLessThan(S3_BODY_IDLE_TIMEOUT_MS);
     }, 15_000);
+});
+
+describe('S3Client — streaming a request body', () => {
+    let server: Server;
+    let client: S3Client;
+    let received = '';
+    let respond: (res: import('node:http').ServerResponse) => void;
+
+    beforeEach(async () => {
+        received = '';
+        respond = (res) => res.writeHead(200, { ETag: '"etag"' }).end();
+        server = createServer((req, res) => {
+            req.on('data', (chunk: Buffer) => (received += chunk.toString()));
+            req.on('end', () => respond(res));
+            req.on('error', () => undefined);
+        });
+        await new Promise<void>((resolve) =>
+            server.listen(0, '127.0.0.1', resolve),
+        );
+        const { port } = server.address() as AddressInfo;
+        client = new S3Client({
+            port: 0,
+            extensions: [],
+            s3: {
+                s3Config: {
+                    endpoint: `http://127.0.0.1:${port}`,
+                    accessKeyId: 'fakeAccessKeyId',
+                    secretAccessKey: 'fakeSecretAccessKey',
+                    region: 'us-west-2',
+                    forcePathStyle: true,
+                },
+            },
+        } as unknown as IConfig);
+        await client.onServerStart();
+    });
+
+    afterEach(async () => {
+        await client.onServerShutdown();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    /** A source that sends half its bytes, then the rest after `pauseMs`. */
+    const pausedBody = (pauseMs: number | null) =>
+        Readable.from(
+            (async function* () {
+                yield Buffer.from('hello');
+                if (pauseMs === null) await new Promise(() => undefined);
+                else await new Promise((r) => setTimeout(r, pauseMs));
+                yield Buffer.from('world');
+            })(),
+        );
+
+    const put = (body: Readable | Buffer) =>
+        client.get().send(
+            new PutObjectCommand({
+                Bucket: 'bucket',
+                Key: 'a.bin',
+                Body: body,
+                ContentLength: 10,
+            }),
+        );
+
+    it('keeps an upload whose source pauses for longer than the socket timeout', async () => {
+        await put(pausedBody(6_000));
+
+        expect(received).toContain('helloworld');
+    }, 15_000);
+
+    it('fails an upload whose source stops sending as a stalled body', async () => {
+        const started = Date.now();
+        const body = pausedBody(null);
+        try {
+            await expect(put(body)).rejects.toMatchObject({
+                name: UPLOAD_BODY_STALLED,
+            });
+        } finally {
+            body.destroy();
+        }
+        expect(Date.now() - started).toBeGreaterThanOrEqual(
+            S3_UPLOAD_BODY_IDLE_TIMEOUT_MS - 500,
+        );
+    }, 30_000);
+
+    it('still gives up on a response that does not follow a streamed body in time', async () => {
+        respond = () => undefined;
+        const started = Date.now();
+
+        await expect(put(pausedBody(0))).rejects.toMatchObject({
+            name: 'TimeoutError',
+        });
+        expect(Date.now() - started).toBeLessThan(
+            S3_UPLOAD_BODY_IDLE_TIMEOUT_MS,
+        );
+    }, 30_000);
+
+    it('still gives up on a response to a buffered body within the socket timeout', async () => {
+        let requests = 0;
+        respond = (res) => {
+            requests++;
+            if (requests > 1) res.writeHead(200, { ETag: '"etag"' }).end();
+        };
+        const started = Date.now();
+
+        await put(Buffer.from('helloworld'));
+        expect(requests).toBe(2);
+        expect(Date.now() - started).toBeLessThan(
+            S3_UPLOAD_BODY_IDLE_TIMEOUT_MS,
+        );
+    }, 30_000);
 });

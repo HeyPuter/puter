@@ -30,9 +30,11 @@ import type { IConfig } from '../../types.js';
 import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
+    SIGNED_UPLOAD_CONCURRENCY,
     isMissingObjectError,
     isRejectedPartsError,
     S3ObjectStore,
+    UploadBodyStalledError,
 } from './S3ObjectStore.js';
 
 // ── Harness ─────────────────────────────────────────────────────────
@@ -909,6 +911,73 @@ describe('S3ObjectStore upload sizing', () => {
                 .filter((command) => command.name === 'UploadPartCommand')
                 .map((part) => part.input.ContentLength),
         ).toEqual([8, 8]);
+    });
+});
+
+describe('S3ObjectStore telling a stalled upload body from a store failure', () => {
+    const named = (name: string) =>
+        Object.assign(new Error(name), { name, Code: name });
+    const failing = (commandName: string, error: Error, limits = 100) =>
+        makeFakeStore({
+            maxSingleUploadSize: limits,
+            partSize: 4,
+            respond: (command) => {
+                if (command.name === commandName) throw error;
+                if (command.name === 'CreateMultipartUploadCommand') {
+                    return { UploadId: 'upload-1' };
+                }
+                return { ETag: 'etag' };
+            },
+        }).store;
+    const upload = (fake: S3ObjectStore, body: Readable | Buffer) =>
+        fake.uploadFromServer(
+            {
+                bucket,
+                objectKey: 'k',
+                contentType: 'text/plain',
+                body,
+                ...(body instanceof Readable ? { sizeHint: 10 } : {}),
+            },
+            region,
+        );
+    const streamed = () => Readable.from([Buffer.from('0123456789')]);
+
+    it('reports the stall of a body streamed into a single upload', async () => {
+        const stall = named('UploadBodyStalled');
+        const failure = upload(failing('PutObjectCommand', stall), streamed());
+
+        await expect(failure).rejects.toBeInstanceOf(UploadBodyStalledError);
+        await expect(failure).rejects.toMatchObject({ cause: stall });
+    });
+
+    it('leaves a timeout the store answers a streamed single upload with', async () => {
+        const timeout = named('RequestTimeout');
+
+        await expect(
+            upload(failing('PutObjectCommand', timeout), streamed()),
+        ).rejects.toBe(timeout);
+    });
+
+    it('leaves the same failure on a body the server holds', async () => {
+        const stall = named('UploadBodyStalled');
+
+        await expect(
+            upload(failing('PutObjectCommand', stall), Buffer.from('0123')),
+        ).rejects.toBe(stall);
+    });
+
+    it.each([
+        'CreateMultipartUploadCommand',
+        'UploadPartCommand',
+        'CompleteMultipartUploadCommand',
+    ])('leaves a timeout from %s on a streamed payload', async (command) => {
+        for (const name of ['RequestTimeout', 'UploadBodyStalled']) {
+            const error = named(name);
+
+            await expect(
+                upload(failing(command, error, 4), streamed()),
+            ).rejects.toBe(error);
+        }
     });
 });
 
@@ -1835,5 +1904,77 @@ describe('S3ObjectStore request accounting', () => {
     it('tallies nothing outside a request', async () => {
         const key = `ops-${uuidv4()}`;
         await expect(putObject(key, 'hello')).resolves.not.toThrow();
+    });
+});
+
+describe('S3ObjectStore signing a full batch', () => {
+    const BATCH = 500;
+
+    it('opens a bounded number of multipart uploads at once, in request order', async () => {
+        let inFlight = 0;
+        let mostInFlight = 0;
+        const { store: fake, send } = makeFakeStore({
+            maxSingleUploadSize: 1,
+            realPresign: true,
+        });
+        send.mockImplementation(async (command: unknown) => {
+            inFlight++;
+            mostInFlight = Math.max(mostInFlight, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            inFlight--;
+            const { Key } = (command as { input: { Key: string } }).input;
+            return { UploadId: `upload-${Key}` };
+        });
+
+        const results = await fake.batchCreateSignedUploadUrls(
+            Array.from({ length: BATCH }, (_, i) => ({
+                bucket,
+                objectKey: `key-${i}`,
+                size: 100,
+                contentType: 'text/plain',
+                uploadMode: 'multipart' as const,
+                expiresInSeconds: 900,
+            })),
+            region,
+        );
+
+        expect(mostInFlight).toBe(SIGNED_UPLOAD_CONCURRENCY);
+        expect(results.map((result) => result.multipartUploadId)).toEqual(
+            Array.from({ length: BATCH }, (_, i) => `upload-key-${i}`),
+        );
+    });
+
+    it('signs no more than one wave of single uploads per event loop turn', async () => {
+        const { store: fake } = makeFakeStore({
+            maxSingleUploadSize: 1000,
+            realPresign: true,
+        });
+        const begun = new Set<number>();
+        let begunByFirstTurn = -1;
+        setImmediate(() => {
+            begunByFirstTurn = begun.size;
+        });
+
+        const results = await fake.batchCreateSignedUploadUrls(
+            Array.from({ length: BATCH }, (_, i) => ({
+                bucket,
+                objectKey: `key-${i}`,
+                size: 100,
+                // Read once per file, as its signing begins.
+                get contentType() {
+                    begun.add(i);
+                    return 'text/plain';
+                },
+                uploadMode: 'single' as const,
+                expiresInSeconds: 900,
+            })),
+            region,
+        );
+
+        expect(begunByFirstTurn).toBeGreaterThan(0);
+        expect(begunByFirstTurn).toBeLessThanOrEqual(SIGNED_UPLOAD_CONCURRENCY);
+        expect(results.map((result) => new URL(result.url!).pathname)).toEqual(
+            Array.from({ length: BATCH }, (_, i) => `/${bucket}/key-${i}`),
+        );
     });
 });

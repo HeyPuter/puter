@@ -26,6 +26,7 @@ import type { Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
+import { isMissingObjectError } from '../../stores/fs/S3ObjectStore.js';
 import { toPendingUploadSessionKey } from '../../stores/fs/pendingUploadSessionHelpers.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FSController } from './FSController.js';
@@ -2196,7 +2197,7 @@ describe('FSController.batchWrites (multipart)', () => {
         expect(await server.stores.fsEntry.getEntryByPath(real)).not.toBeNull();
     });
 
-    it('rejects a multipart body with no manifest', async () => {
+    it('rejects a multipart body whose file comes with no manifest', async () => {
         const { actor } = await makeUser();
         const { res } = makeRes();
         await expect(
@@ -2218,8 +2219,73 @@ describe('FSController.batchWrites (multipart)', () => {
             ),
         ).rejects.toMatchObject({
             statusCode: 400,
+            message: 'Batch write manifest must come before file content',
+        });
+    });
+
+    it('rejects a multipart body with neither manifest nor file', async () => {
+        const { actor } = await makeUser();
+        await expect(
+            withActor(actor, () =>
+                controller.batchWrites(
+                    makeMultipartReq(
+                        [{ kind: 'field', name: 'note', value: 'x' }],
+                        actor,
+                    ),
+                    makeRes().res,
+                ),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
             message: 'Batch write manifest is required',
         });
+    });
+
+    it('answers with the first failure when a later file fails differently', async () => {
+        const { actor, username } = await makeUser();
+        const upload = vi
+            .spyOn(server.services.fs, 'uploadPreparedBatchItem')
+            .mockRejectedValue(new Error('store is down'));
+
+        try {
+            await expect(
+                withActor(actor, () =>
+                    controller.batchWrites(
+                        makeMultipartReq(
+                            [
+                                {
+                                    kind: 'file',
+                                    name: 'file-0',
+                                    filename: 'a.txt',
+                                    content: 'early',
+                                },
+                                {
+                                    kind: 'field',
+                                    name: 'manifest',
+                                    value: manifestFor([
+                                        `/${username}/Documents/first-failure.txt`,
+                                    ]),
+                                },
+                                {
+                                    kind: 'file',
+                                    name: 'file-0',
+                                    filename: 'a.txt',
+                                    content: 'later',
+                                },
+                            ],
+                            actor,
+                        ),
+                        makeRes().res,
+                    ),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                message: 'Batch write manifest must come before file content',
+            });
+            expect(upload).toHaveBeenCalledTimes(1);
+        } finally {
+            upload.mockRestore();
+        }
     });
 
     it('rejects a manifest that is not valid JSON', async () => {
@@ -2754,6 +2820,124 @@ describe('FSController upload session access re-checks', () => {
                 await server.stores.fsEntry.getEntryByPath(target),
             ).toBeNull();
         }
+    });
+
+    /**
+     * A streamed batch whose file part arrives only after `betweenParts` has
+     * run, which is after the manifest was accepted.
+     */
+    const streamedBatchReq = (
+        actor: Actor,
+        path: string,
+        betweenParts: () => Promise<unknown>,
+    ): Request => {
+        const manifest = JSON.stringify({
+            items: [{ index: 0, fileMetadata: { path, size: 5 } }],
+        });
+        const stream = Readable.from(
+            (async function* () {
+                // The boundary after the manifest is what completes the field.
+                yield Buffer.from(
+                    `--${BOUNDARY}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${manifest}\r\n--${BOUNDARY}\r\n`,
+                );
+                await betweenParts();
+                yield Buffer.from(
+                    'Content-Disposition: form-data; name="file-0"; filename="a.bin"\r\n' +
+                        `Content-Type: application/octet-stream\r\n\r\nhello\r\n--${BOUNDARY}--\r\n`,
+                );
+            })(),
+        );
+        return Object.assign(stream, {
+            body: undefined,
+            query: {},
+            headers: {
+                'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+            },
+            actor,
+            user: { id: actor.user!.id!, username: actor.user!.username! },
+        }) as unknown as Request;
+    };
+
+    it('refuses a streamed batch whose share is revoked while its body arrives', async () => {
+        const { recipient, folder, revokeWrite } =
+            await shareWritableFolder('revoked-streamed');
+        const target = `${folder}/upload.bin`;
+        const cleanupSpy = vi.spyOn(
+            server.services.fs,
+            'cleanupPreparedBatchUploads',
+        );
+        // The last step of accepting the manifest.
+        const accepted = Promise.withResolvers<void>();
+        const assertAllowance =
+            server.services.fs.assertStorageAllowanceForPreparedBatch.bind(
+                server.services.fs,
+            );
+        const allowanceSpy = vi
+            .spyOn(server.services.fs, 'assertStorageAllowanceForPreparedBatch')
+            .mockImplementation(async (...args) => {
+                try {
+                    return await assertAllowance(...args);
+                } finally {
+                    accepted.resolve();
+                }
+            });
+
+        try {
+            await expect(
+                withActor(recipient.actor, () =>
+                    controller.batchWrites(
+                        streamedBatchReq(recipient.actor, target, async () => {
+                            await accepted.promise;
+                            await revokeWrite();
+                        }),
+                        makeRes().res,
+                    ),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 403,
+                legacyCode: 'access_denied',
+            });
+
+            expect(
+                await server.stores.fsEntry.getEntryByPath(target),
+            ).toBeNull();
+            const [, uploaded] = cleanupSpy.mock.calls[0]!;
+            expect(uploaded).toHaveLength(1);
+            const s3 = server.stores.s3Object;
+            await expect(
+                s3.headObjectSize(
+                    s3.resolveBucket(null),
+                    uploaded[0]!.objectKey,
+                    s3.resolveRegion(null),
+                ),
+            ).rejects.toSatisfy(isMissingObjectError);
+        } finally {
+            cleanupSpy.mockRestore();
+            allowanceSpy.mockRestore();
+        }
+    });
+
+    it('commits a streamed batch while the share stands', async () => {
+        const { recipient, folder } =
+            await shareWritableFolder('kept-streamed');
+        const target = `${folder}/upload.bin`;
+        const { res, captured } = makeRes();
+
+        await withActor(recipient.actor, () =>
+            controller.batchWrites(
+                streamedBatchReq(
+                    recipient.actor,
+                    target,
+                    async () => undefined,
+                ),
+                res,
+            ),
+        );
+
+        expect(captured.body).toHaveLength(1);
+        expect((await server.stores.fsEntry.getEntryByPath(target))?.size).toBe(
+            5,
+        );
     });
 
     it('still signs parts and completes while the share stands', async () => {

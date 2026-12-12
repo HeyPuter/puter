@@ -593,10 +593,16 @@ export class FSController extends PuterController {
         if (requestMode === 'multipart') {
             let parsedManifest: ParsedMultipartBatchManifest | null = null;
             let preparedBatch: PreparedBatchWrite | null = null;
+            let acceptedFileMetadata: FSEntryWriteInput[] = [];
             let manifestPreparationPromise: Promise<void> | null = null;
             let parseFailure: Error | null = null;
             const uploadPromises: Promise<UploadedBatchWriteItem | null>[] = [];
             const uploadedIndexes = new Set<number>();
+            // Prepared indexes whose upload reached the store. One that then
+            // failed may have been stored all the same.
+            const startedIndexes = new Set<number>();
+            let uploadFailure: unknown;
+            let stopWaitingForBody = (): void => undefined;
             // Manifest indexes are client-chosen and may skip values (an
             // ignored `.DS_Store`, or a sparse numbering). `prepareBatchWrites`
             // re-indexes by array position, so the two spaces have to be
@@ -716,6 +722,9 @@ export class FSController extends PuterController {
                                 ),
                                 { pathAlreadyNormalized: true },
                             );
+                            acceptedFileMetadata = activeManifestItems.map(
+                                (item) => item.fileMetadata,
+                            );
 
                             activeManifestItems.forEach((item, position) => {
                                 preparedIndexByManifestIndex.set(
@@ -748,6 +757,9 @@ export class FSController extends PuterController {
             });
 
             busboy.on('file', (fieldName, stream) => {
+                // Abandoning the body destroys the part being read with an
+                // error, whether or not an upload is reading it yet.
+                stream.on('error', () => undefined);
                 const currentFileOrder = fileOrderIndex;
                 fileOrderIndex++;
                 const uploadPromise = (async () => {
@@ -817,6 +829,7 @@ export class FSController extends PuterController {
                             preparedItem.guiMetadata,
                         );
 
+                        startedIndexes.add(preparedIndex);
                         return await this.services.fs.uploadPreparedBatchItem({
                             preparedBatch,
                             itemIndex: preparedIndex,
@@ -827,6 +840,8 @@ export class FSController extends PuterController {
                         if (!stream.readableEnded && !stream.destroyed) {
                             stream.resume();
                         }
+                        uploadFailure ??= error;
+                        stopWaitingForBody();
                         throw error;
                     }
                 })();
@@ -839,13 +854,51 @@ export class FSController extends PuterController {
                 void uploadPromise.catch(() => undefined);
             });
 
-            const parsingComplete = new Promise<void>((resolve, reject) => {
-                busboy.once('error', reject);
-                busboy.once('close', resolve);
+            // The batch is decided when the body is parsed, an upload fails,
+            // or the client goes away. Waiting on the parser alone would hold
+            // a request whose client stopped sending for as long as it stays
+            // connected.
+            const bodyHandled = new Promise<void>((resolve) => {
+                stopWaitingForBody = resolve;
             });
+            let bodyAbandoned = false;
+            busboy.on('error', (error) => {
+                if (!bodyAbandoned) failParse(error);
+                stopWaitingForBody();
+            });
+            busboy.once('close', stopWaitingForBody);
+            const onRequestClose = () => {
+                if (req.readableEnded) return;
+                failParse(
+                    new HttpError(
+                        400,
+                        'Request ended before the batch was complete',
+                        { legacyCode: 'bad_request' },
+                    ),
+                );
+                stopWaitingForBody();
+            };
+            req.once('close', onRequestClose);
 
             req.pipe(busboy);
-            await parsingComplete;
+            await bodyHandled;
+            req.off('close', onRequestClose);
+            if (req.complete === false) {
+                // The rest of this body may never come, and the connection
+                // cannot carry another request until it does.
+                res.setHeader('Connection', 'close');
+            }
+            if (!req.readableEnded) {
+                req.unpipe(busboy);
+                req.resume();
+            }
+            if (!busboy.destroyed) {
+                // Ends the parts still being read, so their uploads settle.
+                bodyAbandoned = true;
+                busboy.destroy(
+                    new Error('Batch write ended before its body did'),
+                );
+            }
             // A manifest that failed to parse never sets
             // `manifestPreparationPromise`, so surface the real reason
             // (invalid JSON, bad item index, duplicate index → 409) before
@@ -860,6 +913,7 @@ export class FSController extends PuterController {
             }
             if (!manifestPreparationPromise) {
                 await Promise.allSettled(uploadPromises);
+                if (uploadFailure) throw uploadFailure;
                 throw new HttpError(400, 'Batch write manifest is required', {
                     legacyCode: 'bad_request',
                 });
@@ -883,6 +937,7 @@ export class FSController extends PuterController {
                     await this.services.fs.cleanupPreparedBatchUploads(
                         preparedBatch,
                         uploadedItems,
+                        startedIndexes,
                     );
                 }
                 throw parseFailure;
@@ -901,10 +956,28 @@ export class FSController extends PuterController {
                 await this.services.fs.cleanupPreparedBatchUploads(
                     preparedBatch,
                     uploadedItems,
+                    startedIndexes,
                 );
-                throw failedUpload.reason instanceof Error
-                    ? failedUpload.reason
+                // The first to fail: the rest may only have failed because
+                // the body was abandoned.
+                const reason = uploadFailure ?? failedUpload.reason;
+                throw reason instanceof Error
+                    ? reason
                     : new Error('Failed to upload multipart batch item');
+            }
+
+            // The body arrives for as long as the client takes, so the access
+            // the manifest was accepted under is checked again before commit.
+            try {
+                await this.#assertBatchWriteAccess(req, acceptedFileMetadata, {
+                    pathAlreadyNormalized: true,
+                });
+            } catch (error) {
+                await this.services.fs.cleanupPreparedBatchUploads(
+                    preparedBatch,
+                    uploadedItems,
+                );
+                throw error;
             }
 
             const writeResponses =

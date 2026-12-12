@@ -33,6 +33,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Readable } from 'node:stream';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type {
     CopyObjectInput,
     DeleteObjectsInput,
@@ -46,6 +47,7 @@ import type {
     SignedUploadPart,
     SignedUploadResult,
 } from './s3Types.js';
+import { UPLOAD_BODY_STALLED } from '../../clients/s3/S3Client.js';
 import { asNumber } from '../../core/http/requestBody.js';
 import { recordStorageOps } from '../../core/storageOps.js';
 import { Span } from '../../util/span.js';
@@ -85,6 +87,39 @@ export function isIncompleteBodyError(err: unknown): boolean {
     const e = err as { name?: unknown; Code?: unknown };
     return e.name === 'IncompleteBody' || e.Code === 'IncompleteBody';
 }
+
+/**
+ * A body streamed straight into one PutObject stopped arriving. Thrown for no
+ * other request: every other upload request carries bytes the server holds.
+ */
+export class UploadBodyStalledError extends Error {
+    constructor(cause: unknown) {
+        super('Upload body stopped arriving', { cause });
+        this.name = 'UploadBodyStalledError';
+    }
+}
+
+/** Uploads one batch signs or opens at a time; a batch holds up to 500. */
+export const SIGNED_UPLOAD_CONCURRENCY = 32;
+
+/**
+ * Runs `task` over `items` a wave at a time and lets the event loop turn
+ * between waves, so work that never waits on I/O cannot run a whole batch in
+ * one turn.
+ */
+const settleInWaves = async <T, R>(
+    items: T[],
+    waveSize: number,
+    task: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> => {
+    const settled: PromiseSettledResult<R>[] = [];
+    for (let start = 0; start < items.length; start += waveSize) {
+        if (start > 0) await nextTurn();
+        const wave = items.slice(start, start + waveSize);
+        settled.push(...(await Promise.allSettled(wave.map(task))));
+    }
+    return settled;
+};
 
 const isMissingBucket = (err: unknown): boolean =>
     (err as { name?: string } | null)?.name === 'NoSuchBucket';
@@ -178,13 +213,15 @@ export class S3ObjectStore extends PuterStore {
     ): Promise<SignedUploadResult[]> {
         const client = this.#getClientForRegion(region);
         const presignClient = this.#getPresignClientForRegion(region);
-        const now = Date.now();
-        const settledResults = await Promise.allSettled(
-            filesMetadata.map(async (fileMetadata) => {
+        const settledResults = await settleInWaves(
+            filesMetadata,
+            SIGNED_UPLOAD_CONCURRENCY,
+            async (fileMetadata) => {
                 const expiresInSeconds = clampSignedUploadExpirySeconds(
                     fileMetadata.expiresInSeconds,
                 );
-                const expiresAt = now + expiresInSeconds * 1000;
+                // Taken as the URL is signed: a later wave signs later.
+                let expiresAt = Date.now() + expiresInSeconds * 1000;
                 const maxSingleUploadSize = this.getMaxSingleUploadSize();
                 const shouldUseSingleUpload =
                     fileMetadata.uploadMode === 'single' &&
@@ -243,6 +280,7 @@ export class S3ObjectStore extends PuterStore {
                     }
 
                     multipartUploadId = multipartResult.UploadId;
+                    expiresAt = Date.now() + expiresInSeconds * 1000;
                     const partUrls = await this.createSignedMultipartPartUrls(
                         {
                             bucket: fileMetadata.bucket,
@@ -282,7 +320,7 @@ export class S3ObjectStore extends PuterStore {
                     }
                     throw error;
                 }
-            }),
+            },
         );
 
         const failedResults = settledResults.filter(
@@ -505,6 +543,15 @@ export class S3ObjectStore extends PuterStore {
                     }),
                     { abortSignal: abort.signal },
                 );
+            } catch (error) {
+                if (
+                    streamed &&
+                    (error as { name?: unknown } | null)?.name ===
+                        UPLOAD_BODY_STALLED
+                ) {
+                    throw new UploadBodyStalledError(error);
+                }
+                throw error;
             } finally {
                 streamed?.off('error', onBodyError);
             }
