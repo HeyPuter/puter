@@ -50,6 +50,7 @@ import {
 import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
+    UploadBodyStalledError,
     isMissingObjectError,
     isRejectedPartsError,
 } from '../../stores/fs/S3ObjectStore.js';
@@ -369,6 +370,12 @@ type HeldUploadReservation = {
     sessionId: string;
     bytes: number;
 };
+
+/**
+ * Object-store requests one batch completion keeps in flight. A batch holds up
+ * to 500 items, and all of them at once queue behind the connection pool.
+ */
+export const BATCH_OBJECT_REQUEST_CONCURRENCY = 32;
 
 /** Minimal shape `#probeBatchUploads` needs from a batch completion item. */
 type BatchCompletionProbeItem = {
@@ -1689,6 +1696,7 @@ export class FSService extends PuterService {
         uploadedSize: () => number;
         contentHashSha256: () => string;
         overflowError: () => Error | null;
+        releaseSource: () => void;
     } {
         let uploadedBytes = 0;
         let overflowError: Error | null = null;
@@ -1742,12 +1750,15 @@ export class FSService extends PuterService {
         // source too. An overflow leaves it running and drains it instead, so a
         // request body (or the multipart parser feeding this part) still
         // finishes and the request can be answered.
+        const releaseSource = () => {
+            source.unpipe(countingStream);
+            source.resume();
+        };
         source.on('error', (error) => countingStream.destroy(error));
         finished(countingStream, (error) => {
             if (!error) return;
             if (error === overflowError) {
-                source.unpipe(countingStream);
-                source.resume();
+                releaseSource();
                 return;
             }
             console.warn('upload stream ended early:', error.message);
@@ -1760,6 +1771,7 @@ export class FSService extends PuterService {
             uploadedSize: () => uploadedBytes,
             contentHashSha256: () => hash.digest('hex'),
             overflowError: () => overflowError,
+            releaseSource,
         };
     }
 
@@ -1850,6 +1862,7 @@ export class FSService extends PuterService {
                 finalizeContentHashSha256: () =>
                     streamPayload.contentHashSha256(),
                 overflowError: streamPayload.overflowError,
+                releaseSource: streamPayload.releaseSource,
             };
         }
         if (this.#isWebReadableStream(content)) {
@@ -1883,6 +1896,7 @@ export class FSService extends PuterService {
                 finalizeContentHashSha256: () =>
                     streamPayload.contentHashSha256(),
                 overflowError: streamPayload.overflowError,
+                releaseSource: streamPayload.releaseSource,
             };
         }
         if (content instanceof Blob) {
@@ -1917,6 +1931,7 @@ export class FSService extends PuterService {
                 contentHashSha256: null,
                 finalizeContentHashSha256: () =>
                     streamPayload.contentHashSha256(),
+                releaseSource: streamPayload.releaseSource,
             };
         }
 
@@ -1933,8 +1948,18 @@ export class FSService extends PuterService {
         try {
             await this.stores.s3Object.uploadFromServer(input, region);
         } catch (error) {
+            // Nothing reads the body any more, and a source left piped into it
+            // would never finish its request.
+            uploadBody.releaseSource?.();
             const overflow = uploadBody.overflowError?.();
             if (overflow) throw overflow;
+            if (error instanceof UploadBodyStalledError) {
+                throw new HttpError(
+                    408,
+                    'File content stopped arriving before the upload finished',
+                    { legacyCode: 'client_upload_stalled', cause: error },
+                );
+            }
             // A stream is sent with the caller's declared size as its length,
             // so a body that ends short of it is a bad request.
             if (
@@ -1955,28 +1980,33 @@ export class FSService extends PuterService {
 
     /**
      * Deletes the batch's uploaded objects, never the file an overwrite
-     * replaces.
+     * replaces. `failedIndexes` are items whose upload failed: the store may
+     * hold their object all the same.
      */
     async #cleanupPreparedBatchUploads(
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
         rowsMayExist: boolean,
+        failedIndexes: Iterable<number> = [],
     ): Promise<void> {
-        const uploads = uploadedItems.flatMap((uploadedItem) => {
-            const preparedItem = preparedBatch.itemsByIndex.get(
-                uploadedItem.index,
-            );
-            if (
-                !preparedItem ||
-                uploadedItem.objectKey === preparedItem.existingEntry?.uuid
-            ) {
+        const keysByIndex = new Map<number, string>();
+        for (const index of failedIndexes) {
+            const key = preparedBatch.itemsByIndex.get(index)?.objectKey;
+            if (key) keysByIndex.set(index, key);
+        }
+        for (const uploadedItem of uploadedItems) {
+            keysByIndex.set(uploadedItem.index, uploadedItem.objectKey);
+        }
+        const uploads = [...keysByIndex].flatMap(([index, key]) => {
+            const preparedItem = preparedBatch.itemsByIndex.get(index);
+            if (!preparedItem || key === preparedItem.existingEntry?.uuid) {
                 return [];
             }
             return [
                 {
                     bucket: preparedItem.normalizedInput.bucket,
                     region: preparedItem.normalizedInput.bucketRegion,
-                    key: uploadedItem.objectKey,
+                    key,
                 },
             ];
         });
@@ -3305,8 +3335,10 @@ export class FSService extends PuterService {
     ): Promise<void> {
         if (items.length === 0) return;
         const missing: PendingUploadSession[] = [];
-        await Promise.all(
-            items.map(async (item) => {
+        await runWithConcurrencyLimit(
+            items,
+            BATCH_OBJECT_REQUEST_CONCURRENCY,
+            async (item) => {
                 const bucket =
                     item.session.bucket ??
                     item.finalData.bucket ??
@@ -3325,7 +3357,7 @@ export class FSService extends PuterService {
                     return;
                 }
                 sizes.set(item.session.sessionId, uploaded);
-            }),
+            },
         );
         if (missing.length > 0) {
             await this.#refuseUnreceivedUploads(missing);
@@ -3850,14 +3882,15 @@ export class FSService extends PuterService {
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
         );
-        const multipartCompletions = await Promise.allSettled(
-            multipartItems.map((item) =>
+        const multipartCompletions = await runWithConcurrencyLimitSettled(
+            multipartItems,
+            BATCH_OBJECT_REQUEST_CONCURRENCY,
+            (item) =>
                 this.#completeMultipartObject(
                     item.session,
                     item.finalData,
                     item.request.parts,
                 ),
-            ),
         );
 
         const failedMultipartItems: Array<{
@@ -3935,10 +3968,11 @@ export class FSService extends PuterService {
         // A failure here leaves the sessions as any other one does, rather
         // than pending with their leases still held.
         try {
-            const promoted = await Promise.allSettled(
-                promotions.map(({ session, size, bucket, region }) =>
+            const promoted = await runWithConcurrencyLimitSettled(
+                promotions,
+                BATCH_OBJECT_REQUEST_CONCURRENCY,
+                ({ session, size, bucket, region }) =>
                     this.#promoteStagedOverwrite(session, size, bucket, region),
-                ),
             );
             const refused = promoted.find(
                 (result) => result.status === 'rejected',
@@ -4300,11 +4334,13 @@ export class FSService extends PuterService {
     async cleanupPreparedBatchUploads(
         preparedBatch: PreparedBatchWrite,
         uploadedItems: UploadedBatchWriteItem[],
+        failedIndexes: Iterable<number> = [],
     ): Promise<void> {
         await this.#cleanupPreparedBatchUploads(
             preparedBatch,
             uploadedItems,
             false,
+            failedIndexes,
         );
     }
 

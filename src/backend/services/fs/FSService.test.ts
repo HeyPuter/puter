@@ -19,7 +19,11 @@
  */
 
 import { Readable } from 'node:stream';
-import { CreateBucketCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+    CreateBucketCommand,
+    HeadObjectCommand,
+    PutObjectCommand,
+} from '@aws-sdk/client-s3';
 import { v4 as uuidv4 } from 'uuid';
 import {
     afterAll,
@@ -46,6 +50,7 @@ import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FSService } from './FSService.js';
 import {
+    BATCH_OBJECT_REQUEST_CONCURRENCY,
     SIZE_CHECK_DELAY_MS,
     UNLIMITED_STORAGE_ALLOWANCE,
 } from './FSService.js';
@@ -2369,6 +2374,38 @@ describe('FSService batch writes', () => {
         deleteObject.mockRestore();
     });
 
+    it('drops the staged object of an item whose upload failed, since the store may hold it', async () => {
+        const existing = await writeFile(
+            user,
+            `${user.home}/Documents/failed-keep.txt`,
+            'original',
+        );
+        const deleteObject = vi.spyOn(server.stores.s3Object, 'deleteObject');
+        const prepared = await fs.prepareBatchWrites(user.userId, [
+            {
+                fileMetadata: {
+                    path: `${user.home}/Documents/failed-keep.txt`,
+                    size: 1,
+                    overwrite: true,
+                },
+            },
+            {
+                fileMetadata: {
+                    path: `${user.home}/Documents/failed-new.txt`,
+                    size: 1,
+                },
+            },
+        ]);
+
+        await fs.cleanupPreparedBatchUploads(prepared, [], [0, 1, 7]);
+
+        expect(deleteObject.mock.calls.map(([, key]) => key).sort()).toEqual(
+            prepared.items.map((item) => item.objectKey).sort(),
+        );
+        expect(await readBack(existing)).toBe('original');
+        deleteObject.mockRestore();
+    });
+
     it('leaves an overwritten file as it was when another item of the batch fails', async () => {
         const existing = await writeFile(
             user,
@@ -2546,6 +2583,61 @@ describe('FSService batch writes', () => {
             ),
         ).rejects.toThrow();
     });
+
+    it('checks a full signed batch a bounded number of objects at a time, in request order', async () => {
+        const owner = await makeUser();
+        const paths = Array.from(
+            { length: 500 },
+            (_, i) => `${owner.home}/Documents/bulk-${i}.txt`,
+        );
+        const started = await fs.batchStartUrlWrites(
+            owner.userId,
+            paths.map((path) => ({ fileMetadata: { path, size: 1 } })),
+        );
+        const s3 = server.stores.s3Object;
+        for (const item of started) {
+            await s3.uploadFromServer(
+                {
+                    bucket: s3.resolveBucket(null),
+                    objectKey: item!.objectKey,
+                    contentType: 'text/plain',
+                    body: 'x',
+                },
+                s3.resolveRegion(null),
+            );
+        }
+
+        const client = server.clients.s3.get(s3.resolveRegion(null));
+        const original = client.send.bind(client);
+        let inFlight = 0;
+        let mostInFlight = 0;
+        const send = vi.spyOn(client, 'send').mockImplementation((async (
+            command: unknown,
+        ) => {
+            if (!(command instanceof HeadObjectCommand)) {
+                return original(command as never);
+            }
+            inFlight++;
+            mostInFlight = Math.max(mostInFlight, inFlight);
+            try {
+                return await original(command as never);
+            } finally {
+                inFlight--;
+            }
+        }) as never);
+        let completed: Awaited<ReturnType<typeof fs.batchCompleteUrlWrite>>;
+        try {
+            completed = await fs.batchCompleteUrlWrite(
+                owner.userId,
+                started.map((item) => ({ uploadId: item!.sessionId })),
+            );
+        } finally {
+            send.mockRestore();
+        }
+
+        expect(mostInFlight).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY);
+        expect(completed.map((item) => item.fsEntry.path)).toEqual(paths);
+    }, 60_000);
 
     it('keeps the file a refused signed batch landed once the upload retries each item and aborts the rest', async () => {
         const landedPath = `${user.home}/Documents/signed-landed.txt`;

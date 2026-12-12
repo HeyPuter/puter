@@ -1,21 +1,26 @@
 import {
     DeleteObjectCommand,
+    DeleteObjectsCommand,
     GetObjectCommand,
     HeadObjectCommand,
     PutObjectCommand,
     S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { createObjectStoreRequestHandler } from '@heyputer/backend/src/clients/s3/S3Client';
 import { extension } from '@heyputer/backend/src/extensions';
+import { PuterService } from '@heyputer/backend/src/services/types.js';
 import type { FSEntryStore } from '@heyputer/backend/src/stores/fs/FSEntryStore';
 import { isMissingObjectError } from '@heyputer/backend/src/stores/fs/S3ObjectStore';
 import { BoundedTtlMap } from '@heyputer/backend/src/util/boundedTtlMap.js';
+import { runWithConcurrencyLimitSettled } from '@heyputer/backend/src/util/concurrency.js';
 import {
     decodeStrictBase64,
     sniffImageMime,
 } from '@heyputer/backend/src/util/mediaSniff.js';
 import crypto from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import sharp from 'sharp';
 const clients = extension.import('client');
 const stores = extension.import('store');
@@ -124,6 +129,8 @@ function resolveClients(): { send: S3Client; presign: S3Client } {
             region: 'auto',
             endpoint: thumbStore.endpoint,
             credentials: thumbStore.credentials,
+            // The SDK's default pool is 50 sockets with no timeouts.
+            requestHandler: createObjectStoreRequestHandler(),
         });
         // Dedicated thumbnail buckets use a single endpoint for both
         // server-side ops and browser-facing presigned URLs.
@@ -231,14 +238,24 @@ async function vetUploadedThumbnail(
 
 export async function handleThumbnailCreated(
     event: Record<string, unknown>,
-    deps: { s3: S3Client; bucketName: string; bucketEndpoint: string },
+    deps: {
+        s3: S3Client;
+        bucketName: string;
+        bucketEndpoint: string;
+        deletes?: ThumbnailDeleteQueue;
+    },
 ): Promise<void> {
     const url = event.url;
     if (typeof url !== 'string') return;
 
     if (!url.startsWith('data:')) {
         if (isStoragePointer(url, deps.bucketEndpoint)) {
+            // The object may have been discarded moments ago and still be
+            // waiting for its delete.
+            const key = resolveThumbnailKey(url);
+            const wasQueued = key ? deps.deletes?.keep(key) : false;
             event.url = await vetUploadedThumbnail(url, event.uuid, deps);
+            if (!event.url && key && wasQueued) deps.deletes?.add(key);
         }
         return;
     }
@@ -268,6 +285,8 @@ export async function handleThumbnailCreated(
     );
 }
 
+const PRESIGNS_PER_TURN = 32;
+
 export const handleThumbnailUploadPrepare = async (
     event: Record<string, unknown>,
     deps: { s3Presign: S3Client; bucketName: string },
@@ -275,10 +294,14 @@ export const handleThumbnailUploadPrepare = async (
     if (!event || !Array.isArray(event.items)) return;
     const presignClient = deps.s3Presign;
 
-    for (const item of event.items as Array<Record<string, unknown>>) {
+    const items = event.items as Array<Record<string, unknown>>;
+    for (const [index, item] of items.entries()) {
         if (!item || typeof item !== 'object') {
             throw new Error('thumbnail.upload.prepare item is invalid');
         }
+        // Signing never waits on I/O, so a large batch would otherwise hold
+        // the event loop until every URL is signed.
+        if (index > 0 && index % PRESIGNS_PER_TURN === 0) await nextTurn();
 
         const contentType =
             typeof item.contentType === 'string' ? item.contentType.trim() : '';
@@ -502,10 +525,291 @@ export const handleFsCopyNodeThumbnail = async (
     );
 };
 
-export const handleFsRemoveNodeThumbnail = async (
+/** Keys in one DeleteObjects request; the API takes no more. */
+const DELETE_BATCH_KEYS = 1000;
+const DELETE_FLUSH_DELAY_MS = 250;
+const DELETE_RETRY_DELAY_MS = 5000;
+const DELETE_FLUSHES_IN_FLIGHT = 2;
+const DELETE_QUEUE_MAX_KEYS = 20_000;
+const DELETE_ATTEMPTS = 3;
+const DELETE_DRAIN_TIMEOUT_MS = 10_000;
+
+/** Single deletes in flight on a store with no multi-object delete. */
+const DELETE_SINGLE_CONCURRENCY = 4;
+
+const lacksMultiDelete = (err: unknown): boolean => {
+    const e = err as {
+        name?: unknown;
+        Code?: unknown;
+        $metadata?: { httpStatusCode?: unknown };
+    } | null;
+    const status = e?.$metadata?.httpStatusCode;
+    return (
+        status === 501 ||
+        status === 405 ||
+        e?.name === 'NotImplemented' ||
+        e?.Code === 'NotImplemented' ||
+        e?.name === 'MethodNotAllowed' ||
+        e?.Code === 'MethodNotAllowed'
+    );
+};
+
+/**
+ * Deletes thumbnail objects in batches: a removed folder announces its entries
+ * one at a time, hundreds in a burst. A key the store fails to delete is tried
+ * `DELETE_ATTEMPTS` times; keys past `DELETE_QUEUE_MAX_KEYS` are dropped.
+ */
+export class ThumbnailDeleteQueue {
+    /** Keys waiting to be sent, in insertion order. */
+    #pending = new Set<string>();
+    /** Keys in a request now. One is never in two requests at once. */
+    #sending = new Set<string>();
+    /** Keys taken back while in a request; that request is not retried. */
+    #recalled = new Set<string>();
+    /** Failed attempts per key, whether it is waiting or being sent. */
+    #attempts = new Map<string, number>();
+    #inFlight = new Set<Promise<void>>();
+    #timer: NodeJS.Timeout | null = null;
+    #timerDueAt = 0;
+    #mode: 'running' | 'draining' | 'stopped' = 'running';
+    /** Keys refused at the cap since the last flush reported them. */
+    #overflowed = 0;
+    #singleDeletes = false;
+    #store: () => { s3: S3Client; bucketName: string };
+
+    constructor(store: () => { s3: S3Client; bucketName: string }) {
+        this.#store = store;
+    }
+
+    /** Queues `key` and returns; the delete is sent on a later turn. */
+    add(key: string): void {
+        if (this.#mode === 'stopped' || this.#pending.has(key)) return;
+        if (this.#isFull()) {
+            this.#overflowed++;
+            return;
+        }
+        this.#pending.add(key);
+        this.#schedule(
+            this.#pending.size >= DELETE_BATCH_KEYS ? 0 : DELETE_FLUSH_DELAY_MS,
+        );
+    }
+
+    /**
+     * Takes `key` back out, for an object that is in use again. True when it
+     * was waiting; a request already sent is not recalled.
+     */
+    keep(key: string): boolean {
+        if (this.#sending.has(key)) this.#recalled.add(key);
+        else this.#attempts.delete(key);
+        return this.#pending.delete(key);
+    }
+
+    /**
+     * Sends what is queued once, without retries. Past the deadline nothing
+     * more is sent and the queue stays stopped.
+     */
+    async drain(): Promise<void> {
+        if (this.#mode === 'stopped') return;
+        this.#mode = 'draining';
+        if (this.#timer) clearTimeout(this.#timer);
+        this.#timer = null;
+        const drained = (async () => {
+            while (this.#mode === 'draining') {
+                this.#flush();
+                if (this.#inFlight.size === 0) return;
+                await Promise.race(this.#inFlight);
+            }
+        })();
+        let deadline: NodeJS.Timeout | undefined;
+        try {
+            await Promise.race([
+                drained,
+                new Promise((resolve) => {
+                    deadline = setTimeout(resolve, DELETE_DRAIN_TIMEOUT_MS);
+                    deadline.unref?.();
+                }),
+            ]);
+        } finally {
+            clearTimeout(deadline);
+            if (this.#pending.size === 0 && this.#inFlight.size === 0) {
+                this.#mode = 'running';
+            } else {
+                this.#mode = 'stopped';
+                if (this.#pending.size > 0) {
+                    this.#abandon(this.#pending.size, 'the server stopped');
+                }
+                this.#pending.clear();
+            }
+        }
+    }
+
+    #isFull(): boolean {
+        return this.#pending.size + this.#sending.size >= DELETE_QUEUE_MAX_KEYS;
+    }
+
+    #schedule(delayMs: number): void {
+        if (this.#mode !== 'running') return;
+        const dueAt = Date.now() + delayMs;
+        if (this.#timer) {
+            if (this.#timerDueAt <= dueAt) return;
+            clearTimeout(this.#timer);
+        }
+        this.#timerDueAt = dueAt;
+        this.#timer = setTimeout(() => {
+            this.#timer = null;
+            this.#flush();
+        }, delayMs);
+        this.#timer.unref?.();
+    }
+
+    #flush(): void {
+        if (this.#mode === 'stopped') return;
+        if (this.#overflowed > 0) {
+            this.#abandon(this.#overflowed, 'the delete queue was full');
+            this.#overflowed = 0;
+        }
+        while (this.#inFlight.size < DELETE_FLUSHES_IN_FLIGHT) {
+            const batch: string[] = [];
+            for (const key of this.#pending) {
+                if (this.#sending.has(key)) continue;
+                batch.push(key);
+                if (batch.length === DELETE_BATCH_KEYS) break;
+            }
+            if (batch.length === 0) return;
+            for (const key of batch) {
+                this.#pending.delete(key);
+                this.#sending.add(key);
+            }
+            const sent: Promise<void> = (async () => {
+                try {
+                    await this.#send(batch);
+                } finally {
+                    this.#inFlight.delete(sent);
+                }
+            })();
+            this.#inFlight.add(sent);
+        }
+    }
+
+    async #send(batch: string[]): Promise<void> {
+        let undeleted: Set<string>;
+        try {
+            undeleted = this.#singleDeletes
+                ? await this.#deleteEach(batch)
+                : await this.#deleteTogether(batch);
+        } catch (err) {
+            console.warn('[thumbnails] failed to delete thumbnails', err);
+            undeleted = new Set(batch);
+        }
+
+        let abandoned = 0;
+        let refused = 0;
+        for (const key of batch) {
+            this.#sending.delete(key);
+            const recalled = this.#recalled.delete(key);
+            if (recalled || !undeleted.has(key)) {
+                // Announced again while it was being sent: still to delete.
+                if (!this.#pending.has(key)) this.#attempts.delete(key);
+                continue;
+            }
+            const attempts = (this.#attempts.get(key) ?? 0) + 1;
+            const again = this.#pending.has(key);
+            if (this.#mode !== 'running' || attempts >= DELETE_ATTEMPTS) {
+                abandoned++;
+            } else if (again || !this.#isFull()) {
+                this.#attempts.set(key, attempts);
+                this.#pending.add(key);
+                continue;
+            } else {
+                refused++;
+            }
+            this.#pending.delete(key);
+            this.#attempts.delete(key);
+        }
+        if (abandoned > 0) this.#abandon(abandoned, 'the store kept failing');
+        if (refused > 0) this.#abandon(refused, 'the delete queue was full');
+        if (this.#pending.size > 0) {
+            this.#schedule(undeleted.size > 0 ? DELETE_RETRY_DELAY_MS : 0);
+        }
+    }
+
+    /** One request for the batch; returns the keys the store kept. */
+    async #deleteTogether(batch: string[]): Promise<Set<string>> {
+        const { s3, bucketName } = this.#store();
+        let failures: Array<{ Key?: string; Code?: string }>;
+        try {
+            const response = await s3.send(
+                new DeleteObjectsCommand({
+                    Bucket: bucketName,
+                    Delete: {
+                        Objects: batch.map((key) => ({ Key: key })),
+                        Quiet: true,
+                    },
+                }),
+            );
+            failures = response.Errors ?? [];
+        } catch (err) {
+            if (!lacksMultiDelete(err)) throw err;
+            this.#singleDeletes = true;
+            console.warn(
+                '[thumbnails] the store has no multi-object delete; deleting thumbnails one at a time',
+            );
+            return this.#deleteEach(batch);
+        }
+        // A failure that names no key could be any of them.
+        if (failures.some((failure) => !failure.Key)) return new Set(batch);
+        return new Set(
+            failures.flatMap((failure) =>
+                failure.Key && failure.Code !== 'NoSuchKey'
+                    ? [failure.Key]
+                    : [],
+            ),
+        );
+    }
+
+    async #deleteEach(batch: string[]): Promise<Set<string>> {
+        const { s3, bucketName } = this.#store();
+        const results = await runWithConcurrencyLimitSettled(
+            batch,
+            DELETE_SINGLE_CONCURRENCY,
+            async (key) => {
+                // Checked as each request starts: a batch takes a while.
+                if (this.#mode === 'stopped') throw new Error('stopped');
+                if (this.#recalled.has(key)) return;
+                await s3.send(
+                    new DeleteObjectCommand({ Bucket: bucketName, Key: key }),
+                );
+            },
+        );
+        const undeleted = new Set<string>();
+        results.forEach((result, index) => {
+            if (
+                result.status === 'rejected' &&
+                !isMissingObjectError(result.reason)
+            ) {
+                undeleted.add(batch[index]!);
+            }
+        });
+        if (undeleted.size > 0) {
+            console.warn(
+                `[thumbnails] failed to delete ${undeleted.size} thumbnail(s)`,
+            );
+        }
+        return undeleted;
+    }
+
+    #abandon(count: number, reason: string): void {
+        console.warn(
+            `[thumbnails] left ${count} thumbnail object(s) in storage: ${reason}`,
+        );
+    }
+}
+
+/** Queues the removed entry's thumbnail object for deletion; no I/O. */
+export const handleFsRemoveNodeThumbnail = (
     payload: { target: { thumbnail?: string | null; uuid?: string } },
-    deps: { s3: S3Client; bucketName: string; bucketEndpoint: string },
-): Promise<void> => {
+    deps: { deletes: ThumbnailDeleteQueue; bucketEndpoint: string },
+): void => {
     const { thumbnail: thumbnailUrl, uuid } = payload.target;
     if (!thumbnailUrl || !isStoragePointer(thumbnailUrl, deps.bucketEndpoint))
         return;
@@ -516,10 +820,21 @@ export const handleFsRemoveNodeThumbnail = async (
     const key = resolveThumbnailKey(thumbnailUrl);
     if (!key || thumbnailKeyOwner(key) !== uuid) return;
 
-    await deps.s3.send(
-        new DeleteObjectCommand({ Bucket: deps.bucketName, Key: key }),
-    );
+    deps.deletes.add(key);
 };
+
+const thumbnailDeletes = new ThumbnailDeleteQueue(() => {
+    const s3 = getClient();
+    return { s3, bucketName: thumbnailBucketName };
+});
+
+// Removals announced as the server stops would otherwise never be sent.
+class ThumbnailDeleteDrainService extends PuterService {
+    override async onServerShutdown(): Promise<void> {
+        await thumbnailDeletes.drain();
+    }
+}
+extension.registerService('thumbnailDeleteDrain', ThumbnailDeleteDrainService);
 
 extension.on(
     'thumbnail.created',
@@ -528,6 +843,7 @@ extension.on(
             s3: getClient(),
             bucketName: thumbnailBucketName,
             bucketEndpoint: extensionBucketEndpoint,
+            deletes: thumbnailDeletes,
         });
     },
 );
@@ -579,10 +895,10 @@ extension.on('fs.copy.node', async (_key, payload) => {
 // -- fs.remove.node --------------------------------------------------
 // Delete S3 thumbnail when the file is removed.
 
-extension.on('fs.remove.node', async (_key, payload) => {
-    await handleFsRemoveNodeThumbnail(payload, {
-        s3: getClient(),
-        bucketName: thumbnailBucketName,
+extension.on('fs.remove.node', (_key, payload) => {
+    resolveClients();
+    handleFsRemoveNodeThumbnail(payload, {
+        deletes: thumbnailDeletes,
         bucketEndpoint: extensionBucketEndpoint,
     });
 });
@@ -590,13 +906,10 @@ extension.on('fs.remove.node', async (_key, payload) => {
 // -- thumbnail.discarded ---------------------------------------------
 // An overwrite or a newer thumbnail replaced this one; delete its object.
 
-extension.on('thumbnail.discarded', async (_key, { uuid, url }) => {
-    await handleFsRemoveNodeThumbnail(
+extension.on('thumbnail.discarded', (_key, { uuid, url }) => {
+    resolveClients();
+    handleFsRemoveNodeThumbnail(
         { target: { uuid, thumbnail: url } },
-        {
-            s3: getClient(),
-            bucketName: thumbnailBucketName,
-            bucketEndpoint: extensionBucketEndpoint,
-        },
+        { deletes: thumbnailDeletes, bucketEndpoint: extensionBucketEndpoint },
     );
 });

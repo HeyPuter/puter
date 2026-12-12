@@ -1,4 +1,6 @@
 import {
+    DeleteObjectCommand,
+    DeleteObjectsCommand,
     GetObjectCommand,
     HeadObjectCommand,
     PutObjectCommand,
@@ -8,6 +10,7 @@ import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import {
     afterAll,
+    afterEach,
     beforeAll,
     describe,
     expect,
@@ -31,6 +34,7 @@ import {
     handleThumbnailCreated,
     handleThumbnailRead,
     handleThumbnailUploadPrepare,
+    ThumbnailDeleteQueue,
 } from './thumbnails.ts';
 
 // 1x1 transparent PNG — smallest valid image sharp will accept.
@@ -184,6 +188,36 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         ).toBe(`s3://${BUCKET}/${key}`);
     });
 
+    it('keeps the object of a pointer handed back while its delete was queued', async () => {
+        const entryUuid = crypto.randomUUID();
+        const key = mintedKey(entryUuid);
+        const pointer = `s3://${BUCKET}/${key}`;
+        await putObject(s3, key, Buffer.from(TINY_PNG_BASE64, 'base64'));
+        const deletes = new ThumbnailDeleteQueue(() => ({
+            s3,
+            bucketName: BUCKET,
+        }));
+        handleFsRemoveNodeThumbnail(
+            { target: { uuid: entryUuid, thumbnail: pointer } },
+            { deletes, bucketEndpoint: BUCKET_ENDPOINT },
+        );
+
+        const event: Record<string, unknown> = {
+            url: pointer,
+            uuid: entryUuid,
+        };
+        await handleThumbnailCreated(event, {
+            s3,
+            bucketName: BUCKET,
+            bucketEndpoint: BUCKET_ENDPOINT,
+            deletes,
+        });
+        await deletes.drain();
+
+        expect(event.url).toBe(pointer);
+        expect(await objectExists(s3, key)).toBe(true);
+    });
+
     // A thumbnail key is visible to anyone who can list the entry holding it.
     // Planting it on a file of one's own used to hand its deletion to them.
     it.each([
@@ -334,6 +368,35 @@ describe('thumbnails extension — handleThumbnailUploadPrepare', () => {
             item.uploadUrl as string,
         ).searchParams.get('X-Amz-SignedHeaders');
         expect(signedHeaders).toContain('content-length');
+    });
+
+    it('lets the event loop turn while it signs a full batch', async () => {
+        const items = Array.from({ length: 500 }, () => ({
+            contentType: 'image/png',
+            size: 1024,
+            item_uid: crypto.randomUUID(),
+        })) as Array<Record<string, unknown>>;
+        let turned = false;
+        setImmediate(() => {
+            turned = true;
+        });
+
+        const turnedBeforeDone = (async () => {
+            await handleThumbnailUploadPrepare(
+                { items },
+                { s3Presign, bucketName: BUCKET },
+            );
+            return turned;
+        })();
+
+        expect(await turnedBeforeDone).toBe(true);
+        expect(
+            items.map((item) =>
+                (item.thumbnailUrl as string).startsWith(
+                    `s3://${BUCKET}/thumbnails/${String(item.item_uid)}/`,
+                ),
+            ),
+        ).toEqual(items.map(() => true));
     });
 });
 
@@ -723,11 +786,20 @@ describe('thumbnails extension — handleFsRemoveNodeThumbnail', () => {
         await server?.shutdown();
     });
 
-    const remove = (target: { thumbnail?: string | null; uuid?: string }) =>
+    const remove = async (target: {
+        thumbnail?: string | null;
+        uuid?: string;
+    }) => {
+        const deletes = new ThumbnailDeleteQueue(() => ({
+            s3,
+            bucketName: BUCKET,
+        }));
         handleFsRemoveNodeThumbnail(
             { target },
-            { s3, bucketName: BUCKET, bucketEndpoint: BUCKET_ENDPOINT },
+            { deletes, bucketEndpoint: BUCKET_ENDPOINT },
         );
+        await deletes.drain();
+    };
 
     it('deletes the object minted for the removed entry', async () => {
         const entryUuid = crypto.randomUUID();
@@ -780,6 +852,427 @@ describe('thumbnails extension — handleFsRemoveNodeThumbnail', () => {
     it('is a no-op when the target has no thumbnail', async () => {
         // Should not throw or attempt a delete.
         await remove({});
+    });
+});
+
+describe('thumbnails extension — batched deletes', () => {
+    type DeleteReply = { Errors?: Array<{ Key?: string; Code?: string }> };
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    /** A store that records each DeleteObjects call and answers with `reply`. */
+    const fakeStore = (
+        reply: (keys: string[], call: number) => Promise<DeleteReply> = () =>
+            Promise.resolve({}),
+        replyToSingle?: (key: string) => Promise<unknown>,
+    ) => {
+        const calls: string[][] = [];
+        const singles: string[] = [];
+        let inFlight = 0;
+        let mostInFlight = 0;
+        let singlesInFlight = 0;
+        let mostSinglesInFlight = 0;
+        const send = vi.fn(async (command: unknown) => {
+            if (command instanceof DeleteObjectCommand && replyToSingle) {
+                singles.push(command.input.Key!);
+                singlesInFlight++;
+                mostSinglesInFlight = Math.max(
+                    mostSinglesInFlight,
+                    singlesInFlight,
+                );
+                try {
+                    return await replyToSingle(command.input.Key!);
+                } finally {
+                    singlesInFlight--;
+                }
+            }
+            if (!(command instanceof DeleteObjectsCommand)) {
+                throw new Error('only DeleteObjects is expected');
+            }
+            const keys = command.input.Delete!.Objects!.map((o) => o.Key!);
+            calls.push(keys);
+            inFlight++;
+            mostInFlight = Math.max(mostInFlight, inFlight);
+            try {
+                return await reply(keys, calls.length);
+            } finally {
+                inFlight--;
+            }
+        });
+        const deletes = new ThumbnailDeleteQueue(() => ({
+            s3: { send } as unknown as S3Client,
+            bucketName: BUCKET,
+        }));
+        return {
+            calls,
+            singles,
+            deletes,
+            send,
+            mostInFlight: () => mostInFlight,
+            mostSinglesInFlight: () => mostSinglesInFlight,
+        };
+    };
+
+    const announce = (deletes: ThumbnailDeleteQueue, count: number) => {
+        const keys: string[] = [];
+        for (let i = 0; i < count; i++) {
+            const uuid = crypto.randomUUID();
+            const key = mintedKey(uuid);
+            keys.push(key);
+            handleFsRemoveNodeThumbnail(
+                { target: { uuid, thumbnail: `s3://${BUCKET}/${key}` } },
+                { deletes, bucketEndpoint: BUCKET_ENDPOINT },
+            );
+        }
+        return keys;
+    };
+
+    it.each([
+        [1, 1],
+        [800, 1],
+        [1000, 1],
+        [2500, 3],
+    ])(
+        'deletes %i removed thumbnails in %i request(s)',
+        async (count, requests) => {
+            const { calls, deletes } = fakeStore();
+
+            const keys = announce(deletes, count);
+            await deletes.drain();
+
+            expect(calls).toHaveLength(requests);
+            expect(calls.every((batch) => batch.length <= 1000)).toBe(true);
+            expect(calls.flat().sort()).toEqual([...keys].sort());
+        },
+    );
+
+    it('sends nothing before the listener returns', async () => {
+        vi.useFakeTimers();
+        const { deletes, send } = fakeStore();
+
+        announce(deletes, 1500);
+        expect(send).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(300);
+        expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    /** A store whose DeleteObjects calls wait in `held` to be answered. */
+    const heldStore = () => {
+        const held: Array<PromiseWithResolvers<DeleteReply>> = [];
+        const store = fakeStore(() => {
+            const answer = Promise.withResolvers<DeleteReply>();
+            held.push(answer);
+            return answer.promise;
+        });
+        return { ...store, held };
+    };
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('keeps at most two requests in flight', async () => {
+        const { calls, deletes, held, mostInFlight } = heldStore();
+
+        announce(deletes, 5000);
+        const drained = deletes.drain();
+        for (let answered = 0; answered < 5; answered++) {
+            expect(held).toHaveLength(Math.min(2, 5 - answered));
+            held.shift()!.resolve({});
+            await turn();
+        }
+        await drained;
+
+        expect(calls).toHaveLength(5);
+        expect(mostInFlight()).toBe(2);
+    });
+
+    it('retries only the keys the store reports as not deleted', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        let stuck = '';
+        const { calls, deletes } = fakeStore(async (keys, call) => {
+            if (call > 1) return {};
+            stuck = keys[1]!;
+            return {
+                Errors: [
+                    { Key: stuck, Code: 'InternalError' },
+                    { Key: keys[2], Code: 'NoSuchKey' },
+                ],
+            };
+        });
+
+        announce(deletes, 3);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(calls).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(calls).toEqual([calls[0], [stuck]]);
+    });
+
+    it('gives up on a batch after three failed requests', async () => {
+        vi.useFakeTimers();
+        const warn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        const { calls, deletes } = fakeStore(() =>
+            Promise.reject(new Error('store is down')),
+        );
+
+        const keys = announce(deletes, 2);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(calls).toEqual([keys, keys, keys]);
+        expect(warn).toHaveBeenCalledWith(
+            '[thumbnails] left 2 thumbnail object(s) in storage: the store kept failing',
+        );
+    });
+
+    it('retries the whole batch when a failure names no key', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { calls, deletes } = fakeStore(async (_keys, call) =>
+            call > 1 ? {} : { Errors: [{ Code: 'InternalError' }] },
+        );
+
+        const keys = announce(deletes, 3);
+        await vi.advanceTimersByTimeAsync(6000);
+
+        expect(calls).toEqual([keys, keys]);
+    });
+
+    it('deletes one at a time on a store with no multi-object delete', async () => {
+        const warn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        const answers: Array<PromiseWithResolvers<unknown>> = [];
+        const { calls, singles, deletes, mostSinglesInFlight } = fakeStore(
+            () =>
+                Promise.reject(
+                    Object.assign(new Error('not implemented'), {
+                        name: 'NotImplemented',
+                        $metadata: { httpStatusCode: 501 },
+                    }),
+                ),
+            () => {
+                const answer = Promise.withResolvers<unknown>();
+                answers.push(answer);
+                return answer.promise;
+            },
+        );
+
+        const keys = announce(deletes, 10);
+        let drained = deletes.drain();
+        while (singles.length < 10 || answers.length > 0) {
+            await turn();
+            expect(answers.length).toBeLessThanOrEqual(4);
+            answers.shift()?.resolve({});
+        }
+        await drained;
+        const later = announce(deletes, 2);
+        drained = deletes.drain();
+        await turn();
+        for (const answer of answers.splice(0)) answer.resolve({});
+        await drained;
+
+        expect(calls).toHaveLength(1);
+        expect(singles).toEqual([...keys, ...later]);
+        expect(mostSinglesInFlight()).toBe(4);
+        expect(warn.mock.calls).toEqual([
+            [
+                '[thumbnails] the store has no multi-object delete; deleting thumbnails one at a time',
+            ],
+        ]);
+    });
+
+    it('counts keys being sent toward the 20,000 it holds, retries included', async () => {
+        vi.useFakeTimers();
+        const warn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        const { calls, deletes, held } = heldStore();
+
+        const first = announce(deletes, 2000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(held).toHaveLength(2);
+        const admitted = announce(deletes, 20_000).slice(0, 18_000);
+        for (const answer of held.splice(0)) {
+            answer.reject(new Error('store is down'));
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        const drained = deletes.drain();
+        while (calls.length < 22) {
+            await vi.advanceTimersByTimeAsync(0);
+            for (const answer of held.splice(0)) answer.resolve({});
+        }
+        await drained;
+
+        expect(calls.slice(2).flat().sort()).toEqual(
+            [...first, ...admitted].sort(),
+        );
+        expect(warn).toHaveBeenCalledWith(
+            '[thumbnails] left 2000 thumbnail object(s) in storage: the delete queue was full',
+        );
+    });
+
+    it('sends a key announced again while it is being deleted in one request at a time', async () => {
+        vi.useFakeTimers();
+        const { calls, deletes, held } = heldStore();
+        const [key] = announce(deletes, 1);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(calls).toEqual([[key]]);
+
+        deletes.add(key!);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(calls).toEqual([[key]]);
+
+        held.shift()!.resolve({});
+        await vi.advanceTimersByTimeAsync(300);
+        expect(calls).toEqual([[key], [key]]);
+    });
+
+    it('does not delete a thumbnail taken back before its delete is sent', async () => {
+        const { calls, deletes } = fakeStore();
+        const [kept, removed] = announce(deletes, 2);
+
+        expect(deletes.keep(kept!)).toBe(true);
+        expect(deletes.keep(kept!)).toBe(false);
+        await deletes.drain();
+
+        expect(calls).toEqual([[removed]]);
+    });
+
+    it('does not retry a thumbnail taken back while its delete was failing', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { calls, deletes, held } = heldStore();
+        const [kept, removed] = announce(deletes, 2);
+        await vi.advanceTimersByTimeAsync(300);
+
+        deletes.keep(kept!);
+        held.shift()!.reject(new Error('store is down'));
+        await vi.advanceTimersByTimeAsync(6000);
+
+        expect(calls).toEqual([[kept, removed], [removed]]);
+    });
+
+    it('sends a key taken back and announced again only after its first request settles', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { calls, deletes, held } = heldStore();
+        const [key] = announce(deletes, 1);
+        await vi.advanceTimersByTimeAsync(300);
+
+        deletes.keep(key!);
+        deletes.add(key!);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(calls).toEqual([[key]]);
+
+        held.shift()!.reject(new Error('store is down'));
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(calls).toEqual([[key], [key]]);
+
+        held.shift()!.resolve({});
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(calls).toEqual([[key], [key]]);
+    });
+
+    /** A store with no multi-object delete whose single deletes wait in `held`. */
+    const singlesStore = () => {
+        const held: Array<PromiseWithResolvers<unknown>> = [];
+        const store = fakeStore(
+            () =>
+                Promise.reject(
+                    Object.assign(new Error('not implemented'), {
+                        name: 'NotImplemented',
+                    }),
+                ),
+            () => {
+                const answer = Promise.withResolvers<unknown>();
+                held.push(answer);
+                return answer.promise;
+            },
+        );
+        return { ...store, held };
+    };
+
+    it('skips a thumbnail taken back before its turn among single deletes', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { singles, deletes, held } = singlesStore();
+        const keys = announce(deletes, 10);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(singles).toEqual(keys.slice(0, 4));
+
+        deletes.keep(keys[8]!);
+        while (held.length > 0) {
+            held.shift()!.resolve({});
+            await vi.advanceTimersByTimeAsync(0);
+        }
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(singles).toEqual(keys.filter((key) => key !== keys[8]));
+    });
+
+    it('starts no more single deletes once the shutdown deadline has passed', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { singles, deletes, held } = singlesStore();
+        const keys = announce(deletes, 10);
+        const drained = deletes.drain();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await drained;
+
+        for (const answer of held.splice(0)) answer.resolve({});
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(singles).toEqual(keys.slice(0, 4));
+    });
+
+    it('stops sending at the shutdown deadline and stays stopped', async () => {
+        vi.useFakeTimers();
+        const warn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        const { calls, deletes, held } = heldStore();
+
+        announce(deletes, 3000);
+        const drained = deletes.drain();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await drained;
+        expect(calls).toHaveLength(2);
+
+        held.shift()!.resolve({});
+        held.shift()!.reject(new Error('store is down'));
+        announce(deletes, 1);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(calls).toHaveLength(2);
+        expect(warn.mock.calls.map(([message]) => message)).toEqual([
+            '[thumbnails] left 1000 thumbnail object(s) in storage: the server stopped',
+            '[thumbnails] failed to delete thumbnails',
+            '[thumbnails] left 1000 thumbnail object(s) in storage: the store kept failing',
+        ]);
+    });
+
+    it('drops keys announced while 20,000 are already queued', async () => {
+        vi.useFakeTimers();
+        const warn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        const { calls, deletes } = fakeStore();
+
+        announce(deletes, 20_003);
+        vi.useRealTimers();
+        await deletes.drain();
+
+        expect(calls.flat()).toHaveLength(20_000);
+        expect(warn.mock.calls).toEqual([
+            [
+                '[thumbnails] left 3 thumbnail object(s) in storage: the delete queue was full',
+            ],
+        ]);
     });
 });
 
@@ -910,11 +1403,17 @@ describe('thumbnails extension — handleFsCopyNodeThumbnail', () => {
         const sourceKey = mintedKey(sourceUuid);
         const sourcePointer = `s3://${BUCKET}/${sourceKey}`;
         await putObject(s3, sourceKey, Buffer.from(TINY_PNG_BASE64, 'base64'));
-        const remove = (thumbnail: string, uuid: string) =>
+        const remove = async (thumbnail: string, uuid: string) => {
+            const deletes = new ThumbnailDeleteQueue(() => ({
+                s3,
+                bucketName: BUCKET,
+            }));
             handleFsRemoveNodeThumbnail(
                 { target: { thumbnail, uuid } },
-                { s3, bucketName: BUCKET, bucketEndpoint: BUCKET_ENDPOINT },
+                { deletes, bucketEndpoint: BUCKET_ENDPOINT },
             );
+            await deletes.drain();
+        };
 
         // Removing a copy leaves the source's object...
         const firstUuid = crypto.randomUUID();

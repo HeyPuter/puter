@@ -99,6 +99,7 @@ import {
     createLocalWorkerProxyMiddleware,
     isLocalWorkerHost,
 } from './core/http/middleware/localWorkerProxy';
+import { trackInFlightRequests } from './core/http/inFlightRequests';
 import { createPuterSiteMiddleware } from './core/http/middleware/puterSite';
 import { PuterRouter } from './core/http/PuterRouter';
 import {
@@ -428,6 +429,9 @@ export class PuterServer {
      *   `#materializeRoute` as those options ship.
      */
     #installGlobalMiddleware() {
+        // First, so a request counts as in flight for all of its handling.
+        this.#app.use(trackInFlightRequests());
+
         // -- Forwarded host ------------------------------------------
         // With `trust proxy` set, express derives `req.hostname` and
         // `req.subdomains` from X-Forwarded-Host, which any client can send.

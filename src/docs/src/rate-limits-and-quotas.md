@@ -410,6 +410,7 @@ Per minute unless stated:
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |
 | `revokeReadURL()` | 60/min | |
 | File download whose client stops reading | Closed after 2 minutes without reading | Per request |
+| File up to 128 MiB streamed in a multipart `batchWrite` request, or sent in a WebDAV `PUT` with a `Content-Length`, whose client stops sending | Fails with status `408` when less than 32 KiB arrives in 15 seconds. `batchWrite` answers with the code `client_upload_stalled`, WebDAV with a plain-text message. No file of the request is saved | Per file |
 | File downloaded by [`showSaveFilePicker()`](/UI/showSaveFilePicker/) from a URL | 100 MiB, stopped after 60 s without data | Per call |
 
 Non-write operations (mkdir/shortcut/move/delete) inside a legacy `/batch` request also count against the Mutations limits above.

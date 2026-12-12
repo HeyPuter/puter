@@ -159,6 +159,8 @@ export interface UploadPayload {
     finalizeContentHashSha256?: () => string | null;
     /** Set once a streamed body has outgrown its budget. */
     overflowError?: () => Error | null;
+    /** Detaches a streamed body from its source and drains the source. */
+    releaseSource?: () => void;
 }
 
 /**

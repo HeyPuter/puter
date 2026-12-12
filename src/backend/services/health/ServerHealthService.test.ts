@@ -18,7 +18,10 @@
  * [https://www.gnu.org/licenses/](https://www.gnu.org/licenses/).
  */
 
+import type { Request, Response } from 'express';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { trackInFlightRequests } from '../../core/http/inFlightRequests.js';
 import { kv } from '../../util/kvSingleton.js';
 import { ServerHealthService } from './ServerHealthService.js';
 
@@ -314,6 +317,38 @@ describe('ServerHealthService — default checks', () => {
             '[server-health] database-liveness took 3600ms but passed (event loop blocked 3000ms total, longest 500ms)',
         );
         service.onServerShutdown();
+    });
+
+    it('names the requests in flight when the event loop was blocked', async () => {
+        const { service, dbRead } = makeService();
+        const res = new EventEmitter();
+        dbRead.mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            trackInFlightRequests()(
+                {
+                    method: 'POST',
+                    route: { path: '/fs/batchWrite' },
+                    actor: { user: { uuid: 'u-1' } },
+                } as unknown as Request,
+                res as unknown as Response,
+                () => undefined,
+            );
+            vi.setSystemTime(Date.now() + 3000);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return [{ ok: 1 }];
+        });
+        service.onServerStart();
+        try {
+            await runCycle();
+            await vi.advanceTimersByTimeAsync(100);
+
+            expect(warnSpy).toHaveBeenCalledWith(
+                '[server-health] database-liveness took 3040ms but passed (event loop blocked 3000ms total, longest 3000ms; 1 in flight: POST /fs/batchWrite (user:u-1))',
+            );
+        } finally {
+            res.emit('close');
+            service.onServerShutdown();
+        }
     });
 
     it('fails a database that is slow on its own while the loop is idle', async () => {

@@ -2,6 +2,11 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 12, 2026
+
+- Fixed a file upload that stops sending data failing with a server error. A file streamed in a multipart `batchWrite` request, or sent in a WebDAV `PUT`, that stalls as described in [Rate limits and quotas](/rate-limits-and-quotas/) fails with status `408`: `batchWrite` answers with the code `client_upload_stalled` and WebDAV with a plain-text message.
+- Changed a multipart `batchWrite` request to check the caller's write access to each destination again before it saves the files. If the access was removed while the request was uploading, the request fails the way a new write to that destination does, with `403 access_denied` or `404 subject_does_not_exist`, and no file is saved.
+
 ## December 11, 2026
 
 - Fixed the OpenAI-compatible Chat Completions, Completions, and Responses APIs reading some `null` settings as `0` or `false`. A `null` output token limit could be refused with `insufficient_funds`, and `null` for `temperature`, `top_p`, or `parallel_tool_calls` works like leaving the setting out.
