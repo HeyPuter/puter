@@ -1,16 +1,8 @@
 # Self-Hosting Puter
 
-`docker-compose.yml` brings up Puter **plus every external service it needs** — MariaDB, Valkey, DynamoDB-local, RustFS S3, Caddy — wired together. Closest thing to a production deployment you can self-manage on a single host.
+Both the one-line installer and the manual setup require Docker with the Compose plugin. Use the [one-line installer](#one-line-installer-recommended) (recommended) or follow the [manual steps](#manual-steps) below.
 
-## One-line installer (recommended)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/HeyPuter/puter/main/install.sh | sh
-```
-
-Generates secrets, writes `.env` + `puter/config/config.json`, downloads `docker-compose.yml` + `caddy/Caddyfile` from the OSS repo, and runs `docker compose up -d`. Re-running is safe — it won't overwrite existing config (set `PUTER_FORCE=1` to rotate). Use the manual steps below if you want to inspect or tweak each step yourself.
-
-## Requirements
+## Prerequisites
 
 - **Docker** with the `compose` plugin. This is the one thing you have to install
   yourself — the installer checks for it and stops with an explanation rather
@@ -26,36 +18,19 @@ Generates secrets, writes `.env` + `puter/config/config.json`, downloads `docker
 - A **domain** with DNS access — you need a wildcard record (`*.your-domain.com` → server IP). Puter routes by subdomain (`api.<domain>`, `site.<domain>`, `app.<domain>`).
 - Optional: **TLS certs** (or `certbot` to grab them — see Step 3).
 
-## What's running
+## One-line installer (recommended)
 
-| Container       | Image                    | Role                                                       |
-| --------------- | ------------------------ | ---------------------------------------------------------- |
-| `puter-caddy`   | `caddy:2.11-alpine`      | Reverse proxy on 80 (and 443 if TLS); forwards to Puter    |
-| `puter`         | `ghcr.io/heyputer/puter` | The app                                                    |
-| `puter-mariadb` | `mariadb:11`             | SQL database — schema applied automatically on first boot  |
-| `puter-valkey`  | `valkey/valkey:8-alpine` | Redis-compatible cache + rate-limiter                      |
-| `puter-dynamo`  | `amazon/dynamodb-local`  | KV store — table auto-created on first boot                |
-| `puter-s3`      | `rustfs/rustfs`          | S3-compatible object storage (MinIO drop-in noted in file) |
-| `puter-s3-init` | `amazon/aws-cli`         | One-shot — creates the bucket on first boot, then exits    |
+```bash
+curl -fsSL https://raw.githubusercontent.com/HeyPuter/puter/main/install.sh | sh
+```
 
-Optional services (compose profile `ai`, opt-in):
-
-| Container           | Image           | Role                                                           |
-| ------------------- | --------------- | -------------------------------------------------------------- |
-| `puter-ollama`      | `ollama/ollama` | Local LLM provider (CPU; GPU passthrough opt-in)               |
-| `puter-ollama-init` | `ollama/ollama` | One-shot — pulls the default model (`tinyllama`) on first boot |
-
-Optional services (compose profile `smtp`, opt-in):
-
-| Container    | Image                    | Role                                                     |
-| ------------ | ------------------------ | -------------------------------------------------------- |
-| `puter-smtp` | `ghcr.io/heyputer/puter` | Receives mail over SMTP and files it into user mailboxes |
-
-State lives under `./puter/data/<service>/`.
+Generates secrets, writes `.env` + `puter/config/config.json`, downloads `docker-compose.yml` + `caddy/Caddyfile` from the OSS repo, and runs `docker compose up -d`. Re-running is safe — it won't overwrite existing config (set `PUTER_FORCE=1` to rotate). Use the manual steps below if you want to inspect or tweak each step yourself.
 
 ---
 
-## Step 1 — Create `.env` and `puter/config/config.json`
+## Manual steps
+
+### Step 1 — Create `.env` and `puter/config/config.json`
 
 > ⚠️ **Run this whole block in one shell session.** It generates secrets once and writes them into both `.env` (read by docker compose) and `config.json` (read by Puter). The two files **must** agree on the MariaDB password and the S3 secret — if they drift, MariaDB initialises with one password and Puter tries to log in with another, and you get `ER_ACCESS_DENIED_ERROR`.
 
@@ -174,7 +149,7 @@ Why these knobs:
 
 > If you ever change `MARIADB_PASSWORD` after first boot, `.env` alone won't update MariaDB — its credentials are baked into `./puter/data/mariadb/` on first init. Either rotate the password inside MariaDB by hand or `docker compose down && rm -rf ./puter/data/mariadb` to start fresh.
 
-## Step 2 — Point DNS at the server \[Optional\]
+### Step 2 — Point DNS at the server \[Optional\]
 
 In your DNS provider, add records for the main domain plus the subdomains Puter and Caddy route on (`api.*`, `site.*`, `app.*`, `s3.*`):
 
@@ -193,7 +168,7 @@ A      *.dev.puter.localhost    → <your server's public IP>
 
 The wildcards are required — Puter routes via subdomains (`api.*`, `app.*`, etc.) and Caddy routes browser S3 traffic via `s3.*` to RustFS.
 
-## Step 3 — TLS (recommended for public installs) \[Optional\]
+### Step 3 — TLS (recommended for public installs) \[Optional\]
 
 Skip this for a quick local demo. Don't skip it for users typing passwords.
 
@@ -229,7 +204,7 @@ Drop the resulting `fullchain.pem` and `privkey.pem` into `./puter/tls/`.
     "s3": { "s3Config": { "publicEndpoint": "https://s3.puter.localhost", ... } }
     ```
 
-## Running behind your own reverse proxy
+### Running behind your own reverse proxy
 
 The bundled `puter-caddy` mirrors production and is the supported default — it terminates TLS (Step 3) and forwards every Host to Puter. But plenty of self-hosters already run their own edge proxy (Traefik, nginx, HAProxy, a cloud load balancer, another Caddy). You can put Puter behind it instead; Puter doesn't terminate TLS itself in any setup, so "your proxy does TLS" is just a matter of pointing it at the Puter container and getting a handful of details right.
 
@@ -255,7 +230,7 @@ You can keep the bundled Caddy as the single hop your proxy talks to, or bypass 
 
 With those in place the rest of the stack is unchanged — `docker compose up -d` as below.
 
-## Step 4 — Bring it up
+### Step 4 — Bring it up
 
 Both [docker-compose.yml](../docker-compose.yml) and [caddy/Caddyfile](../caddy/Caddyfile) need to sit next to your `.env` — clone the repo, or copy those two paths out of it. The Caddyfile is bind-mounted read-only; if it's missing, Docker creates a *directory* at that path and `puter-caddy` dies with "not a directory".
 
@@ -286,7 +261,36 @@ docker compose logs puter | grep "password for admin"
 
 Change it in Settings after first login.
 
-## Additional configuration
+## What's running
+
+`docker-compose.yml` brings up Puter **plus every external service it needs** — MariaDB, Valkey, DynamoDB-local, RustFS S3, Caddy — wired together. Closest thing to a production deployment you can self-manage on a single host.
+
+| Container       | Image                    | Role                                                       |
+| --------------- | ------------------------ | ---------------------------------------------------------- |
+| `puter-caddy`   | `caddy:2.11-alpine`      | Reverse proxy on 80 (and 443 if TLS); forwards to Puter    |
+| `puter`         | `ghcr.io/heyputer/puter` | The app                                                    |
+| `puter-mariadb` | `mariadb:11`             | SQL database — schema applied automatically on first boot  |
+| `puter-valkey`  | `valkey/valkey:8-alpine` | Redis-compatible cache + rate-limiter                      |
+| `puter-dynamo`  | `amazon/dynamodb-local`  | KV store — table auto-created on first boot                |
+| `puter-s3`      | `rustfs/rustfs`          | S3-compatible object storage (MinIO drop-in noted in file) |
+| `puter-s3-init` | `amazon/aws-cli`         | One-shot — creates the bucket on first boot, then exits    |
+
+Optional services (compose profile `ai`, opt-in):
+
+| Container           | Image           | Role                                                           |
+| ------------------- | --------------- | -------------------------------------------------------------- |
+| `puter-ollama`      | `ollama/ollama` | Local LLM provider (CPU; GPU passthrough opt-in)               |
+| `puter-ollama-init` | `ollama/ollama` | One-shot — pulls the default model (`tinyllama`) on first boot |
+
+Optional services (compose profile `smtp`, opt-in):
+
+| Container    | Image                    | Role                                                     |
+| ------------ | ------------------------ | -------------------------------------------------------- |
+| `puter-smtp` | `ghcr.io/heyputer/puter` | Receives mail over SMTP and files it into user mailboxes |
+
+State lives under `./puter/data/<service>/`.
+
+## Post-setup configuration
 
 All optional. Drop any of the blocks below into `puter/config/config.json` and `docker compose restart puter`. See [config.template.jsonc](../config.template.jsonc) for the full list. Per-key documentation lives in [src/backend/types.ts](../src/backend/types.ts).
 
