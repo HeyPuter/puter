@@ -418,6 +418,7 @@ export function catalogCostComponents(
     const units: Record<string, number> = {
         output: usage.outputCount ?? 1,
         input_mp: usage.inputMp,
+        input_image: catalogImageInputs(input).length,
         output_mp: usage.outputMp,
         run: 1,
         second: usage.seconds,
