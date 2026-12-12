@@ -87,7 +87,11 @@ import {
     generateEmailConfirmCode,
     hashPassword,
 } from '../../util/credentials.js';
-import { cleanEmail, isStorableEmail } from '../../util/email.js';
+import {
+    cleanEmail,
+    isBlockedEmail,
+    isStorableEmail,
+} from '../../util/email.js';
 import { isGodmodeApp } from '../../util/godmodeApps.js';
 import { parsePhone, phoneLastDigits } from '../../util/phone.js';
 import { deleteIfEqual } from '../../util/redisLock.js';
@@ -3126,6 +3130,11 @@ if (window.opener) {
         if (!isStorableEmail(newEmail)) {
             throw new HttpError(400, 'Please enter a valid email address.', {
                 legacyCode: 'bad_request',
+            });
+        }
+        if (isBlockedEmail(newEmail, this.config.blockedEmailDomains)) {
+            throw new HttpError(400, 'This email is not allowed.', {
+                legacyCode: 'email_not_allowed' as never,
             });
         }
 

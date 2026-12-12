@@ -876,10 +876,10 @@ export class AuthService extends PuterService {
     async listSessions(actor: Actor): Promise<Array<Record<string, unknown>>> {
         if (!actor.user?.id) return [];
 
-        // A session revoked a moment ago stays off the list even while the
-        // replica still shows it live.
+        // Primary: revoke-by-listing (app uninstall) must see a session
+        // created a moment ago, and must not see one revoked a moment ago.
         const rows = (await this.stores.session.getByUserId(actor.user.id, {
-            dropRecentlyEnded: true,
+            primary: true,
         })) as SessionRow[];
 
         // Listed while authentication still accepts it: not expired, and for

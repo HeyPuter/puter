@@ -153,22 +153,45 @@ function protectedResourceMetadata(event) {
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-// Registrable redirect URI: absolute, no fragment, plain http only on loopback.
+const bareHost = (hostname) => hostname.toLowerCase().replace(/\.+$/, '');
+
+// The GUI origin's host; it and its subdomains are this deployment's own.
+function deploymentDomain() {
+    try {
+        return bareHost(new URL(guiOrigin()).hostname);
+    } catch {
+        return bareHost(new URL(DEFAULT_GUI_ORIGIN).hostname);
+    }
+}
+
+// AuthMe refuses to hand a grant to the deployment's own hosts; so do we.
+function isDeploymentHost(url) {
+    const host = bareHost(url.hostname);
+    if (LOOPBACK_HOSTS.has(host)) return false;
+    const domain = deploymentDomain();
+    return host === domain || host.endsWith(`.${domain}`);
+}
+
+// Registrable redirect URI: absolute, no fragment, plain http only on
+// loopback, not on the deployment's own hosts.
 function parseRedirectUri(value) {
     if (typeof value !== 'string' || value.includes('#')) return null;
     try {
         const url = new URL(value);
-        return url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname) ? null : url;
+        if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) return null;
+        return isDeploymentHost(url) ? null : url;
     } catch {
         return null;
     }
 }
 
 // Exact match, except a loopback redirect may use any port (RFC 8252 §7.3).
+// Re-parsed so a client_id sealed under older rules is held to the current ones.
 function isRegisteredRedirect(registered, redirectUri) {
-    if (registered.includes(redirectUri)) return true;
     const wanted = parseRedirectUri(redirectUri);
-    if (!wanted || !LOOPBACK_HOSTS.has(wanted.hostname)) return false;
+    if (!wanted) return false;
+    if (registered.includes(redirectUri)) return true;
+    if (!LOOPBACK_HOSTS.has(wanted.hostname)) return false;
     wanted.port = '';
     return registered.some((uri) => {
         const url = new URL(uri);
@@ -320,7 +343,7 @@ async function register(event) {
     if (!Array.isArray(redirectUris) || redirectUris.length === 0 || !redirectUris.every(parseRedirectUri)) {
         return json(400, {
             error: 'invalid_redirect_uri',
-            error_description: 'redirect_uris must be absolute URLs without a fragment; http is only allowed for loopback',
+            error_description: 'redirect_uris must be absolute URLs without a fragment, not on this deployment\'s hosts; http is only allowed for loopback',
         });
     }
     return json(201, {
