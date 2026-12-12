@@ -34,6 +34,7 @@ import {
     normalizeOffset,
 } from '../../util/pagination';
 import { runWithConcurrencyLimit } from '../../util/concurrency';
+import { coerceTtlSeconds } from '../../util/ttl';
 import { PuterStore } from '../types';
 import {
     cacheTtlSecondsFor,
@@ -330,24 +331,6 @@ const coerceExpiry = (value: unknown, label: string): number | null => {
     }
     throw new HttpError(400, `kv: ${label} must be a number`, {
         legacyCode: 'bad_request',
-    });
-};
-
-/**
- * An `update` ttl in seconds: `null` clears it; omitted, `''` or `false` keep
- * it (`undefined`).
- */
-const coerceTtlSeconds = (value: unknown): number | null | undefined => {
-    if (value === null) return null;
-    if (value === undefined || value === '' || value === false)
-        return undefined;
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-    if (typeof value === 'string' && value.trim() !== '') {
-        const n = Number(value);
-        if (Number.isFinite(n)) return n;
-    }
-    throw new HttpError(400, 'kv: ttl must be a number', {
-        code: 'ttl_invalid',
     });
 };
 
@@ -3310,7 +3293,15 @@ export class SystemKVStore extends PuterStore {
     }
 
     async decr<T extends Record<string, number>>(
-        { key, pathAndAmountMap }: { key: string; pathAndAmountMap: T },
+        {
+            key,
+            pathAndAmountMap,
+            expireAt,
+        }: {
+            key: string;
+            pathAndAmountMap: T;
+            expireAt?: number | null;
+        },
         opts?: KVOpts,
     ): Promise<
         KVResult<T extends { '': number } ? number : RecursiveRecord<number>>
@@ -3320,7 +3311,7 @@ export class SystemKVStore extends PuterStore {
         const negated = Object.fromEntries(
             Object.entries(pathAndAmountMap).map(([k, v]) => [k, -v]),
         ) as T;
-        return this.incr({ key, pathAndAmountMap: negated }, opts);
+        return this.incr({ key, pathAndAmountMap: negated, expireAt }, opts);
     }
 
     async add(

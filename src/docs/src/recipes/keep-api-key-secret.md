@@ -143,10 +143,7 @@ async function isOverLimit(uuid) {
     const day = new Date().toISOString().slice(0, 10);
     const key = `forecast:calls:${uuid}:${day}`;
 
-    const count = await me.puter.kv.incr(key);
-    if (count === 1) {
-        await me.puter.kv.expire(key, 2 * 24 * 60 * 60);
-    }
+    const count = await me.puter.kv.incr(key, 1, 2 * 24 * 60 * 60);
     return count > DAILY_LIMIT;
 }
 
@@ -184,8 +181,8 @@ token still gets a `user` and only fails once it is used, as
 [Handle Errors in a Worker](/recipes/handle-worker-errors/#check-who-is-calling)
 explains. Each user gets one counter per day, kept with
 [`puter.kv.incr()`](/KV/incr/), which adds 1 on the server so two calls at
-once both count. The first call of the day sets an expiry with
-[`puter.kv.expire()`](/KV/expire/), so the counter is deleted two days later.
+once both count. Its third argument is a TTL in seconds, which the first call
+of the day sets in the same write, so the counter is deleted two days later.
 
 In your app, call the worker with [`puter.workers.exec()`](/Workers/exec/) and
 show the message when the limit is reached:

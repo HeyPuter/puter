@@ -62,6 +62,8 @@ import {
     unsealCursor,
 } from '../../util/pagination.js';
 import { predatesApp } from '../../util/appGeneration.js';
+import { nowSeconds } from '../../util/time.js';
+import { coerceTtlSeconds } from '../../util/ttl.js';
 import { KV_COSTS } from './costs.js';
 import type { UsageInput } from '../../services/metering/types.js';
 import {
@@ -242,6 +244,19 @@ const assertObjectArg = (name: string, value: unknown): void => {
             legacyCode: 'bad_request',
         });
     }
+};
+
+const parseCounterExpireAt = (ttl: unknown): number | null => {
+    const seconds = coerceTtlSeconds(ttl);
+    if (seconds === undefined || seconds === null) return null;
+    if (!Number.isInteger(seconds) || seconds <= 0) {
+        throw new HttpError(
+            400,
+            'kv: ttl must be a whole number of seconds above 0',
+            { code: 'ttl_invalid' },
+        );
+    }
+    return nowSeconds() + seconds;
 };
 
 /** `onlyIfAbsent` as a boolean, refusing anything else a raw body sends. */
@@ -1089,14 +1104,16 @@ export class KVStoreDriver extends PuterDriver {
     async incr(args: {
         key: unknown;
         pathAndAmountMap: Record<string, number>;
+        ttl?: number | string | null;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
+        const expireAt = parseCounterExpireAt(args.ttl);
         const { res } = await this.#singleKey(
             'incr',
             args,
             (key, opts) =>
                 this.stores.kv.incr(
-                    { key, pathAndAmountMap: args.pathAndAmountMap },
+                    { key, pathAndAmountMap: args.pathAndAmountMap, expireAt },
                     opts,
                 ),
             () => assertObjectArg('pathAndAmountMap', args.pathAndAmountMap),
@@ -1107,14 +1124,16 @@ export class KVStoreDriver extends PuterDriver {
     async decr(args: {
         key: unknown;
         pathAndAmountMap: Record<string, number>;
+        ttl?: number | string | null;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
+        const expireAt = parseCounterExpireAt(args.ttl);
         const { res } = await this.#singleKey(
             'decr',
             args,
             (key, opts) =>
                 this.stores.kv.decr(
-                    { key, pathAndAmountMap: args.pathAndAmountMap },
+                    { key, pathAndAmountMap: args.pathAndAmountMap, expireAt },
                     opts,
                 ),
             () => assertObjectArg('pathAndAmountMap', args.pathAndAmountMap),

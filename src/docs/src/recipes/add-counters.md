@@ -121,18 +121,12 @@ const today = new Date().toISOString().slice(0, 10);   // '2026-09-30', in UTC
 await puter.kv.incr(`opens:${ today }`);
 ```
 
-To have old days delete themselves, set a TTL with the
-[`puter.kv.expire()`](/KV/expire/) method the first time a day is counted. Only
-one call gets 1 back, so the TTL is set once, and later calls to
-[`puter.kv.incr()`](/KV/incr/) keep it:
+To have old days delete themselves, pass a TTL in seconds as the third argument
+to [`puter.kv.incr()`](/KV/incr/). The call that creates the day's key sets the
+TTL in the same write, and later calls keep it:
 
 ```js
-const key = `opens:${ today }`;
-const count = await puter.kv.incr(key);
-
-if ( count === 1 ) {
-    await puter.kv.expire(key, 60 * 60 * 24 * 90);   // keep 90 days
-}
+await puter.kv.incr(`opens:${ today }`, 1, 60 * 60 * 24 * 90);   // keep 90 days
 ```
 
 [Query a Collection](/recipes/query-collection/#filter-by-date) shows how to
