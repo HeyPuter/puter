@@ -7261,6 +7261,21 @@ describe('AuthController password recovery', () => {
         expect(after!.pass_recovery_token).toBeTruthy();
     });
 
+    it('send-pass-recovery-email: finds an account stored with an invisible character in its address', async () => {
+        const { user } = await makeUserAndActor();
+        const legacy = `legacy-${uuidv4()}@test.local\u00AD`;
+        await server.stores.user.update(user.id, { email: legacy });
+        const res = makeRes();
+        await controller.handleSendPassRecoveryEmail(
+            makeReq({ email: legacy }),
+            res,
+        );
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.pass_recovery_token).toBeTruthy();
+    });
+
     it('send-pass-recovery-email: a second send keeps the outstanding token', async () => {
         const { user } = await makeUserAndActor();
         const send = vi
@@ -8134,6 +8149,62 @@ describe('AuthController user-protected mutations (validation paths)', () => {
             force: true,
         });
         expect(after!.email).not.toBe(markup);
+    });
+
+    it('change-email: refuses an address carrying an invisible character', async () => {
+        const { actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await expect(
+            controller.handleChangeEmail(
+                makeReq(
+                    { new_email: `ch_${uniq()}@test.local\u00AD` },
+                    { actor },
+                ),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it('change_email/confirm: refuses a staged address on a blocked domain', async () => {
+        const cfg = (
+            controller as unknown as {
+                config: { blockedEmailDomains?: string[] };
+            }
+        ).config;
+        const prev = cfg.blockedEmailDomains;
+        cfg.blockedEmailDomains = ['blocked.example'];
+        try {
+            const { user } = await makeUserAndActor();
+            const staged = `ch_${uniq()}@Blocked.Example`;
+            const token = uuidv4();
+            await server.stores.user.update(user.id, {
+                unconfirmed_change_email: staged,
+                change_email_confirm_token: token,
+            });
+            const linkJwt = server.services.token.sign(
+                'otp',
+                { token, user_id: user.id, purpose: 'change-email' },
+                { expiresIn: '1h' },
+            );
+            const req = makeReq({});
+            (req as unknown as { query: Record<string, string> }).query = {
+                token: linkJwt,
+            };
+            await expect(
+                controller.handleChangeEmailConfirm(req, makeRes()),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'email_not_allowed',
+            });
+            const after = await server.stores.user.getById(user.id, {
+                force: true,
+            });
+            expect(after!.email).not.toBe(staged);
+        } finally {
+            cfg.blockedEmailDomains = prev;
+        }
     });
 
     it('change_email/confirm: completes the swap when the token matches the staged row', async () => {
@@ -10927,6 +10998,39 @@ describe('AuthController.handleRevokeSession additional branches', () => {
         );
         const body = res.body as { sessions: unknown[] };
         expect(Array.isArray(body.sessions)).toBe(true);
+    });
+
+    it('revokes a session the replica has not seen yet', async () => {
+        const { user, actor } = await makeUserAndActor();
+        const row = await server.stores.session.create(user.id);
+        await server.clients.redis.del(`sessions:v2:uuid:${row.uuid}`);
+        const db = server.clients.db;
+        // SQLite's pread goes through read; keep it on the real rows.
+        const realRead = db.read.bind(db);
+        const primary = vi
+            .spyOn(db, 'pread')
+            .mockImplementation(async (sql, params) => realRead(sql, params));
+        const lagging = vi
+            .spyOn(db, 'read')
+            .mockImplementation(async (sql, params) =>
+                String(sql).includes('WHERE `uuid` = ?')
+                    ? []
+                    : realRead(sql, params),
+            );
+        try {
+            await controller.handleRevokeSession(
+                makeReq({ uuid: row.uuid }, { actor }),
+                makeRes(),
+            );
+        } finally {
+            lagging.mockRestore();
+            primary.mockRestore();
+        }
+        const rows = await db.read(
+            'SELECT `revoked_at` FROM `sessions` WHERE `uuid` = ?',
+            [row.uuid],
+        );
+        expect(rows[0].revoked_at).not.toBeNull();
     });
 
     const expiredSessionOf = async (user: { id: number }) => {

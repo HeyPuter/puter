@@ -843,7 +843,13 @@ describe('AuthService (integration)', () => {
             );
             await authService.revokeSession(revoked.uuid);
 
+            // SQLite's pread goes through read; keep it on the real rows.
             const realRead = db.read.bind(db);
+            const primary = vi
+                .spyOn(db, 'pread')
+                .mockImplementation(async (sql, params) =>
+                    realRead(sql, params),
+                );
             const lagging = vi
                 .spyOn(db, 'read')
                 .mockImplementation(async (sql, params) =>
@@ -861,6 +867,44 @@ describe('AuthService (integration)', () => {
                 expect(uuids).not.toContain(revoked.uuid);
             } finally {
                 lagging.mockRestore();
+                primary.mockRestore();
+            }
+        });
+
+        it('listSessions includes a session created moments ago that the replica has not seen yet', async () => {
+            const user = await makeUser();
+            const db = server.clients.db;
+            const beforeCreate = await db.read(
+                'SELECT * FROM `sessions` WHERE `user_id` IN (?) AND `revoked_at` IS NULL',
+                [user.id],
+            );
+            const created = (await authService.createSessionToken(user, {}))
+                .session as { uuid: string };
+
+            // SQLite's pread goes through read; keep it on the real rows.
+            const realRead = db.read.bind(db);
+            const primary = vi
+                .spyOn(db, 'pread')
+                .mockImplementation(async (sql, params) =>
+                    realRead(sql, params),
+                );
+            const lagging = vi
+                .spyOn(db, 'read')
+                .mockImplementation(async (sql, params) =>
+                    String(sql).includes('WHERE `user_id` IN')
+                        ? beforeCreate
+                        : realRead(sql, params),
+                );
+            try {
+                const uuids = (
+                    await authService.listSessions({
+                        user: { id: user.id, uuid: user.uuid },
+                    } as unknown as Actor)
+                ).map((row) => (row as { uuid: string }).uuid);
+                expect(uuids).toContain(created.uuid);
+            } finally {
+                lagging.mockRestore();
+                primary.mockRestore();
             }
         });
 

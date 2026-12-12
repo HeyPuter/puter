@@ -87,7 +87,12 @@ import {
     generateEmailConfirmCode,
     hashPassword,
 } from '../../util/credentials.js';
-import { cleanEmail, isStorableEmail } from '../../util/email.js';
+import {
+    cleanEmail,
+    isBlockedEmail,
+    isStorableEmail,
+    isWellFormedEmail,
+} from '../../util/email.js';
 import { isGodmodeApp } from '../../util/godmodeApps.js';
 import { parsePhone, phoneLastDigits } from '../../util/phone.js';
 import { deleteIfEqual } from '../../util/redisLock.js';
@@ -2355,7 +2360,7 @@ if (window.opener) {
                 });
             user = await this.stores.user.getByUsername(username);
         } else {
-            if (!isStorableEmail(email))
+            if (!isWellFormedEmail(email))
                 throw new HttpError(400, 'Invalid email.', {
                     legacyCode: 'bad_request',
                 });
@@ -3126,6 +3131,11 @@ if (window.opener) {
         if (!isStorableEmail(newEmail)) {
             throw new HttpError(400, 'Please enter a valid email address.', {
                 legacyCode: 'bad_request',
+            });
+        }
+        if (isBlockedEmail(newEmail, this.config.blockedEmailDomains)) {
+            throw new HttpError(400, 'This email is not allowed.', {
+                legacyCode: 'email_not_allowed' as never,
             });
         }
 
@@ -4116,8 +4126,11 @@ if (window.opener) {
             );
         }
         // Missing, already revoked and other users' rows all answer 404; an
-        // expired row is still revoked so its children go with it.
-        const session = await this.stores.session.getByUuidAny(uuid);
+        // expired row is still revoked so its children go with it. Primary
+        // read: the uuid may come from a listing of a session just created.
+        const session = await this.stores.session.getByUuidAny(uuid, {
+            primary: true,
+        });
         if (
             !session ||
             session.revoked_at != null ||

@@ -24,6 +24,7 @@ import {
     isBlockedEmail,
     isSameAddress,
     isStorableEmail,
+    isWellFormedEmail,
     mayEmailNotify,
 } from './email.ts';
 import { EventClient } from '../clients/event/EventClient.ts';
@@ -172,6 +173,53 @@ describe('isBlockedEmail', () => {
             true,
         );
     });
+
+    it('matches the domain a mailer delivers to', () => {
+        // Mailers drop these characters and the trailing dot, so a stored
+        // address carrying them still lands on the blocked domain.
+        for (const email of [
+            'a@mailinator.com\u00AD',
+            'a@mail\u200Binator.com',
+            'a@mailinator.com\u2060',
+            'a@mailinator.com\uFEFF',
+            'a@mailinator.com.',
+            'a@MAILINATOR.COM.',
+            'a@sub.mailinator.com\u00AD',
+            'a@\uFF4Dailinator.com',
+            'a@mailinator\u3002com',
+        ])
+            expect(isBlockedEmail(email, ['mailinator.com'])).toBe(true);
+        expect(isBlockedEmail('a\u00AD@x.com', ['a@x.com'])).toBe(true);
+        expect(isBlockedEmail('a@x.com\u00AD', ['a@x.com'])).toBe(true);
+        expect(isBlockedEmail('a@example.com\u00AD', ['mailinator.com'])).toBe(
+            false,
+        );
+    });
+
+    it('matches a Unicode domain however either side spells it', () => {
+        for (const entry of ['münchen.de', 'MÜNCHEN.de', 'xn--mnchen-3ya.de']) {
+            expect(isBlockedEmail('jürgen@münchen.de', [entry])).toBe(true);
+            expect(isBlockedEmail('j@xn--mnchen-3ya.de', [entry])).toBe(true);
+            expect(isBlockedEmail('j@sub.münchen.de', [entry])).toBe(true);
+        }
+        expect(isBlockedEmail('j@sub.münchen.de', ['.münchen.de'])).toBe(true);
+        expect(isBlockedEmail('jürgen@münchen.de', ['jürgen@münchen.de'])).toBe(
+            true,
+        );
+        expect(isBlockedEmail('j@munchen.de', ['münchen.de'])).toBe(false);
+    });
+});
+
+describe('isWellFormedEmail', () => {
+    it('accepts an address stored before invisible characters were refused', () => {
+        expect(isWellFormedEmail('a@example.com\u00AD')).toBe(true);
+        expect(isStorableEmail('a@example.com\u00AD')).toBe(false);
+    });
+
+    it('refuses what isStorableEmail refuses for markup and non-strings', () => {
+        for (const bad of ['a<b@example.com', '"<x>"@example.com', 1, null])
+            expect(isWellFormedEmail(bad)).toBe(false);
+    });
 });
 
 describe('isStorableEmail', () => {
@@ -195,12 +243,33 @@ describe('isStorableEmail', () => {
             expect(isStorableEmail(bad)).toBe(false);
     });
 
+    it('refuses invisible and format characters a mailer would drop', () => {
+        for (const bad of [
+            'a@mailinator.com\u00AD',
+            'a\u00AD@example.com',
+            'a@exa\u200Bmple.com',
+            'a@example.com\u200E',
+            'a@example.com\u202E',
+            'a@example.com\u2060',
+            'a@example.com\uFEFF',
+            'a@example.com\u034F',
+            'a@example.com\u0600',
+            'a\u00A0b@example.com',
+            'a@example.com\u0000',
+        ]) {
+            expect(isStorableEmail(bad)).toBe(false);
+        }
+        // The library on its own says yes to the soft hyphen.
+        expect(validator.isEmail('a@mailinator.com\u00AD')).toBe(true);
+    });
+
     it('still accepts addresses people actually have', () => {
         for (const good of [
             "o'brien@example.com",
             'a&b@example.com',
             'foo.bar+tag@gmail.com',
             'user_name-1@sub.example.co.uk',
+            'jürgen@münchen.de',
         ])
             expect(isStorableEmail(good)).toBe(true);
     });
