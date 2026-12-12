@@ -24,6 +24,7 @@ import {
     isBlockedEmail,
     isSameAddress,
     isStorableEmail,
+    isWellFormedEmail,
     mayEmailNotify,
 } from './email.ts';
 import { EventClient } from '../clients/event/EventClient.ts';
@@ -193,6 +194,31 @@ describe('isBlockedEmail', () => {
         expect(isBlockedEmail('a@example.com\u00AD', ['mailinator.com'])).toBe(
             false,
         );
+    });
+
+    it('matches a Unicode domain however either side spells it', () => {
+        for (const entry of ['münchen.de', 'MÜNCHEN.de', 'xn--mnchen-3ya.de']) {
+            expect(isBlockedEmail('jürgen@münchen.de', [entry])).toBe(true);
+            expect(isBlockedEmail('j@xn--mnchen-3ya.de', [entry])).toBe(true);
+            expect(isBlockedEmail('j@sub.münchen.de', [entry])).toBe(true);
+        }
+        expect(isBlockedEmail('j@sub.münchen.de', ['.münchen.de'])).toBe(true);
+        expect(isBlockedEmail('jürgen@münchen.de', ['jürgen@münchen.de'])).toBe(
+            true,
+        );
+        expect(isBlockedEmail('j@munchen.de', ['münchen.de'])).toBe(false);
+    });
+});
+
+describe('isWellFormedEmail', () => {
+    it('accepts an address stored before invisible characters were refused', () => {
+        expect(isWellFormedEmail('a@example.com\u00AD')).toBe(true);
+        expect(isStorableEmail('a@example.com\u00AD')).toBe(false);
+    });
+
+    it('refuses what isStorableEmail refuses for markup and non-strings', () => {
+        for (const bad of ['a<b@example.com', '"<x>"@example.com', 1, null])
+            expect(isWellFormedEmail(bad)).toBe(false);
     });
 });
 

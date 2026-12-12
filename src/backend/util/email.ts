@@ -175,14 +175,21 @@ export function isSameAddress(
 const INVISIBLE_CHAR = /[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]/u;
 const INVISIBLE_CHARS = new RegExp(INVISIBLE_CHAR.source, 'gu');
 
-/** Storage gate; `isEmail` alone throws on non-strings and passes quoted parts. */
-export function isStorableEmail(email: unknown): boolean {
+/**
+ * Lookup gate for an address that may already be stored, invisible characters
+ * included. `isEmail` alone throws on non-strings and passes quoted parts.
+ */
+export function isWellFormedEmail(email: unknown): email is string {
     return (
         typeof email === 'string' &&
         !/["<>]/u.test(email) &&
-        !INVISIBLE_CHAR.test(email) &&
         validator.isEmail(email)
     );
+}
+
+/** Storage gate: well formed and free of invisible characters. */
+export function isStorableEmail(email: unknown): boolean {
+    return isWellFormedEmail(email) && !INVISIBLE_CHAR.test(email);
 }
 
 /** Strips `+` on any domain. For abuse decisions only, never for identity. */
@@ -200,6 +207,15 @@ export function isProviderCanonicalized(email: string): boolean {
 /** The domain as a mailer resolves it: ASCII (UTS 46), no trailing dot. */
 function deliveryDomain(domain: string): string {
     return (domainToASCII(domain) || domain.toLowerCase()).replace(/\.+$/, '');
+}
+
+/** A blocklist entry in the same form as the address it's compared with. */
+function normalizeBlockedEntry(entry: string): string {
+    const at = entry.lastIndexOf('@');
+    const local = entry.slice(0, at + 1).toLowerCase();
+    const host = entry.slice(at + 1);
+    const dot = host.startsWith('.') ? '.' : '';
+    return `${local}${dot}${deliveryDomain(host.slice(dot.length))}`;
 }
 
 /**
@@ -223,7 +239,7 @@ export function isBlockedEmail(
     );
     const domain = clean.slice(clean.lastIndexOf('@') + 1);
     return blockedDomains.some((entry) => {
-        const blocked = entry.toLowerCase();
+        const blocked = normalizeBlockedEntry(entry);
         if (blocked.includes('@') || blocked.startsWith('.')) {
             return clean.endsWith(blocked);
         }

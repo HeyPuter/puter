@@ -7261,6 +7261,21 @@ describe('AuthController password recovery', () => {
         expect(after!.pass_recovery_token).toBeTruthy();
     });
 
+    it('send-pass-recovery-email: finds an account stored with an invisible character in its address', async () => {
+        const { user } = await makeUserAndActor();
+        const legacy = `legacy-${uuidv4()}@test.local\u00AD`;
+        await server.stores.user.update(user.id, { email: legacy });
+        const res = makeRes();
+        await controller.handleSendPassRecoveryEmail(
+            makeReq({ email: legacy }),
+            res,
+        );
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.pass_recovery_token).toBeTruthy();
+    });
+
     it('send-pass-recovery-email: a second send keeps the outstanding token', async () => {
         const { user } = await makeUserAndActor();
         const send = vi
@@ -10983,6 +10998,39 @@ describe('AuthController.handleRevokeSession additional branches', () => {
         );
         const body = res.body as { sessions: unknown[] };
         expect(Array.isArray(body.sessions)).toBe(true);
+    });
+
+    it('revokes a session the replica has not seen yet', async () => {
+        const { user, actor } = await makeUserAndActor();
+        const row = await server.stores.session.create(user.id);
+        await server.clients.redis.del(`sessions:v2:uuid:${row.uuid}`);
+        const db = server.clients.db;
+        // SQLite's pread goes through read; keep it on the real rows.
+        const realRead = db.read.bind(db);
+        const primary = vi
+            .spyOn(db, 'pread')
+            .mockImplementation(async (sql, params) => realRead(sql, params));
+        const lagging = vi
+            .spyOn(db, 'read')
+            .mockImplementation(async (sql, params) =>
+                String(sql).includes('WHERE `uuid` = ?')
+                    ? []
+                    : realRead(sql, params),
+            );
+        try {
+            await controller.handleRevokeSession(
+                makeReq({ uuid: row.uuid }, { actor }),
+                makeRes(),
+            );
+        } finally {
+            lagging.mockRestore();
+            primary.mockRestore();
+        }
+        const rows = await db.read(
+            'SELECT `revoked_at` FROM `sessions` WHERE `uuid` = ?',
+            [row.uuid],
+        );
+        expect(rows[0].revoked_at).not.toBeNull();
     });
 
     const expiredSessionOf = async (user: { id: number }) => {

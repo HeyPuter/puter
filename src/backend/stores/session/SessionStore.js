@@ -161,8 +161,24 @@ export class SessionStore extends PuterStore {
         return row;
     }
 
-    async getByUuidAny(uuid) {
+    /**
+     * Like `getByUuid` but returns revoked and lapsed rows too. `primary` skips
+     * the cache and replica, for a check that must see a row created moments
+     * ago.
+     *
+     * @param {string} uuid
+     * @param {{ primary?: boolean }} [options]
+     */
+    async getByUuidAny(uuid, { primary = false } = {}) {
         if (!uuid || typeof uuid !== 'string') return null;
+
+        if (primary) {
+            const rows = await this.clients.db.pread(
+                'SELECT * FROM `sessions` WHERE `uuid` = ? LIMIT 1',
+                [uuid],
+            );
+            return this.#normalizeRow(rows[0]);
+        }
 
         const key = this.#cacheKey(uuid);
         const { raw, tombstoned } = await this.readCacheAndTombstones([key]);
