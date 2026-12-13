@@ -19,6 +19,8 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
+import type { Actor } from '../actor.js';
+import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { secretsEqual } from '../../util/secureCompare.js';
 import { isTemporaryAccount } from '../../util/userDetails.js';
 
@@ -134,18 +136,74 @@ function presentedToken(
         : null;
 }
 
-/** Resolves a presented token to the user it authenticates, or null. */
-export type VisitorUserResolver = (token: string) => Promise<string | null>;
+/**
+ * Who a presented token authenticates as: the uuid the visitor is counted
+ * under, the account id, and the ids of the sessions and access token behind
+ * it, so revoking any of them forgets the answer.
+ */
+export interface VisitorUser {
+    uuid: string;
+    userId?: number;
+    credentialIds: string[];
+}
+
+/** Resolves a presented token to the user it is counted as, or null. */
+export type VisitorUserResolver = (
+    token: string,
+) => Promise<VisitorUser | null>;
 
 // Per process, so a miss costs one resolve. Refusals are kept too: a token that
-// doesn't authenticate is not resolved again on every call.
+// doesn't authenticate is not resolved again on every call. A user is kept no
+// longer than the token's own `exp`, and is forgotten when its account is
+// suspended or one of its credentials revoked.
 const USER_TTL_MS = 60_000;
 const USER_MAX_ENTRIES = 10_000;
-const users = new Map<
-    string,
-    { user: Promise<string | null>; expires: number }
->();
+interface CachedUser {
+    user: Promise<string | null>;
+    until: number;
+    userId?: number;
+    credentialIds?: string[];
+}
+const users = new BoundedTtlMap<string, CachedUser>({
+    maxEntries: USER_MAX_ENTRIES,
+    ttlMs: USER_TTL_MS,
+});
 const userOfRequest = new WeakMap<VisitorRequest, Promise<string | null>>();
+// Bumped by every forget, so a resolve that was in flight across one isn't kept.
+let forgets = 0;
+
+/**
+ * Drop cached users for these accounts or credentials (session or access token
+ * ids) on this process.
+ */
+export function forgetWorkerVisitorUsers({
+    userIds = [],
+    credentialIds = [],
+}: {
+    userIds?: number[];
+    credentialIds?: string[];
+}): void {
+    forgets++;
+    const accounts = new Set(userIds);
+    const credentials = new Set(credentialIds);
+    users.deleteWhere(
+        (entry) =>
+            (entry.userId !== undefined && accounts.has(entry.userId)) ||
+            !!entry.credentialIds?.some((id) => credentials.has(id)),
+    );
+}
+
+/** The token's `exp` in ms, or Infinity when it has none. */
+function tokenExpiry(token: string): number {
+    try {
+        const payload = JSON.parse(
+            Buffer.from(token.split('.')[1] ?? '', 'base64url').toString(),
+        ) as { exp?: unknown };
+        return typeof payload?.exp === 'number' ? payload.exp * 1000 : Infinity;
+    } catch {
+        return Infinity;
+    }
+}
 
 /**
  * The user behind `visitor` (already verified for `req`): the account whose
@@ -179,28 +237,31 @@ async function lookUpUser(
 ): Promise<string | null> {
     const presented = presentedToken(header, secret, visitor);
     if (!presented) return null;
-    const now = Date.now();
-    const cached = users.get(presented.digest);
-    if (cached && cached.expires > now) return cached.user;
-    users.delete(presented.digest);
-    if (users.size >= USER_MAX_ENTRIES) {
-        users.delete(users.keys().next().value as string);
-    }
-    const entry = {
-        user: (async () => {
-            try {
-                return await resolve(presented.token);
-            } catch {
-                // Not kept: the next call resolves again.
-                if (users.get(presented.digest) === entry) {
-                    users.delete(presented.digest);
-                }
-                return null;
-            }
-        })(),
-        expires: now + USER_TTL_MS,
-    };
-    users.set(presented.digest, entry);
+    const { token, digest } = presented;
+    const cached = users.get(digest);
+    if (cached && cached.until > Date.now()) return cached.user;
+    const startedAt = forgets;
+    const entry = { until: Infinity } as CachedUser;
+    entry.user = (async () => {
+        let resolved: VisitorUser | null;
+        try {
+            resolved = await resolve(token);
+        } catch {
+            // Not kept: the next call resolves again.
+            if (users.get(digest) === entry) users.delete(digest);
+            return null;
+        }
+        if (resolved) {
+            entry.until = tokenExpiry(token);
+            entry.userId = resolved.userId;
+            entry.credentialIds = resolved.credentialIds;
+        }
+        if (forgets !== startedAt && users.get(digest) === entry) {
+            users.delete(digest);
+        }
+        return resolved?.uuid ?? null;
+    })();
+    users.set(digest, entry);
     return entry.user;
 }
 
@@ -227,4 +288,24 @@ export function attributableVisitorUser(
     return isTemporaryAccount(user, { blankIsMissing: true })
         ? null
         : user.uuid;
+}
+
+/** The {@link VisitorUser} an authenticated token's actor is counted as. */
+export function visitorUserOf(
+    actor: Actor | null | undefined,
+): VisitorUser | null {
+    const uuid = attributableVisitorUser(actor?.user);
+    if (!actor || !uuid) return null;
+    const credentialIds = [
+        actor.session?.uid,
+        actor.session?.parentUid,
+        actor.accessToken?.uid,
+        actor.accessToken?.sessionUid,
+    ].filter((id): id is string => typeof id === 'string' && id !== '');
+    const userId = Number(actor.user.id);
+    return {
+        uuid,
+        ...(Number.isInteger(userId) && userId > 0 ? { userId } : {}),
+        credentialIds,
+    };
 }

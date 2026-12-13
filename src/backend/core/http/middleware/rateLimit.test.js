@@ -783,7 +783,7 @@ describe('worker visitors', () => {
         // an account that isn't counted on its own, such as a temporary one).
         const resolve = vi.fn(async (token) => {
             const [kind, user] = token.split('.');
-            return kind === 'ok' ? user : null;
+            return kind === 'ok' ? { uuid: user, credentialIds: [] } : null;
         });
         let nextToken = 0;
         const tokenOf = (user, kind = 'ok') => `${kind}.${user}.${nextToken++}`;

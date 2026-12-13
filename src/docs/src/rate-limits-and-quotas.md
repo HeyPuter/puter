@@ -45,7 +45,7 @@ For the limits in the list below, a worker's own calls are counted per visitor:
 
 A visitor is a signed-in Puter user, or else the network address a request to the worker comes from.
 
-- **Signed-in user.** A request that carries the user's Puter token in the `puter-auth` header, as [`user.puter`](/Workers/router/) needs, counts as that user once Puter has checked the token. Each user has one budget with the worker, whatever their address, device or number of sessions, so people who share an office or campus address don't share a budget. The signed-in users at one address can together use 8 times the listed number.
+- **Signed-in user.** A request that carries the user's Puter token in the `puter-auth` header, as [`user.puter`](/Workers/router/) needs, counts as that user once Puter has checked the token. Puter reuses that check for up to a minute. It ends sooner when the token is revoked, when the user's account is suspended, or at the token's expiry time if it has one. Each user has one budget with the worker, whatever their address, device or number of sessions, so people who share an office or campus address don't share a budget. The signed-in users at one address can together use 8 times the listed number.
 - **Address.** Every other request counts by address, so signed-out people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. This includes requests whose token is invalid, expired or revoked, and requests from temporary accounts and accounts without a confirmed email.
 
 A visitor over their budget gets `429` without using up the budget of the worker's other visitors.

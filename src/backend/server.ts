@@ -100,7 +100,10 @@ import {
     isLocalWorkerHost,
 } from './core/http/middleware/localWorkerProxy';
 import { trackInFlightRequests } from './core/http/inFlightRequests';
-import { attributableVisitorUser } from './core/http/workerVisitor';
+import {
+    forgetWorkerVisitorUsers,
+    visitorUserOf,
+} from './core/http/workerVisitor';
 import { createPuterSiteMiddleware } from './core/http/middleware/puterSite';
 import { PuterRouter } from './core/http/PuterRouter';
 import {
@@ -113,6 +116,7 @@ import {
     type RouteDescriptor,
     type RouteOptions,
 } from './core/http/types';
+import type { AuthForget } from './clients/event/types';
 import type { AuthService } from './services/auth/AuthService';
 import { puterDrivers } from './drivers';
 import {
@@ -378,6 +382,50 @@ export class PuterServer {
     }
 
     /**
+     * Drop cached worker visitors on every process when their session or token
+     * is revoked or their account suspended.
+     */
+    #forgetEndedVisitorUsers(): void {
+        const event = this.clients.event;
+        event.on('outer.auth.sessions.revoked', (_key, data) => {
+            event.emit(
+                'pubsub.auth.forget',
+                { credentialIds: data.session_uids },
+                {},
+            );
+        });
+        event.on('outer.auth.access-token.revoked', (_key, data) => {
+            event.emit(
+                'pubsub.auth.forget',
+                { credentialIds: [data.token_uid] },
+                {},
+            );
+        });
+        // Local to the node that suspended, so it goes to every process.
+        event.on('user.suspended', (_key, data) => {
+            event.emit(
+                'outer.pubsub.auth.forget',
+                { userIds: [data.userId] },
+                {},
+            );
+        });
+        const forget = (_key: string, data: AuthForget) => {
+            forgetWorkerVisitorUsers({
+                userIds: Array.isArray(data?.userIds)
+                    ? data.userIds.filter(Number.isInteger)
+                    : [],
+                credentialIds: Array.isArray(data?.credentialIds)
+                    ? data.credentialIds.filter(
+                          (id): id is string => typeof id === 'string',
+                      )
+                    : [],
+            });
+        };
+        event.on('pubsub.auth.forget', forget);
+        event.on('outer.pubsub.auth.forget', forget);
+    }
+
+    /**
      * Register every rate-limit backend whose dependency is available, so
      * routes / drivers can mix and match per call. `config.rate_limit.backend`
      * selects the _default_ applied when a caller doesn't specify a backend;
@@ -401,10 +449,9 @@ export class PuterServer {
         const auth = this.services?.auth;
         const workerVisitorUser = auth
             ? async (token: string) =>
-                  attributableVisitorUser(
-                      (await auth.authenticateFromToken(token))?.user,
-                  )
+                  visitorUserOf(await auth.authenticateFromToken(token))
             : undefined;
+        if (workerVisitorUser) this.#forgetEndedVisitorUsers();
         try {
             configureRateLimit({
                 default: defaultBackend,

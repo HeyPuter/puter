@@ -26,10 +26,13 @@ import {
     WORKER_VISITOR_HEADER,
     WORKER_VISITOR_USER_HEADER,
     attributableVisitorUser,
+    forgetWorkerVisitorUsers,
     signWorkerVisitor,
     signWorkerVisitorUser,
     workerVisitorOf,
     workerVisitorUserOf,
+    type VisitorUserResolver,
+    visitorUserOf,
 } from './workerVisitor.js';
 
 const SECRET = 'visitor-secret';
@@ -108,8 +111,20 @@ describe('workerVisitorUserOf', () => {
             string
         >,
     });
-    const resolver = (user: string | null = 'user-1') =>
-        vi.fn(async (_token: string) => user);
+    const resolver = (
+        user: string | null = 'user-1',
+        { userId = 1, credentialIds = ['session-1'] } = {},
+    ) =>
+        vi.fn(async (_token: string) =>
+            user ? { uuid: user, userId, credentialIds } : null,
+        );
+    const sign = (token: string) =>
+        signWorkerVisitorUser(SECRET, VISITOR, later(), token);
+    const lookUp = (token: string, resolve: VisitorUserResolver) =>
+        workerVisitorUserOf(userReq(sign(token)), SECRET, VISITOR, resolve);
+    /** A JWT-shaped token whose payload carries `exp` (unix seconds). */
+    const tokenExpiringAt = (exp: number) =>
+        `head.${Buffer.from(JSON.stringify({ exp, n: n++ })).toString('base64url')}.sig`;
 
     it('resolves the token the visitor presented', async () => {
         const token = freshToken();
@@ -175,6 +190,69 @@ describe('workerVisitorUserOf', () => {
                 resolver(),
             ),
         ).toBe('user-1');
+    });
+
+    it('resolves a user again once the token expires', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const exp = Math.floor(Date.now() / 1000) + 30;
+            const token = tokenExpiringAt(exp);
+            const resolve = resolver();
+            expect(await lookUp(token, resolve)).toBe('user-1');
+            vi.setSystemTime(exp * 1000 - 1);
+            expect(await lookUp(token, resolve)).toBe('user-1');
+            expect(resolve).toHaveBeenCalledTimes(1);
+            vi.setSystemTime(exp * 1000);
+            expect(await lookUp(token, resolver(null))).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps a refusal for an expired token', async () => {
+        const token = tokenExpiringAt(1);
+        const resolve = resolver(null);
+        expect(await lookUp(token, resolve)).toBeNull();
+        expect(await lookUp(token, resolve)).toBeNull();
+        expect(resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['its account', { userIds: [41] }],
+        ['one of its credentials', { credentialIds: ['token-41'] }],
+    ])('resolves again once %s is forgotten', async (_name, forget) => {
+        const token = freshToken();
+        const resolve = resolver('user-41', {
+            userId: 41,
+            credentialIds: ['session-41', 'token-41'],
+        });
+        expect(await lookUp(token, resolve)).toBe('user-41');
+        forgetWorkerVisitorUsers({ userIds: [7], credentialIds: ['other'] });
+        expect(await lookUp(token, resolve)).toBe('user-41');
+        expect(resolve).toHaveBeenCalledTimes(1);
+        forgetWorkerVisitorUsers(forget);
+        expect(await lookUp(token, resolver(null))).toBeNull();
+    });
+
+    it('does not keep a resolve that a forget overtook', async () => {
+        const token = freshToken();
+        let finish!: () => void;
+        const slow = vi.fn(
+            () =>
+                new Promise<{ uuid: string; credentialIds: string[] }>(
+                    (done) => {
+                        finish = () =>
+                            done({ uuid: 'user-1', credentialIds: [] });
+                    },
+                ),
+        );
+        const pending = lookUp(token, slow);
+        forgetWorkerVisitorUsers({ credentialIds: ['session-1'] });
+        finish();
+        expect(await pending).toBe('user-1');
+        const after = resolver(null);
+        expect(await lookUp(token, after)).toBeNull();
+        expect(after).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -293,6 +371,53 @@ describe('attributableVisitorUser with authenticated tokens', () => {
             [[`user:${user.uuid}:email:read`]],
         );
         expect(await userOf(scoped)).toBe(user.uuid);
+    });
+
+    describe('cached for a worker visitor', () => {
+        const VISITOR = 'visitor-0009';
+        const resolve: VisitorUserResolver = async (token) =>
+            visitorUserOf(
+                await server.services.auth.authenticateFromToken(token),
+            );
+        const lookUp = (token: string) =>
+            workerVisitorUserOf(
+                {
+                    headers: {
+                        [WORKER_VISITOR_USER_HEADER]: signWorkerVisitorUser(
+                            SECRET,
+                            VISITOR,
+                            later(),
+                            token,
+                        ),
+                    },
+                },
+                SECRET,
+                VISITOR,
+                resolve,
+            );
+        const settled = () => new Promise((done) => setTimeout(done, 20));
+
+        it('stops naming the user once the session is revoked', async () => {
+            const user = await makeUser();
+            const { session, token } =
+                await server.services.auth.createSessionToken(user, {});
+            expect(await lookUp(token)).toBe(user.uuid);
+            await server.services.auth.revokeSession(session.uuid as string);
+            await settled();
+            expect(await lookUp(token)).toBeNull();
+        });
+
+        it('stops naming the user once the account is suspended', async () => {
+            const user = await makeUser();
+            const { token } = await server.services.auth.createSessionToken(
+                user,
+                {},
+            );
+            expect(await lookUp(token)).toBe(user.uuid);
+            await server.stores.user.update(user.id, { suspended: 1 });
+            await settled();
+            expect(await lookUp(token)).toBeNull();
+        });
     });
 
     it('names nobody for a temporary account or a token that does not authenticate', async () => {

@@ -37,6 +37,9 @@ type GuiEvent<R = Record<string, unknown>> = {
 // The entry arrives under several aliases, for handlers of any vintage.
 type FsCreateEvent = { node: FSEntry; entry: FSEntry; uid: string };
 
+/** Accounts by id, and session or access token ids. */
+export type AuthForget = { userIds?: number[]; credentialIds?: string[] };
+
 /**
  * Who pays, and for which team. Deliberately no payment identity: the payer's
  * row is alive at emit time, so a consumer resolves it when it acts -- a
@@ -1170,6 +1173,14 @@ export type EventMap = {
         sessionUids?: string[];
         tokenUid?: string;
     };
+
+    /**
+     * Credentials or accounts that stopped authenticating, for per-process
+     * caches of who a token is. `pubsub.*` re-fans a revocation in each
+     * cluster; `outer.pubsub.*` carries a suspension, which is local.
+     */
+    'pubsub.auth.forget': AuthForget;
+    'outer.pubsub.auth.forget': AuthForget;
 
     /**
      * A grant was withdrawn, so whatever was standing on it has to be settled
