@@ -405,6 +405,104 @@ describe('KVStoreDriver', () => {
             ]);
         });
 
+        it('lists after a key, and between two keys', async () => {
+            await inCtx(async () => {
+                await seed();
+                expect(
+                    await target.list({
+                        as: 'keys',
+                        startAfter: 'fruit:apple',
+                    }),
+                ).toEqual(['fruit:banana', 'veg:carrot']);
+                expect(
+                    await target.list({ as: 'keys', startAt: 'fruit:apple' }),
+                ).toEqual(['fruit:apple', 'fruit:banana', 'veg:carrot']);
+                expect(
+                    await target.list({ as: 'keys', endBefore: 'veg:carrot' }),
+                ).toEqual(['fruit:apple', 'fruit:banana']);
+                expect(
+                    await target.list({ as: 'keys', endAt: 'fruit:banana' }),
+                ).toEqual(['fruit:apple', 'fruit:banana']);
+                expect(
+                    await target.list({
+                        startAt: 'fruit:b',
+                        endBefore: 'veg:carrot',
+                    }),
+                ).toEqual([{ key: 'fruit:banana', value: 'yellow' }]);
+                expect(
+                    await target.list({
+                        as: 'keys',
+                        startAfter: 'fruit:apple',
+                        endAt: 'veg:carrot',
+                        reverse: true,
+                    }),
+                ).toEqual(['veg:carrot', 'fruit:banana']);
+                expect(
+                    await target.list({
+                        as: 'keys',
+                        pattern: 'fruit:*',
+                        startAfter: 'fruit:apple',
+                    }),
+                ).toEqual(['fruit:banana']);
+                expect(
+                    await target.list({
+                        as: 'keys',
+                        startAfter: 'fruit:banana',
+                        endAt: 'fruit:banana',
+                    }),
+                ).toEqual([]);
+            });
+        });
+
+        it('pages a key range by cursor, and refuses the cursor under another range', async () => {
+            await inCtx(async () => {
+                await seed();
+                const first = (await target.list({
+                    as: 'keys',
+                    startAfter: 'fruit:apple',
+                    limit: 1,
+                    includeTotal: true,
+                })) as { items: string[]; cursor: string; total: number };
+                expect(first.items).toEqual(['fruit:banana']);
+                expect(first.total).toBe(2);
+                const second = (await target.list({
+                    as: 'keys',
+                    startAfter: 'fruit:apple',
+                    limit: 1,
+                    cursor: first.cursor,
+                })) as { items: string[] };
+                expect(second.items).toEqual(['veg:carrot']);
+                await expect(
+                    target.list({
+                        startAfter: 'fruit:banana',
+                        limit: 1,
+                        cursor: first.cursor,
+                    }),
+                ).rejects.toMatchObject({
+                    statusCode: 400,
+                    legacyCode: 'bad_request',
+                });
+            });
+        });
+
+        it.each([
+            { startAfter: 5 },
+            { endAt: {} },
+            { startAt: '' },
+            { endBefore: 'k'.repeat(1025) },
+            { startAfter: 'a', startAt: 'a' },
+            { endBefore: 'b', endAt: 'b' },
+            { startAt: 'b', endAt: 'a' },
+            { startAfter: 'b', endBefore: 'a' },
+        ])('rejects the key range %j', async (range) => {
+            await expect(
+                inCtx(() => target.list(range as { startAt?: string })),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
+        });
+
         it('rejects an unsupported as value', async () => {
             await expect(
                 inCtx(() =>

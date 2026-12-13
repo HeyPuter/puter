@@ -551,6 +551,223 @@ describe('SystemKVStore', () => {
             }
         });
 
+        describe('key range', () => {
+            type Bound = { key: string; inclusive: boolean } | undefined;
+            const page = async (args: Parameters<typeof target.list>[0]) =>
+                (await target.list({ as: 'keys', ...args }, opts)).res as {
+                    items: string[];
+                    cursor?: string;
+                    total?: number;
+                };
+            const within = (key: string, lower: Bound, upper: Bound) =>
+                (!lower ||
+                    (lower.inclusive ? key >= lower.key : key > lower.key)) &&
+                (!upper ||
+                    (upper.inclusive ? key <= upper.key : key < upper.key));
+
+            it('lists after a key and between two keys', async () => {
+                expect(
+                    (
+                        await target.list(
+                            {
+                                as: 'keys',
+                                lower: { key: 'fruit:apple', inclusive: false },
+                            },
+                            opts,
+                        )
+                    ).res,
+                ).toEqual(['fruit:banana', 'veg:carrot']);
+                expect(
+                    (
+                        await target.list(
+                            {
+                                lower: { key: 'fruit:b', inclusive: true },
+                                upper: { key: 'veg:carrot', inclusive: false },
+                            },
+                            opts,
+                        )
+                    ).res,
+                ).toEqual([{ key: 'fruit:banana', value: 'yellow' }]);
+            });
+
+            // Every pairing of ends, on keys that exist, don't, and sit just
+            // past the prefix, against the same range computed in memory.
+            it('matches the range for every pairing of ends, direction and prefix', async () => {
+                await target.batchPut(
+                    {
+                        items: ['b', 'b:1', 'b:2', 'b:3', 'b;', 'c'].map(
+                            (key) => ({ key, value: 1 }),
+                        ),
+                    },
+                    opts,
+                );
+                const all = (await target.list({ as: 'keys' }, opts))
+                    .res as string[];
+                const ends: Bound[] = [undefined];
+                for (const key of ['b', 'b:1', 'b:15', 'b:3', 'b;'])
+                    ends.push(
+                        { key, inclusive: true },
+                        { key, inclusive: false },
+                    );
+
+                for (const pattern of [undefined, 'b:*'])
+                    for (const reverse of [false, true])
+                        for (const lower of ends)
+                            for (const upper of ends) {
+                                if (!lower && !upper) continue;
+                                const expected = all.filter(
+                                    (key) =>
+                                        within(key, lower, upper) &&
+                                        (!pattern || key.startsWith('b:')),
+                                );
+                                if (reverse) expected.reverse();
+                                const args = { pattern, reverse, lower, upper };
+                                const label = JSON.stringify(args);
+
+                                expect(
+                                    (
+                                        await target.list(
+                                            { as: 'keys', ...args },
+                                            opts,
+                                        )
+                                    ).res,
+                                    label,
+                                ).toEqual(expected);
+
+                                const paged: string[] = [];
+                                let cursor: string | undefined;
+                                let pages = 0;
+                                do {
+                                    const res = await page({
+                                        ...args,
+                                        limit: 2,
+                                        cursor,
+                                        includeTotal: pages === 0,
+                                    });
+                                    if (pages === 0)
+                                        expect(res.total, label).toBe(
+                                            expected.length,
+                                        );
+                                    paged.push(...res.items);
+                                    cursor = res.cursor;
+                                    pages++;
+                                } while (cursor);
+                                expect(paged, label).toEqual(expected);
+                                expect(pages, label).toBeLessThanOrEqual(
+                                    Math.floor(expected.length / 2) + 1,
+                                );
+                            }
+            }, 120_000);
+
+            it('skips by offset inside the range', async () => {
+                const res = await page({
+                    lower: { key: 'fruit:apple', inclusive: true },
+                    upper: { key: 'veg:carrot', inclusive: false },
+                    offset: 1,
+                    limit: 5,
+                });
+                expect(res).toEqual({ items: ['fruit:banana'] });
+            });
+
+            it('leaves expired keys out of the range and its total', async () => {
+                await target.set(
+                    {
+                        key: 'fruit:blueberry',
+                        value: 'expired',
+                        expireAt: Math.floor(Date.now() / 1000) - 10,
+                    },
+                    opts,
+                );
+                const res = await page({
+                    lower: { key: 'fruit:apple', inclusive: false },
+                    limit: 5,
+                    includeTotal: true,
+                });
+                expect(res).toEqual({
+                    items: ['fruit:banana', 'veg:carrot'],
+                    total: 2,
+                });
+            });
+
+            it('answers an inverted or empty range with nothing, unread', async () => {
+                const inverted = await target.list(
+                    {
+                        as: 'keys',
+                        lower: { key: 'veg:carrot', inclusive: true },
+                        upper: { key: 'fruit:apple', inclusive: true },
+                    },
+                    opts,
+                );
+                expect(inverted.res).toEqual([]);
+                expect(inverted.usage.read).toBe(0);
+                expect(
+                    await page({
+                        pattern: 'veg:*',
+                        upper: { key: 'fruit:banana', inclusive: true },
+                        limit: 5,
+                        includeTotal: true,
+                    }),
+                ).toEqual({ items: [], total: 0 });
+            });
+
+            it('refuses a cursor outside the range', async () => {
+                const first = await page({ limit: 1 });
+                expect(first.items).toEqual(['fruit:apple']);
+                for (const lower of [
+                    { key: 'fruit:apple', inclusive: false },
+                    { key: 'fruit:b', inclusive: true },
+                ])
+                    await expect(
+                        page({ limit: 1, cursor: first.cursor, lower }),
+                    ).rejects.toMatchObject({
+                        statusCode: 400,
+                        legacyCode: 'bad_request',
+                    });
+                expect(
+                    (
+                        await page({
+                            limit: 1,
+                            cursor: first.cursor,
+                            lower: { key: 'fruit:apple', inclusive: true },
+                        })
+                    ).items,
+                ).toEqual(['fruit:banana']);
+            });
+
+            it('orders keys by their UTF-8 bytes', async () => {
+                // U+FF5E sorts below U+1F600 in bytes, above it in UTF-16.
+                const keys = ['u:\uff5e', 'u:\u{1f600}'];
+                await target.batchPut(
+                    { items: keys.map((key) => ({ key, value: 1 })) },
+                    opts,
+                );
+                expect(
+                    (
+                        await target.list(
+                            {
+                                as: 'keys',
+                                pattern: 'u:*',
+                                lower: { key: keys[0], inclusive: false },
+                            },
+                            opts,
+                        )
+                    ).res,
+                ).toEqual([keys[1]]);
+                expect(
+                    (
+                        await target.list(
+                            {
+                                as: 'keys',
+                                lower: { key: keys[1], inclusive: true },
+                                upper: { key: keys[0], inclusive: true },
+                            },
+                            opts,
+                        )
+                    ).res,
+                ).toEqual([]);
+            });
+        });
+
         it('returns key/value entries by default', async () => {
             const result = await target.list({}, opts);
             expect(Array.isArray(result.res)).toBe(true);

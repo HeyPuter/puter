@@ -213,6 +213,12 @@ const sendRepairingValues = async <TPayload, TResult>(
     }
 };
 
+/** A query's one condition on the sort key; `between` includes both ends. */
+export type SortKeyCondition = { key: string } & (
+    | { op: '>' | '>=' | '<' | '<='; value: string }
+    | { op: 'between'; from: string; to: string }
+);
+
 export class DDBClient extends PuterClient {
     #documentClient: DynamoDBDocumentClient | null = null;
     #localInitPromise: Promise<void> | null = null;
@@ -515,6 +521,7 @@ export class DDBClient extends PuterClient {
         options?: {
             scanIndexForward?: boolean;
             beginsWith?: { key: string; value: string };
+            sortKey?: SortKeyCondition;
             select?: 'COUNT';
             /** Attributes to return instead of the whole item. */
             projection?: string[];
@@ -552,6 +559,28 @@ export class DDBClient extends PuterClient {
             expressionAttributeValues[beginsValueToken] =
                 options.beginsWith.value;
             expressionAttributeNames[`#${beginsKey}`] = beginsKey;
+        }
+
+        if (options?.sortKey) {
+            const { sortKey } = options;
+            if (options.beginsWith)
+                throw new Error('ddb: one sort key condition per query');
+            const name = `#${sortKey.key}`;
+            expressionAttributeNames[name] = sortKey.key;
+            if (sortKey.op === 'between') {
+                keyExpressionParts.push(
+                    `${name} BETWEEN :${sortKey.key}_from AND :${sortKey.key}_to`,
+                );
+                expressionAttributeValues[`:${sortKey.key}_from`] =
+                    sortKey.from;
+                expressionAttributeValues[`:${sortKey.key}_to`] = sortKey.to;
+            } else {
+                keyExpressionParts.push(
+                    `${name} ${sortKey.op} :${sortKey.key}_bound`,
+                );
+                expressionAttributeValues[`:${sortKey.key}_bound`] =
+                    sortKey.value;
+            }
         }
 
         if (options?.filter) {

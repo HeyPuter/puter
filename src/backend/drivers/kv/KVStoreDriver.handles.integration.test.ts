@@ -882,6 +882,69 @@ describe('listing through a handle', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
+    it('lists a key range relative to the handle, past the hidden entry', async () => {
+        expect(await list({ as: 'keys', startAfter: 'k5' })).toEqual([
+            'k6',
+            'k7',
+        ]);
+        expect(
+            await list({ as: 'keys', startAt: 'k3', endBefore: 'k5' }),
+        ).toEqual(['k3', 'k4']);
+        expect(
+            await list({
+                as: 'entries',
+                startAfter: 'k2',
+                endAt: 'k4',
+                reverse: true,
+            }),
+        ).toEqual(shaped('entries', ['k4', 'k3']));
+        expect(
+            await list({ as: 'keys', pattern: 'k3*', startAt: 'k1' }),
+        ).toEqual(['k3']);
+        // An end below or above every key in the region stays inside it.
+        expect(await list({ as: 'keys', startAt: '!' })).toEqual(KEYS);
+        expect(await list({ as: 'keys', endAt: '~~~~' })).toEqual(KEYS);
+    });
+
+    it('pages a key range with a cursor sealed to the handle', async () => {
+        const range = { as: 'keys', startAfter: 'k4', endAt: 'k7', limit: 2 };
+        const first = (await list({ ...range, includeTotal: true })) as {
+            items: string[];
+            cursor: string;
+            total: number;
+        };
+        expect(first.items).toEqual(['k5', 'k6']);
+        expect(first.total).toBe(3);
+        expect(decode(first.cursor)).toEqual({ s: handle, k: 'k6' });
+        const next = (await list({ ...range, cursor: first.cursor })) as {
+            items: string[];
+            cursor?: string;
+        };
+        expect(next).toEqual({ items: ['k7'] });
+        await expect(
+            list({ ...range, startAfter: 'k6', cursor: first.cursor }),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'bad_request' });
+
+        const filled = (await list({
+            as: 'keys',
+            startAfter: 'k2',
+            endBefore: 'k5',
+            limit: 2,
+            fetchUntilFull: true,
+            includeTotal: true,
+        })) as { items: string[]; total: number };
+        expect(filled.items).toEqual(['k3', 'k4']);
+        expect(filled.total).toBe(2);
+    });
+
+    it('holds a range end to the handle key limit', async () => {
+        for (const startAfter of ['', 'k'.repeat(KV_HANDLE_KEY_MAX_BYTES + 1)])
+            await expect(list({ startAfter })).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'kv_handle_key_invalid',
+            });
+    });
+
     it('narrows by a pattern under the handle', async () => {
         expect(await list({ as: 'keys', pattern: 'k3*' })).toEqual(['k3']);
         expect(await list({ as: 'keys', pattern: 'k*' })).toEqual(KEYS);
