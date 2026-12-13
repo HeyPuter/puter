@@ -2578,7 +2578,7 @@ describe('delivering a kv change', () => {
         ).toBe(true);
     });
 
-    it('gaps the 513th paid-tier KV listener', async () => {
+    it('gaps the paid-tier KV listener past the owner`s cap', async () => {
         vi.useFakeTimers();
         ownerPlan = 'paid-plan';
         await seedKvSubscriptions(

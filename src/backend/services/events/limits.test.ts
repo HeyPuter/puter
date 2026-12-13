@@ -137,7 +137,7 @@ describe('the tiered subscription quotas', () => {
 describe('the delivery budgets', () => {
     it('sets KV fan-out and filter work by the namespace owner tier', () => {
         for (const [plan, matched, evaluated] of [
-            [null, 512, 2048],
+            [null, 2048, 8192],
             [DEFAULT_FREE_SUBSCRIPTION, 128, 512],
             [DEFAULT_TEMP_SUBSCRIPTION, 128, 512],
             [ORG_SEAT_FREE_SUBSCRIPTION, 128, 512],

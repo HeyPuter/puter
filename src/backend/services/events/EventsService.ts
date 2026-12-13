@@ -198,6 +198,7 @@ import {
 } from './matcher.js';
 import { MatcherCache } from './matcherCache.js';
 import {
+    allowCountedWindow,
     allowWindow,
     badRequest,
     parseContext,
@@ -7376,7 +7377,7 @@ export class EventsService extends PuterService {
             )
                 return;
 
-            const allowed = await allowWindow(
+            const allowed = await allowCountedWindow(
                 EVENTS_BROADCAST_DELIVERY_LIMIT,
                 delivery.envelope.subId,
             );

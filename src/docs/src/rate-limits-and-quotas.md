@@ -785,13 +785,13 @@ Counted per event, per region:
 
 | Limit                                  | KV, paid owner | KV, free or anonymous owner | Other events |
 | -------------------------------------- | -------------- | --------------------------- | ------------ |
-| Subscriptions that receive the event   | 512            | 128                         | 50           |
-| Subscription filters checked           | 2,048          | 512                         | 200          |
+| Subscriptions that receive the event   | 2,048          | 128                         | 50           |
+| Subscription filters checked           | 8,192          | 512                         | 200          |
 
 - KV limits follow the plan of the **key's owner**, not the writer's or the subscribers'. If the owner's plan can't be looked up, the free numbers apply. A server with no metering uses the paid numbers.
 - They count subscriptions, not people. A user with three tabs open counts three times.
 - Subscriptions are counted with those of the owner of the key or file first, then the other users' subscriptions taking turns, one per user per round. Each change starts the turns at a random user. So one user with many subscriptions can't use up the limits for everyone else.
-- Past the limit, the next subscriptions get a [gap marker](/Events/subjects/#gaps) instead of the event (up to the same number again), and any after that get nothing. With 1,100 subscriptions on a paid owner's key, 512 get the event, 512 get a gap, and 76 get nothing.
+- Past the limit, the next subscriptions get a [gap marker](/Events/subjects/#gaps) instead of the event (up to the same number again), and any after that get nothing. With 300 subscriptions on a free owner's key, 128 get the event, 128 get a gap, and 44 get nothing.
 - The region that handles the write delivers to every persistent subscription plus its own connected clients. Other regions deliver only to their own connected clients. So persistent subscriptions share one budget per event, while session subscriptions spread across regions can reach more in total.
 - Values asked for with `includeValue` share a budget of **2 MB** per change, whatever the owner's plan. Each delivery that asked for the value spends the value's size as JSON, in the order above. A value of 1 KB or less reaches every subscription a paid owner's change can reach, and a 16 KB value reaches the first 128. Later deliveries carry the key without the value, and so does every delivery when the value is over **16 KB**.
 
@@ -824,7 +824,7 @@ Unsubscribing counts toward its own `unsubscribe` limit, not the `subscribe` one
 
 | Limit                                    | Value      | Scope                  |
 | ---------------------------------------- | ---------- | ---------------------- |
-| Deliveries without `queue`               | 600/min    | Per subscription       |
+| Deliveries without `queue`               | 3,000/min  | Per subscription       |
 | `queue` deliveries                       | 120/min    | Per subscription       |
 | Handler runs                             | 60/min     | Per user, per app      |
 | Coalescing window                        | 250 ms     | Per subscription and subject |
