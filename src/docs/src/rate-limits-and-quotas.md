@@ -793,7 +793,7 @@ Counted per event, per region:
 - Subscriptions are counted with those of the owner of the key or file first, then the other users' subscriptions taking turns, one per user per round. Each change starts the turns at a random user. So one user with many subscriptions can't use up the limits for everyone else.
 - Past the limit, the next subscriptions get a [gap marker](/Events/subjects/#gaps) instead of the event (up to the same number again), and any after that get nothing. With 1,100 subscriptions on a paid owner's key, 512 get the event, 512 get a gap, and 76 get nothing.
 - The region that handles the write delivers to every persistent subscription plus its own connected clients. Other regions deliver only to their own connected clients. So persistent subscriptions share one budget per event, while session subscriptions spread across regions can reach more in total.
-- Values asked for with `includeValue` go out on the first **128** deliveries of a change that asked for them, in the order above and whatever the owner's plan. Later deliveries carry the key without the value, and so does every delivery when the value is over **16 KB**.
+- Values asked for with `includeValue` share a budget of **2 MB** per change, whatever the owner's plan. Each delivery that asked for the value spends the value's size as JSON, in the order above. A value of 1 KB or less reaches every subscription a paid owner's change can reach, and a 16 KB value reaches the first 128. Later deliveries carry the key without the value, and so does every delivery when the value is over **16 KB**.
 
 #### Call budgets
 
@@ -832,6 +832,7 @@ Unsubscribing counts toward its own `unsubscribe` limit, not the `subscribe` one
 | Undelivered backlog                      | 10,000     | Per subscription       |
 | Undelivered backlog                      | 1,000,000  | Per region             |
 | KV value inlined in a delivery           | 16 KB      | Per delivery           |
+| KV values inlined across deliveries      | 2 MB       | Per change, per region |
 
 - Over a delivery rate, the event is replaced by a gap marker (`delivery_rate_limit`).
 - Over the handler-run rate, a `queue` delivery waits and goes out later, and any other delivery runs only in connected clients. Neither counts as a handler failure.

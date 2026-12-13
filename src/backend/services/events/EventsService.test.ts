@@ -24,7 +24,7 @@ import {
     EVENTS_COALESCE_WINDOW_MS,
     EVENTS_KV_FILTER_EVALUATIONS_PER_EVENT,
     EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT,
-    EVENTS_KV_VALUE_DELIVERIES_PER_EVENT,
+    EVENTS_KV_VALUE_BYTES_PER_EVENT,
     EVENTS_KV_VALUE_MAX_BYTES,
     EVENTS_MATCHED_SUBSCRIPTIONS_PER_EVENT,
     EVENTS_SUBSCRIBE_LIMIT,
@@ -2541,10 +2541,41 @@ describe('delivering a kv change', () => {
         expect(sent).toHaveLength(
             EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT.limit,
         );
-        // Values ride on the first deliveries only.
+        // A small value fits the byte budget on every delivery.
+        expect(
+            sent.every((one) => one.envelope.event.value === 'paid-owner'),
+        ).toBe(true);
+    });
+
+    it('stops inlining a value once its deliveries spend the byte budget', async () => {
+        vi.useFakeTimers();
+        ownerPlan = 'paid-plan';
+        // Two bytes of quotes bring the serialized value to the cap exactly.
+        const large = 'x'.repeat(EVENTS_KV_VALUE_MAX_BYTES - 2);
+        const fits =
+            EVENTS_KV_VALUE_BYTES_PER_EVENT / EVENTS_KV_VALUE_MAX_BYTES;
+        await seedKvSubscriptions(fits + 20, { includeValue: true });
+
+        await dispatchKv(['cart'], { values: [large] });
+        await vi.advanceTimersByTimeAsync(EVENTS_COALESCE_WINDOW_MS + 1);
+
+        // Past the budget a delivery keeps the key and loses only the value.
+        expect(sent).toHaveLength(fits + 20);
+        expect(sent.every((one) => one.envelope.event.op === 'set')).toBe(
+            true,
+        );
         expect(
             sent.filter((one) => 'value' in one.envelope.event),
-        ).toHaveLength(EVENTS_KV_VALUE_DELIVERIES_PER_EVENT);
+        ).toHaveLength(fits);
+
+        // The next change starts a new budget.
+        sent.length = 0;
+        await dispatchKv(['cart'], { values: ['small'] });
+        await vi.advanceTimersByTimeAsync(EVENTS_COALESCE_WINDOW_MS + 1);
+        expect(sent).toHaveLength(fits + 20);
+        expect(
+            sent.every((one) => one.envelope.event.value === 'small'),
+        ).toBe(true);
     });
 
     it('gaps the 513th paid-tier KV listener', async () => {
@@ -2661,8 +2692,8 @@ describe('delivering a kv change', () => {
                 expect(valueOf(tag)[0].envelope.event.value).toBe('shared');
             }
             expect(
-                delivered.filter((one) => 'value' in one.envelope.event),
-            ).toHaveLength(EVENTS_KV_VALUE_DELIVERIES_PER_EVENT);
+                delivered.every((one) => one.envelope.event.value === 'shared'),
+            ).toBe(true);
         });
 
         it('keeps the owner first even past the filter-check limit', async () => {

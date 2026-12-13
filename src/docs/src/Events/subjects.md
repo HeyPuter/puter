@@ -86,7 +86,7 @@ await puter.events.onLocal('kv:cart', ({ event }) => render(event.value), { incl
 The value is left out, and you read the key yourself, when:
 
 - it's over **16 KB** serialized,
-- the change already went out with its value to **128** subscriptions in that region (see [how many subscriptions one event reaches](/rate-limits-and-quotas/#how-many-subscriptions-one-event-reaches) for the order they're served in), or
+- the change already sent **2 MB** of its value to other subscriptions in that region, which is 128 deliveries of a 16 KB value or 2,048 deliveries of a 1 KB value (see [how many subscriptions one event reaches](/rate-limits-and-quotas/#how-many-subscriptions-one-event-reaches) for the order they're served in), or
 - the subscription is on a [share handle](#sharing-key-value-data-with-another-user) whose share is at `watch`.
 
 ### Data from other apps
