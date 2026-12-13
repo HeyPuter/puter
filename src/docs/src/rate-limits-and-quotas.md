@@ -36,13 +36,19 @@ A [worker](/Workers/) makes its own calls (`me.puter`) from budgets that belong 
 
 For the limits in the list below, a worker's own calls are counted per visitor:
 
-| Calls                                   | Budget                                                |
-| --------------------------------------- | ----------------------------------------------------- |
-| Made while handling a visitor's request | The listed number for each visitor                    |
-| All visitors together                   | 20 times the listed number                            |
-| Made outside a visitor's request        | Twice the listed number, shared by all of those calls |
+| Calls                                        | Budget                                                |
+| -------------------------------------------- | ----------------------------------------------------- |
+| Made while handling a visitor's request      | The listed number for each visitor                    |
+| Signed-in visitors at one address, together  | 8 times the listed number                             |
+| All visitors together                        | 20 times the listed number                            |
+| Made outside a visitor's request             | Twice the listed number, shared by all of those calls |
 
-A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
+A visitor is a signed-in Puter user, or else the network address a request to the worker comes from.
+
+- **Signed-in user.** A request that carries the user's Puter token in the `puter-auth` header, as [`user.puter`](/Workers/router/) needs, counts as that user once Puter has checked the token. Each user has one budget with the worker, whatever their address, device or number of sessions, so people who share an office or campus address don't share a budget. The signed-in users at one address can together use 8 times the listed number.
+- **Address.** Every other request counts by address, so signed-out people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. This includes requests whose token is invalid, expired or revoked, and requests from temporary accounts and accounts without a confirmed email.
+
+A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
 
 A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request, and so do calls made more than 15 minutes after a visitor's request arrived.
 

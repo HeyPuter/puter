@@ -100,6 +100,7 @@ import {
     isLocalWorkerHost,
 } from './core/http/middleware/localWorkerProxy';
 import { trackInFlightRequests } from './core/http/inFlightRequests';
+import { attributableVisitorUser } from './core/http/workerVisitor';
 import { createPuterSiteMiddleware } from './core/http/middleware/puterSite';
 import { PuterRouter } from './core/http/PuterRouter';
 import {
@@ -395,6 +396,15 @@ export class PuterServer {
         // the base `limit` applies uniformly.
         const metering = this.services?.metering as unknown;
         const workerVisitorSecret = this.#config.workers?.visitorSecret;
+        // A signed-in visitor is counted by account, once the token they
+        // presented to the worker authenticates here.
+        const auth = this.services?.auth;
+        const workerVisitorUser = auth
+            ? async (token: string) =>
+                  attributableVisitorUser(
+                      (await auth.authenticateFromToken(token))?.user,
+                  )
+            : undefined;
         try {
             configureRateLimit({
                 default: defaultBackend,
@@ -402,6 +412,7 @@ export class PuterServer {
                 kv: this.stores.kv,
                 metering,
                 workerVisitorSecret,
+                workerVisitorUser,
             });
         } catch (e) {
             console.warn(
@@ -413,6 +424,7 @@ export class PuterServer {
                 kv: this.stores.kv,
                 metering,
                 workerVisitorSecret,
+                workerVisitorUser,
             });
         }
     }

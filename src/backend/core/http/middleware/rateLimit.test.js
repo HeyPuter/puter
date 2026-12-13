@@ -34,7 +34,9 @@ import { Context, runWithContext } from '../../context.js';
 import { isHttpError } from '../HttpError.js';
 import {
     WORKER_VISITOR_HEADER,
+    WORKER_VISITOR_USER_HEADER,
     signWorkerVisitor,
+    signWorkerVisitorUser,
 } from '../workerVisitor.ts';
 import { setupTestServer } from '../../../testUtil.ts';
 import {
@@ -773,6 +775,212 @@ describe('worker visitors', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    describe('signed-in visitors', () => {
+        // The stand-in for authentication: `ok.<user>.<n>` is a token of
+        // `<user>`; anything else authenticates as nobody (a forged token, or
+        // an account that isn't counted on its own, such as a temporary one).
+        const resolve = vi.fn(async (token) => {
+            const [kind, user] = token.split('.');
+            return kind === 'ok' ? user : null;
+        });
+        let nextToken = 0;
+        const tokenOf = (user, kind = 'ok') => `${kind}.${user}.${nextToken++}`;
+        const signedIn = (n, token, { secret = SECRET } = {}) => ({
+            ...header(visitor(n)),
+            [WORKER_VISITOR_USER_HEADER]: signWorkerVisitorUser(
+                secret,
+                visitor(n),
+                inAnHour(),
+                token,
+            ),
+        });
+        let nextUser = 0;
+        const freshUser = () => `user-${nextUser++}`;
+
+        beforeEach(() => {
+            resolve.mockClear();
+            configureRateLimit({
+                workerVisitorSecret: SECRET,
+                workerVisitorUser: resolve,
+            });
+        });
+
+        it('gives two users at one address a budget each, apart from the address', async () => {
+            const opts = spec('wu-own');
+            const actor = worker();
+            const [a, b] = [tokenOf(freshUser()), tokenOf(freshUser())];
+            expect(await admitted(opts, actor, signedIn(1, a))).toBe(3);
+            expect(await admitted(opts, actor, signedIn(1, b))).toBe(3);
+            expect(await admitted(opts, actor, header(visitor(1)))).toBe(3);
+        });
+
+        it('counts one user once, whatever the token or address', async () => {
+            const opts = spec('wu-one');
+            const actor = worker();
+            const user = freshUser();
+            expect(
+                await admitted(opts, actor, signedIn(1, tokenOf(user)), 2),
+            ).toBe(2);
+            expect(
+                await admitted(opts, actor, signedIn(2, tokenOf(user))),
+            ).toBe(1);
+            expect(
+                await admitted(opts, actor, signedIn(3, tokenOf(user))),
+            ).toBe(0);
+        });
+
+        it.each([
+            ['does not authenticate', (n) => signedIn(n, tokenOf('x', 'bad'))],
+            [
+                'was not signed with the secret',
+                (n) => signedIn(n, tokenOf(freshUser()), { secret: 'x' }),
+            ],
+        ])(
+            'keeps a token that %s in the address bucket',
+            async (_name, headers) => {
+                const opts = spec(`wu-forged-${nextToken}`);
+                const actor = worker();
+                let total = 0;
+                // A new token on every call mints no bucket.
+                for (let i = 0; i < 10; i++) {
+                    total += await admitted(opts, actor, headers(1), 1);
+                }
+                expect(total).toBe(3);
+                expect(await admitted(opts, actor, header(visitor(1)))).toBe(0);
+            },
+        );
+
+        it('counts every visitor by address without a resolver', async () => {
+            configureRateLimit({ workerVisitorSecret: SECRET });
+            const opts = spec('wu-off');
+            const actor = worker();
+            const headers = () => signedIn(1, tokenOf(freshUser()));
+            expect(await admitted(opts, actor, headers(), 2)).toBe(2);
+            expect(await admitted(opts, actor, headers())).toBe(1);
+        });
+
+        it('stops the users at one address together at 8 times the limit', async () => {
+            const opts = spec('wu-address', { limit: 1 });
+            const actor = worker();
+            let total = 0;
+            for (let i = 0; i < 12; i++) {
+                total += await admitted(
+                    opts,
+                    actor,
+                    signedIn(1, tokenOf(freshUser())),
+                    1,
+                );
+            }
+            expect(total).toBe(8);
+            // Another address, and this one's signed-out visitors, have room.
+            expect(
+                await admitted(
+                    opts,
+                    actor,
+                    signedIn(2, tokenOf(freshUser())),
+                    1,
+                ),
+            ).toBe(1);
+            expect(await admitted(opts, actor, header(visitor(1)), 1)).toBe(1);
+        });
+
+        it('does not spend the address or the cap on a user over their limit', async () => {
+            const opts = spec('wu-fair', { limit: 1 });
+            const actor = worker();
+            const user = freshUser();
+            expect(
+                await admitted(opts, actor, signedIn(1, tokenOf(user)), 30),
+            ).toBe(1);
+            let others = 0;
+            for (let i = 0; i < 7; i++) {
+                others += await admitted(
+                    opts,
+                    actor,
+                    signedIn(1, tokenOf(freshUser())),
+                    1,
+                );
+            }
+            expect(others).toBe(7);
+        });
+
+        it('stops users at the cap for all visitors', async () => {
+            const opts = spec('wu-cap', { limit: 1 });
+            const actor = worker();
+            let total = 0;
+            for (let n = 0; n < 25; n++) {
+                total += await admitted(
+                    opts,
+                    actor,
+                    signedIn(n, tokenOf(freshUser())),
+                    1,
+                );
+            }
+            expect(total).toBe(20);
+            const fresh = {
+                actor,
+                headers: signedIn(99, tokenOf(freshUser())),
+            };
+            expect(await peekRouteRateLimit(fresh, opts)).toBe(false);
+        });
+
+        it('gives a user their hit back when the address refuses the call', async () => {
+            vi.useFakeTimers();
+            try {
+                const opts = spec('wu-refund', { limit: 1, window: 1000 });
+                const actor = worker();
+                for (let i = 0; i < 8; i++) {
+                    await admitted(
+                        opts,
+                        actor,
+                        signedIn(1, tokenOf(freshUser())),
+                        1,
+                    );
+                }
+                const user = freshUser();
+                vi.advanceTimersByTime(600);
+                expect(
+                    await admitted(opts, actor, signedIn(1, tokenOf(user)), 3),
+                ).toBe(0);
+                // The address's window has passed; the user's refused hits,
+                // made 500 ms ago, would still fill their bucket.
+                vi.advanceTimersByTime(500);
+                expect(
+                    await admitted(opts, actor, signedIn(1, tokenOf(user)), 1),
+                ).toBe(1);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('holds a slot per user, and 8 for the users at one address', async () => {
+            const actor = worker();
+            const opts = { limit: 1, workerScale: true };
+            const hold = (n, token) =>
+                acquireDriverConcurrent(
+                    { actor, headers: signedIn(n, token) },
+                    'wu',
+                    'c',
+                    opts,
+                );
+            const user = freshUser();
+            const first = await hold(1, tokenOf(user));
+            expect(first.ok).toBe(true);
+            expect((await hold(2, tokenOf(user))).ok).toBe(false);
+            const held = [first];
+            for (let i = 0; i < 7; i++) {
+                held.push(await hold(1, tokenOf(freshUser())));
+            }
+            expect(held.every((slot) => slot.ok)).toBe(true);
+            const ninth = freshUser();
+            expect((await hold(1, tokenOf(ninth))).ok).toBe(false);
+            // The refused call left the user's own slot free.
+            await held[1].release();
+            const again = await hold(1, tokenOf(ninth));
+            expect(again.ok).toBe(true);
+            await Promise.all([...held, again].map((slot) => slot.release()));
+        });
     });
 
     describe('when one bucket cannot be reached', () => {
