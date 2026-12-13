@@ -659,6 +659,39 @@ describe('SystemKVStore', () => {
                             }
             }, 120_000);
 
+            it('bounds a prefix at the key size limit whose next key would be too long', async () => {
+                // 1,024 bytes; U+0080 after U+007F takes two.
+                const prefix = `${'p'.repeat(1_023)}\u007f`;
+                const carried = `${'p'.repeat(1_022)}q`;
+                await target.batchPut(
+                    {
+                        items: [
+                            'p'.repeat(1_023),
+                            prefix,
+                            carried,
+                            'q',
+                            'r',
+                        ].map((key) => ({ key, value: 1 })),
+                    },
+                    opts,
+                );
+                for (const reverse of [false, true])
+                    for (const inclusive of [true, false]) {
+                        const label = JSON.stringify({ reverse, inclusive });
+                        const res = await page({
+                            pattern: `${prefix}*`,
+                            lower: { key: 'p'.repeat(1_023), inclusive },
+                            reverse,
+                            limit: 5,
+                            includeTotal: true,
+                        });
+                        expect(res, label).toEqual({
+                            items: [prefix],
+                            total: 1,
+                        });
+                    }
+            });
+
             it('skips by offset inside the range', async () => {
                 const res = await page({
                     lower: { key: 'fruit:apple', inclusive: true },

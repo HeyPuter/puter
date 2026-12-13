@@ -407,8 +407,10 @@ export const compareKeys = (a: string, b: string): number =>
     Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /**
- * The smallest key above every key starting with `prefix`, or undefined when
- * there is none or it is too long to query by.
+ * A key above every key starting with `prefix` and below every other key that
+ * fits the size limit, or undefined when no such key can sort after them. Where
+ * the next character would make the key too long, it carries into the one
+ * before: a key that differs there by a higher character is too long too.
  */
 const prefixEnd = (prefix: string): string | undefined => {
     // Round-tripped so a lone surrogate is the character it is stored as.
@@ -419,9 +421,7 @@ const prefixEnd = (prefix: string): string | undefined => {
         if (next === 0xd800) next = 0xe000;
         if (next > 0x10ffff) continue;
         const end = String.fromCodePoint(...points, next);
-        return Buffer.byteLength(end, 'utf8') > KV_MAX_KEY_BYTES
-            ? undefined
-            : end;
+        if (Buffer.byteLength(end, 'utf8') <= KV_MAX_KEY_BYTES) return end;
     }
     return undefined;
 };
