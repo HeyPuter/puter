@@ -1159,12 +1159,20 @@ export const TOOLS = [
                     description: 'Skip this many items before the page (max 5000; cannot be combined with cursor). Prefer cursor — large offsets get slower and more expensive.',
                 },
                 include_total: { type: 'boolean', default: false, description: 'Include a total count of matching items in the page.' },
+                start_after: { type: 'string', description: 'List only keys that sort after this key (cannot be combined with start_at). Pass the last key read to get the keys after it.' },
+                start_at: { type: 'string', description: 'List only this key and the keys that sort after it.' },
+                end_before: { type: 'string', description: 'List only keys that sort before this key (cannot be combined with end_at).' },
+                end_at: { type: 'string', description: 'List only this key and the keys that sort before it.' },
                 app_uuid: { type: 'string', description: KV_APP_UUID_NOTE },
             },
         },
-        async handler(puter, { pattern, return_values = false, limit, cursor, offset, include_total, app_uuid }) {
+        async handler(puter, { pattern, return_values = false, limit, cursor, offset, include_total, start_after, start_at, end_before, end_at, app_uuid }) {
             return puter.kv.list({
                 ...(pattern != null ? { pattern } : {}),
+                ...(start_after != null ? { startAfter: start_after } : {}),
+                ...(start_at != null ? { startAt: start_at } : {}),
+                ...(end_before != null ? { endBefore: end_before } : {}),
+                ...(end_at != null ? { endAt: end_at } : {}),
                 returnValues: return_values,
                 ...(limit != null ? { limit } : {}),
                 ...(cursor != null ? { cursor } : {}),

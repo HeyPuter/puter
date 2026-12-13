@@ -606,6 +606,12 @@ const examples = [
                 source: '/playground/examples/kv-list-pagination.html',
             },
             {
+                title: 'List (Key Range)',
+                description: 'List the keys after a key or between two keys with puter.kv.list(). Run and modify this example in the playground.',
+                slug: 'kv-list-range',
+                source: '/playground/examples/kv-list-range.html',
+            },
+            {
                 title: 'List (Sorted)',
                 description: 'See how keys are returned in lexicographic order with puter.kv.list(). Run and modify this example in the playground.',
                 slug: 'kv-list-sort',

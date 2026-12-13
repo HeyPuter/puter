@@ -53,8 +53,12 @@ An object with these optional properties:
 | `pattern` | `String` | Same as the `pattern` parameter. |
 | `returnValues` | `Boolean` | Same as the `returnValues` parameter. |
 | `limit` | `Number` | The most items to return in one call, at most `1000`. A larger value is lowered to `1000`, and the `cursor` picks up from there. |
-| `cursor` | `String` | The `cursor` from the previous page, to fetch the next one. The cursor keeps the listing's direction, so leave out `reverse` or pass the same value. A different `reverse` is rejected. |
+| `cursor` | `String` | The `cursor` from the previous page, to fetch the next one. The cursor keeps the listing's direction, so leave out `reverse` or pass the same value. A different `reverse` is rejected. Pass the same key range as the previous page. |
 | `reverse` | `Boolean` | Lists keys in descending order when `true`. Defaults to `false`. It works with full listings, pages, and streams. On its own, it keeps the plain array return shape. |
+| `startAfter` | `String` | Lists only the keys that sort after this key. The key itself is left out, so you can pass the last key you read to get the keys after it. It can't be combined with `startAt`. See [Key ranges](#key-ranges). |
+| `startAt` | `String` | Lists only this key and the keys that sort after it. |
+| `endBefore` | `String` | Lists only the keys that sort before this key. It can't be combined with `endAt`. |
+| `endAt` | `String` | Lists only this key and the keys that sort before it. |
 | `stream` | `Boolean` | When `true`, the method returns an async iterator of [`KVListPage`](/Objects/kvlistpage) objects instead of a promise, for use with `for await ... of`. Combine it with `limit` to set the page size, or with `cursor` to resume from a page. It can't be combined with `offset`. With `includeTotal`, only the first page has `total`. |
 | `includeTotal` | `Boolean` | When `true`, the result includes `total`, the number of items that match across all pages. The count is metered, and its cost grows with the size of your store. Request it once, on the first page, and keep it out of hot paths. To find out whether more pages exist, check for `cursor` instead. |
 | `offset` | `Number` | Skips this many items before the page starts, at most `5000`. It can't be combined with `cursor`. Requests get slower and more expensive the larger the offset, so prefer `cursor`. |
@@ -89,14 +93,91 @@ The promise rejects with `{ message, code }`. With `stream: true`, the iterator'
 
 | Code | Meaning |
 | -- | -- |
-| `invalid_request` | An option is invalid, such as a `reverse` that isn't a boolean or `offset` combined with `stream`. |
+| `invalid_request` | An option is invalid, such as a `reverse` that isn't a boolean, `offset` combined with `stream`, `startAfter` combined with `startAt`, or a key range whose start sorts after its end. |
 | `kv_handle_not_found` | `handle` doesn't exist, the share stopped, it isn't shared with you, or the call comes from an app other than the one whose data it shares. |
 | `kv_handle_access_denied` | The listing asks for values, and the share is `watch` only. |
 | `kv_handle_option_invalid` | `handle` was combined with `appUuid`. |
-| `kv_handle_key_invalid` | With `handle`, the `pattern` is longer than 768 bytes. |
+| `kv_handle_key_invalid` | With `handle`, the `pattern` or a key range option is longer than 768 bytes. |
 | `kv_handles_disabled` | Calls through a share are turned off on this deployment. |
 
+## Key ranges
+
+The `startAfter`, `startAt`, `endBefore`, and `endAt` options list only the keys in a range. Each one takes a full key, which doesn't have to exist in the store. Use one start option, one end option, or one of each.
+
+```js
+// The keys after the last one you read
+const newer = await puter.kv.list({ startAfter: lastKey });
+
+// The log entries of January 2025
+const january = await puter.kv.list({
+    startAt: 'log:2025-01',
+    endBefore: 'log:2025-02',
+    returnValues: true,
+});
+```
+
+A listing with a key range reads only the keys in the range, so its cost doesn't grow with the rest of the store.
+
+- Keys are compared as strings, by their UTF-8 bytes, which is the order the listing returns them in.
+- A key range doesn't change the return shape. Without paging options, the result is an array.
+- With `pattern`, the listing returns the keys that match the pattern and are in the range.
+- With `reverse: true`, the range is the same and its keys come back in descending order.
+- With `limit` and `cursor`, pass the same range on every page. A `cursor` that points outside the range is rejected.
+- With `includeTotal`, the `total` counts the keys in the range. With `offset`, the skipped items are counted from the start of the range.
+- With `handle`, the keys are relative to the shared prefix, like the keys the listing returns, and can be at most 768 bytes.
+- A range that can't hold any key, such as `startAfter` and `endAt` with the same key, returns no items. A range whose start sorts after its end is rejected with `invalid_request`.
+
+See the [list keys after a key example](/playground/kv-list-range/).
+
 ## Examples
+
+### List keys after a key and between two keys
+
+```html;kv-list-range
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <script>
+        (async () => {
+            const keys = [
+                'event:2025-01-10',
+                'event:2025-01-25',
+                'event:2025-02-03',
+                'event:2025-02-18',
+                'event:2025-03-07',
+            ];
+            for (const key of keys) {
+                await puter.kv.set(key, '...');
+            }
+
+            // (1) Keys after the last one you read
+            const newer = await puter.kv.list({ pattern: 'event:*', startAfter: 'event:2025-02-03' });
+            puter.print(`After event:2025-02-03: ${newer.join(', ')}<br><br>`);
+
+            // (2) Keys between two keys, including the start and not the end
+            const february = await puter.kv.list({
+                startAt: 'event:2025-02',
+                endBefore: 'event:2025-03',
+            });
+            puter.print(`February: ${february.join(', ')}<br><br>`);
+
+            // (3) The newest two keys up to a key
+            const page = await puter.kv.list({
+                endAt: 'event:2025-02-18',
+                reverse: true,
+                limit: 2,
+            });
+            puter.print(`Newest two up to event:2025-02-18: ${page.items.join(', ')}<br>`);
+
+            // Cleanup
+            for (const key of keys) {
+                await puter.kv.del(key);
+            }
+        })();
+    </script>
+</body>
+</html>
+```
 
 ### List keys in reverse order
 

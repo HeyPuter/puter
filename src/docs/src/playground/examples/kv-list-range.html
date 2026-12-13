@@ -1,0 +1,43 @@
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <script>
+        (async () => {
+            const keys = [
+                'event:2025-01-10',
+                'event:2025-01-25',
+                'event:2025-02-03',
+                'event:2025-02-18',
+                'event:2025-03-07',
+            ];
+            for (const key of keys) {
+                await puter.kv.set(key, '...');
+            }
+
+            // (1) Keys after the last one you read
+            const newer = await puter.kv.list({ pattern: 'event:*', startAfter: 'event:2025-02-03' });
+            puter.print(`After event:2025-02-03: ${newer.join(', ')}<br><br>`);
+
+            // (2) Keys between two keys, including the start and not the end
+            const february = await puter.kv.list({
+                startAt: 'event:2025-02',
+                endBefore: 'event:2025-03',
+            });
+            puter.print(`February: ${february.join(', ')}<br><br>`);
+
+            // (3) The newest two keys up to a key
+            const page = await puter.kv.list({
+                endAt: 'event:2025-02-18',
+                reverse: true,
+                limit: 2,
+            });
+            puter.print(`Newest two up to event:2025-02-18: ${page.items.join(', ')}<br>`);
+
+            // Cleanup
+            for (const key of keys) {
+                await puter.kv.del(key);
+            }
+        })();
+    </script>
+</body>
+</html>

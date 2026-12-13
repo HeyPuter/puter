@@ -610,6 +610,14 @@ export default suite('kvShare', {
                     all.map((key, i) => ({ key, value: i + 1 })),
                 );
                 t.assert.deepEqual(
+                    await t.puter.kv.list({
+                        startAfter: 'm:02',
+                        endAt: 'm:04',
+                        optConfig: { handle },
+                    }),
+                    ['m:03', 'm:04'],
+                );
+                t.assert.deepEqual(
                     (
                         (await t.puter.kv.list(true, { handle })) as Array<{
                             key: string;

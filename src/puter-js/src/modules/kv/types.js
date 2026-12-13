@@ -86,6 +86,12 @@
  * `abc*` match keys starting with `abc`. Defaults to `*`, matching all keys.
  * @property {boolean} [returnValues] When `true`, results contain `KVPair` objects with `key` and
  * `value`; when `false`, results contain only keys. Defaults to `false`.
+ * @property {string} [startAfter] Lists only the keys that sort after this key. Cannot be combined
+ * with `startAt`.
+ * @property {string} [startAt] Lists only this key and the keys that sort after it.
+ * @property {string} [endBefore] Lists only the keys that sort before this key. Cannot be combined
+ * with `endAt`.
+ * @property {string} [endAt] Lists only this key and the keys that sort before it.
  * @property {number} [limit] Maximum number of items to return in a single call.
  * @property {string} [cursor] Pagination cursor from a previous call.
  * @property {number} [offset] Skips the given number of items before the page starts. Maximum `5000`,
