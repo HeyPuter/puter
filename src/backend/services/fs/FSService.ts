@@ -5405,6 +5405,34 @@ export class FSService extends PuterService {
             fromPrimary?: boolean;
         } = {},
     ): Promise<boolean> {
+        try {
+            let kept = await this.#removeDescendantsPass(
+                root,
+                options,
+                options.fromPrimary ?? false,
+            );
+            // A replica listing misses rows written just before it, and the
+            // directories holding them are kept; the primary has them.
+            if (kept > 0 && !options.fromPrimary) {
+                kept = await this.#removeDescendantsPass(root, options, true);
+            }
+            if (kept > 0) throw storageRemovalFailed(kept);
+            return true;
+        } catch (err) {
+            if (err instanceof RemovalStopped) return false;
+            throw err;
+        }
+    }
+
+    /** One walk of `#removeDescendants`. Returns how many entries it kept. */
+    async #removeDescendantsPass(
+        root: FSEntry,
+        options: {
+            survivors?: () => Promise<AncestorChain>;
+            proceed?: () => Promise<boolean>;
+        },
+        fromPrimary: boolean,
+    ): Promise<number> {
         const { survivors, proceed } = options;
         // Directories that still hold something, by uuid.
         const occupied = new Set<string>();
@@ -5444,22 +5472,16 @@ export class FSService extends PuterService {
             await this.stores.fsEntry.deleteEntries(removable);
             if (survivors) this.#emitRemoveEvents(removable, survivors);
         };
-        try {
-            await this.#walkSubtree(
-                root,
-                async (page) => {
-                    await removeEntries(page.filter((entry) => !entry.isDir));
-                    return page.filter((entry) => entry.isDir);
-                },
-                removeEntries,
-                options.fromPrimary,
-            );
-        } catch (err) {
-            if (err instanceof RemovalStopped) return false;
-            throw err;
-        }
-        if (kept > 0) throw storageRemovalFailed(kept);
-        return true;
+        await this.#walkSubtree(
+            root,
+            async (page) => {
+                await removeEntries(page.filter((entry) => !entry.isDir));
+                return page.filter((entry) => entry.isDir);
+            },
+            removeEntries,
+            fromPrimary,
+        );
+        return kept;
     }
 
     /**
