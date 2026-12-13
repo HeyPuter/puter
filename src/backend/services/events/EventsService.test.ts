@@ -1995,6 +1995,91 @@ describe('limits', () => {
             sent.find((s) => s.envelope.event.op === 'gap')?.envelope.event,
         ).toMatchObject({ reason: 'delivery_rate_limit' });
     });
+
+    describe('the delivery budget over a rolling minute', () => {
+        const MINUTE = EVENTS_BROADCAST_DELIVERY_LIMIT.window;
+        const LIMIT = EVENTS_BROADCAST_DELIVERY_LIMIT.limit;
+        // A minute boundary, so a burst can sit at the end of one.
+        const START = 30_000 * MINUTE;
+        let burst = 0;
+
+        /** Write `n` distinct files at once; what reached the subscription. */
+        const writeFiles = async (
+            folder: FSEntry,
+            n: number,
+        ): Promise<{ writes: number; gaps: number }> => {
+            const before = sent.length;
+            const tag = `b${burst++}`;
+            for (let i = 0; i < n; i++)
+                await dispatch(
+                    register(
+                        entry({
+                            uid: `${tag}-${seq}-${i}`,
+                            path: `${folder.path}/${tag}-${i}.txt`,
+                        }),
+                    ),
+                );
+            await vi.advanceTimersByTimeAsync(EVENTS_COALESCE_WINDOW_MS + 1);
+            const batch = sent.slice(before);
+            return {
+                writes: batch.filter((s) => s.envelope.event.op === 'write')
+                    .length,
+                gaps: batch.filter((s) => s.envelope.event.op === 'gap').length,
+            };
+        };
+
+        it('refuses a burst across a minute boundary, then delivers once it has passed', async () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(START + 59_000);
+            const { documents } = seedTree();
+            await subscribe(`fs:${documents.uid}`);
+
+            expect(await writeFiles(documents, LIMIT)).toEqual({
+                writes: LIMIT,
+                gaps: 0,
+            });
+            // The next minute, but the burst is still inside the last 60 s.
+            vi.setSystemTime(START + 118_000);
+            expect(await writeFiles(documents, 2)).toEqual({
+                writes: 0,
+                gaps: 2,
+            });
+            vi.setSystemTime(START + 123_000);
+            expect(await writeFiles(documents, 2)).toEqual({
+                writes: 2,
+                gaps: 0,
+            });
+        });
+
+        it('frees what leaves the minute, and refusals spend nothing', async () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(START);
+            const { documents } = seedTree();
+            await subscribe(`fs:${documents.uid}`);
+            const half = LIMIT / 2;
+
+            expect(await writeFiles(documents, half)).toEqual({
+                writes: half,
+                gaps: 0,
+            });
+            vi.setSystemTime(START + 30_000);
+            expect(await writeFiles(documents, half - 1)).toEqual({
+                writes: half - 1,
+                gaps: 0,
+            });
+            // Flushed together: one fits, the rest are refused.
+            expect(await writeFiles(documents, 5)).toEqual({
+                writes: 1,
+                gaps: 4,
+            });
+            // The first half has left the minute; the second hasn't.
+            vi.setSystemTime(START + 64_000);
+            expect(await writeFiles(documents, half + 1)).toEqual({
+                writes: half,
+                gaps: 1,
+            });
+        });
+    });
 });
 
 // -- The socket surface ----------------------------------------------

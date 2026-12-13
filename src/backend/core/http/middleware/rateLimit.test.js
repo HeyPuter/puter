@@ -2247,6 +2247,23 @@ describe('rate + concurrent limiting — kv backend', () => {
         expect(await claimCountedRateLimit(key, 5, 60_000, 1)).toBe(0);
     });
 
+    it('counts a counted spend across a window boundary until it has left', async () => {
+        const window = 60_000;
+        const boundary = Math.ceil(Date.now() / window) * window + window;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const key = uniqueScope();
+            vi.setSystemTime(boundary - 1);
+            expect(await claimCountedRateLimit(key, 5, window, 5)).toBe(5);
+            vi.setSystemTime(boundary + window - 2);
+            expect(await claimCountedRateLimit(key, 5, window, 5)).toBe(0);
+            vi.setSystemTime(boundary + window);
+            expect(await claimCountedRateLimit(key, 5, window, 5)).toBe(5);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('claims against a full bucket as full while expired rows are unswept', async () => {
         const key = uniqueScope();
         await seedUnswept(`rate:${key}:`, 3);
@@ -2721,8 +2738,8 @@ describe('driver helpers — backend failures', () => {
                 'zadd',
                 'zcard',
                 'pexpire',
-                'incrby',
-                'get',
+                'hincrby',
+                'hgetall',
             ]) {
                 multi[name] = () => multi;
             }
@@ -2749,9 +2766,9 @@ describe('driver helpers — backend failures', () => {
                     chain([
                         [null, 99],
                         [null, 1],
-                        [null, '0'],
+                        [null, { [Math.floor(Date.now() / 3_000)]: '99' }],
                     ]),
-                decrby: takeBack,
+                hincrby: takeBack,
             },
         });
         expect(await claimCountedRateLimit('tb-count', 5, 60_000, 3)).toBe(0);
@@ -2990,19 +3007,58 @@ describe('claimCountedRateLimit', () => {
             ).toBe(9_000);
         });
 
-        it('carries the previous window by how much of it is still inside', async () => {
+        it('counts a spend until it has left the window', async () => {
             const key = uniqueKey();
             expect(await claimCountedRateLimit(key, 100, WINDOW, 100)).toBe(
                 100,
             );
-            // A quarter into the next window, 75 of those still count.
-            vi.setSystemTime(1_001 * WINDOW + WINDOW / 4);
-            expect(await claimCountedRateLimit(key, 100, WINDOW, 50)).toBe(25);
-            // Two windows on, nothing carries.
-            windowStart(1_003);
+            vi.setSystemTime(1_001 * WINDOW - 1);
+            expect(await claimCountedRateLimit(key, 100, WINDOW, 50)).toBe(0);
+            // The bucket it went into is a twentieth of the window, counted
+            // whole until it has left.
+            vi.setSystemTime(1_001 * WINDOW + WINDOW / 20 - 1);
+            expect(await claimCountedRateLimit(key, 100, WINDOW, 1)).toBe(0);
+            vi.setSystemTime(1_001 * WINDOW + WINDOW / 20);
             expect(await claimCountedRateLimit(key, 100, WINDOW, 100)).toBe(
                 100,
             );
+        });
+
+        it('admits no more than the limit in any window across a boundary', async () => {
+            const key = uniqueKey();
+            vi.setSystemTime(1_001 * WINDOW - 1);
+            expect(await claimCountedRateLimit(key, 100, WINDOW, 100)).toBe(
+                100,
+            );
+            for (const at of [0, WINDOW / 2, WINDOW - 2]) {
+                vi.setSystemTime(1_001 * WINDOW + at);
+                expect(await claimCountedRateLimit(key, 100, WINDOW, 100)).toBe(
+                    0,
+                );
+            }
+        });
+
+        it('frees each part of a spread spend as it leaves', async () => {
+            const key = uniqueKey();
+            expect(await claimCountedRateLimit(key, 100, WINDOW, 60)).toBe(60);
+            vi.setSystemTime(1_000 * WINDOW + WINDOW / 2);
+            expect(await claimCountedRateLimit(key, 100, WINDOW, 60)).toBe(40);
+            vi.setSystemTime(1_001 * WINDOW + WINDOW / 20);
+            expect(await claimCountedRateLimit(key, 100, WINDOW, 100)).toBe(60);
+        });
+
+        it('lets concurrent claims past the limit take nothing', async () => {
+            const key = uniqueKey();
+            expect(await claimCountedRateLimit(key, 10, WINDOW, 8)).toBe(8);
+            const admitted = await Promise.all(
+                Array.from({ length: 6 }, () =>
+                    claimCountedRateLimit(key, 10, WINDOW, 1),
+                ),
+            );
+            expect(admitted.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(2);
+            // Refused claims gave their units back.
+            vi.setSystemTime(1_001 * WINDOW + WINDOW / 20);
+            expect(await claimCountedRateLimit(key, 10, WINDOW, 10)).toBe(10);
         });
 
         it('keeps its buckets apart from claimRateLimit', async () => {

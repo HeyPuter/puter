@@ -93,7 +93,7 @@ export function sweepMemoryWindows() {
             memoryWindows.delete(k);
     }
     for (const [k, entry] of memoryCounters) {
-        if (entry.index < Math.floor(now / entry.windowMs) - 1)
+        if (entry.at < now - entry.windowMs - countedBucketMs(entry.windowMs))
             memoryCounters.delete(k);
     }
 }
@@ -186,90 +186,122 @@ async function peekMemory(key, limit, windowMs) {
 // -- Counted claims --------------------------------------------------
 //
 // `claim` keeps a member per unit, which is fine for a few units and not for
-// thousands. The counted form keeps two counters per key, the current fixed
-// window and the one before it, and slides by weighting the previous one by
-// how much of it the window still covers. It can be off by a little at window
-// edges, and its buckets are separate from the other forms'.
+// thousands. The counted form splits the window into `COUNTED_BUCKETS` buckets
+// and counts every bucket the window touches, the oldest whole. That never
+// admits more than `limit` in any rolling window, at the cost of turning away
+// up to one bucket's worth early. Its buckets are separate from the other
+// forms'.
 
-/** The sliding-window estimate from the two fixed windows it overlaps. */
-const slidingCount = (previous, current, now, windowMs) =>
-    previous * (1 - (now % windowMs) / windowMs) + current;
+const COUNTED_BUCKETS = 20;
+
+/** Bucket length, rounded up so the counted buckets always span the window. */
+const countedBucketMs = (windowMs) =>
+    Math.max(1, Math.ceil(windowMs / COUNTED_BUCKETS));
 
 /** How many of `units` a counted claim that left `used` spent may keep. */
 const countedAdmits = (used, limit, units) =>
     units - Math.min(units, Math.max(0, Math.ceil(used - limit)));
 
-/** Key → `{ index, current, previous, windowMs }`, swept with the windows. */
+/**
+ * The units in buckets still inside the window ending in bucket `index`, and
+ * the buckets that fell out of it. A bucket ahead of `index` (a node whose
+ * clock runs ahead) counts too.
+ */
+function countedBuckets(entries, index) {
+    let used = 0;
+    const stale = [];
+    for (const [bucket, units] of entries) {
+        if (Number(bucket) >= index - COUNTED_BUCKETS) used += Number(units);
+        else stale.push(bucket);
+    }
+    return { used, stale };
+}
+
+/** Key → `{ buckets: Map<index, units>, windowMs, at }`, swept with the windows. */
 const memoryCounters = new Map();
 
 async function claimCountMemory(key, limit, windowMs, units) {
     const now = Date.now();
-    const index = Math.floor(now / windowMs);
+    const index = Math.floor(now / countedBucketMs(windowMs));
     let entry = memoryCounters.get(key);
-    if (!entry) {
-        if (memoryCounters.size >= MEMORY_MAX_KEYS) {
+    if (!entry || entry.windowMs !== windowMs) {
+        if (!entry && memoryCounters.size >= MEMORY_MAX_KEYS) {
             memoryCounters.delete(memoryCounters.keys().next().value);
         }
-        entry = { index, current: 0, previous: 0, windowMs };
+        entry = { buckets: new Map(), windowMs, at: now };
         memoryCounters.set(key, entry);
-    } else if (entry.index !== index) {
-        entry.previous = entry.index === index - 1 ? entry.current : 0;
-        entry.current = 0;
-        entry.index = index;
     }
-    entry.windowMs = windowMs;
-    const used = slidingCount(entry.previous, entry.current, now, windowMs);
+    entry.at = now;
+    const { used, stale } = countedBuckets(entry.buckets, index);
+    for (const bucket of stale) entry.buckets.delete(bucket);
     const admitted = countedAdmits(used + units, limit, units);
-    entry.current += admitted;
+    if (admitted > 0) {
+        entry.buckets.set(index, (entry.buckets.get(index) ?? 0) + admitted);
+    }
     return admitted;
 }
 
 async function claimCountRedis(redis, key, limit, windowMs, units) {
-    const now = Date.now();
-    const index = Math.floor(now / windowMs);
-    // The hash tag keeps both windows in one slot, so one MULTI reads both.
-    const current = `ratec:{${key}}:${index}`;
+    const bucketMs = countedBucketMs(windowMs);
+    const index = Math.floor(Date.now() / bucketMs);
+    // One hash per key, a field per bucket, so one MULTI adds and reads all.
+    const hash = `ratecb:{${key}}`;
     const results = await redis
         .multi()
-        .incrby(current, units)
-        .pexpire(current, 2 * windowMs)
-        .get(`ratec:{${key}}:${index - 1}`)
+        .hincrby(hash, String(index), units)
+        .pexpire(hash, windowMs + bucketMs)
+        .hgetall(hash)
         .exec();
-    const used = slidingCount(
-        Number(multiResult(results, 2) ?? 0),
-        Number(multiResult(results, 0)),
-        now,
-        windowMs,
+    multiResult(results, 0);
+    const { used, stale } = countedBuckets(
+        Object.entries(multiResult(results, 2) ?? {}),
+        index,
     );
     const admitted = countedAdmits(used, limit, units);
-    if (admitted < units) {
-        sendAsUndo(() => redis.decrby(current, units - admitted)).catch(noop);
+    if (admitted < units || stale.length > 0) {
+        void sendCountedUndo(redis, hash, index, units - admitted, stale);
     }
     return admitted;
 }
 
+/** Give back what a counted claim couldn't keep, and drop expired buckets. */
+async function sendCountedUndo(redis, hash, index, excess, stale) {
+    try {
+        await sendAsUndo(() => {
+            const steps = [];
+            if (excess > 0)
+                steps.push(redis.hincrby(hash, String(index), -excess));
+            if (stale.length > 0) steps.push(redis.hdel(hash, ...stale));
+            return Promise.all(steps);
+        });
+    } catch {
+        // The buckets expire with the window.
+    }
+}
+
 async function claimCountKv(kv, key, limit, windowMs, units) {
-    const now = Date.now();
-    const index = Math.floor(now / windowMs);
-    const current = `ratec:${key}:${index}`;
+    const bucketMs = countedBucketMs(windowMs);
+    const index = Math.floor(Date.now() / bucketMs);
+    const bucketKey = (i) => `ratecb:${key}:${i}`;
+    const earlier = Array.from({ length: COUNTED_BUCKETS }, (_, i) =>
+        bucketKey(index - COUNTED_BUCKETS + i),
+    );
     const [counted, previous] = await Promise.all([
         kv.incr({
-            key: current,
+            key: bucketKey(index),
             pathAndAmountMap: { '': units },
-            expireAt: Math.ceil((now + 2 * windowMs) / 1000),
+            expireAt: Math.ceil((Date.now() + windowMs + bucketMs) / 1000),
         }),
-        kv.get({ key: `ratec:${key}:${index - 1}` }),
+        kv.get({ key: earlier }),
     ]);
-    const used = slidingCount(
-        Number(previous.res ?? 0),
+    const used = (previous.res ?? []).reduce(
+        (sum, value) => sum + Number(value ?? 0),
         Number(counted.res),
-        now,
-        windowMs,
     );
     const admitted = countedAdmits(used, limit, units);
     if (admitted < units) {
         await kv.decr({
-            key: current,
+            key: bucketKey(index),
             pathAndAmountMap: { '': units - admitted },
         });
     }

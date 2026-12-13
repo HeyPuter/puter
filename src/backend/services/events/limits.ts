@@ -368,7 +368,7 @@ export const EVENTS_KV_VALUE_MAX_BYTES = 16 * 1024;
  * Fifty a second sustained holds a wildcard subscription on a room several
  * hundred people write to; a subscription over it is looping, and the gap
  * marker tells it so rather than letting it silently miss events. Spent as a
- * counted window, so a busy subscription costs two counters, not a member per
+ * counted window, so a busy subscription costs one small hash, not a member per
  * delivery.
  */
 export const EVENTS_BROADCAST_DELIVERY_LIMIT = userWindow(

@@ -255,22 +255,20 @@ const budgetKey = (owner: TestUser, holder?: TestUser, appUid = GLOBAL) => {
     return holder ? `${namespace}:holder:${holder.id}` : namespace;
 };
 
-/** A budget's counters for this window and the one before. */
-const budgetCounters = (key: string) => {
-    const index = Math.floor(Date.now() / KV_HANDLE_NAMESPACE_BUDGET.window);
-    return [index - 1, index].map((at) => `ratec:{${key}}:${at}`);
-};
+/** A budget's buckets: one hash, a field per bucket. */
+const budgetHash = (key: string) => `ratecb:{${key}}`;
 
 /** Units spent from a budget since it was last cleared. */
 const spent = async (key: string) => {
-    let total = 0;
-    for (const counter of budgetCounters(key))
-        total += Number(await env.server.clients.redis.get(counter));
-    return total;
+    const buckets = await env.server.clients.redis.hgetall(budgetHash(key));
+    return Object.values(buckets).reduce(
+        (total, units) => total + Number(units),
+        0,
+    );
 };
 
 const clearBudget = (key: string) =>
-    env.server.clients.redis.del(...budgetCounters(key));
+    env.server.clients.redis.del(budgetHash(key));
 
 /** Spend all of a budget, as though other calls had. */
 const exhaust = (key: string, limit: number) =>
