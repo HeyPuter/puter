@@ -45,7 +45,7 @@ import {
     toPendingUploadSessionKey,
     toPendingUploadSessionPartition,
 } from '../../stores/fs/pendingUploadSessionHelpers.js';
-import { setupTestServer } from '../../testUtil.js';
+import { lagReadReplica, setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FSService } from './FSService.js';
@@ -9222,6 +9222,43 @@ describe('FSService storage failures during removal', () => {
             fs.removeAllForUser(doomed.userId, controller.signal),
         ).rejects.toThrow('lease lost');
         expect(await countOwned(doomed.userId)).toBeGreaterThan(0);
+    });
+});
+
+describe('FSService removal behind a lagging replica', () => {
+    it('removes files the replica has not seen yet', async () => {
+        const user = await makeUser();
+        await writeFile(user, `${user.home}/Documents/cache/old/a.txt`, 'a', {
+            createMissingParents: true,
+        });
+        // A listing of the folders under `cache` now sees only what is above.
+        const replica = await lagReadReplica(server, /parent_uid IN \(/, {
+            mode: 'frozen',
+        });
+        let late: FSEntry;
+        try {
+            late = await writeFile(
+                user,
+                `${user.home}/Documents/cache/old/b.txt`,
+                'b',
+            );
+            await fs.remove(user.userId, {
+                entry: (await entryAt(user, '/Documents/cache'))!,
+                recursive: true,
+                descendantsOnly: true,
+            });
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await entryAt(user, '/Documents/cache')).not.toBeNull();
+        expect(await entryAt(user, '/Documents/cache/old')).toBeNull();
+        await expect(
+            server.stores.s3Object.getObjectStream(
+                { bucket: late.bucket!, objectKey: late.uuid },
+                late.bucketRegion!,
+            ),
+        ).rejects.toMatchObject({ name: 'NoSuchKey' });
     });
 });
 
