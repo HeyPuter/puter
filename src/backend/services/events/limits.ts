@@ -341,19 +341,20 @@ export const EVENTS_MATCHED_SUBSCRIPTIONS_PER_EVENT = 50;
  * Key-value subscriptions one mutation may deliver to. A namespace owner's plan
  * sets this ceiling; the listeners' plans do not affect it.
  */
-export const EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT = tiered(512, 128, 128);
+export const EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT = tiered(2048, 128, 128);
 
 /**
  * Filter evaluations a key-value mutation may spend. This leaves room for
  * non-matching rows while retaining a finite bound on dispatch work.
  */
-export const EVENTS_KV_FILTER_EVALUATIONS_PER_EVENT = tiered(2048, 512, 512);
+export const EVENTS_KV_FILTER_EVALUATIONS_PER_EVENT = tiered(8192, 512, 512);
 
 /**
- * Deliveries of one key-value change that carry its value inline, in the order
- * the fan-out serves them. Later ones carry the key alone.
+ * Serialized value bytes one key-value change may deliver inline, summed over
+ * its deliveries in the order the fan-out serves them. A delivery the rest of
+ * the budget can't hold carries the key alone.
  */
-export const EVENTS_KV_VALUE_DELIVERIES_PER_EVENT = 128;
+export const EVENTS_KV_VALUE_BYTES_PER_EVENT = 2 * 1024 * 1024;
 
 /**
  * Largest inline KV value in serialized bytes. Larger values are omitted;
@@ -364,19 +365,21 @@ export const EVENTS_KV_VALUE_MAX_BYTES = 16 * 1024;
 /**
  * Broadcast deliveries per minute, per subscription.
  *
- * Ten a second sustained is far past what a UI can render and well past what a
- * human is watching for; a subscription over it is looping, and the gap marker
- * tells it so rather than letting it silently miss events.
+ * Fifty a second sustained holds a wildcard subscription on a room several
+ * hundred people write to; a subscription over it is looping, and the gap
+ * marker tells it so rather than letting it silently miss events. Spent as a
+ * counted window, so a busy subscription costs one small hash, not a member per
+ * delivery.
  */
 export const EVENTS_BROADCAST_DELIVERY_LIMIT = userWindow(
     'events:delivery',
-    600,
+    3000,
 );
 
 /**
  * `single` deliveries per minute, per subscription.
  *
- * A fifth of the broadcast budget: each one is leased, acknowledged and may run
+ * Far below the broadcast budget: each one is leased, acknowledged and may run
  * an app's handler, so it costs an order of magnitude more than a socket copy.
  * Over it the event is not queued — a gap marker takes its place, so the
  * consumer learns it fell behind instead of inheriting a backlog it can never

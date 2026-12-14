@@ -340,6 +340,52 @@ export default suite('kv', {
         t.assert.deepEqual(streamed, descending);
     },
 
+    'list reads after a key and between two keys': async (t) => {
+        const pattern = 'kv-suite-range-*';
+        const keys = ['a', 'b', 'c', 'd', 'e'].map((k) => `kv-suite-range-${k}`);
+        for (let i = 0; i < keys.length; i++) await t.puter.kv.set(keys[i], i);
+        const [a, b, c, d, e] = keys;
+
+        t.assert.deepEqual(await t.puter.kv.list({ pattern, startAfter: c }), [d, e]);
+        t.assert.deepEqual(await t.puter.kv.list({ pattern, startAt: c }), [c, d, e]);
+        t.assert.deepEqual(await t.puter.kv.list({ pattern, endBefore: c }), [a, b]);
+        t.assert.deepEqual(await t.puter.kv.list({ pattern, endAt: c }), [a, b, c]);
+        t.assert.deepEqual(await t.puter.kv.list({ startAt: b, endBefore: d }), [b, c]);
+        t.assert.deepEqual(
+            await t.puter.kv.list({ startAfter: a, endAt: d, reverse: true, returnValues: true }),
+            [{ key: d, value: 3 }, { key: c, value: 2 }, { key: b, value: 1 }],
+        );
+        t.assert.deepEqual(await t.puter.kv.list({ startAfter: c, endAt: c }), []);
+
+        const first = await t.puter.kv.list({ startAfter: a, endBefore: e, limit: 2, includeTotal: true });
+        t.assert.deepEqual(first.items, [b, c]);
+        t.assert.equal(first.total, 3);
+        const rest = await t.puter.kv.list({ startAfter: a, endBefore: e, limit: 2, cursor: first.cursor });
+        t.assert.deepEqual(rest.items, [d]);
+        t.assert.equal(rest.cursor, undefined);
+        await t.assert.rejects(() => t.puter.kv.list({ startAfter: c, limit: 2, cursor: first.cursor }));
+        const skipped = await t.puter.kv.list({ startAt: b, endAt: d, offset: 1, limit: 5 });
+        t.assert.deepEqual(skipped.items, [c, d]);
+
+        const streamed: string[] = [];
+        for await (const page of t.puter.kv.list({ startAfter: b, endAt: e, stream: true, limit: 2 })) {
+            streamed.push(...page.items);
+        }
+        t.assert.deepEqual(streamed, [c, d, e]);
+    },
+
+    'list with an invalid key range returns a rejected promise': async (t) => {
+        for (const range of [
+            { startAfter: 5 },
+            { startAfter: 'a', startAt: 'a' },
+            { endBefore: 'a', endAt: 'a' },
+            { startAt: 'b', endAt: 'a' },
+        ]) {
+            const err = await t.assert.rejects(() => t.puter.kv.list(range as never));
+            t.assert.equal((err as { code?: string })?.code, 'invalid_request');
+        }
+    },
+
     'list returns keys in lexicographic order': async (t) => {
         await t.puter.kv.set('kv-suite-sorted-c', 1);
         await t.puter.kv.set('kv-suite-sorted-a', 1);

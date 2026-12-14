@@ -1020,6 +1020,34 @@ describe('kv.list driver payloads', () => {
         expect(FakeXHR.requests).toHaveLength(0);
     });
 
+    it('list(options) sends a key range without changing the return shape', async () => {
+        FakeXHR.respondWith = () => ({ success: true, result: { items: ['b'] } });
+        await expect(kv.list({ pattern: 'p*', startAfter: 'p:a', endAt: 'p:z' })).resolves.toEqual(['b']);
+        expect(lastBody().args).toEqual({
+            as: 'keys',
+            pattern: 'p',
+            startAfter: 'p:a',
+            endAt: 'p:z',
+            limit: 1000,
+            fetchUntilFull: true,
+            cursor: null,
+        });
+    });
+
+    it.each([
+        [{ startAfter: 5 }, 'startAfter must be a non-empty string'],
+        [{ endAt: '' }, 'endAt must be a non-empty string'],
+        [{ startAfter: 'a', startAt: 'a' }, '`startAfter` cannot be combined with `startAt`'],
+        [{ endBefore: 'a', endAt: 'a' }, '`endBefore` cannot be combined with `endAt`'],
+        [{ startAt: 'b', endAt: 'a' }, 'the start of the key range is after its end'],
+        // Byte order, where UTF-16 order would allow this range.
+        [{ startAt: '\u{1f600}', endAt: '\uff5e' }, 'the start of the key range is after its end'],
+    ])('list(%j) rejects without a request', async (range, message) => {
+        await expect(kv.list(range)).rejects.toEqual({ message, code: 'invalid_request' });
+        await expect(kv.list({ ...range, stream: true }).next()).rejects.toEqual({ message, code: 'invalid_request' });
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
+
     it('list(options) copies every pagination option', async () => {
         await kv.list({
             pattern: 'p*',

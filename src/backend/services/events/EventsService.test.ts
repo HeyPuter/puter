@@ -24,7 +24,7 @@ import {
     EVENTS_COALESCE_WINDOW_MS,
     EVENTS_KV_FILTER_EVALUATIONS_PER_EVENT,
     EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT,
-    EVENTS_KV_VALUE_DELIVERIES_PER_EVENT,
+    EVENTS_KV_VALUE_BYTES_PER_EVENT,
     EVENTS_KV_VALUE_MAX_BYTES,
     EVENTS_MATCHED_SUBSCRIPTIONS_PER_EVENT,
     EVENTS_SUBSCRIBE_LIMIT,
@@ -1995,6 +1995,91 @@ describe('limits', () => {
             sent.find((s) => s.envelope.event.op === 'gap')?.envelope.event,
         ).toMatchObject({ reason: 'delivery_rate_limit' });
     });
+
+    describe('the delivery budget over a rolling minute', () => {
+        const MINUTE = EVENTS_BROADCAST_DELIVERY_LIMIT.window;
+        const LIMIT = EVENTS_BROADCAST_DELIVERY_LIMIT.limit;
+        // A minute boundary, so a burst can sit at the end of one.
+        const START = 30_000 * MINUTE;
+        let burst = 0;
+
+        /** Write `n` distinct files at once; what reached the subscription. */
+        const writeFiles = async (
+            folder: FSEntry,
+            n: number,
+        ): Promise<{ writes: number; gaps: number }> => {
+            const before = sent.length;
+            const tag = `b${burst++}`;
+            for (let i = 0; i < n; i++)
+                await dispatch(
+                    register(
+                        entry({
+                            uid: `${tag}-${seq}-${i}`,
+                            path: `${folder.path}/${tag}-${i}.txt`,
+                        }),
+                    ),
+                );
+            await vi.advanceTimersByTimeAsync(EVENTS_COALESCE_WINDOW_MS + 1);
+            const batch = sent.slice(before);
+            return {
+                writes: batch.filter((s) => s.envelope.event.op === 'write')
+                    .length,
+                gaps: batch.filter((s) => s.envelope.event.op === 'gap').length,
+            };
+        };
+
+        it('refuses a burst across a minute boundary, then delivers once it has passed', async () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(START + 59_000);
+            const { documents } = seedTree();
+            await subscribe(`fs:${documents.uid}`);
+
+            expect(await writeFiles(documents, LIMIT)).toEqual({
+                writes: LIMIT,
+                gaps: 0,
+            });
+            // The next minute, but the burst is still inside the last 60 s.
+            vi.setSystemTime(START + 118_000);
+            expect(await writeFiles(documents, 2)).toEqual({
+                writes: 0,
+                gaps: 2,
+            });
+            vi.setSystemTime(START + 123_000);
+            expect(await writeFiles(documents, 2)).toEqual({
+                writes: 2,
+                gaps: 0,
+            });
+        });
+
+        it('frees what leaves the minute, and refusals spend nothing', async () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(START);
+            const { documents } = seedTree();
+            await subscribe(`fs:${documents.uid}`);
+            const half = LIMIT / 2;
+
+            expect(await writeFiles(documents, half)).toEqual({
+                writes: half,
+                gaps: 0,
+            });
+            vi.setSystemTime(START + 30_000);
+            expect(await writeFiles(documents, half - 1)).toEqual({
+                writes: half - 1,
+                gaps: 0,
+            });
+            // Flushed together: one fits, the rest are refused.
+            expect(await writeFiles(documents, 5)).toEqual({
+                writes: 1,
+                gaps: 4,
+            });
+            // The first half has left the minute; the second hasn't.
+            vi.setSystemTime(START + 64_000);
+            expect(await writeFiles(documents, half + 1)).toEqual({
+                writes: half,
+                gaps: 1,
+            });
+        });
+    });
 });
 
 // -- The socket surface ----------------------------------------------
@@ -2541,13 +2626,44 @@ describe('delivering a kv change', () => {
         expect(sent).toHaveLength(
             EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT.limit,
         );
-        // Values ride on the first deliveries only.
+        // A small value fits the byte budget on every delivery.
         expect(
-            sent.filter((one) => 'value' in one.envelope.event),
-        ).toHaveLength(EVENTS_KV_VALUE_DELIVERIES_PER_EVENT);
+            sent.every((one) => one.envelope.event.value === 'paid-owner'),
+        ).toBe(true);
     });
 
-    it('gaps the 513th paid-tier KV listener', async () => {
+    it('stops inlining a value once its deliveries spend the byte budget', async () => {
+        vi.useFakeTimers();
+        ownerPlan = 'paid-plan';
+        // Two bytes of quotes bring the serialized value to the cap exactly.
+        const large = 'x'.repeat(EVENTS_KV_VALUE_MAX_BYTES - 2);
+        const fits =
+            EVENTS_KV_VALUE_BYTES_PER_EVENT / EVENTS_KV_VALUE_MAX_BYTES;
+        await seedKvSubscriptions(fits + 20, { includeValue: true });
+
+        await dispatchKv(['cart'], { values: [large] });
+        await vi.advanceTimersByTimeAsync(EVENTS_COALESCE_WINDOW_MS + 1);
+
+        // Past the budget a delivery keeps the key and loses only the value.
+        expect(sent).toHaveLength(fits + 20);
+        expect(sent.every((one) => one.envelope.event.op === 'set')).toBe(
+            true,
+        );
+        expect(
+            sent.filter((one) => 'value' in one.envelope.event),
+        ).toHaveLength(fits);
+
+        // The next change starts a new budget.
+        sent.length = 0;
+        await dispatchKv(['cart'], { values: ['small'] });
+        await vi.advanceTimersByTimeAsync(EVENTS_COALESCE_WINDOW_MS + 1);
+        expect(sent).toHaveLength(fits + 20);
+        expect(
+            sent.every((one) => one.envelope.event.value === 'small'),
+        ).toBe(true);
+    });
+
+    it('gaps the paid-tier KV listener past the owner`s cap', async () => {
         vi.useFakeTimers();
         ownerPlan = 'paid-plan';
         await seedKvSubscriptions(
@@ -2661,8 +2777,8 @@ describe('delivering a kv change', () => {
                 expect(valueOf(tag)[0].envelope.event.value).toBe('shared');
             }
             expect(
-                delivered.filter((one) => 'value' in one.envelope.event),
-            ).toHaveLength(EVENTS_KV_VALUE_DELIVERIES_PER_EVENT);
+                delivered.every((one) => one.envelope.event.value === 'shared'),
+            ).toBe(true);
         });
 
         it('keeps the owner first even past the filter-check limit', async () => {

@@ -28,7 +28,7 @@ import { handlerDepthOf } from '../../actor.js';
 import { Context } from '../../context.js';
 import { CallSlot } from '../callSlot.js';
 import { HttpError } from '../HttpError.js';
-import { workerVisitorOf } from '../workerVisitor.js';
+import { workerVisitorOf, workerVisitorUserOf } from '../workerVisitor.js';
 import { subscriptionOverride } from '../../../services/metering/consts.js';
 
 /**
@@ -93,7 +93,7 @@ export function sweepMemoryWindows() {
             memoryWindows.delete(k);
     }
     for (const [k, entry] of memoryCounters) {
-        if (entry.index < Math.floor(now / entry.windowMs) - 1)
+        if (entry.at < now - entry.windowMs - countedBucketMs(entry.windowMs))
             memoryCounters.delete(k);
     }
 }
@@ -186,90 +186,122 @@ async function peekMemory(key, limit, windowMs) {
 // -- Counted claims --------------------------------------------------
 //
 // `claim` keeps a member per unit, which is fine for a few units and not for
-// thousands. The counted form keeps two counters per key, the current fixed
-// window and the one before it, and slides by weighting the previous one by
-// how much of it the window still covers. It can be off by a little at window
-// edges, and its buckets are separate from the other forms'.
+// thousands. The counted form splits the window into `COUNTED_BUCKETS` buckets
+// and counts every bucket the window touches, the oldest whole. That never
+// admits more than `limit` in any rolling window, at the cost of turning away
+// up to one bucket's worth early. Its buckets are separate from the other
+// forms'.
 
-/** The sliding-window estimate from the two fixed windows it overlaps. */
-const slidingCount = (previous, current, now, windowMs) =>
-    previous * (1 - (now % windowMs) / windowMs) + current;
+const COUNTED_BUCKETS = 20;
+
+/** Bucket length, rounded up so the counted buckets always span the window. */
+const countedBucketMs = (windowMs) =>
+    Math.max(1, Math.ceil(windowMs / COUNTED_BUCKETS));
 
 /** How many of `units` a counted claim that left `used` spent may keep. */
 const countedAdmits = (used, limit, units) =>
     units - Math.min(units, Math.max(0, Math.ceil(used - limit)));
 
-/** Key → `{ index, current, previous, windowMs }`, swept with the windows. */
+/**
+ * The units in buckets still inside the window ending in bucket `index`, and
+ * the buckets that fell out of it. A bucket ahead of `index` (a node whose
+ * clock runs ahead) counts too.
+ */
+function countedBuckets(entries, index) {
+    let used = 0;
+    const stale = [];
+    for (const [bucket, units] of entries) {
+        if (Number(bucket) >= index - COUNTED_BUCKETS) used += Number(units);
+        else stale.push(bucket);
+    }
+    return { used, stale };
+}
+
+/** Key → `{ buckets: Map<index, units>, windowMs, at }`, swept with the windows. */
 const memoryCounters = new Map();
 
 async function claimCountMemory(key, limit, windowMs, units) {
     const now = Date.now();
-    const index = Math.floor(now / windowMs);
+    const index = Math.floor(now / countedBucketMs(windowMs));
     let entry = memoryCounters.get(key);
-    if (!entry) {
-        if (memoryCounters.size >= MEMORY_MAX_KEYS) {
+    if (!entry || entry.windowMs !== windowMs) {
+        if (!entry && memoryCounters.size >= MEMORY_MAX_KEYS) {
             memoryCounters.delete(memoryCounters.keys().next().value);
         }
-        entry = { index, current: 0, previous: 0, windowMs };
+        entry = { buckets: new Map(), windowMs, at: now };
         memoryCounters.set(key, entry);
-    } else if (entry.index !== index) {
-        entry.previous = entry.index === index - 1 ? entry.current : 0;
-        entry.current = 0;
-        entry.index = index;
     }
-    entry.windowMs = windowMs;
-    const used = slidingCount(entry.previous, entry.current, now, windowMs);
+    entry.at = now;
+    const { used, stale } = countedBuckets(entry.buckets, index);
+    for (const bucket of stale) entry.buckets.delete(bucket);
     const admitted = countedAdmits(used + units, limit, units);
-    entry.current += admitted;
+    if (admitted > 0) {
+        entry.buckets.set(index, (entry.buckets.get(index) ?? 0) + admitted);
+    }
     return admitted;
 }
 
 async function claimCountRedis(redis, key, limit, windowMs, units) {
-    const now = Date.now();
-    const index = Math.floor(now / windowMs);
-    // The hash tag keeps both windows in one slot, so one MULTI reads both.
-    const current = `ratec:{${key}}:${index}`;
+    const bucketMs = countedBucketMs(windowMs);
+    const index = Math.floor(Date.now() / bucketMs);
+    // One hash per key, a field per bucket, so one MULTI adds and reads all.
+    const hash = `ratecb:{${key}}`;
     const results = await redis
         .multi()
-        .incrby(current, units)
-        .pexpire(current, 2 * windowMs)
-        .get(`ratec:{${key}}:${index - 1}`)
+        .hincrby(hash, String(index), units)
+        .pexpire(hash, windowMs + bucketMs)
+        .hgetall(hash)
         .exec();
-    const used = slidingCount(
-        Number(multiResult(results, 2) ?? 0),
-        Number(multiResult(results, 0)),
-        now,
-        windowMs,
+    multiResult(results, 0);
+    const { used, stale } = countedBuckets(
+        Object.entries(multiResult(results, 2) ?? {}),
+        index,
     );
     const admitted = countedAdmits(used, limit, units);
-    if (admitted < units) {
-        sendAsUndo(() => redis.decrby(current, units - admitted)).catch(noop);
+    if (admitted < units || stale.length > 0) {
+        void sendCountedUndo(redis, hash, index, units - admitted, stale);
     }
     return admitted;
 }
 
+/** Give back what a counted claim couldn't keep, and drop expired buckets. */
+async function sendCountedUndo(redis, hash, index, excess, stale) {
+    try {
+        await sendAsUndo(() => {
+            const steps = [];
+            if (excess > 0)
+                steps.push(redis.hincrby(hash, String(index), -excess));
+            if (stale.length > 0) steps.push(redis.hdel(hash, ...stale));
+            return Promise.all(steps);
+        });
+    } catch {
+        // The buckets expire with the window.
+    }
+}
+
 async function claimCountKv(kv, key, limit, windowMs, units) {
-    const now = Date.now();
-    const index = Math.floor(now / windowMs);
-    const current = `ratec:${key}:${index}`;
+    const bucketMs = countedBucketMs(windowMs);
+    const index = Math.floor(Date.now() / bucketMs);
+    const bucketKey = (i) => `ratecb:${key}:${i}`;
+    const earlier = Array.from({ length: COUNTED_BUCKETS }, (_, i) =>
+        bucketKey(index - COUNTED_BUCKETS + i),
+    );
     const [counted, previous] = await Promise.all([
         kv.incr({
-            key: current,
+            key: bucketKey(index),
             pathAndAmountMap: { '': units },
-            expireAt: Math.ceil((now + 2 * windowMs) / 1000),
+            expireAt: Math.ceil((Date.now() + windowMs + bucketMs) / 1000),
         }),
-        kv.get({ key: `ratec:${key}:${index - 1}` }),
+        kv.get({ key: earlier }),
     ]);
-    const used = slidingCount(
-        Number(previous.res ?? 0),
+    const used = (previous.res ?? []).reduce(
+        (sum, value) => sum + Number(value ?? 0),
         Number(counted.res),
-        now,
-        windowMs,
     );
     const admitted = countedAdmits(used, limit, units);
     if (admitted < units) {
         await kv.decr({
-            key: current,
+            key: bucketKey(index),
             pathAndAmountMap: { '': units - admitted },
         });
     }
@@ -659,6 +691,9 @@ let meteringService = null;
 // Verifies the visitor header on a worker's calls. Null leaves every worker
 // call in the worker's one bucket.
 let workerVisitorSecret = null;
+// Resolves the token a visitor presented to a user uuid. Null counts every
+// visitor by address.
+let workerVisitorUser = null;
 
 /**
  * Wire backend implementations. Call once during server boot, after
@@ -684,6 +719,7 @@ export function configureRateLimit({
     kv,
     metering,
     workerVisitorSecret: visitorSecret,
+    workerVisitorUser: visitorUser,
 } = {}) {
     // Reset (test reconfigure clears stale wiring).
     for (const name of Object.keys(backends)) delete backends[name];
@@ -719,6 +755,7 @@ export function configureRateLimit({
 
     meteringService = metering ?? null;
     workerVisitorSecret = visitorSecret || null;
+    workerVisitorUser = visitorUser ?? null;
 
     if (defaultName) {
         if (!backends[defaultName]) {
@@ -881,7 +918,29 @@ async function charge(
             ? workerVisitorOf(req, workerVisitorSecret)
             : null;
         if (!visitor) return await run(key, limit * WORKER_LIMIT_MULTIPLIER);
-        return await chargeForVisitor(backend, mode, key, visitor, limit, {
+        const user = workerVisitorUser
+            ? await workerVisitorUserOf(
+                  req,
+                  workerVisitorSecret,
+                  visitor,
+                  workerVisitorUser,
+              )
+            : null;
+        // Prefixed, not suffixed: the kv backend counts a bucket by key prefix.
+        const own = user
+            ? [
+                  { key: `visitor:user-${user}:${key}`, limit },
+                  {
+                      key: `visitor-users:${visitor}:${key}`,
+                      limit: limit * WORKER_ADDRESS_USERS_MULTIPLIER,
+                  },
+              ]
+            : [{ key: `visitor:${visitor}:${key}`, limit }];
+        const cap = {
+            key: `visitors:${key}`,
+            limit: limit * WORKER_VISITOR_CAP_MULTIPLIER,
+        };
+        return await chargeForVisitor(backend, mode, own, cap, {
             windowMs: spec.window,
             failOpen,
             label,
@@ -894,23 +953,19 @@ async function charge(
 }
 
 /**
- * A worker's call for one visitor: the visitor's own bucket at the plain limit,
- * then the worker's cap across all of its visitors. The visitor's bucket goes
- * first, so a visitor over its limit doesn't spend the cap. A backend error on
- * one bucket admits for that bucket only; the other still decides.
+ * A worker's call for one visitor: the visitor's `own` buckets (the visitor's,
+ * or a signed-in user's and their address's), then the worker's `cap` across
+ * all of its visitors. The visitor's buckets go first, so a visitor over its
+ * limit doesn't spend the cap. A backend error on one bucket admits for that
+ * bucket only; the others still decide.
  */
 async function chargeForVisitor(
     backend,
     mode,
-    key,
-    visitor,
-    limit,
+    own,
+    cap,
     { windowMs, failOpen, label },
 ) {
-    // Prefixed, not suffixed: the kv backend counts a bucket by key prefix.
-    const own = `visitor:${visitor}:${key}`;
-    const all = `visitors:${key}`;
-    const cap = limit * WORKER_VISITOR_CAP_MULTIPLIER;
     const attempt = async (call, admitted) => {
         try {
             return await call();
@@ -928,51 +983,93 @@ async function chargeForVisitor(
             console.error(`${label} could not undo a visitor's charge:`, err);
         }
     };
+    // The visitor's buckets together. When one throws, `undo` runs on what the
+    // others took before the error goes on.
+    const together = async (call, undo) => {
+        const settled = await Promise.allSettled(own.map(call));
+        const failed = settled.find((result) => result.status === 'rejected');
+        if (!failed) return settled.map((result) => result.value);
+        await Promise.all(
+            settled.map((result) =>
+                result.status === 'fulfilled' && result.value
+                    ? giveBack(() => undo(result.value))
+                    : null,
+            ),
+        );
+        throw failed.reason;
+    };
 
     if (mode === 'peek') {
-        const [mine, shared] = await Promise.all([
-            attempt(() => backend.peek(own, limit, windowMs), true),
-            attempt(() => backend.peek(all, cap, windowMs), true),
-        ]);
-        return mine && shared;
+        const room = await Promise.all(
+            [...own, cap].map((bucket) =>
+                attempt(
+                    () => backend.peek(bucket.key, bucket.limit, windowMs),
+                    true,
+                ),
+            ),
+        );
+        return room.every(Boolean);
     }
     if (mode === 'rate') {
         // Reserved, so a call the cap refuses doesn't cost the visitor a hit.
-        const refund = await attempt(
-            () => backend.reserve(own, limit, windowMs),
-            noop,
+        const refunds = await together(
+            (bucket) =>
+                attempt(
+                    () => backend.reserve(bucket.key, bucket.limit, windowMs),
+                    noop,
+                ),
+            (refund) => refund(),
         );
-        if (!refund) return false;
         let admitted;
         try {
-            admitted = await attempt(
-                () => backend.rate(all, cap, windowMs),
-                true,
-            );
+            admitted =
+                refunds.every(Boolean) &&
+                (await attempt(
+                    () => backend.rate(cap.key, cap.limit, windowMs),
+                    true,
+                ));
         } finally {
-            if (!admitted) await giveBack(refund);
+            if (!admitted) {
+                await Promise.all(
+                    refunds.map((refund) => (refund ? giveBack(refund) : null)),
+                );
+            }
         }
         return admitted;
     }
 
-    const mine = await attempt(() => backend.acquire(own, limit), null);
-    if (mine && !mine.ok) return mine;
+    const release = (slot) => (slot.ok ? slot.release() : null);
+    const slots = await together(
+        (bucket) =>
+            attempt(() => backend.acquire(bucket.key, bucket.limit), null),
+        release,
+    );
+    const giveBackSlots = () =>
+        Promise.all(
+            slots.map((slot) =>
+                slot?.ok ? giveBack(() => slot.release()) : null,
+            ),
+        );
+    const refused = slots.find((slot) => slot && !slot.ok);
+    if (refused) {
+        await giveBackSlots();
+        return refused;
+    }
     let shared;
     try {
-        shared = await attempt(() => backend.acquire(all, cap), null);
+        shared = await attempt(() => backend.acquire(cap.key, cap.limit), null);
     } finally {
-        if (mine && shared !== null && !shared?.ok) {
-            await giveBack(() => mine.release());
-        }
+        if (shared !== null && !shared?.ok) await giveBackSlots();
     }
     if (shared && !shared.ok) return shared;
-    // Either slot may be missing after a backend error; hold what was acquired.
-    if (!mine || !shared) return mine ?? shared;
+    // Any slot may be missing after a backend error; hold what was acquired.
+    const held = [...slots, shared].filter(Boolean);
+    if (held.length <= 1) return held[0] ?? null;
     return {
         ok: true,
-        releaseInOrder: mine.releaseInOrder && shared.releaseInOrder,
-        release: () => Promise.all([mine.release(), shared.release()]),
-        renew: () => Promise.all([mine.renew?.(), shared.renew?.()]),
+        releaseInOrder: held.every((slot) => slot.releaseInOrder),
+        release: () => Promise.all(held.map((slot) => slot.release())),
+        renew: () => Promise.all(held.map((slot) => slot.renew?.())),
     };
 }
 
@@ -1315,6 +1412,13 @@ export const CONCURRENT_SLOT_TTL_MS = ORPHAN_SAFETY_TTL_MS;
 const WORKER_LIMIT_MULTIPLIER = 2;
 /** How many times over it all of a worker's visitors may go together. */
 const WORKER_VISITOR_CAP_MULTIPLIER = 20;
+/**
+ * How many times over it the signed-in users at one address may go together:
+ * room for several people behind one address, and under half of the cap, so
+ * accounts at a single address can't use up what the worker's other visitors
+ * share.
+ */
+const WORKER_ADDRESS_USERS_MULTIPLIER = 8;
 
 /**
  * Whether `spec` is scaled for this caller: a `workerScale` spec and a worker's

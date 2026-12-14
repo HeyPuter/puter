@@ -32,7 +32,7 @@ import {
     vi,
 } from 'vitest';
 import type { IConfig } from '../../types';
-import { DDBClient } from './DDBClient';
+import { DDBClient, type SortKeyCondition } from './DDBClient';
 
 const TABLE = 'kv-items';
 const GSI = 'by-kind';
@@ -286,6 +286,61 @@ describe('DDBClient — queries', () => {
             { beginsWith: { key: 'sk', value: '' } },
         );
         expect(result.Items).toHaveLength(4);
+    });
+
+    it('bounds the sort key with one comparison or a range', async () => {
+        const sortKeys = async (
+            sortKey: SortKeyCondition,
+            pageKey?: Record<string, unknown>,
+        ) => {
+            const result = await client.query(
+                TABLE,
+                { pk: 'q1' },
+                0,
+                pageKey,
+                '',
+                false,
+                { sortKey },
+            );
+            return result.Items?.map((item) => item.sk);
+        };
+
+        expect(await sortKeys({ key: 'sk', op: '>', value: 'post#1' })).toEqual(
+            ['post#2', 'post#3'],
+        );
+        expect(
+            await sortKeys({ key: 'sk', op: '>=', value: 'post#1' }),
+        ).toEqual(['post#1', 'post#2', 'post#3']);
+        expect(await sortKeys({ key: 'sk', op: '<', value: 'post#1' })).toEqual(
+            ['note#1'],
+        );
+        expect(
+            await sortKeys({ key: 'sk', op: '<=', value: 'post#1' }),
+        ).toEqual(['note#1', 'post#1']);
+        expect(
+            await sortKeys({
+                key: 'sk',
+                op: 'between',
+                from: 'post#1',
+                to: 'post#2',
+            }),
+        ).toEqual(['post#1', 'post#2']);
+        // A start key that names no item still positions the read.
+        expect(
+            await sortKeys(
+                { key: 'sk', op: '<', value: 'post#3' },
+                { pk: 'q1', sk: 'post#0' },
+            ),
+        ).toEqual(['post#1', 'post#2']);
+    });
+
+    it('refuses a second sort key condition', async () => {
+        await expect(
+            client.query(TABLE, { pk: 'q1' }, 0, undefined, '', false, {
+                beginsWith: { key: 'sk', value: 'post#' },
+                sortKey: { key: 'sk', op: '>', value: 'post#1' },
+            }),
+        ).rejects.toThrow('one sort key condition');
     });
 
     it('applies a filter expression with its own names and values', async () => {

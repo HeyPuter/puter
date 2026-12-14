@@ -18,7 +18,10 @@
  */
 
 import { HttpError } from '../../core/http/HttpError.js';
-import { checkRateLimit } from '../../core/http/middleware/rateLimit.js';
+import {
+    checkRateLimit,
+    claimCountedRateLimit,
+} from '../../core/http/middleware/rateLimit.js';
 import type { RouteRateLimit } from '../../core/http/types.js';
 import {
     HANDLER_NAME_MAX_LENGTH,
@@ -96,6 +99,18 @@ export const allowWindow = (
     id: string | number,
 ): Promise<boolean> =>
     checkRateLimit(`${limit.scope}:${id}`, limit.limit, limit.window);
+
+/** `allowWindow` kept as two counters, for a window that admits thousands. */
+export const allowCountedWindow = async (
+    limit: RouteRateLimit,
+    id: string | number,
+): Promise<boolean> =>
+    (await claimCountedRateLimit(
+        `${limit.scope}:${id}`,
+        limit.limit,
+        limit.window,
+        1,
+    )) === 1;
 
 /** Spend one call from a per-user window, refusing past it. */
 export const spendUserWindow = async (

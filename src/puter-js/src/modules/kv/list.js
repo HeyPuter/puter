@@ -56,6 +56,41 @@ const normalizeListPattern = (pattern) => {
     return /^ +$/.test(prefix) ? pattern : prefix;
 };
 
+// Key order as the store sorts: by UTF-8 bytes.
+const compareKeys = (a, b) => {
+    const encoder = new TextEncoder();
+    const [x, y] = [encoder.encode(a), encoder.encode(b)];
+    for ( let i = 0; i < x.length && i < y.length; i++ ) {
+        if ( x[i] !== y[i] ) return x[i] - y[i];
+    }
+    return x.length - y.length;
+};
+
+// The key range options as they go on the wire, or the reason they can't.
+const readKeyRange = (input) => {
+    const range = {};
+    for ( const name of ['startAfter', 'startAt', 'endBefore', 'endAt'] ) {
+        const key = input[name];
+        if ( key === undefined || key === null ) continue;
+        if ( typeof key !== 'string' || key === '' ) {
+            return { error: `${name} must be a non-empty string` };
+        }
+        range[name] = key;
+    }
+    if ( range.startAfter !== undefined && range.startAt !== undefined ) {
+        return { error: '`startAfter` cannot be combined with `startAt`' };
+    }
+    if ( range.endBefore !== undefined && range.endAt !== undefined ) {
+        return { error: '`endBefore` cannot be combined with `endAt`' };
+    }
+    const start = range.startAfter ?? range.startAt;
+    const end = range.endBefore ?? range.endAt;
+    if ( start !== undefined && end !== undefined && compareKeys(start, end) > 0 ) {
+        return { error: 'the start of the key range is after its end' };
+    }
+    return { range };
+};
+
 // Argument errors surface where network errors do: a rejected promise, or for
 // `stream` an iterator whose first `next()` rejects.
 const failList = (stream, error) =>
@@ -123,7 +158,8 @@ const failList = (stream, error) =>
  */
 /**
  * Lists keys in the store for the current app, sorted lexicographically.
- * Set `reverse: true` for descending key order.
+ * Set `reverse: true` for descending key order. `startAfter`, `startAt`,
+ * `endBefore` and `endAt` list only the keys in a range.
  * Returns just the keys, `KVPair` objects when `returnValues` is `true`, or
  * a `KVListPage` when any pagination option (`limit`, `cursor`, `offset`,
  * `includeTotal`, `fetchUntilFull`) is used. With `stream: true` it instead
@@ -175,6 +211,11 @@ export function list (patternOrOptions, returnValuesOrOptConfig, maybeOptConfig)
             }
             options.reverse = input.reverse;
         }
+        const { range, error } = readKeyRange(input);
+        if ( error ) {
+            return failList(stream, { message: error, code: 'invalid_request' });
+        }
+        Object.assign(options, range);
         if ( typeof input.pattern === 'string' ) {
             pattern = input.pattern;
         }

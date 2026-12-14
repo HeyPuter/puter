@@ -18,6 +18,7 @@
  */
 
 import { metrics } from '@opentelemetry/api';
+import type { SortKeyCondition } from '../../clients/dynamodb/DDBClient';
 import type { KvMutation } from '../../clients/event/types';
 import type { Actor } from '../../core/actor';
 import {
@@ -392,6 +393,114 @@ const listFilter = (now: number, foreign: boolean) => {
         expression: `(${live.expression}) AND attribute_not_exists(#privAttr)`,
         names: { ...live.names, '#privAttr': KV_PRIVATE_ATTR },
         values: { ...live.values },
+    };
+};
+
+/** One end of a `list` key range. */
+export interface KvListBound {
+    key: string;
+    inclusive: boolean;
+}
+
+/** Key order as the table sorts: by UTF-8 bytes. */
+export const compareKeys = (a: string, b: string): number =>
+    Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+
+/**
+ * A key above every key starting with `prefix` and below every other key that
+ * fits the size limit, or undefined when no such key can sort after them. Where
+ * the next character would make the key too long, it carries into the one
+ * before: a key that differs there by a higher character is too long too.
+ */
+const prefixEnd = (prefix: string): string | undefined => {
+    // Round-tripped so a lone surrogate is the character it is stored as.
+    const wellFormed = Buffer.from(prefix, 'utf8').toString('utf8');
+    const points = Array.from(wellFormed, (c) => c.codePointAt(0)!);
+    while (points.length > 0) {
+        let next = points.pop()! + 1;
+        if (next === 0xd800) next = 0xe000;
+        if (next > 0x10ffff) continue;
+        const end = String.fromCodePoint(...points, next);
+        if (Buffer.byteLength(end, 'utf8') <= KV_MAX_KEY_BYTES) return end;
+    }
+    return undefined;
+};
+
+/** `[lower, upper]` narrowed to the keys starting with `prefix`. */
+const rangeUnderPrefix = (
+    prefix: string,
+    lower?: KvListBound,
+    upper?: KvListBound,
+): { lower?: KvListBound; upper?: KvListBound; empty: boolean } => {
+    if (prefix !== '') {
+        if (!lower || compareKeys(lower.key, prefix) < 0)
+            lower = { key: prefix, inclusive: true };
+        const end = prefixEnd(prefix);
+        if (end !== undefined && (!upper || compareKeys(upper.key, end) >= 0))
+            upper = { key: end, inclusive: false };
+    }
+    let empty = Buffer.byteLength(prefix, 'utf8') > KV_MAX_KEY_BYTES;
+    if (lower && upper) {
+        const order = compareKeys(lower.key, upper.key);
+        empty ||=
+            order > 0 || (order === 0 && !(lower.inclusive && upper.inclusive));
+    }
+    return { lower, upper, empty };
+};
+
+/**
+ * How one query reads a key range: its one sort key condition, a position to
+ * start after, and a key the condition lets in that ends the range.
+ */
+interface RangeScan {
+    forward: boolean;
+    condition?: SortKeyCondition;
+    startAfter?: string;
+    stopAt?: string;
+}
+
+/**
+ * A query takes one sort key condition. An exclusive end the scan starts from
+ * becomes the start position, leaving the condition to the far end; a range
+ * with an inclusive start is read as BETWEEN, whose exclusive far end is
+ * `stopAt`.
+ */
+const rangeScan = (
+    forward: boolean,
+    lower?: KvListBound,
+    upper?: KvListBound,
+): RangeScan => {
+    const above = (bound: KvListBound): SortKeyCondition => ({
+        key: 'key',
+        op: bound.inclusive ? '>=' : '>',
+        value: bound.key,
+    });
+    const below = (bound: KvListBound): SortKeyCondition => ({
+        key: 'key',
+        op: bound.inclusive ? '<=' : '<',
+        value: bound.key,
+    });
+    if (!lower || !upper) {
+        const condition = lower ? above(lower) : upper && below(upper);
+        return { forward, ...(condition ? { condition } : {}) };
+    }
+    const start = forward ? lower : upper;
+    const end = forward ? upper : lower;
+    if (!start.inclusive)
+        return {
+            forward,
+            condition: forward ? below(upper) : above(lower),
+            startAfter: start.key,
+        };
+    return {
+        forward,
+        condition: {
+            key: 'key',
+            op: 'between',
+            from: lower.key,
+            to: upper.key,
+        },
+        ...(end.inclusive ? {} : { stopAt: end.key }),
     };
 };
 
@@ -2682,6 +2791,8 @@ export class SystemKVStore extends PuterStore {
             fetchUntilFull,
             reverse,
             keyPrefix,
+            lower,
+            upper,
         }: {
             as?: 'keys' | 'values' | 'entries';
             limit?: number;
@@ -2697,6 +2808,12 @@ export class SystemKVStore extends PuterStore {
              * pattern can widen it.
              */
             keyPrefix?: string;
+            /**
+             * Ends of the key range to list, as stored keys. They narrow
+             * `keyPrefix` and `pattern`, never widen them.
+             */
+            lower?: KvListBound;
+            upper?: KvListBound;
         },
         opts?: KVOpts,
     ): Promise<
@@ -2799,12 +2916,52 @@ export class SystemKVStore extends PuterStore {
             includeTotal === true ||
             fetchUntilFull === true;
 
+        // Without bounds the prefix is the sort key condition; with them it
+        // is folded into the range, since a query takes only one.
+        const bounded = lower !== undefined || upper !== undefined;
+        const range = bounded
+            ? rangeUnderPrefix(scanPrefix, lower, upper)
+            : undefined;
+        if (range && pageKey !== undefined) {
+            const at = pageKey.key;
+            if (
+                typeof at !== 'string' ||
+                (range.lower &&
+                    compareKeys(at, range.lower.key) <
+                        (range.lower.inclusive ? 0 : 1)) ||
+                (range.upper &&
+                    compareKeys(at, range.upper.key) >
+                        (range.upper.inclusive ? 0 : -1))
+            )
+                throw new HttpError(
+                    400,
+                    'kv: cursor is outside the listed key range',
+                    { legacyCode: 'bad_request' },
+                );
+        }
+        if (range?.empty) {
+            return {
+                res: paginated
+                    ? { items: [], ...(includeTotal ? { total: 0 } : {}) }
+                    : [],
+                usage: emptyUsage(),
+            };
+        }
+        const pageScan: RangeScan = range
+            ? rangeScan(!effectiveReverse, range.lower, range.upper)
+            : { forward: !effectiveReverse };
+        const startOf = (scan: RangeScan) =>
+            scan.startAfter === undefined
+                ? undefined
+                : { namespace, key: scan.startAfter };
+
         const now = Date.now() / 1000;
         let usage = emptyUsage();
         const runQuery = async (
             qLimit: number,
             startKey?: Record<string, unknown>,
             select?: 'COUNT',
+            scan: RangeScan = pageScan,
         ) => {
             const response = await this.clients.dynamo.query(
                 this.tableName,
@@ -2814,15 +2971,19 @@ export class SystemKVStore extends PuterStore {
                 '',
                 false,
                 {
-                    scanIndexForward: !effectiveReverse,
-                    ...(scanPrefix
-                        ? {
-                              beginsWith: {
-                                  key: 'key',
-                                  value: scanPrefix,
-                              },
-                          }
-                        : {}),
+                    scanIndexForward: scan.forward,
+                    ...(range
+                        ? scan.condition
+                            ? { sortKey: scan.condition }
+                            : {}
+                        : scanPrefix
+                          ? {
+                                beginsWith: {
+                                    key: 'key',
+                                    value: scanPrefix,
+                                },
+                            }
+                          : {}),
                     filter: listFilter(now, isForeignNamespace(opts)),
                     ...(select ? { select } : {}),
                 },
@@ -2841,7 +3002,7 @@ export class SystemKVStore extends PuterStore {
         // Offset emulation: COUNT queries advance the page key past the
         // skipped rows without transferring item data. Cost is still
         // proportional to the offset — cursors are the cheap path.
-        let startKey = pageKey;
+        let startKey = pageKey ?? startOf(pageScan);
         let exhausted = false;
         if (normalizedOffset !== undefined && normalizedOffset > 0) {
             let remaining = normalizedOffset;
@@ -2879,14 +3040,19 @@ export class SystemKVStore extends PuterStore {
                         : want,
                     nextKey,
                 );
-                collected.push(
-                    ...((response.Items ?? []) as Array<
-                        Record<string, unknown>
-                    >),
-                );
                 nextKey = response.LastEvaluatedKey as
                     | Record<string, unknown>
                     | undefined;
+                for (const item of (response.Items ?? []) as Array<
+                    Record<string, unknown>
+                >) {
+                    if (!range) collected.push(item);
+                    else if (item.key === pageScan.stopAt) nextKey = undefined;
+                    else if ((item.key as string).startsWith(scanPrefix))
+                        collected.push(item);
+                    // Past a prefix too long to bound the query by.
+                    else if (pageScan.forward) nextKey = undefined;
+                }
                 pages++;
                 if (normalizedLimit === undefined) {
                     // Legacy full listing: follow continuation pages so the
@@ -2930,9 +3096,22 @@ export class SystemKVStore extends PuterStore {
         // settles it.
         if (includeTotal) {
             total = 0;
-            let countKey: Record<string, unknown> | undefined;
+            // A count can't drop `stopAt`, so it reads in the direction
+            // that needs none.
+            const countScan = range
+                ? rangeScan(
+                      !(
+                          range.lower?.inclusive &&
+                          range.upper?.inclusive === false
+                      ),
+                      range.lower,
+                      range.upper,
+                  )
+                : pageScan;
+            let countKey: Record<string, unknown> | undefined =
+                startOf(countScan);
             do {
-                const counted = await runQuery(0, countKey, 'COUNT');
+                const counted = await runQuery(0, countKey, 'COUNT', countScan);
                 total += Number(counted.Count ?? 0);
                 countKey = counted.LastEvaluatedKey as
                     | Record<string, unknown>

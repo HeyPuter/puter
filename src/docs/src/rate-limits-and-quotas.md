@@ -36,13 +36,19 @@ A [worker](/Workers/) makes its own calls (`me.puter`) from budgets that belong 
 
 For the limits in the list below, a worker's own calls are counted per visitor:
 
-| Calls                                   | Budget                                                |
-| --------------------------------------- | ----------------------------------------------------- |
-| Made while handling a visitor's request | The listed number for each visitor                    |
-| All visitors together                   | 20 times the listed number                            |
-| Made outside a visitor's request        | Twice the listed number, shared by all of those calls |
+| Calls                                        | Budget                                                |
+| -------------------------------------------- | ----------------------------------------------------- |
+| Made while handling a visitor's request      | The listed number for each visitor                    |
+| Signed-in visitors at one address, together  | 8 times the listed number                             |
+| All visitors together                        | 20 times the listed number                            |
+| Made outside a visitor's request             | Twice the listed number, shared by all of those calls |
 
-A visitor is the network address a request to the worker comes from, so people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
+A visitor is a signed-in Puter user, or else the network address a request to the worker comes from.
+
+- **Signed-in user.** A request that carries the user's Puter token in the `puter-auth` header, as [`user.puter`](/Workers/router/) needs, counts as that user once Puter has checked the token. Puter reuses that check for up to a minute. It ends sooner when the token is revoked, when the user's account is suspended, or at the token's expiry time if it has one. Each user has one budget with the worker, whatever their address, device or number of sessions, so people who share an office or campus address don't share a budget. The signed-in users at one address can together use 8 times the listed number.
+- **Address.** Every other request counts by address, so signed-out people behind one address count as one visitor. For IPv6, a visitor is the address's /64 network. This includes requests whose token is invalid, expired or revoked, and requests from temporary accounts and accounts without a confirmed email.
+
+A visitor over their budget gets `429` without using up the budget of the worker's other visitors.
 
 A request that another worker or a Cloudflare Worker makes to the worker has no visitor. The calls it causes count as made outside a visitor's request, and so do calls made more than 15 minutes after a visitor's request arrived.
 
@@ -785,15 +791,15 @@ Counted per event, per region:
 
 | Limit                                  | KV, paid owner | KV, free or anonymous owner | Other events |
 | -------------------------------------- | -------------- | --------------------------- | ------------ |
-| Subscriptions that receive the event   | 512            | 128                         | 50           |
-| Subscription filters checked           | 2,048          | 512                         | 200          |
+| Subscriptions that receive the event   | 2,048          | 128                         | 50           |
+| Subscription filters checked           | 8,192          | 512                         | 200          |
 
 - KV limits follow the plan of the **key's owner**, not the writer's or the subscribers'. If the owner's plan can't be looked up, the free numbers apply. A server with no metering uses the paid numbers.
 - They count subscriptions, not people. A user with three tabs open counts three times.
 - Subscriptions are counted with those of the owner of the key or file first, then the other users' subscriptions taking turns, one per user per round. Each change starts the turns at a random user. So one user with many subscriptions can't use up the limits for everyone else.
-- Past the limit, the next subscriptions get a [gap marker](/Events/subjects/#gaps) instead of the event (up to the same number again), and any after that get nothing. With 1,100 subscriptions on a paid owner's key, 512 get the event, 512 get a gap, and 76 get nothing.
+- Past the limit, the next subscriptions get a [gap marker](/Events/subjects/#gaps) instead of the event (up to the same number again), and any after that get nothing. With 300 subscriptions on a free owner's key, 128 get the event, 128 get a gap, and 44 get nothing.
 - The region that handles the write delivers to every persistent subscription plus its own connected clients. Other regions deliver only to their own connected clients. So persistent subscriptions share one budget per event, while session subscriptions spread across regions can reach more in total.
-- Values asked for with `includeValue` go out on the first **128** deliveries of a change that asked for them, in the order above and whatever the owner's plan. Later deliveries carry the key without the value, and so does every delivery when the value is over **16 KB**.
+- Values asked for with `includeValue` share a budget of **2 MB** per change, whatever the owner's plan. Each delivery that asked for the value spends the value's size as JSON, in the order above. A value of 1 KB or less reaches every subscription a paid owner's change can reach, and a 16 KB value reaches the first 128. Later deliveries carry the key without the value, and so does every delivery when the value is over **16 KB**.
 
 #### Call budgets
 
@@ -824,7 +830,7 @@ Unsubscribing counts toward its own `unsubscribe` limit, not the `subscribe` one
 
 | Limit                                    | Value      | Scope                  |
 | ---------------------------------------- | ---------- | ---------------------- |
-| Deliveries without `queue`               | 600/min    | Per subscription       |
+| Deliveries without `queue`               | 3,000/min  | Per subscription       |
 | `queue` deliveries                       | 120/min    | Per subscription       |
 | Handler runs                             | 60/min     | Per user, per app      |
 | Coalescing window                        | 250 ms     | Per subscription and subject |
@@ -832,6 +838,7 @@ Unsubscribing counts toward its own `unsubscribe` limit, not the `subscribe` one
 | Undelivered backlog                      | 10,000     | Per subscription       |
 | Undelivered backlog                      | 1,000,000  | Per region             |
 | KV value inlined in a delivery           | 16 KB      | Per delivery           |
+| KV values inlined across deliveries      | 2 MB       | Per change, per region |
 
 - Over a delivery rate, the event is replaced by a gap marker (`delivery_rate_limit`).
 - Over the handler-run rate, a `queue` delivery waits and goes out later, and any other delivery runs only in connected clients. Neither counts as a handler failure.

@@ -37,7 +37,9 @@ import {
     KV_GLOBAL_APP_KEY,
     KV_MAX_KEY_BYTES,
     KvPrivateEntryError,
+    compareKeys,
     kvNamespace,
+    type KvListBound,
     type KVOpts,
     type KVUsage,
 } from '../../stores/systemKv/SystemKVStore.js';
@@ -394,6 +396,66 @@ export class KVStoreDriver extends PuterDriver {
         return opts.handlePrefix === undefined
             ? key
             : `${opts.handlePrefix}${key}`;
+    }
+
+    /**
+     * The key range a `list` call names, as stored keys. Each end is a key as
+     * the caller writes one, so through a handle it can't leave the region.
+     */
+    #listRange(
+        args: {
+            startAfter?: unknown;
+            startAt?: unknown;
+            endBefore?: unknown;
+            endAt?: unknown;
+            optConfig?: KvOptConfig;
+        },
+        opts: DriverKvOpts,
+    ): { lower?: KvListBound; upper?: KvListBound } {
+        const end = (
+            inclusiveName: 'startAt' | 'endAt',
+            exclusiveName: 'startAfter' | 'endBefore',
+        ): KvListBound | undefined => {
+            const inclusive = args[inclusiveName] ?? undefined;
+            const exclusive = args[exclusiveName] ?? undefined;
+            if (inclusive !== undefined && exclusive !== undefined)
+                throw new HttpError(
+                    400,
+                    `kv: ${inclusiveName} and ${exclusiveName} cannot be combined`,
+                    { legacyCode: 'bad_request' },
+                );
+            const name =
+                inclusive !== undefined ? inclusiveName : exclusiveName;
+            const key = inclusive ?? exclusive;
+            if (key === undefined) return undefined;
+            if (typeof key !== 'string')
+                throw new HttpError(400, `kv: ${name} must be a string`, {
+                    legacyCode: 'bad_request',
+                });
+            const bytes = Buffer.byteLength(key, 'utf8');
+            if (viaHandle(args)) {
+                if (key === '' || bytes > KV_HANDLE_KEY_MAX_BYTES)
+                    throw handleKeyInvalid();
+            } else if (key === '' || bytes > KV_MAX_KEY_BYTES)
+                throw new HttpError(
+                    400,
+                    `kv: ${name} must be a non-empty string of at most ${KV_MAX_KEY_BYTES} bytes`,
+                    { legacyCode: 'bad_request' },
+                );
+            return {
+                key: this.#storeKey(key, opts),
+                inclusive: inclusive !== undefined,
+            };
+        };
+        const lower = end('startAt', 'startAfter');
+        const upper = end('endAt', 'endBefore');
+        if (lower && upper && compareKeys(lower.key, upper.key) > 0)
+            throw new HttpError(
+                400,
+                'kv: the start of the key range is after its end',
+                { legacyCode: 'bad_request' },
+            );
+        return { ...(lower ? { lower } : {}), ...(upper ? { upper } : {}) };
     }
 
     /** A stored key as a handle's caller names it; fails closed outside it. */
@@ -1030,6 +1092,14 @@ export class KVStoreDriver extends PuterDriver {
         includeTotal?: boolean;
         fetchUntilFull?: boolean;
         reverse?: boolean;
+        /** Lists keys after this one. */
+        startAfter?: string;
+        /** Lists keys from this one on. */
+        startAt?: string;
+        /** Lists keys before this one. */
+        endBefore?: string;
+        /** Lists keys up to and including this one. */
+        endAt?: string;
         optConfig?: KvOptConfig;
     }): Promise<unknown> {
         const opts = await this.#opts('list', args);
@@ -1068,6 +1138,7 @@ export class KVStoreDriver extends PuterDriver {
                 includeTotal: args.includeTotal,
                 fetchUntilFull: args.fetchUntilFull,
                 reverse: args.reverse,
+                ...this.#listRange(args, opts),
                 ...(handlePrefix === undefined
                     ? {}
                     : { keyPrefix: handlePrefix }),

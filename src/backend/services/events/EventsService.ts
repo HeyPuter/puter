@@ -34,8 +34,8 @@ import {
     EVENTS_HANDLER_SOURCE_MAX_BYTES,
     EVENTS_KV_FILTER_EVALUATIONS_PER_EVENT,
     EVENTS_KV_MATCHED_SUBSCRIPTIONS_PER_EVENT,
+    EVENTS_KV_VALUE_BYTES_PER_EVENT,
     EVENTS_KV_VALUE_MAX_BYTES,
-    EVENTS_KV_VALUE_DELIVERIES_PER_EVENT,
     EVENTS_MATCHED_SUBSCRIPTIONS_PER_EVENT,
     EVENTS_SINGLE_DELIVERY_LIMIT,
     EVENTS_SUBSCRIBE_LIMIT,
@@ -198,6 +198,7 @@ import {
 } from './matcher.js';
 import { MatcherCache } from './matcherCache.js';
 import {
+    allowCountedWindow,
     allowWindow,
     badRequest,
     parseContext,
@@ -732,6 +733,12 @@ interface RouteLimits {
     filterEvaluations: number;
     /** Deliveries that may carry a KV value; unset where there is none. */
     kvValueDeliveries?: number;
+}
+
+/** A value a delivery may carry, with its serialized size. */
+interface InlineKvValue {
+    value: unknown;
+    bytes: number;
 }
 
 // -- Socket wire names ------------------------------------------------
@@ -1417,11 +1424,15 @@ const assertValueDeliverable = (rawSubject: string): void => {
  * The value as a delivery may carry it: the value itself under the cap, nothing
  * over it. `undefined` never rides — it is what "no value in hand" looks like.
  */
-const inlineKvValue = (value: unknown): { value: unknown } | undefined => {
+const inlineKvValue = (value: unknown): InlineKvValue | undefined => {
     if (value === undefined) return undefined;
     const bytes = Buffer.byteLength(JSON.stringify(value) ?? 'null', 'utf8');
-    return bytes > EVENTS_KV_VALUE_MAX_BYTES ? undefined : { value };
+    return bytes > EVENTS_KV_VALUE_MAX_BYTES ? undefined : { value, bytes };
 };
+
+/** Deliveries of one change the value byte budget covers. */
+const kvValueDeliveries = (inline: InlineKvValue | undefined): number =>
+    inline ? Math.floor(EVENTS_KV_VALUE_BYTES_PER_EVENT / inline.bytes) : 0;
 
 /**
  * Where a share-handle row stands for one delivery: the level its holder
@@ -4700,8 +4711,8 @@ export class EventsService extends PuterService {
             viaWorker: options.viaWorker === true,
             ...(noShareKeys.has(kvKey) ? { noShare: true as const } : {}),
         }));
-        const carried: Array<{ value: unknown } | undefined> = [];
-        const valueAt = (i: number): { value: unknown } | undefined => {
+        const carried: Array<InlineKvValue | undefined> = [];
+        const valueAt = (i: number): InlineKvValue | undefined => {
             if (!(i in carried)) carried[i] = inlineKvValue(input.values?.[i]);
             return carried[i];
         };
@@ -4731,10 +4742,7 @@ export class EventsService extends PuterService {
                 const value = [...regions].some((region) => asking.has(region))
                     ? valueAt(i)
                     : undefined;
-                const forward = (
-                    to: string[],
-                    carried?: { value: unknown },
-                ) => {
+                const forward = (to: string[], carried?: InlineKvValue) => {
                     if (to.length === 0) return;
                     this.services.eventForward.forwardEvent(to, {
                         family: 'kv',
@@ -4750,7 +4758,7 @@ export class EventsService extends PuterService {
                             appUid: namespace.appUid,
                             kvKey: context.kvKey,
                             op: context.op,
-                            ...carried,
+                            ...(carried ? { value: carried.value } : {}),
                             ...(context.noShare
                                 ? { noShare: true as const }
                                 : {}),
@@ -4786,10 +4794,12 @@ export class EventsService extends PuterService {
             rows.length,
         );
 
-        if (rows.some((row) => row.includeValue === true))
-            contexts.forEach((context, i) =>
-                Object.assign(context, valueAt(i)),
-            );
+        const valuesAsked = rows.some((row) => row.includeValue === true);
+        if (valuesAsked)
+            contexts.forEach((context, i) => {
+                const inline = valueAt(i);
+                if (inline) context.value = inline.value;
+            });
 
         // Indexed once: a row holds one token, so a key's candidates are the
         // rows under the tokens it enumerated.
@@ -4819,7 +4829,12 @@ export class EventsService extends PuterService {
                         namespace.appUid,
                         context.noShare === true,
                     ),
-                limits,
+                {
+                    ...limits,
+                    kvValueDeliveries: valuesAsked
+                        ? kvValueDeliveries(valueAt(i))
+                        : 0,
+                },
             );
         }
         return matchedAny;
@@ -4847,7 +4862,6 @@ export class EventsService extends PuterService {
                 EVENTS_KV_FILTER_EVALUATIONS_PER_EVENT,
                 plan,
             ),
-            kvValueDeliveries: EVENTS_KV_VALUE_DELIVERIES_PER_EVENT,
         };
     }
 
@@ -5131,7 +5145,8 @@ export class EventsService extends PuterService {
         );
 
         // The value rides on the first deliveries that asked for it, in serving
-        // order. A share-handle row at `watch` lost its ask at `authorize`.
+        // order, while its byte budget lasts. A share-handle row at `watch`
+        // lost its ask at `authorize`.
         let valuesLeft = limits.kvValueDeliveries ?? 0;
         const bare =
             limits.kvValueDeliveries === undefined
@@ -7362,7 +7377,7 @@ export class EventsService extends PuterService {
             )
                 return;
 
-            const allowed = await allowWindow(
+            const allowed = await allowCountedWindow(
                 EVENTS_BROADCAST_DELIVERY_LIMIT,
                 delivery.envelope.subId,
             );
