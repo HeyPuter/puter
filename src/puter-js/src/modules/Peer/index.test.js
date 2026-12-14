@@ -141,6 +141,26 @@ describe('puter.peer.serve', () => {
         expect(sent('/peer/generate-turn')).toHaveLength(1);
     });
 
+    it('asks for relays once when several peers start at the same time', async () => {
+        const loads = await Promise.all([
+            peer.ensureTurnRelays(),
+            peer.ensureTurnRelays(),
+            peer.ensureTurnRelays(),
+        ]);
+        expect(loads).toEqual([TURN, TURN, TURN]);
+        expect(sent('/peer/generate-turn')).toHaveLength(1);
+    });
+
+    it('asks a guest grant and the session for relays separately when both load at once', async () => {
+        routes['/peer/guest-turn'] = { body: { iceServers: TURN, ttl: 600 } };
+        await Promise.all([
+            peer.ensureTurnRelays({ turnGrant: 'grant-1' }),
+            peer.ensureTurnRelays(),
+        ]);
+        expect(sent('/peer/guest-turn')).toHaveLength(1);
+        expect(sent('/peer/generate-turn')).toHaveLength(1);
+    });
+
     it('fails when Puter cannot say where the signaller is', async () => {
         routes['/peer/signaller-info'] = { status: 500 };
         await expect(peer.serve()).rejects.toThrow('Failed to get signaller info from Puter.');

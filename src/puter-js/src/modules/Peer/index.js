@@ -16,6 +16,8 @@ export class PeerModule extends PuterModule {
     #turnStartedAt;
     #turnFailed;
     #turnSource;
+    /** @type {{ source: string, promise: Promise<RTCIceServer[] | undefined> } | undefined} */
+    #turnLoad;
 
     /**
      * Creates a grant that lets guests without a Puter session use the
@@ -57,11 +59,28 @@ export class PeerModule extends PuterModule {
             this.#turnFailed = false;
         }
 
-        if ( this.#turnFailed ) return undefined;
         if ( this.#turnServers && Date.now() - this.#turnStartedAt < this.#turnTTL * 1000 ) {
             return this.#turnServers;
         }
+        if ( this.#turnFailed ) return undefined;
 
+        // Peers started together share one request for the same source.
+        if ( this.#turnLoad?.source === source ) return this.#turnLoad.promise;
+        const promise = this.#loadTurnRelays(options, source);
+        this.#turnLoad = { source, promise };
+        try {
+            return await promise;
+        } finally {
+            if ( this.#turnLoad?.promise === promise ) this.#turnLoad = undefined;
+        }
+    }
+
+    /**
+     * @param {{ turnGrant?: string }} options
+     * @param {string} source
+     * @returns {Promise<RTCIceServer[] | undefined>}
+     */
+    async #loadTurnRelays (options, source) {
         try {
             const response = options.turnGrant
                 ? await fetchUrl(`${this.APIOrigin}/peer/guest-turn`, {
