@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 14, 2026
+
+- Fixed [`puter.kv.list()`](/KV/list/) returning a cursor that the next call refused with `bad_request` when a listing with `endBefore`, or a reversed listing with `startAfter`, was paged up to an excluded key that had expired. The listing ends without a cursor.
+
 ## December 12, 2026
 
 - Added the `startAfter`, `startAt`, `endBefore`, and `endAt` options to [`puter.kv.list()`](/KV/list/). They list the keys after a key or between two keys, and the listing reads only the keys in that range.

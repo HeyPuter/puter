@@ -743,6 +743,49 @@ describe('SystemKVStore', () => {
                 ).toEqual({ items: [], total: 0 });
             });
 
+            it.each([false, true])(
+                'pages to the end when the excluded far end has expired, reverse=%s',
+                async (reverse) => {
+                    const far = reverse ? 'r:0' : 'r:3';
+                    await target.batchPut(
+                        {
+                            items: ['r:0', 'r:1', 'r:2', 'r:3'].map((key) => ({
+                                key,
+                                value: 1,
+                                ...(key === far
+                                    ? {
+                                          expireAt:
+                                              Math.floor(Date.now() / 1000) - 10,
+                                      }
+                                    : {}),
+                            })),
+                        },
+                        opts,
+                    );
+                    const bounds = {
+                        lower: { key: 'r:0', inclusive: !reverse },
+                        upper: { key: 'r:3', inclusive: reverse },
+                    };
+                    const seen: string[] = [];
+                    let cursor: string | undefined;
+                    do {
+                        const res = await page({
+                            limit: 1,
+                            reverse,
+                            cursor,
+                            ...bounds,
+                        });
+                        seen.push(...res.items);
+                        cursor = res.cursor;
+                    } while (cursor);
+                    expect(seen).toEqual(
+                        reverse
+                            ? ['r:3', 'r:2', 'r:1']
+                            : ['r:0', 'r:1', 'r:2'],
+                    );
+                },
+            );
+
             it('refuses a cursor outside the range', async () => {
                 const first = await page({ limit: 1 });
                 expect(first.items).toEqual(['fruit:apple']);
