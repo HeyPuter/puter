@@ -3043,6 +3043,9 @@ export class SystemKVStore extends PuterStore {
                 nextKey = response.LastEvaluatedKey as
                     | Record<string, unknown>
                     | undefined;
+                // The far end can be read and filtered out, as when expired.
+                if (range && nextKey?.key === pageScan.stopAt)
+                    nextKey = undefined;
                 for (const item of (response.Items ?? []) as Array<
                     Record<string, unknown>
                 >) {

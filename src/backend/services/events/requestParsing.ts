@@ -100,7 +100,7 @@ export const allowWindow = (
 ): Promise<boolean> =>
     checkRateLimit(`${limit.scope}:${id}`, limit.limit, limit.window);
 
-/** `allowWindow` kept as two counters, for a window that admits thousands. */
+/** `allowWindow` kept as bucket counters, for a window that admits thousands. */
 export const allowCountedWindow = async (
     limit: RouteRateLimit,
     id: string | number,
