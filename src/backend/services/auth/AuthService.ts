@@ -25,6 +25,7 @@ import {
     makeActor,
     type Actor,
 } from '../../core/actor';
+import type { EventMap } from '../../clients/event/types';
 import { HttpError } from '../../core/http/HttpError.js';
 import { normalizeOrigin } from '../../core/http/middleware/originGate.js';
 import { WEB_AND_EXTENSION_PROTOCOLS } from '../../util/validation.js';
@@ -118,6 +119,10 @@ const HOSTED_ASSET_LABELS = {
 } as const;
 
 export type ReauthReason = 'session_revoked' | 'session_expired';
+
+/** A token the account made for itself, not one an app or token minted. */
+export const isAccountAccessToken = (row: SessionRow): boolean =>
+    row.kind === 'access_token' && !row.parent_session_id && !row.app_uid;
 
 /** Worker claims a session/gui token can carry. */
 interface SessionTypeTokenOptions {
@@ -2610,6 +2615,13 @@ export class AuthService extends PuterService {
                 .filter(([permission]) => permission !== FULL_API_ACCESS)
                 .map(([permission, extra]) => ({ permission, extra })),
         );
+        if (!issuingApp && !mintingToken) {
+            this.#announceToken('user.access-token-created', {
+                userId: actor.user.id as number,
+                label: options.label ?? null,
+                fullAccess: wantsFullAccess,
+            });
+        }
 
         return jwt;
     }
@@ -2632,6 +2644,7 @@ export class AuthService extends PuterService {
         let sessionUidFromJwt: string | undefined;
         // A uuid says nothing about the token; assume full access.
         let mayBeFullAccess = true;
+        let issuedByApp = false;
         const isJwt = /^[\w-]+\.[\w-]+\.[\w-]+$/.test(tokenOrUuid.trim());
         if (isJwt) {
             const decoded = this.services.token.verify<AccessTokenPayload>(
@@ -2647,6 +2660,7 @@ export class AuthService extends PuterService {
             issuerUuidFromJwt = decoded.user_uid;
             sessionUidFromJwt = decoded.session_uid;
             mayBeFullAccess = !decoded.app_uid && decoded.full_access === true;
+            issuedByApp = !!decoded.app_uid;
         } else {
             tokenUid = tokenOrUuid;
         }
@@ -2687,6 +2701,22 @@ export class AuthService extends PuterService {
             sessionRow,
             { mayBeFullAccess },
         );
+        if (sessionRow ? isAccountAccessToken(sessionRow) : !issuedByApp) {
+            this.#announceToken('user.access-token-revoked', {
+                userId: actor.user.id as number,
+                label: sessionRow?.label ?? null,
+            });
+        }
+    }
+
+    #announceToken<
+        K extends 'user.access-token-created' | 'user.access-token-revoked',
+    >(key: K, data: EventMap[K]): void {
+        try {
+            this.clients.event?.emit(key, data, {});
+        } catch (err) {
+            console.warn('[auth] event emit failed', key, err);
+        }
     }
 
     /**
@@ -2761,6 +2791,12 @@ export class AuthService extends PuterService {
             null,
             { mayBeFullAccess: false },
         );
+        if (!decoded.app_uid && !actor.accessToken) {
+            this.#announceToken('user.access-token-revoked', {
+                userId: actor.user.id as number,
+                label: null,
+            });
+        }
     }
 
     /**

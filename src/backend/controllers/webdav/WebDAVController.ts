@@ -680,6 +680,7 @@ export class WebDAVController extends PuterController {
         const rangeHeader = req.headers.range;
         const result = await this.services.fs.readContent(entry, {
             range: rangeHeader,
+            announce: true,
         });
         if (result.contentType) res.set('Content-Type', result.contentType);
         if (result.contentRange) {

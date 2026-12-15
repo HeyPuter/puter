@@ -1404,6 +1404,7 @@ export class LegacyFSController extends PuterController {
 
         const download = await this.services.fs.readContent(entry, {
             range: resolveReadRange(req.headers.range, query),
+            announce: true,
         });
 
         // Force `application/octet-stream` on this endpoint for wire parity
@@ -1925,6 +1926,7 @@ export class LegacyFSController extends PuterController {
         // File: stream bytes with Range support.
         const download = await this.services.fs.readContent(entry, {
             range: resolveReadRange(req.headers.range, query),
+            announce: true,
         });
         const wantsAttachment =
             query.download === 'true' ||
@@ -2188,6 +2190,7 @@ export class LegacyFSController extends PuterController {
                 typeof req.headers.range === 'string'
                     ? req.headers.range
                     : undefined,
+            announce: true,
         });
 
         void sendDownload(res, entry, download, {

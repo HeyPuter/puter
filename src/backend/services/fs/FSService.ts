@@ -4529,10 +4529,13 @@ export class FSService extends PuterService {
      *
      * Throws 400 if the entry isn't a file, 500 if the entry has no backing
      * bucket (should never happen for real files).
+     *
+     * `announce` is for a caller serving the file to whoever asked for it: the
+     * read is emitted as `fs.read.file`.
      */
     async readContent(
         entry: FSEntry,
-        options: { range?: string } = {},
+        options: { range?: string; announce?: boolean } = {},
     ): Promise<{
         body: Readable;
         contentLength: number | null;
@@ -4561,6 +4564,7 @@ export class FSService extends PuterService {
         // instead. (A real file whose object is genuinely missing keeps a
         // non-null bucket, so it still falls through to the ghost path below.)
         if (hasNoBackingS3Object(entry)) {
+            if (options.announce) this.#announceRead(entry);
             return {
                 body: Readable.from([]),
                 contentLength: 0,
@@ -4574,7 +4578,7 @@ export class FSService extends PuterService {
         }
         const objectKey = entry.uuid;
         try {
-            return await this.stores.s3Object.getObjectStream(
+            const content = await this.stores.s3Object.getObjectStream(
                 {
                     bucket: this.stores.s3Object.resolveBucket(entry.bucket),
                     objectKey,
@@ -4583,6 +4587,8 @@ export class FSService extends PuterService {
                 },
                 this.stores.s3Object.resolveRegion(entry.bucketRegion),
             );
+            if (options.announce) this.#announceRead(entry);
+            return content;
         } catch (err) {
             if (isMissingObjectError(err)) {
                 await this.#handleGhostFile(entry, objectKey);
@@ -4603,6 +4609,19 @@ export class FSService extends PuterService {
                 });
             }
             throw err;
+        }
+    }
+
+    #announceRead(entry: FSEntry): void {
+        this.#announce('fs.read.file', { node: entry, entry, uid: entry.uuid });
+    }
+
+    /** Emit on the internal bus only: not a change anyone subscribes to. */
+    #announce<T extends EventKey>(key: T, data: EventMap[T]): void {
+        try {
+            this.clients.event.emit(key, data, {});
+        } catch (err) {
+            console.warn('[fs] event emit failed', key, err);
         }
     }
 
@@ -5252,7 +5271,8 @@ export class FSService extends PuterService {
     /**
      * Remove an entry. For directories, descendants are walked and removed
      * (both DB rows and S3 objects). Emits `fs.remove.node` once per removed
-     * entry, after its row is deleted, so listeners can clean up side state.
+     * entry, after its row is deleted, so listeners can clean up side state,
+     * and `fs.remove.root` once for the call.
      *
      * The caller checks `write` on the entry; the parent check that governs
      * restructuring is enforced here.
@@ -5306,6 +5326,7 @@ export class FSService extends PuterService {
                 else await this.stores.fsEntry.deleteEntry(entry);
                 this.#emitRemoveEvents([entry], survivors);
             }
+            this.#announceRemoval(entry, input);
             return;
         }
 
@@ -5329,6 +5350,20 @@ export class FSService extends PuterService {
         }
         await this.stores.fsEntry.deleteEntry(entry);
         this.#emitRemoveEvents([entry], survivors);
+        this.#announceRemoval(entry, input);
+    }
+
+    #announceRemoval(
+        entry: FSEntry,
+        input: { descendantsOnly?: boolean; systemInitiated?: boolean },
+    ): void {
+        if (input.systemInitiated) return;
+        this.#announce('fs.remove.root', {
+            node: entry,
+            entry,
+            uid: entry.uuid,
+            contentsOnly: entry.isDir && !!input.descendantsOnly,
+        });
     }
 
     /** Whether `entry` is its owner's top-level Trash. */
@@ -6465,7 +6500,10 @@ export class FSService extends PuterService {
                 legacyCode: 'internal_error',
             });
         }
-        if (!source.isDir) return newRoot;
+        if (!source.isDir) {
+            this.#announce('fs.copy.root', { source, copy: newRoot });
+            return newRoot;
+        }
         aboveByNewPath.set(newRoot.path, [
             { uid: newRoot.uid, path: newRoot.path },
         ]);
@@ -6516,6 +6554,7 @@ export class FSService extends PuterService {
                 }
             },
         );
+        this.#announce('fs.copy.root', { source, copy: newRoot });
 
         return newRoot;
     }

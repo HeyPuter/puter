@@ -141,7 +141,11 @@ import {
     parseFsPathPermission,
     type FsCreateKind,
 } from '../../services/permission/fsPathPermission.js';
-import type { ReauthReason } from '../../services/auth/AuthService';
+import type { EventMap } from '../../clients/event/types';
+import {
+    isAccountAccessToken,
+    type ReauthReason,
+} from '../../services/auth/AuthService';
 import { normalizeAbsolutePath } from '../../services/fs/resolveNode.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import {
@@ -2621,6 +2625,11 @@ if (window.opener) {
                 console.warn('[team] password self-change audit failed:', err);
             });
 
+        this.#announceAccountChange('user.password-changed', {
+            userId: user.id as number,
+            viaRecovery: true,
+        });
+
         // A password reset is the "I think someone else has access" flow —
         // evict every interactive session so a hijacked one doesn't survive.
         // On an address never confirmed, the reset link is the first proof
@@ -2686,6 +2695,11 @@ if (window.opener) {
             ?.catch((err: unknown) => {
                 console.warn('[team] password self-change audit failed:', err);
             });
+
+        this.#announceAccountChange('user.password-changed', {
+            userId: user.id,
+            viaRecovery: false,
+        });
 
         // Sign out every other web session (cascading to their derived
         // rows); only the session that changed the password survives.
@@ -4141,6 +4155,12 @@ if (window.opener) {
             });
         }
         await this.services.auth.revokeSession(uuid);
+        if (isAccountAccessToken(session)) {
+            this.#announceAccountChange('user.access-token-revoked', {
+                userId: session.user_id,
+                label: session.label ?? null,
+            });
+        }
         const sessions = await this.services.auth.listSessions(req.actor!);
         res.json({ sessions });
     }
@@ -4800,6 +4820,10 @@ if (window.opener) {
             }
 
             await this.stores.user.update(user.id, { otp_enabled: true });
+            this.#announceAccountChange('user.2fa-changed', {
+                userId: user.id,
+                enabled: true,
+            });
 
             if (this.clients.email && user.email) {
                 try {
@@ -4881,6 +4905,13 @@ if (window.opener) {
             otp_recovery_codes: null,
             otp_secret: null,
         });
+        // Turning it off when it was never on changes nothing.
+        if (user.otp_enabled) {
+            this.#announceAccountChange('user.2fa-changed', {
+                userId: user.id,
+                enabled: false,
+            });
+        }
 
         if (this.clients.email && user.email) {
             try {
@@ -5233,6 +5264,20 @@ if (window.opener) {
                 legacyCode: 'too_many_requests',
                 fields: { 'retry-after': 900 },
             });
+        }
+    }
+
+    /** Best effort: the change is already committed. */
+    #announceAccountChange<
+        K extends
+            | 'user.password-changed'
+            | 'user.2fa-changed'
+            | 'user.access-token-revoked',
+    >(key: K, data: EventMap[K]): void {
+        try {
+            this.clients.event?.emit(key, data, {});
+        } catch (err) {
+            console.warn('[auth] event emit failed', key, err);
         }
     }
 
