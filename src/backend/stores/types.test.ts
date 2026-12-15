@@ -240,7 +240,7 @@ describe('RowCache', () => {
         }
     });
 
-    it('getMany re-reads tombstoned misses from the primary', async () => {
+    it('getMany reads tombstoned keys from the primary, as get does', async () => {
         const live = widget();
         const gone = widget();
         await store.tombstone([store.cache.key('id', gone.id)]);
@@ -254,7 +254,45 @@ describe('RowCache', () => {
 
         expect([...found.keys()]).toEqual([live.id]);
         expect(store.loads).toEqual([
-            { ids: [live.id, gone.id], primary: false },
+            { ids: [live.id], primary: false },
+            { ids: [gone.id], primary: true },
+        ]);
+    });
+
+    it('getMany ignores a cached row whose key is tombstoned', async () => {
+        const gone = widget();
+        await store.get(gone.id);
+        await settle();
+        await store.tombstone([store.cache.key('id', gone.id)]);
+        store.primary.delete(gone.id);
+        store.loads = [];
+
+        const found = await store.cache.getMany('id', [gone.id], (ids, primary) =>
+            store.load(ids, primary),
+        );
+
+        expect(found.size).toBe(0);
+        expect(store.loads).toEqual([{ ids: [gone.id], primary: true }]);
+    });
+
+    it('getMany re-checks replica rows when the first tombstone read fails', async () => {
+        const gone = widget();
+        await store.tombstone([store.cache.key('id', gone.id)]);
+        store.primary.delete(gone.id);
+        const redis = server.clients.redis;
+        const pipeline = vi.spyOn(redis, 'pipeline');
+        pipeline.mockImplementationOnce(() => {
+            throw new Error('cache down');
+        });
+
+        const found = await store.cache.getMany('id', [gone.id], (ids, primary) =>
+            store.load(ids, primary),
+        );
+        pipeline.mockRestore();
+
+        expect(found.size).toBe(0);
+        expect(store.loads).toEqual([
+            { ids: [gone.id], primary: false },
             { ids: [gone.id], primary: true },
         ]);
     });
