@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 15, 2026
+
+- Fixed [`puter.ui.setMenuItemIconActive()`](/UI/) sending the active icon under the wrong field, so the desktop ignored it and the menu item's active icon never changed.
+
 ## December 14, 2026
 
 - Fixed [`puter.kv.list()`](/KV/list/) returning a cursor that the next call refused with `bad_request` when a listing with `endBefore`, or a reversed listing with `startAfter`, was paged up to an excluded key that had expired. The listing ends without a cursor.

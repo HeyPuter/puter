@@ -57,6 +57,15 @@ let iframe;
 beforeAll(async () => {
     window.when_puter_happens = [];
     window.appCallbackFunctions = {};
+    globalThis.set_menu_item_prop = (items, item_id, prop, val) => {
+        for ( const item of items ) {
+            if ( item.id === item_id ) {
+                item[prop] = val;
+                return;
+            }
+            if ( item.items ) globalThis.set_menu_item_prop(item.items, item_id, prop, val);
+        }
+    };
     await import('./IPC.js');
     // The app's menu actions arrive as functions already.
     globalThis.puter = {
@@ -118,6 +127,26 @@ describe('setMenubar', () => {
         await setMenubar([{ label: 'Edit', items: [{ id: 'undo', label: 'Undo' }] }]);
 
         expect(window.menubars['inst-1'].map((item) => item.label)).toEqual(['Edit']);
+    });
+
+    it('updates menu item properties from desktop item calls', async () => {
+        await setMenubar([{ label: 'Edit', items: [{ id: 'undo', label: 'Undo' }] }]);
+
+        post({ msg: 'setMenuItemIcon', value: { id: 'undo', icon: 'data:image/png;base64,AA' } });
+        post({ msg: 'setMenuItemIconActive', value: { id: 'undo', icon_active: 'data:image/png;base64,BB' } });
+        post({ msg: 'setMenuItemChecked', value: { id: 'undo', checked: true } });
+        post({ msg: 'disableMenuItem', value: { id: 'undo' } });
+        await settle();
+
+        const undo = window.menubars['inst-1'][0].items[0];
+        expect(undo.icon).toBe('data:image/png;base64,AA');
+        expect(undo.icon_active).toBe('data:image/png;base64,BB');
+        expect(undo.checked).toBe(true);
+        expect(undo.disabled).toBe(true);
+
+        post({ msg: 'enableMenuItem', value: { id: 'undo' } });
+        await settle();
+        expect(undo.disabled).toBe(false);
     });
 
     it('blocks the browser context menu with one handler however often it is set', async () => {
