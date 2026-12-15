@@ -622,6 +622,49 @@ describe('a write in the shared region', () => {
         expect(JSON.stringify(delivered[0])).not.toContain(owner.uuid);
     });
 
+    it('reads every grantee`s account in one batch, and a revoked grantee still gets nothing', async () => {
+        await clearRows();
+        const guestHandle = (await mint()).handle;
+        const strangerHandle = (
+            await mint({ granteeUsername: stranger.username })
+        ).handle;
+        const guestSub = (
+            await events().subscribe(guest.actor, SOCKET_ID, {
+                subject: `kv:${guestHandle}:*`,
+            })
+        ).sub;
+        const strangerSub = (
+            await events().subscribe(stranger.actor, SOCKET_ID, {
+                subject: `kv:${strangerHandle}:*`,
+            })
+        ).sub;
+        delivered.length = 0;
+
+        const users = env.server.stores.user;
+        const batched = vi.spyOn(users, 'getByIds');
+        try {
+            await ownerWrites(`${PREFIX}messages:3`, 'both');
+            await settled(2);
+            expect(new Set(delivered.map((one) => one.subId))).toEqual(
+                new Set([guestSub.subId, strangerSub.subId]),
+            );
+            expect(batched).toHaveBeenCalledWith(
+                expect.arrayContaining([guest.id, stranger.id]),
+            );
+
+            await shares().revokeKvHandle(owner.actor, guestHandle);
+            delivered.length = 0;
+            await ownerWrites(`${PREFIX}messages:4`, 'one');
+            await settled();
+            await quiet();
+            expect(delivered.map((one) => one.subId)).toEqual([
+                strangerSub.subId,
+            ]);
+        } finally {
+            batched.mockRestore();
+        }
+    });
+
     it('reaches a pattern that runs past the limit once composed onto the prefix', async () => {
         await clearRows();
         const { handle } = await mint({ prefix: LONG_PREFIX });
