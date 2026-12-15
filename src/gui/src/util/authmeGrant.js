@@ -161,8 +161,8 @@ const withoutTrailingDot = (value) => {
 /**
  * Does the redirect land on a host this deployment serves?
  *
- * GUI pages pass their query on to what they open (`/app/<name>` hands it to
- * that app), and the API and WebDAV hosts serve users' files inline, so a
+ * GUI pages pass their query on to what they open, and the API and WebDAV
+ * hosts serve users' files inline, so a
  * grant delivered to any of them reaches content the dialog doesn't name.
  * Hosts are compared by name, ignoring scheme, port and a trailing dot, and
  * every host under the deployment's domain counts, loopback names included. A

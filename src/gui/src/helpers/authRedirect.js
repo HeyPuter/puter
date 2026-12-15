@@ -26,7 +26,7 @@ import parse_shared_path, {
 /**
  * Where to send the user after a successful login/signup started from the
  * current page. Keeps the user on the page they authenticated from — most
- * importantly app links (`/app/<name>?file=`), so they end up at the file
+ * importantly file links (`/dashboard?file=`), so they end up at the file
  * the link names.
  *
  * Standalone auth pages (`/action/login`, `/action/signup`, ...) have no page
@@ -93,19 +93,13 @@ const oidc_return_path = () => {
     if ( pathname === '/' || pathname === '/dashboard' ) {
         return pathname;
     }
-    // app landing: normalize away a trailing slash to match the backend whitelist
-    if ( /^\/app\/[^/]+\/?$/.test(pathname) ) {
-        return pathname.replace(/\/$/, '');
-    }
     return null;
 };
 
 /**
  * The `return_to` to send along when starting an OIDC flow, or null if the
  * current page isn't one the backend will return to. The backend strictly
- * whitelists these (never a client-supplied URL): `/dashboard` and direct app
- * landings (`/app/<name>`), so OIDC login started from an app link comes
- * back to it.
+ * whitelists these (never a client-supplied URL).
  *
  * A share link (`?shared=`, from an email) is carried along with the path: the
  * recipient usually has to sign in before they can see what was shared, and an
@@ -145,9 +139,7 @@ export const get_oidc_return_to = () => {
  * @returns {boolean}
  */
 const isLoginRetryPage = (pathname) =>
-    pathname === '/' ||
-    pathname === '/dashboard' ||
-    /^\/app\/[a-zA-Z0-9_-]{1,100}$/.test(pathname);
+    pathname === '/' || pathname === '/dashboard';
 
 /** Capture a provider challenge before boot code can retain its URL. */
 export const takeOidcLoginChallenge = () => {

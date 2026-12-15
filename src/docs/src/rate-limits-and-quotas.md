@@ -615,7 +615,6 @@ A worker's name may be up to 50 characters. A [`puter.workers.create()`](/Worker
 | ------------------------------------------------------------------ | ------------------------------- | ----------- |
 | `nameAvailable`                                                    | 60/min                          |             |
 | App icon                                                           | 12,000/min                      | Per network |
-| App landing page (`/app/<name>`)                                   | 600/min                         | Per network |
 | Names per batch app lookup (`GET /apps/:names`, `POST /query/app`) | 200, up to 200 characters each  |             |
 | Buckets in one `puter.apps.get()` stats answer (`stats_grouping`)  | 10,000                          |             |
 | `metadata`                                                         | 16 KiB, measured as JSON        |             |

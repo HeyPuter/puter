@@ -1113,16 +1113,6 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                     onLaunch({ appName, targetLink });
                     return;
                 }
-                // Ctrl/Cmd+click opens in a new browser tab, mirroring the
-                // context menu's "Open in new tab" item.
-                if ( e.ctrlKey || e.metaKey ) {
-                    if ( targetLink && targetLink !== '' ) {
-                        window.open(targetLink, '_blank', 'noopener,noreferrer');
-                    } else if ( appName ) {
-                        window.open(`/app/${encodeURIComponent(appName)}`, '_blank', 'noopener,noreferrer');
-                    }
-                    return;
-                }
                 // Launching from inside a folder closes it once the app is up —
                 // the folder was the way in, not the destination (iOS shuts it
                 // behind the opening app).
@@ -1247,21 +1237,22 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                 const isRunning = !! appName
                     && user_facing_windows($(`.window[data-app="${html_encode(appName)}"]`)).length > 0;
 
-                const items = [
-                    {
+                const items = [];
+                // A built-in app has no address of its own to copy.
+                const link = appCopyLink({ targetLink, indexUrl });
+                if ( link ) {
+                    items.push({
                         html: i18n('copy_link'),
-                        onClick: async () => {
-                            const link = appCopyLink({ appName, targetLink, indexUrl }, window.location.origin);
-                            if ( link ) await window.copy_to_clipboard(link);
-                        },
-                    },
-                ];
+                        onClick: () => window.copy_to_clipboard(link),
+                    });
+                }
                 // The tile doubles as the app switcher (headless apps have no
                 // titlebar): a running app — the tile shows its dot — can be
                 // quit from here without entering it. Closing consumes the
-                // app's URL entry only if it owns the URL (it doesn't, here on
-                // the dashboard), and the running dot clears via the
-                // dashboard-app-windows-changed event once the window is gone.
+                // app's history entry only if it owns the current one (it
+                // doesn't, here on the dashboard), and the running dot clears
+                // via the dashboard-app-windows-changed event once the window
+                // is gone.
                 if ( isRunning ) {
                     items.push({
                         html: i18n('quit'),
@@ -1282,7 +1273,8 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                     });
                 }
                 if ( ! noUninstall ) {
-                    items.push('-', {
+                    if ( items.length ) items.push('-');
+                    items.push({
                         html: i18n('uninstall'),
                         onClick: () => {
                             showUninstallModal({
@@ -1298,6 +1290,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
 
                 e.preventDefault();
                 e.stopPropagation();
+                if ( items.length === 0 ) return;
 
                 showContextMenu({
                     parent_element: $(this),

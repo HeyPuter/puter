@@ -126,7 +126,8 @@ import {
 } from './util/popupAuth.js';
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { syncSessionCookie } from './util/sessionAuth.js';
-import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
+import { bootsDashboard } from './helpers/bootsDashboard.js';
+import { dashboardHistoryApp } from './helpers/dashboardHistoryApp.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
 
@@ -378,13 +379,9 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
                 window.dashboard_object.renderDirectory(window.dashboard_object.currentPath);
             }
         });
-        // An `/app/<name>` landing shows the dashboard, like `/`. The address is
-        // kept until now so a sign-in reload comes back to the same link.
-        if ( window.url_paths[0]?.toLocaleLowerCase() === 'app' && window.url_paths[1] ) {
-            // The server titles the page after the app.
-            document.title = i18n('window_title_puter');
-            window.history.replaceState(null, '', `/${window.location.hash}`);
-        }
+        // A reload keeps the entry's state, and an entry an open app had
+        // pushed belongs to the dashboard again.
+        if ( dashboardHistoryApp() ) window.history.replaceState(null, '');
         UIDashboard();
     }
     // -------------------------------------------------------------------------------------
@@ -1279,14 +1276,12 @@ if (jQuery) {
 
 // are we in dashboard mode?
 // The dashboard is the default interface at the root path; `/dashboard` is kept as an
-// alias. App landings (`/app/<name>`) show the dashboard too, without opening the
-// app; one with `?file=` (what `puter.fs.getShareLink()` builds) shows that file in Files.
+// alias. A link with `?file=` (what `puter.fs.getShareLink()` builds) shows that
+// file in Files.
 // URLs that carry a desktop-only flow keep booting the desktop: auth popups
 // (`?embedded_in_popup=`) and iframe embeds. A share link (`?shared=`,
 // from an email) lands in the dashboard: Files, on Shared, with the items it names
-// picked out; the desktop ignores it. App metadata
-// like fullpage_on_landing does NOT opt a landing out of the dashboard; it only
-// affects boots that still go through the desktop flow.
+// picked out; the desktop ignores it.
 {
     const pathname = window.location.pathname;
     const search_params = new URLSearchParams(window.location.search);
@@ -1311,9 +1306,9 @@ if (jQuery) {
         window.is_dashboard_mode = true;
         window.dashboard_initial_route = parseDashboardRoute();
         // A share link outranks the hash: Files, on Shared, with what it names
-        // picked out. So does an `/app/<name>?file=` link, for its one file.
+        // picked out. So does a `?file=` link, for its one file.
         // The values go through raw — the Files tab validates them.
-        const linkedFile = appLinkFile(pathname, search_params);
+        const linkedFile = search_params.get('file') || null;
         if (search_params.has('shared')) {
             window.dashboard_initial_route = {
                 tab: 'files',
@@ -1364,8 +1359,7 @@ window.parseDashboardRoute = parseDashboardRoute;
 
 /**
  * Settles the shell's server-rendered anonymous markup — the marketing
- * homepage, an `/app/<name>` landing — once the client knows whether it has a
- * session.
+ * homepage — once the client knows whether it has a session.
  *
  * The shell renders that markup from the session cookie alone, and a browser
  * drops that cookie on quit while our localStorage token lives on. So a
@@ -2062,32 +2056,6 @@ window.initgui = async function (options) {
     }
 
     //--------------------------------------------------------------------------------------
-    // Early check for fullpage mode from app metadata
-    // If the user navigated to /app/<app_name> and the app has fullpage_on_landing,
-    // set fullpage mode now so we can skip loading the desktop background and items.
-    // Dashboard mode never reaches the fetch (it sets is_fullpage_mode itself): app
-    // landings open in the dashboard regardless of fullpage_on_landing — the flag only
-    // matters for the boots that still go through the desktop flow (embeds, popups).
-    //--------------------------------------------------------------------------------------
-    if (
-        !window.is_fullpage_mode &&
-        window.url_paths[0]?.toLocaleLowerCase() === 'app' &&
-        window.url_paths[1]
-    ) {
-        try {
-            const app_info = await puter.apps.get(window.url_paths[1], {
-                icon_size: 64,
-            });
-            if (app_info?.metadata?.fullpage_on_landing) {
-                window.is_fullpage_mode = true;
-                window.app_launched_from_url = app_info;
-            }
-        } catch (e) {
-            // App metadata fetch failed; will retry later in UIDesktop
-        }
-    }
-
-    //--------------------------------------------------------------------------------------
     // Action: Password recovery
     //--------------------------------------------------------------------------------------
     if (action === 'set-new-password') {
@@ -2558,7 +2526,7 @@ window.initgui = async function (options) {
         // update local user data
         if (whoami) {
             // The shell renders its anonymous markup — the marketing
-            // homepage, an /app/<name> landing — off the session cookie alone,
+            // homepage — off the session cookie alone,
             // and that cookie can be gone (e.g. browser restart) while the
             // localStorage session is still valid. The shell's <head> gate has
             // kept it from painting; whoami just proved this is a logged-in
@@ -2685,15 +2653,14 @@ window.initgui = async function (options) {
             window.update_sites_cache();
         }
     }
-    // App landing pages (`/app/<name>`) require a real account even on a first
-    // visit — never a temp user. So does a share link on the dashboard: a share
-    // only ever reaches a real account, so a temporary one could never see what
-    // it points at.
-    const is_app_landing_page = window.url_paths[0] === 'app' && !!window.url_paths[1];
-    const is_share_link = !!window.is_dashboard_mode && window.url_query_params.has('shared');
+    // A link to a file or a share on the dashboard requires a real account even
+    // on a first visit — never a temp user, which could never see what the link
+    // points at.
+    const is_file_or_share_link = !!window.is_dashboard_mode
+        && (window.url_query_params.has('file') || window.url_query_params.has('shared'));
     const needsSignIn =
         !window.is_auth() &&
-        (!window.first_visit_ever || window.disable_temp_users || is_app_landing_page || is_share_link);
+        (!window.first_visit_ever || window.disable_temp_users || is_file_or_share_link);
 
     // -------------------------------------------------------------------------------------
     // Un-authed but not first visit -> try to log in/sign up
@@ -3079,27 +3046,6 @@ window.initgui = async function (options) {
         }
         // close all windows
         $('.window').close();
-
-        // -------------------------------------------------------------------------------------
-        // Early check for fullpage mode from app metadata (after login)
-        // -------------------------------------------------------------------------------------
-        if (
-            !window.is_fullpage_mode &&
-            window.url_paths[0]?.toLocaleLowerCase() === 'app' &&
-            window.url_paths[1]
-        ) {
-            try {
-                const app_info = await puter.apps.get(window.url_paths[1], {
-                    icon_size: 64,
-                });
-                if (app_info?.metadata?.fullpage_on_landing) {
-                    window.is_fullpage_mode = true;
-                    window.app_launched_from_url = app_info;
-                }
-            } catch (e) {
-                // App metadata fetch failed; will retry later in UIDesktop
-            }
-        }
 
         await postAuthActions(action);
     });

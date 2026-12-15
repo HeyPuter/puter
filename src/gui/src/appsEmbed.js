@@ -21,7 +21,6 @@ import jQuery from './lib/jquery-3.6.1/jquery-3.6.1.min.js';
 import { encode } from 'html-entities';
 import { loadLocale } from './i18n/embedI18n.js';
 import { createAppBrowser } from './UI/Dashboard/AppBrowser.js';
-import { appTileLink } from './UI/Dashboard/appLink.js';
 import { installAppIconFallback } from './helpers/appIcon.js';
 import { guestAppLaunchUrl, launchAppInTab } from './helpers/appTabLaunch.js';
 import { embedHostTheme, forceColorScheme } from './helpers/embedHostTheme.js';
@@ -58,16 +57,17 @@ const source = config.hostOrigin ? new URL(config.hostOrigin).hostname : undefin
 
 /**
  * Opens a tile's app in a new tab at its own URL, as the dashboard does.
- * Website shortcuts, and apps that need the desktop, open their tile link.
- * Without a session there is no token to hand the app, so its tab is opened
- * cut off from the embed and the app signs in on its own.
+ * Website shortcuts open their site, and apps that only open inside the
+ * dashboard open the dashboard. Without a session there is no token to hand
+ * the app, so its tab is opened cut off from the embed and the app signs in
+ * on its own.
  */
 function launchTile ({ appName, targetLink }) {
-    const href = appTileLink({ appName, targetLink }, window.location.origin);
     if ( targetLink || !appName ) {
-        if ( href ) window.open(href, '_blank', 'noopener,noreferrer');
+        if ( targetLink ) window.open(targetLink, '_blank', 'noopener,noreferrer');
         return;
     }
+    const href = `${window.location.origin}/`;
     if ( ! window.auth_token ) {
         const app = config.guestApps.find(guestApp => guestApp.name === appName);
         const url = app && guestAppLaunchUrl({
@@ -101,7 +101,7 @@ function launchTile ({ appName, targetLink }) {
         })
         .then((opened) => {
             if ( opened || tab.closed ) return;
-            // The desktop's /app/<name> landing handles access and errors.
+            // The app is opened from the dashboard.
             tab.opener = null;
             tab.location.href = href;
         })

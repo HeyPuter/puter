@@ -24,7 +24,6 @@ import UIAlert from '../UI/UIAlert.js';
 import { starts_hidden } from './startsHidden.js';
 import { append_signed_item_params } from './appendSignedItemParams.js';
 import { expand_home_path } from './expandHomePath.js';
-import { confirmUrlFileAccess } from './confirmUrlFileAccess.js';
 import { mintGodmodeToken, reusableGodmodeToken, trackGodmodeToken } from './godmodeTokens.js';
 import { withoutNotificationClick } from './notificationTap.js';
 import { syncBrowserPush } from './pushSync.js';
@@ -106,9 +105,6 @@ const runLaunch = async (options) => {
         const launchAttributes = {
             'launch.app': options?.name ?? options?.app_obj?.name ?? 'unknown',
             'launch.dashboard_mode': !! window.is_dashboard_mode,
-            'launch.from_app_url':
-                window.url_paths?.[0]?.toLocaleLowerCase() === 'app'
-                && !! window.url_paths?.[1],
             'launch.has_app_obj': !! options?.app_obj,
         };
         // Exec-service launches never get the IPC listener attached below,
@@ -290,53 +286,32 @@ const runLaunch = async (options) => {
     {
         file_signature = options.file_signature;
     }
-    else if ( options.file_uid && ! options.confirm_file_access ) {
+    else if ( options.file_uid ) {
         file_signature = await puter.fs.sign(app_info.uuid, { uid: options.file_uid, action: 'write' });
         // add token to options
         options.token = file_signature.token;
         // add file_signature to options
         file_signature = file_signature.items;
     }
-    // A launch that names its file by path or uid alone (a URL landing, a
-    // default-app preference). Sign it here so the app receives it as an
-    // opened item.
-    else if ( options.file_path || options.file_uid ) {
-        if ( options.file_path ) {
-            options.file_path = expand_home_path(options.file_path, window.home_path);
-        }
-        let target = options.file_uid ? { uid: options.file_uid } : { path: options.file_path };
-        // `confirm_file_access` marks a file the user didn't pick — see
-        // confirmUrlFileAccess. Refused, the app still opens, just without it.
-        if ( options.confirm_file_access ) {
-            const entry = await confirmUrlFileAccess({
-                ...target,
-                appUid: app_info.uuid,
-                appName: app_info.name,
-            });
-            target = entry ? { uid: entry.uid } : null;
-            // The stat'd path names the window; a refusal clears both.
-            options.file_path = entry?.path;
-            options.file_uid = entry?.uid;
-        }
-        if ( target ) {
-            try {
-                const signed = await puter.fs.sign(app_info.uuid, { ...target, action: 'write' });
-                // A path the user can't reach comes back as an empty signature
-                // rather than an error, so there is nothing to check but the uid.
-                if ( signed?.items?.uid ) {
-                    options.token = signed.token;
-                    file_signature = signed.items;
-                } else {
-                    options.file_path = undefined;
-                    options.file_uid = undefined;
-                }
-            } catch ( e ) {
-                // Open the app without the file rather than not at all. Clearing
-                // the path also keeps it out of the window title.
-                console.warn(`launch_app: could not open ${options.file_path ?? options.file_uid}`, e);
+    // A launch that names its file by path alone (a default-app preference).
+    // Sign it here so the app receives it as an opened item.
+    else if ( options.file_path ) {
+        options.file_path = expand_home_path(options.file_path, window.home_path);
+        try {
+            const signed = await puter.fs.sign(app_info.uuid, { path: options.file_path, action: 'write' });
+            // A path the user can't reach comes back as an empty signature
+            // rather than an error, so there is nothing to check but the uid.
+            if ( signed?.items?.uid ) {
+                options.token = signed.token;
+                file_signature = signed.items;
+            } else {
                 options.file_path = undefined;
-                options.file_uid = undefined;
             }
+        } catch ( e ) {
+            // Open the app without the file rather than not at all. Clearing
+            // the path also keeps it out of the window title.
+            console.warn(`launch_app: could not open ${options.file_path}`, e);
+            options.file_path = undefined;
         }
     }
 
@@ -757,7 +732,7 @@ const runLaunch = async (options) => {
 
     // Dashboard mode: an app launched from another app takes over the tab,
     // iOS-style — the parent app minimizes behind it. State only: the
-    // parent's /app/<name> history entry already sits beneath the child's,
+    // parent's history entry already sits beneath the child's,
     // so Back from the child (and the child's close, which consumes its
     // entry) lands on the parent's entry and the popstate handler restores
     // it. The parent keeps running while hidden — parent/child IPC works.

@@ -18,44 +18,22 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { appCopyLink, appTileLink } from './appLink.js';
-
-describe('appTileLink', () => {
-    it('builds the /app/<name> landing against the given origin', () => {
-        expect(appTileLink({ appName: 'editor' }, 'https://puter.com'))
-            .toBe('https://puter.com/app/editor');
-    });
-
-    it('falls back to a root-relative link with no origin', () => {
-        expect(appTileLink({ appName: 'editor' })).toBe('/app/editor');
-    });
-
-    it('encodes names that are not URL-safe', () => {
-        expect(appTileLink({ appName: 'my app/v2' }, 'https://puter.com'))
-            .toBe('https://puter.com/app/my%20app%2Fv2');
-    });
-
-    it('prefers an external tile\'s own site address', () => {
-        expect(appTileLink({ appName: 'app-123', targetLink: 'https://example.com/' }, 'https://puter.com'))
-            .toBe('https://example.com/');
-    });
-
-    it('has no link for a tile that names no app — a folder', () => {
-        expect(appTileLink({}, 'https://puter.com')).toBe('');
-        expect(appTileLink(undefined, 'https://puter.com')).toBe('');
-    });
-});
+import { appCopyLink } from './appLink.js';
 
 describe('appCopyLink', () => {
     it('copies the app\'s index_url', () => {
-        expect(appCopyLink({ appName: 'editor', indexUrl: 'https://editor.puter.site/' }, 'https://puter.com'))
+        expect(appCopyLink({ indexUrl: 'https://editor.puter.site/' }))
             .toBe('https://editor.puter.site/');
     });
 
-    it('copies the /app/<name> landing for a built-in app or one without an index_url', () => {
-        expect(appCopyLink({ appName: 'explorer', indexUrl: 'https://builtins.namespaces.puter.com/explorer' }, 'https://puter.com'))
-            .toBe('https://puter.com/app/explorer');
-        expect(appCopyLink({ appName: 'editor' }, 'https://puter.com'))
-            .toBe('https://puter.com/app/editor');
+    it('prefers a website shortcut\'s own site address', () => {
+        expect(appCopyLink({ targetLink: 'https://example.com/', indexUrl: 'https://other.example/' }))
+            .toBe('https://example.com/');
+    });
+
+    it('has no link for a built-in app, an app without an index_url, or a folder', () => {
+        expect(appCopyLink({ indexUrl: 'https://builtins.namespaces.puter.com/explorer' })).toBe('');
+        expect(appCopyLink({})).toBe('');
+        expect(appCopyLink(undefined)).toBe('');
     });
 });

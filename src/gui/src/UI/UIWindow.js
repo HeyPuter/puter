@@ -27,6 +27,7 @@ import { setFolderView } from '../helpers/folderViewPrefs.js';
 import { atPath } from '../helpers/pathElements.js';
 import { resolve_typed_path } from '../helpers/expandHomePath.js';
 import UIWindowAppFeedback from './UIWindowAppFeedback.js';
+import { dashboardHistoryApp } from '../helpers/dashboardHistoryApp.js';
 import launch_app from '../helpers/launchApp.js';
 
 import item_icon from '../helpers/itemIcon.js';
@@ -222,7 +223,7 @@ async function UIWindow (options) {
     // --------------------------------------------------------
     // In dashboard mode a maximized app window renders HEADLESS — the app
     // covers the full tab, and the titlebar's controls live elsewhere: Back
-    // minimizes (URL ownership), the top-edge control drawer carries
+    // minimizes (its history entry), the top-edge control drawer carries
     // minimize/close (attach_dashboard_app_drawer), and the app's tile shows
     // a running dot with a Quit item. Everything else keeps its head:
     // dialogs and the dashboard window itself (update_window_url is false
@@ -591,12 +592,10 @@ async function UIWindow (options) {
         $(el_window).focusWindow();
     }
 
-    // In dashboard mode an opening app claims the URL (/app/<name>) with a
-    // real history entry — Back then reads as "leave the app" and minimizes
-    // it (see the popstate handler next to push_dashboard_app_url). Same
-    // ownership rule as focusWindow's desktop-mode replaceState: only
-    // windows asked to update the URL, and never explorer (its URL scheme
-    // is the desktop's custom_path, meaningless on the dashboard).
+    // In dashboard mode an opening app gets its own history entry — Back
+    // then reads as "leave the app" and minimizes it (see the popstate
+    // handler next to push_dashboard_app_url). Only windows asked to update
+    // the URL get one, and never explorer.
     if ( window.is_dashboard_mode && options.is_visible
         && options.app && options.app !== 'explorer'
         && options.update_window_url ) {
@@ -2876,10 +2875,10 @@ $.fn.close = async function (options) {
             else {
                 // close any open FileDialogs belonging to this window
                 $(`.window-filedialog[data-parent_uuid="${window_uuid}"]`).close();
-                // Dashboard mode: consume this app's URL entry so the
-                // address bar doesn't keep naming a dead app (the popstate
-                // handler finds no window left and just restores the title;
-                // no-op when the closing app doesn't own the URL).
+                // Dashboard mode: consume this app's history entry so Back
+                // doesn't land on a dead app (the popstate handler finds no
+                // window left and just restores the title; no-op when the
+                // closing app doesn't own the current entry).
                 //
                 // If the app underneath is only minimized because it
                 // launched THIS app, closing lands on the dashboard instead
@@ -3222,7 +3221,7 @@ $.fn.showWindow = async function (options) {
             // whatever state it was minimized in (headless dashboard
             // windows only; no-op otherwise).
             el_window._dashboard_drawer_collapse?.();
-            // A restore re-claims the URL for this app — except when
+            // A restore pushes a history entry for this app — except when
             // the restore was DRIVEN by a history traversal (popstate
             // passes no_history: the entry is already current).
             if ( ! options?.no_history
@@ -3395,31 +3394,21 @@ function dashboard_tile_in_view (app_name) {
 }
 
 // ---------------------------------------------------------------------
-// Dashboard app URL ownership
+// Dashboard app history entries
 // ---------------------------------------------------------------------
-// In dashboard mode the open app claims the URL as /app/<name> with a REAL
-// history entry (the desktop's version of this is focusWindow's
-// replaceState, which Back can't return to), so the browser's Back button
-// reads as "leave the app": popping the entry MINIMIZES the window — the
-// app keeps running, the zoom-to-tile morph shows where it went, and
-// Forward (or the tile) brings it back. The dashboard's own route stays
-// underneath the app entries. The minimize/close buttons consume the
-// entry via pop_dashboard_app_url so the address bar never keeps naming
-// an app that is no longer on screen.
+// In dashboard mode the open app gets a REAL history entry, at the
+// dashboard's own URL and with the app's name in its state, so the
+// browser's Back button reads as "leave the app": popping the entry
+// MINIMIZES the window — the app keeps running, the zoom-to-tile morph
+// shows where it went, and Forward (or the tile) brings it back. The
+// dashboard's own entry stays underneath the app entries. The
+// minimize/close buttons consume the entry via pop_dashboard_app_url so
+// Back never lands on an app that is no longer on screen.
 
-// The app name the URL currently claims, kept in lockstep with pushes and
-// traversals so the popstate handler knows which window a traversal LEFT
-// (module-local: every push goes through push_dashboard_app_url).
+// The app the current entry belonged to at the last push or traversal, so
+// the popstate handler knows which window a traversal LEFT (module-local:
+// every push goes through push_dashboard_app_url).
 let dashboard_url_app = null;
-
-// The dashboard's own URL at the moment an app entry was pushed over it,
-// used by pop_dashboard_app_url's watchdog to repair the address bar when
-// a back() failed to consume the app's entry. Recaptured on every push
-// made FROM the dashboard route (not on pushes stacking app over app) so
-// it tracks the tab hash the user actually left. '/' — the same route the
-// deep-link handler slots underneath — is the fallback if no push ever
-// captured it.
-let dashboard_url_base = null;
 
 // The focused app also claims the browser-tab FAVICON, on the same
 // ownership as the title above. The page's own <link rel="icon"> elements
@@ -3484,25 +3473,13 @@ function dashboard_app_window_icon (app_name) {
     return (img?.currentSrc || img?.src) || dashboard_rendered_app_icon(app_name);
 }
 
-function dashboard_app_url_current () {
-    const m = /^\/app\/([^/]+)\/?$/.exec(window.location.pathname);
-    if ( ! m ) return null;
-    // A malformed percent-sequence in a hand-edited URL must not throw
-    // out of the popstate handler.
-    try {
-        return decodeURIComponent(m[1]);
-    } catch (e) {
-        return m[1];
-    }
-}
-
 function push_dashboard_app_url (app_name, title, icon) {
     if ( ! window.is_dashboard_mode || ! app_name ) return;
     // The tab favicon follows the same ownership as the title. A launch
     // passes its icon (possibly UIWindow's {image} form); a restore
     // passes none and the icon is read off the running window.
     set_dashboard_favicon((icon?.image ?? icon) || dashboard_app_window_icon(app_name));
-    if ( dashboard_app_url_current() === app_name ) {
+    if ( dashboardHistoryApp() === app_name ) {
         // Already current (e.g. the popstate handler relaunching a closed
         // app's entry): claim it without stacking a duplicate.
         dashboard_url_app = app_name;
@@ -3513,26 +3490,21 @@ function push_dashboard_app_url (app_name, title, icon) {
     if ( window.dashboard_base_title === undefined ) {
         window.dashboard_base_title = document.title;
     }
-    // The URL being pushed over (see dashboard_url_base above).
-    if ( dashboard_app_url_current() === null ) {
-        dashboard_url_base = window.location.pathname + window.location.search + window.location.hash;
-    }
-    window.history.pushState({ dashboard_app: app_name }, '', `/app/${encodeURIComponent(app_name)}`);
+    window.history.pushState({ dashboard_app: app_name }, '');
     dashboard_url_app = app_name;
     dashboard_url_pop_pending = false;
     if ( title ) document.title = title;
 }
 
 /**
- * Consume an app's URL entry (history.back()) if it is the one the URL
- * currently shows — pure bookkeeping so the address bar doesn't keep
- * naming an app that was minimized or closed, and so Forward can restore
- * it. The minimize controls hide their window BEFORE calling this
+ * Consume an app's history entry (history.back()) if it is the current
+ * one — pure bookkeeping so Back doesn't land on an app that was minimized
+ * or closed, and so Forward can restore it. The minimize controls hide their window BEFORE calling this
  * (minimize_window below) rather than waiting on the traversal; the
  * popstate handler and the watchdog skip windows already minimized.
  * Returns true if the back() was issued (or one is already in flight),
- * false when this app doesn't own the URL (e.g. an app stacked under
- * another app's entry — there is no entry to consume).
+ * false when this app doesn't own the current entry (e.g. an app stacked
+ * under another app's entry — there is no entry to consume).
  */
 // True while a pop's history.back() is in flight (issued but its
 // popstate not yet processed). The URL doesn't change until the popstate
@@ -3546,13 +3518,13 @@ let dashboard_url_pop_watchdog = null;
 // that is only minimized because IT launched the app being closed. The
 // traversal still consumes exactly one entry (no extra history hops —
 // those are what the watchdog above exists to survive); the popstate
-// handler just declines to restore what it lands on and rewrites the
-// address bar to the dashboard's route instead.
+// handler just declines to restore what it lands on and hands the entry
+// back to the dashboard instead.
 let dashboard_pop_to_dashboard = false;
 
 function pop_dashboard_app_url (app_name, options) {
     if ( ! window.is_dashboard_mode || ! app_name ) return false;
-    if ( dashboard_app_url_current() !== app_name ) return false;
+    if ( dashboardHistoryApp() !== app_name ) return false;
     // Duplicate request for an entry already being popped: report it
     // handled so the caller doesn't ALSO hide the window.
     if ( dashboard_url_pop_pending ) return true;
@@ -3563,33 +3535,33 @@ function pop_dashboard_app_url (app_name, options) {
     // app's iframe shares. If the app navigated internally after load
     // (SPA router, redirects; browsers differ on which iframe navigations
     // stack joint entries, so this is engine-dependent), the entry
-    // consumed is the IFRAME's: the URL here never changes and no
+    // consumed is the IFRAME's: the entry here never changes and no
     // popstate reaches this window — which would leave the pending latch
     // stuck and every later minimize/close a silent no-op. A successful
     // pop is a same-document traversal of THIS document (app entries are
     // pushState over the dashboard's route), so its popstate arrives well
-    // inside this delay; if the URL still names the app by then, do what
-    // that popstate would have done — minimize the window — and REPLACE
-    // the stranded /app/<name> entry with the dashboard's own route so no
-    // later traversal resurrects a window the user already dismissed.
+    // inside this delay; if the entry still names the app by then, do what
+    // that popstate would have done — minimize the window — and hand the
+    // stranded entry back to the dashboard so no later traversal
+    // resurrects a window the user already dismissed.
     clearTimeout(dashboard_url_pop_watchdog);
     dashboard_url_pop_watchdog = setTimeout(() => {
         // Settled properly in the meantime: a popstate landed, or a new
-        // push claimed the URL (both clear the latch).
+        // push took over (both clear the latch).
         if ( ! dashboard_url_pop_pending ) return;
         dashboard_url_pop_pending = false;
-        // The repair below already lands on the dashboard's route and
+        // The repair below already hands the entry to the dashboard and
         // restores nothing, which is exactly what to_dashboard asks for.
         dashboard_pop_to_dashboard = false;
-        if ( dashboard_app_url_current() !== app_name ) return;
-        window.history.replaceState(null, '', dashboard_url_base || '/');
+        if ( dashboardHistoryApp() !== app_name ) return;
+        window.history.replaceState(null, '');
         dashboard_url_app = null;
         if ( window.dashboard_base_title !== undefined ) {
             document.title = window.dashboard_base_title;
         }
         restore_dashboard_favicon();
         // Same window lookup and minimized guard as the popstate handler.
-        // On the close path the window is already gone — the URL repair
+        // On the close path the window is already gone — the entry repair
         // above was the part that still mattered.
         const $win = dashboard_app_windows(app_name).last();
         if ( $win.length
@@ -3602,9 +3574,9 @@ function pop_dashboard_app_url (app_name, options) {
 }
 
 /**
- * Minimize a window AND do the dashboard URL bookkeeping — the shared
+ * Minimize a window AND do the dashboard history bookkeeping — the shared
  * body of every minimize control (head button, context menu, control
- * drawer). The window hides FIRST: consuming the app's URL entry rides
+ * drawer). The window hides FIRST: consuming the app's history entry rides
  * the session history (pop_dashboard_app_url), and when the app's iframe
  * has stacked joint entries the pop only settles at the watchdog — the
  * minimize morph must not wait ~400ms on that. The eager hide is safe
@@ -3625,9 +3597,9 @@ function minimize_window (el_window) {
  * Bring the dashboard out from under whatever app windows cover it — what
  * a notification toast clicked over an open app needs before acting on the
  * dashboard. Minimizes every app window the user can see, the way the
- * minimize controls do, and lands the URL on the dashboard's own route
- * rather than on the entry of an app stacked underneath. Resolves once the
- * URL has settled: the pop is a history.back(), which lands asynchronously,
+ * minimize controls do, and lands on the dashboard's own entry rather
+ * than on the entry of an app stacked underneath. Resolves once the
+ * history has settled: the pop is a history.back(), which lands asynchronously,
  * and an entry pushed before then would be traversed over.
  *
  * @returns {Promise<void>}
@@ -3643,7 +3615,7 @@ export async function reveal_dashboard () {
     $covering.each(function () {
         $(this).hideWindow();
     });
-    const url_app = dashboard_app_url_current();
+    const url_app = dashboardHistoryApp();
     if ( ! url_app || ! pop_dashboard_app_url(url_app, { to_dashboard: true }) ) return;
     await new Promise((resolve) => {
         const settled = () => {
@@ -3652,7 +3624,7 @@ export async function reveal_dashboard () {
             resolve();
         };
         // Same ceiling as pop_dashboard_app_url's own watchdog, which repairs
-        // the URL itself when no popstate arrives.
+        // the entry itself when no popstate arrives.
         const watchdog = setTimeout(settled, 500);
         window.addEventListener('popstate', settled);
     });
@@ -3666,7 +3638,7 @@ window.addEventListener('popstate', () => {
     // leak into the user's next Back/Forward.
     const to_dashboard = dashboard_pop_to_dashboard;
     dashboard_pop_to_dashboard = false;
-    const new_app = dashboard_app_url_current();
+    const new_app = dashboardHistoryApp();
     const prev_app = dashboard_url_app;
     // Same app on both sides means the traversal wasn't ours (e.g. an app
     // iframe's internal history) — leave the windows alone.
@@ -3692,7 +3664,7 @@ window.addEventListener('popstate', () => {
         // launcher minimized and show the dashboard. Rewriting the entry
         // (rather than traversing again) keeps this to the single hop the
         // close already issued.
-        window.history.replaceState(null, '', dashboard_url_base || '/');
+        window.history.replaceState(null, '');
         dashboard_url_app = null;
         if ( window.dashboard_base_title !== undefined ) {
             document.title = window.dashboard_base_title;

@@ -16,32 +16,6 @@
         "navigation",
         "utilities"
     ],
-    "shortcuts": [
-        {
-            "name": "Notepad",
-            "short_name": "Notepad",
-            "description": "Cloud Notepad",
-            "url": "/app/editor"
-        },
-        {
-            "name": "Dev Center",
-            "short_name": "Dev Center",
-            "description": "Publish your apps and games on the Puter",
-            "url": "/app/dev-center"
-        },
-        {
-            "name": "Camera",
-            "short_name": "Camera",
-            "description": "Take a picture or record a video",
-            "url": "/app/camera"
-        },
-        {
-            "name":"Recorder",
-            "short_name":"Recorder",
-            "description":"Record audio notes and voice memos", 
-            "url":"/app/recorder"
-        }
-    ],
     "icons": [
         {
             "src": "/favicons/android-icon-36x36.png",

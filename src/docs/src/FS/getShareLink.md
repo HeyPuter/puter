@@ -6,7 +6,7 @@ platforms: [websites, apps, nodejs, workers]
 
 Builds a link that shows a file on Puter.
 
-The link has the form `https://puter.com/app/<appName>?file=<uid>`. Send it to whoever the file is shared with. Following it signs them in if needed, then opens Files on Puter with the file selected. It doesn't open the app.
+The link has the form `https://puter.com/dashboard?file=<uid>`. Send it to whoever the file is shared with. Following it signs them in if needed, then opens Files on Puter with the file selected.
 
 The link carries no access of its own. It works for the file's owner, for anyone the file was shared with through [`share()`](/FS/share/), and for any signed-in account once the file is open to **anyone with the link**. For everyone else, Puter says the file wasn't found.
 
@@ -26,7 +26,7 @@ The file, as a path or a UID. If a path is not absolute, it is resolved relative
 
 #### `appName` (String) (optional)
 
-The name of the app the link is for. It goes in the link's path. Defaults to the app the code is running in. Outside a Puter app it's required.
+Deprecated. It has no effect on the link.
 
 #### `options` (Object) (optional)
 
@@ -35,8 +35,8 @@ An object with the following properties:
 | Option | Type | Description |
 |--------|------|-------------|
 | `path` | `String` | The file. Required when passing options as the only argument, unless `uid` is given. |
-| `appName` | `String` | The name of the app the link is for. Same as the `appName` argument. |
 | `uid` | `String` | The file, by UID. Can be used instead of `path`. |
+| `appName` | `String` | Deprecated. It has no effect on the link. |
 
 ## Return value
 
@@ -47,7 +47,6 @@ A `Promise` that resolves to the link, as a string. It is built on the file's UI
 | `code` | Meaning |
 | --- | --- |
 | `field_missing` | Neither a path nor a UID was given. |
-| `app_name_required` | No `appName` was given, and the code is not running inside a Puter app. |
 | `not_a_file` | The item is a directory. |
 
 A file that does not exist, or that you cannot see, rejects the way [`stat()`](/FS/stat/) does.
@@ -75,7 +74,7 @@ Files opens on the recipient's Puter at the folder the file is in, with the file
             // Anyone signed in who has the link may read it (paid plans).
             await puter.fs.share('notes.txt', { anyone: true }, 'read');
 
-            const link = await puter.fs.getShareLink('notes.txt', 'editor');
+            const link = await puter.fs.getShareLink('notes.txt');
             puter.print(`Show on Puter: <a href="${link}" target="_blank">${link}</a>`);
         })()
     </script>

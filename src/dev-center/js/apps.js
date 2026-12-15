@@ -317,9 +317,9 @@ $(document).on('input change', '#deploy-app-index-url', () => {
     $('.deploy-btn').removeClass('disabled');
 });
 
-// generate app link
+// the app's own address
 function applink (app) {
-    return `${protocol}://${domain}${port ? `:${port}` : ''}/app/${app.name}`;
+    return app.index_url ?? '';
 }
 
 /**

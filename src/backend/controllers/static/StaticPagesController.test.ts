@@ -170,11 +170,10 @@ describe('StaticPagesController GET /robots.txt', () => {
 // ── /sitemap.xml ────────────────────────────────────────────────────
 
 describe('StaticPagesController GET /sitemap.xml', () => {
-    it('lists docs + each approved-for-listing app', async () => {
+    it('lists the docs site and no app pages', async () => {
         const { id: userId } = await makeUser();
-        // Seed an approved app via the real AppStore. `approved_for_listing`
-        // is in the store's READ_ONLY_COLUMNS (admin-controlled), so we
-        // flip it via a direct DB write after the row is created.
+        // `approved_for_listing` is in the store's READ_ONLY_COLUMNS
+        // (admin-controlled), so flip it with a direct DB write.
         const name = `app-${Math.random().toString(36).slice(2, 10)}`;
         await server.stores.app.create(
             {
@@ -202,29 +201,9 @@ describe('StaticPagesController GET /sitemap.xml', () => {
         expect(body).toContain(
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
         );
-        // Docs subdomain entry is always present.
+        expect(body.match(/<loc>/g)).toHaveLength(1);
         expect(body).toMatch(/<loc>https:\/\/docs\.[^<]+<\/loc>/);
-        // The seeded approved app appears.
-        expect(body).toContain(`/app/${name}`);
-    });
-
-    it('omits non-approved apps', async () => {
-        const { id: userId } = await makeUser();
-        const hidden = `hidden-${Math.random().toString(36).slice(2, 10)}`;
-        await server.stores.app.create(
-            {
-                name: hidden,
-                title: hidden,
-                description: '',
-                index_url: `https://example.com/${hidden}/`,
-                approved_for_listing: 0,
-            },
-            { ownerUserId: userId },
-        );
-
-        const { res, captured } = makeRes();
-        await callRoute('get', '/sitemap.xml', makeReq({}), res);
-        expect(String(captured.body)).not.toContain(`/app/${hidden}`);
+        expect(body).not.toContain('/app/');
     });
 });
 

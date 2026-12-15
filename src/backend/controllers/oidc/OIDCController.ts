@@ -156,8 +156,8 @@ export class OIDCController extends PuterController {
 
                 let appRedirectUri = flowRedirects[flow] ?? origin;
 
-                // Optional GUI return path so login started from /dashboard,
-                // an /app/<name> landing, or a share link lands back there.
+                // Optional GUI return path so login started from /dashboard
+                // or a share link lands back there.
                 const rawReturnTo = Array.isArray(req.query.return_to)
                     ? req.query.return_to[0]
                     : req.query.return_to;

@@ -21,7 +21,7 @@
  * Splits a GUI pathname into the route segments the boot code matches on
  * (`window.url_paths`), dropping empty segments.
  *
- * @param {string} pathname - the pathname to parse, e.g. `/app/editor`
+ * @param {string} pathname - the pathname to parse, e.g. `/action/login`
  * @returns {string[]} route segments
  */
 export const parse_url_paths = (pathname) => String(pathname ?? '')

@@ -550,9 +550,7 @@ describe('AppFeedbackService owner email', () => {
         expect(Boolean((await feedbackRows(userId))[0].email_sent)).toBe(true);
     });
 
-    it('builds app and Dev Center links from the deployment origin', async () => {
-        // Both links must follow config.origin so they resolve on
-        // self-hosted deployments, not just puter.com.
+    it("links the app's own address, and the dashboard for a built-in Dev Center", async () => {
         const send = mockEmailReady();
         const ownerId = await makeDeliverableOwner();
         const app = await makeApp(ownerId, { feedbackEnabled: true });
@@ -562,8 +560,8 @@ describe('AppFeedbackService owner email', () => {
 
         const [, , values] = send.mock.calls[0];
         expect(values).toMatchObject({
-            app_link: `${TEST_ORIGIN}/app/${encodeURIComponent(app.name)}`,
-            dev_center_link: `${TEST_ORIGIN}/app/dev-center`,
+            app_link: `https://${app.name}.example.com/`,
+            dev_center_link: `${TEST_ORIGIN}/dashboard`,
         });
     });
 

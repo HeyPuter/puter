@@ -16,7 +16,7 @@ puter.env
 
 A string containing the environment in which Puter.js is being used:
 
-- `app` - Puter.js is running inside a Puter application. e.g. `https://puter.com/app/editor`
+- `app` - Puter.js is running inside a Puter application.
 
 - `web` - Puter.js is running inside a web page outside of the Puter environment. e.g. `https://example.com/index.html`
 

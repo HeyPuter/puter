@@ -181,8 +181,22 @@ export async function deleteTestApp (page, appName) {
     }
 }
 
+/**
+ * Opens an app in a window inside the dashboard. Going Forward onto a history
+ * entry that names an app starts it, so this pushes one and traverses onto it.
+ */
+export async function openTestApp (page, appName) {
+    await page.goto('/dashboard');
+    await waitForPuterReady(page);
+    await page.evaluate((name) => {
+        window.history.pushState({ dashboard_app: name }, '');
+        window.history.pushState(null, '');
+        window.history.back();
+    }, appName);
+}
+
 export async function gotoTestApp (page, appName) {
-    await page.goto(`/app/${appName}`);
+    await openTestApp(page, appName);
     const appFrame = page.frameLocator('iframe.window-app-iframe').last();
     await appFrame.locator('body.ready').waitFor({ timeout: 60_000 });
     return appFrame;

@@ -87,7 +87,7 @@ const makeFS = () => ({
     APIOrigin: 'https://api.test',
     authToken: 'test-token',
     socket: { id: 'socket-1' },
-    // getShareLink reads the GUI origin and the calling app off the instance.
+    // getShareLink reads the GUI origin off the instance.
     get puter () { return globalThis.puter; },
     // write delegates to upload, which has its own tests.
     upload: vi.fn(async () => ({ uid: 'written' })),
@@ -934,32 +934,34 @@ describe('getShareLink', () => {
         globalThis.puter.appName = undefined;
     });
 
-    it('stats the path and builds the app link on the file uid', async () => {
+    it('stats the path and builds the dashboard link on the file uid', async () => {
         FakeXHR.respondWith = statFile;
-        const link = await fs.getShareLink('/a/file.txt', 'editor');
+        const link = await fs.getShareLink('/a/file.txt');
         expect(lastRequest().url).toBe('https://api.test/stat');
         expect(lastBody()).toMatchObject({ path: '/a/file.txt' });
-        expect(link).toBe(`https://gui.test/app/editor?file=${FILE_UID}`);
+        expect(link).toBe(`https://gui.test/dashboard?file=${FILE_UID}`);
     });
 
     it('takes a uid in place of a path, and the options form', async () => {
         FakeXHR.respondWith = statFile;
-        await fs.getShareLink(FILE_UID, 'editor');
+        await fs.getShareLink(FILE_UID);
         expect(lastBody()).toMatchObject({ uid: FILE_UID });
         expect(lastBody().path).toBeUndefined();
 
-        const link = await fs.getShareLink({ uid: FILE_UID, appName: 'my app' });
-        expect(link).toBe(`https://gui.test/app/my%20app?file=${FILE_UID}`);
+        const link = await fs.getShareLink({ uid: FILE_UID });
+        expect(link).toBe(`https://gui.test/dashboard?file=${FILE_UID}`);
     });
 
-    it('defaults the app to the one the SDK runs in', async () => {
+    it('builds the same link whatever app name is passed, and outside an app', async () => {
         FakeXHR.respondWith = statFile;
+        const link = `https://gui.test/dashboard?file=${FILE_UID}`;
+        expect(await fs.getShareLink('/a/file.txt', 'editor')).toBe(link);
+        expect(await fs.getShareLink({ uid: FILE_UID, appName: 'my app' })).toBe(link);
         globalThis.puter.appName = 'notepad';
-        expect(await fs.getShareLink('/a/file.txt')).toBe(`https://gui.test/app/notepad?file=${FILE_UID}`);
+        expect(await fs.getShareLink('/a/file.txt')).toBe(link);
     });
 
-    it('rejects before the network without a file or an app', async () => {
-        await expect(fs.getShareLink('/a/file.txt')).rejects.toMatchObject({ code: 'app_name_required' });
+    it('rejects before the network without a file', async () => {
         await expect(fs.getShareLink({ appName: 'editor' })).rejects.toMatchObject({ code: 'field_missing' });
         expect(FakeXHR.requests).toHaveLength(0);
     });
@@ -977,9 +979,10 @@ describe('getShareLink', () => {
         expect(success).toHaveBeenCalledWith(link);
         expect(error).not.toHaveBeenCalled();
 
+        FakeXHR.respondWith = () => ({ uid: 'dir-uid', is_dir: true });
         const failed = vi.fn();
-        await expect(fs.getShareLink('/a/file.txt', undefined, vi.fn(), failed))
-            .rejects.toMatchObject({ code: 'app_name_required' });
-        expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'app_name_required' }));
+        await expect(fs.getShareLink('/a/dir', undefined, vi.fn(), failed))
+            .rejects.toMatchObject({ code: 'not_a_file' });
+        expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'not_a_file' }));
     });
 });

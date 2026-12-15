@@ -2620,6 +2620,14 @@ describe('createPuterSiteMiddleware — private-app gate decisions', () => {
             visitor as never,
         ));
         server.clients.event.on('app.privateAccess.check', listener as never);
+        await server.stores.app.create(
+            {
+                name: 'app-center',
+                title: 'App Center',
+                index_url: 'https://app-center.puter.localhost/',
+            },
+            { ownerUserId: visitor.id },
+        );
     });
 
     afterAll(() => {
@@ -2750,7 +2758,7 @@ describe('createPuterSiteMiddleware — private-app gate decisions', () => {
             'app',
             'cookie',
             false,
-            '302 https://puter.localhost/app/app-center/?item=SUB',
+            '302 https://app-center.puter.localhost/?item=SUB',
         ],
         [{ root: 'home' }, 'app', 'cookie', true, '200 <html>gated</html>'],
         // Root checks run only after entitlement passes.
@@ -2759,7 +2767,7 @@ describe('createPuterSiteMiddleware — private-app gate decisions', () => {
             'app',
             'cookie',
             false,
-            '302 https://puter.localhost/app/app-center/?item=SUB',
+            '302 https://app-center.puter.localhost/?item=SUB',
         ],
         [{ root: 'none' }, 'app', 'cookie', true, '404 site-404'],
         [{ root: 'foreign' }, 'app', 'none', false, '200 sign-in'],

@@ -10,10 +10,10 @@ are disabled. Selecting an app opens it in a new browser tab at its own URL, the
 same way the dashboard does, and the host page stays open. The app's token isn't
 put in the URL: the app's SDK asks the embed for it once the tab loads, so the
 embed must still be open then. If the iframe is removed first, the app falls back
-to its normal sign-in. Apps that need the desktop (built-in and godmode apps,
-private apps the user can't open, or a failed token request) open `/app/<name>`
-on the GUI origin, cut off from the embed. Website shortcuts open their external
-destination with no opener.
+to its normal sign-in. Apps that only open inside the dashboard (built-in and
+godmode apps, private apps the user can't open, or a failed token request) open
+the dashboard on the GUI origin, cut off from the embed, where the user can
+start them. Website shortcuts open their external destination with no opener.
 The embed follows the OS's light or dark setting. A host with a fixed theme adds
 `theme=dark` or `theme=light` to the fragment (`#user=<uuid>&theme=dark`), since
 Chromium doesn't pass an iframe's `color-scheme` on to the page inside it.
@@ -48,8 +48,8 @@ Without a session it can show, the embed shows the recommended apps (`Recommende
 that the server put in the page, and nothing else: no installed apps, folders, or
 saved order, and no puter.js. Selecting one opens it at the same URL a signed-in
 launch uses, with no opener and no token on offer, so the app signs in on its own.
-Apps that need the desktop open `/app/<name>`. If the page carries no recommended
-apps, or a load fails, the embed displays an unavailable/error state.
+Apps that only open inside the dashboard open the dashboard. If the page carries
+no recommended apps, or a load fails, the embed displays an unavailable/error state.
 
 The route's `Content-Security-Policy: frame-ancestors` allows the GUI origin and
 the embedding page's origin when it is exactly one label under `config.domain`

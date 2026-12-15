@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { registerTestApp, deleteTestApp, gotoTestApp, waitForPuterReady, FIXTURE_URL } from '../helpers/testApp.js';
+import { registerTestApp, deleteTestApp, gotoTestApp, openTestApp, waitForPuterReady, FIXTURE_URL } from '../helpers/testApp.js';
 
 const FEEDBACK_FIXTURE_URL = FIXTURE_URL.replace(
     'menubar-contextmenu.html',
@@ -118,9 +118,9 @@ test.describe('dashboard app-drawer feedback control', () => {
         try {
             await setFeedbackEnabled(page, appName, true);
 
-            // Open the app on the /app/<name> route — dashboard mode, where
-            // the app window wears the top-edge drawer instead of a titlebar.
-            await page.goto(`/app/${appName}`);
+            // Open the app in the dashboard, where the app window wears the
+            // top-edge drawer instead of a titlebar.
+            await openTestApp(page, appName);
             const drawer = page.locator('.window-app .dashboard-app-drawer');
             await expect(drawer).toBeAttached({ timeout: 60_000 });
 
@@ -142,7 +142,7 @@ test.describe('dashboard app-drawer feedback control', () => {
     test('an app that has not opted in shows no feedback control', async ({ page }) => {
         const appName = await registerTestApp(page, { fixtureURL: FEEDBACK_FIXTURE_URL });
         try {
-            await page.goto(`/app/${appName}`);
+            await openTestApp(page, appName);
             const drawer = page.locator('.window-app .dashboard-app-drawer');
             await expect(drawer).toBeAttached({ timeout: 60_000 });
             await drawer.hover();

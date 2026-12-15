@@ -281,10 +281,9 @@ describe('PuterHomepageService — gui() parameters', () => {
             api_base_url: 'https://api.puter.test',
             static_hosting_domain: 'site.puter.test',
         });
-        const html = await render(service, makeReq({ path: '/app/x' }), {
+        const html = await render(service, makeReq({ path: '/dashboard' }), {
             title: 'Editor',
             description: 'desc',
-            app: { name: 'editor' },
         });
 
         const params = guiParamsOf(html);
@@ -296,7 +295,7 @@ describe('PuterHomepageService — gui() parameters', () => {
             hosting_domain: 'site.puter.test',
             asset_dir: '/dist',
             title: 'Editor',
-            app: { name: 'editor' },
+            description: 'desc',
         });
         // No `config.origin`: fall back to the request's protocol + domain.
         expect(params.app_origin).toBe('http://puter.test');

@@ -36,6 +36,7 @@ import { normalizeHost } from '../../../util/hosts.js';
 import { makeActor, type Actor } from '../../actor';
 import { pipeToResponse } from '../pipeToResponse';
 import {
+    APP_CENTER_APP_NAME,
     buildAppCenterFallback,
     buildHostingConfig,
     buildPrivateHostRedirect,
@@ -443,14 +444,24 @@ export const createPuterSiteMiddleware = (
                 console.error('[puter-site] privateAccess.check threw', e);
             }
             if (!checkEvent.result.allowed) {
-                const fallback = buildAppCenterFallback(
-                    privateApp as unknown as {
-                        name?: string;
-                        uid?: string;
-                    },
-                    hostingCfg,
+                if (checkEvent.result.redirectUrl) {
+                    res.redirect(302, checkEvent.result.redirectUrl);
+                    return;
+                }
+                const appCenter = (await layers.stores.app.getByName(
+                    APP_CENTER_APP_NAME,
+                )) as { index_url?: string | null } | null;
+                res.redirect(
+                    302,
+                    buildAppCenterFallback(
+                        privateApp as unknown as {
+                            name?: string;
+                            uid?: string;
+                        },
+                        hostingCfg,
+                        appCenter?.index_url,
+                    ),
                 );
-                res.redirect(302, checkEvent.result.redirectUrl || fallback);
                 return;
             }
 

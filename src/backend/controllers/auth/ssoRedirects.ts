@@ -61,16 +61,11 @@ export function resolutionErrorCode(code: string | undefined): string {
         : 'signup_blocked';
 }
 
-// GUI pages an OIDC flow may return to: the root (where a share email lands),
-// /dashboard, and direct app landings (/app/<name>, mirroring
-// APP_NAME_REGEX in AppDriver). Strict whitelist — never a client-supplied URL
-// (no open redirect).
+// GUI pages an OIDC flow may return to: the root (where a share email lands)
+// and /dashboard. Strict whitelist — never a client-supplied URL (no open
+// redirect).
 function isWhitelistedReturnPath(path: string): boolean {
-    return (
-        path === '/' ||
-        path === '/dashboard' ||
-        /^\/app\/[a-zA-Z0-9_-]{1,100}$/.test(path)
-    );
+    return path === '/' || path === '/dashboard';
 }
 
 /**
@@ -166,9 +161,8 @@ export function buildErrorRedirectUrl(
         ? message
         : 'unauthorized';
 
-    // Land back on the whitelisted page the flow started from (e.g. an
-    // /app/<name> landing) so the retry — and the eventual success — keeps
-    // the user's destination. redirect_uri comes from the signed state and
+    // Land back on the whitelisted page the flow started from so the retry —
+    // and the eventual success — keeps the user's destination. redirect_uri comes from the signed state and
     // was built server-side, but re-check the path against the whitelist.
     // A share link's items come back too: the retry happens on that page, and
     // its success reloads it, so they have to be on it to survive.

@@ -20,36 +20,15 @@
 import { BUILTIN_PREFIX } from '../../helpers/appLaunchUrl.js';
 
 /**
- * The address a My Apps tile points at.
+ * The address a My Apps tile's "Copy link" copies: a website shortcut's own
+ * site, or the app's index_url. A built-in app has no address of its own, and
+ * neither does a folder, so they get an empty string and no "Copy link".
  *
- * External tiles (website shortcuts) carry their site's address on the tile;
- * every other app lives at the GUI's own `/app/<name>` landing. A tile with
- * neither — a folder — has no address, and an empty string is how callers
- * learn there is nothing to show or copy.
- *
- * @param {{ appName?: string, targetLink?: string }} tile - the tile's dataset
- * @param {string} [origin] - origin to resolve `/app/<name>` against; omit for
- *   a root-relative link
+ * @param {{ targetLink?: string, indexUrl?: string }} tile - the tile's dataset
  * @returns {string}
  */
-export function appTileLink ({ appName, targetLink } = {}, origin = '') {
+export function appCopyLink ({ targetLink, indexUrl } = {}) {
     if ( targetLink ) return targetLink;
-    if ( ! appName ) return '';
-    // encodeURIComponent, matching the /app/ URLs the tab opens elsewhere: a
-    // copied link that differs from the opened one would be a trap.
-    return `${origin}/app/${encodeURIComponent(appName)}`;
-}
-
-/**
- * The address a My Apps tile's "Copy link" copies: the app's own index_url.
- * Built-in apps have no address of their own, so they and tiles without an
- * index_url copy the tile's link instead.
- *
- * @param {{ appName?: string, targetLink?: string, indexUrl?: string }} tile - the tile's dataset
- * @param {string} [origin] - origin to resolve `/app/<name>` against
- * @returns {string}
- */
-export function appCopyLink ({ appName, targetLink, indexUrl } = {}, origin = '') {
     if ( indexUrl && ! indexUrl.startsWith(BUILTIN_PREFIX) ) return indexUrl;
-    return appTileLink({ appName, targetLink }, origin);
+    return '';
 }

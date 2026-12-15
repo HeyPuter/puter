@@ -4,6 +4,9 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 14, 2026
 
+- Changed [`puter.fs.getShareLink()`](/FS/getShareLink/) to return a link of the form `https://puter.com/dashboard?file=<uid>`. Links it returned before redirect to the new form.
+- Deprecated the `appName` argument of [`puter.fs.getShareLink()`](/FS/getShareLink/). It has no effect, and a call without it outside a Puter app returns the link instead of failing with `app_name_required`.
+- Removed the app pages at `https://puter.com/app/<name>`. A link to one returns `404`, unless it has a `file` parameter. To link to an app, use its own URL, the `index_url` that [`puter.apps.get()`](/Apps/get/) returns.
 - Fixed [`puter.kv.list()`](/KV/list/) returning a cursor that the next call refused with `bad_request` when a listing with `endBefore`, or a reversed listing with `startAfter`, was paged up to an excluded key that had expired. The listing ends without a cursor.
 
 ## December 12, 2026

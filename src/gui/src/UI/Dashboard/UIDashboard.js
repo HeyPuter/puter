@@ -61,6 +61,7 @@ import TabAccount from './TabAccount.js';
 import TabSecurity from './TabSecurity.js';
 import TabNotifications, { notificationsTabEnabled } from './TabNotifications.js';
 import teamBadgeHtml from './teamBadge.js';
+import { dashboardHistoryApp } from '../../helpers/dashboardHistoryApp.js';
 
 // Registry of built-in tabs
 const builtinTabs = () => [
@@ -546,13 +547,10 @@ async function UIDashboard (options) {
     let lastHandledHref = window.location.href;
     const handleRouteChange = () => {
         if ( window.location.href === lastHandledHref ) return;
-        // A traversal INTO an /app/<name> entry belongs to an open app
+        // A traversal INTO an app's history entry belongs to that app's
         // window (UIWindow's popstate handler restores/minimizes it), not
-        // tab routing. lastHandledHref deliberately keeps the dashboard URL
-        // underneath: traversing back out of the app returns to exactly
-        // that URL and the equality check above skips re-routing (the
-        // dashboard never actually left).
-        if ( window.location.pathname.startsWith('/app/') ) return;
+        // tab routing.
+        if ( dashboardHistoryApp() ) return;
         lastHandledHref = window.location.href;
         const route = window.parseDashboardRoute();
         // Ignore unknown tab ids entirely (a stale bookmark hash, an in-page

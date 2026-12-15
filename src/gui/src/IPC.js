@@ -45,6 +45,7 @@ import { appHoldsPermissions } from './helpers/holdsPermissions.js';
 import { appHoldsForPuter, withoutHeldPush } from './helpers/pushApps.js';
 import { PUSH_PERMISSION } from './helpers/pushClient.js';
 import { ipc_target_window } from './helpers/ipcTargetWindow.js';
+import { dashboardHistoryApp } from './helpers/dashboardHistoryApp.js';
 import { addItemWatcher } from './helpers/watchItems.js';
 import { openVerificationGateWindow } from './helpers/verification_gates.js';
 import { PROCESS_IPC_ATTACHED } from './definitions.js';
@@ -699,11 +700,11 @@ const ipc_listener = async (event, handled) => {
         // In dashboard mode the app's title is also the browser-tab title,
         // and data-name is what a restore re-applies (see showWindow's
         // push) — keep both fresh. The tab title only changes while this
-        // window's app actually owns the URL.
+        // window's app owns the current history entry.
         if ( window.is_dashboard_mode ) {
             $(el_window).attr('data-name', event.data.new_title);
             const app = $(el_window).attr('data-app');
-            if ( app && window.location.pathname === `/app/${encodeURIComponent(app)}` ) {
+            if ( app && dashboardHistoryApp() === app ) {
                 document.title = event.data.new_title;
             }
         }

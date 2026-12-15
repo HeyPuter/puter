@@ -23,8 +23,8 @@ import { PuterController } from '../types.js';
 import { rememberDevice } from '../auth/knownDevice.js';
 import { owesProofOnFile } from '../auth/webSession.js';
 import { isPlainUserActor } from '../../core/actor.js';
-import { toAppShellView } from '../../util/appShellView.js';
 import type { PuterRouter } from '../../core/http/PuterRouter';
+import { HttpError } from '../../core/http/HttpError.js';
 import {
     embedHostOrigin,
     type EmbedFramingConfig,
@@ -54,34 +54,6 @@ export const FRAMED_POPUP_ACTIONS = [
     'attach-custom-domain',
     'detach-custom-domain',
 ] as const;
-
-/** Longest description/og:description/twitter:description on `/app/<name>`. */
-export const APP_META_DESCRIPTION_MAX = 150;
-
-/**
- * Unauthenticated, rendered on every request, so the bucket is the network
- * address rather than an account.
- */
-const APP_LANDING_LIMIT = {
-    scope: 'app-landing',
-    limit: 600,
-    window: 60_000,
-    key: 'ip' as const,
-};
-
-/**
- * App descriptions can run long; search snippets and social cards want a short
- * blurb. Collapses whitespace, then cuts at a word boundary with an ellipsis so
- * the result never exceeds `APP_META_DESCRIPTION_MAX`.
- */
-export function appMetaDescription(text: string): string {
-    const clean = text.replace(/\s+/g, ' ').trim();
-    if (clean.length <= APP_META_DESCRIPTION_MAX) return clean;
-    const head = clean.slice(0, APP_META_DESCRIPTION_MAX - 1);
-    const wordEnd = head.lastIndexOf(' ');
-    const cut = wordEnd > 0 ? head.slice(0, wordEnd) : head;
-    return `${cut.replace(/[\s,;:.!?…—-]+$/, '')}…`;
-}
 
 /** `frame-ancestors` for an `/embed/*` page: the GUI and {@link embedHostOrigin}. */
 export function embedFrameAncestors(
@@ -266,67 +238,19 @@ export class HomepageController extends PuterController {
         // Old links to a user's public folder land on the dashboard.
         router.get('/@:username', {}, (_req, res) => res.redirect('/'));
 
-        // Old desktop app links open the app in the dashboard, query intact.
-        router.get('/desktop/app/:name', {}, (req, res) => {
-            const name = encodeURIComponent(String(req.params.name ?? ''));
-            res.redirect(`/app/${name}${queryOf(req)}`);
-        });
-
-        // -- /app/:name - app metadata baked into the shell ----------
-
-        const sendAppShell = async (
-            req: express.Request,
-            res: express.Response,
-        ) => {
-            const name = String(req.params.name ?? '');
-            const app = name ? await this.stores.app.getByName(name) : null;
-
-            if (app) {
-                const metadata =
-                    (typeof app.metadata === 'string'
-                        ? safeJsonParse(app.metadata)
-                        : (app.metadata as Record<string, unknown> | null)) ??
-                    {};
-                // Never bake the raw store row into the shell — it exposes
-                // `index_url`, `owner_user_id`, and moderation flags. The
-                // shell only needs a preview; the GUI re-reads the app
-                // through the apps driver before launching, and that read is
-                // where the entitlement gate and hosted-backing guard run.
-                const clientApp = toAppShellView(app);
-                // Feeds <meta name="description">, og:description and
-                // twitter:description; scrapers truncate long blurbs anyway.
-                const description = appMetaDescription(
-                    String(app.description ?? ''),
-                );
-                await sendShell(req, res, {
-                    title: String(app.title ?? name),
-                    description,
-                    short_description: description,
-                    icon: typeof app.icon === 'string' ? app.icon : undefined,
-                    social_media_image:
-                        typeof metadata.social_image === 'string'
-                            ? metadata.social_image
-                            : undefined,
-                    app: clientApp as Record<string, unknown>,
+        // Apps have no page here. An old `puter.fs.getShareLink()` link names
+        // its file in `?file=`, which the dashboard's Files tab shows.
+        const appPage = (req: express.Request, res: express.Response) => {
+            const file = req.query.file;
+            if (typeof file !== 'string' || file === '') {
+                throw new HttpError(404, 'Not Found', {
+                    legacyCode: 'not_found',
                 });
-                return;
             }
-
-            // App not found — return 404 but still render the shell so the
-            // client-side router can decide what to display.
-            res.status(404);
-            await sendShell(req, res, {
-                title: name
-                    ? name.charAt(0).toUpperCase() + name.slice(1)
-                    : 'Puter',
-            });
+            res.redirect(`/dashboard?file=${encodeURIComponent(file)}`);
         };
-
-        router.get(
-            '/app/:name',
-            { rateLimit: APP_LANDING_LIMIT },
-            sendAppShell,
-        );
+        router.get('/app/:name', {}, appPage);
+        router.get('/desktop/app/:name', {}, appPage);
 
         // Old /show links open the path in the dashboard's Files tab, query intact.
         router.get('/show/*splat', {}, (req, res) => {
@@ -425,14 +349,3 @@ export class HomepageController extends PuterController {
         return hasSessionCookie ? undefined : null;
     }
 }
-
-const safeJsonParse = (s: string): Record<string, unknown> | null => {
-    try {
-        const parsed = JSON.parse(s);
-        return parsed && typeof parsed === 'object'
-            ? (parsed as Record<string, unknown>)
-            : null;
-    } catch {
-        return null;
-    }
-};
