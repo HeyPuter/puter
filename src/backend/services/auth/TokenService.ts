@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, createSecretKey, type KeyObject } from 'node:crypto';
 import jwt, { type SignOptions } from 'jsonwebtoken';
 import { PuterService } from '../types';
 
@@ -211,6 +211,26 @@ export class TokenService extends PuterService {
         return this.config.jwt_secret_v2 ?? '';
     }
 
+    #keyV2: { secret: string; key: KeyObject } | undefined;
+
+    /**
+     * The v2 secret as a key object, rebuilt when the configured secret
+     * changes. `jsonwebtoken` turns a string secret into one on every call, and
+     * first tries it as a PEM public key, which throws.
+     */
+    get #signingKeyV2(): KeyObject | string {
+        const secret = this.#secretV2;
+        // Left as the empty string so jsonwebtoken reports the missing secret.
+        if (!secret) return secret;
+        if (this.#keyV2?.secret !== secret) {
+            this.#keyV2 = {
+                secret,
+                key: createSecretKey(Buffer.from(secret, 'utf8')),
+            };
+        }
+        return this.#keyV2.key;
+    }
+
     override onServerStart(): void {
         const secretV2 = this.config.jwt_secret_v2;
         if (!secretV2) {
@@ -260,7 +280,7 @@ export class TokenService extends PuterService {
     ): string {
         const context = COMPRESSION[scope];
         const compressed = this.#compressPayload(context, payload);
-        return jwt.sign(compressed, this.#secretV2, {
+        return jwt.sign(compressed, this.#signingKeyV2, {
             ...(options ?? {}),
             // `keyid` is the SignOption name; it surfaces in the JWT header
             // as `kid`. Caller-supplied options can't override this — `kid`
@@ -305,7 +325,7 @@ export class TokenService extends PuterService {
                 : null;
 
         if (kid === 'v2') {
-            const payload = jwt.verify(token, this.#secretV2, {
+            const payload = jwt.verify(token, this.#signingKeyV2, {
                 clockTolerance: CLOCK_TOLERANCE_SECONDS,
                 // Secrets are symmetric; never accept asymmetric algs here.
                 algorithms: ['HS256'],

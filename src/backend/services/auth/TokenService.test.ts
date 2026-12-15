@@ -17,9 +17,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { createHmac } from 'node:crypto';
+import { createHmac, KeyObject } from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tokenClaimsDigest } from '../../../gui/src/helpers/guiToken.js';
 import { isTokenForAnotherUser } from '../../../gui/src/helpers/tokenUser.js';
 import { TokenService } from './TokenService.js';
@@ -260,6 +260,50 @@ describe('TokenService.verify — v2', () => {
             noTimestamp: true,
         });
         expect(() => svc.verify('auth', token)).not.toThrow();
+    });
+});
+
+describe('TokenService signing key', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('hands jsonwebtoken a ready key object rather than the secret string', () => {
+        const svc = createTokenService();
+        const sign = vi.spyOn(jwt, 'sign');
+        const verify = vi.spyOn(jwt, 'verify');
+        const token = svc.sign('auth', { type: 'session' });
+        svc.verify('auth', token);
+        svc.verify('auth', token);
+
+        const keys = [
+            sign.mock.calls[0]![1],
+            ...verify.mock.calls.map((c) => c[1]),
+        ];
+        for (const key of keys) expect(key).toBeInstanceOf(KeyObject);
+        // Built once and reused.
+        expect(new Set(keys).size).toBe(1);
+    });
+
+    it('follows a change to the configured secret', () => {
+        const config = {
+            jwt_secret_v2: V2_SECRET,
+        } as ConstructorParameters<typeof TokenService>[0];
+        const svc = new TokenService(
+            config,
+            ...([{}, {}, {}] as [
+                ConstructorParameters<typeof TokenService>[1],
+                ConstructorParameters<typeof TokenService>[2],
+                ConstructorParameters<typeof TokenService>[3],
+            ]),
+        );
+        const before = svc.sign('auth', { type: 'session' });
+        config.jwt_secret_v2 = 'rotated-v2-secret';
+        const after = svc.sign('auth', { type: 'session' });
+
+        expect(() => jwt.verify(after, 'rotated-v2-secret')).not.toThrow();
+        expect(() => svc.verify('auth', before)).toThrow(/invalid signature/);
+        expect(() => svc.verify('auth', after)).not.toThrow();
     });
 });
 
