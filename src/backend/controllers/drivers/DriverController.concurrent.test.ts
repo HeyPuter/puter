@@ -23,7 +23,11 @@ import type { Request, RequestHandler, Response } from 'express';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Context, runWithContext } from '../../core/context.js';
 import { isHttpError } from '../../core/http/HttpError.js';
-import { configureRateLimit } from '../../core/http/middleware/rateLimit.js';
+import {
+    acquireConcurrent,
+    computeNetworkFingerprint,
+    configureRateLimit,
+} from '../../core/http/middleware/rateLimit.js';
 import { DriverController } from './DriverController.js';
 
 // Focused integration coverage for the concurrent-acquire path inside
@@ -209,6 +213,76 @@ describe('DriverController — concurrent acquire/release', () => {
             res1.emit('finish');
             await new Promise((r) => setImmediate(r));
         }
+    });
+
+    it('gives back the slot a call the rate limit refuses took', async () => {
+        const driver = {
+            ...makeSyntheticDriver(),
+            rateLimit: { default: { limit: 1, window: 60_000 } },
+        };
+        const handler = captureCallHandler(buildController(driver));
+        const req = () =>
+            makeReq({ interface: 'test-iface', method: 'ping' }, 'rated');
+
+        const res1 = new StubRes();
+        await callInScope(handler, req(), res1 as unknown as Response);
+        res1.emit('finish');
+        await new Promise((r) => setImmediate(r));
+
+        await expect(
+            callInScope(handler, req(), new StubRes() as unknown as Response),
+        ).rejects.toSatisfy(
+            (e) =>
+                isHttpError(e) &&
+                (e as { statusCode: number }).statusCode === 429 &&
+                (e as Error).message === 'Too many requests.',
+        );
+        await new Promise((r) => setImmediate(r));
+
+        const slot = await acquireConcurrent(
+            `driver:test-iface:ping:${computeNetworkFingerprint(req())}`,
+            1,
+        );
+        expect(slot.ok).toBe(true);
+        await slot.release();
+    });
+
+    it('takes no in-flight slot for a caller this node already refused', async () => {
+        // Every acquire reaches this backend: counted, and failed open.
+        let acquires = 0;
+        const counting = new Proxy(
+            {},
+            {
+                get: () => () => {
+                    acquires++;
+                    throw new Error('backend down');
+                },
+            },
+        );
+        configureRateLimit({ redis: counting as never });
+        const driver = {
+            ...makeSyntheticDriver(),
+            rateLimit: { default: { limit: 1, window: 60_000 } },
+            concurrent: { default: { limit: 1, backend: 'redis' } },
+        };
+        const handler = captureCallHandler(buildController(driver));
+        const req = () =>
+            makeReq({ interface: 'test-iface', method: 'ping' }, 'refused');
+        const refused = (e: unknown) =>
+            isHttpError(e) && (e as Error).message === 'Too many requests.';
+
+        const res1 = new StubRes();
+        await callInScope(handler, req(), res1 as unknown as Response);
+        res1.emit('finish');
+        await expect(
+            callInScope(handler, req(), new StubRes() as unknown as Response),
+        ).rejects.toSatisfy(refused);
+        const before = acquires;
+
+        await expect(
+            callInScope(handler, req(), new StubRes() as unknown as Response),
+        ).rejects.toSatisfy(refused);
+        expect(acquires).toBe(before);
     });
 
     it("releases the slot on res 'finish' so the next caller is admitted", async () => {
