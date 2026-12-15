@@ -51,7 +51,9 @@ export class ProfileController extends PuterController {
             scope: 'profile-read',
             limit: 120,
             window: 60_000,
-            key: 'ip',
+            // Per account when signed in, so people behind one address
+            // don't share a bucket; signed out, per network fingerprint.
+            key: 'user',
         },
     })
     async get(req: Request, res: Response): Promise<void> {
