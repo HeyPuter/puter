@@ -689,6 +689,38 @@ describe('token auth lookups match a sequential read', () => {
         );
     });
 
+    it('surfaces the same first error for tokens with no worker row to read', async () => {
+        for (const claims of [
+            {},
+            { worker: true, worker_name: EVENTS_WORKER_SESSION_NAME },
+            { worker: true },
+        ]) {
+            await expectSameFirstError(
+                {
+                    type: 'session',
+                    version: '2',
+                    user_uid: user.uuid,
+                    session_uid: sessions.web,
+                    ...claims,
+                },
+                ['user', 'session'],
+                {},
+            );
+            await expectSameFirstError(
+                {
+                    type: 'app-under-user',
+                    version: '2',
+                    user_uid: user.uuid,
+                    app_uid: apps.plain,
+                    session_uid: sessions.app,
+                    ...claims,
+                },
+                ['user', 'app', 'session'],
+                {},
+            );
+        }
+    });
+
     it('surfaces the same first error for an app-under-user token', async () => {
         await expectSameFirstError(
             {

@@ -2849,8 +2849,7 @@ export class AuthService extends PuterService {
     /**
      * A worker credential lives only as long as the worker it was minted for.
      * Tokens minted before `worker_uid` existed are held to the worker's name
-     * and owner instead. The row is read alongside the user lookup that
-     * `userId` waits on, not after it.
+     * and owner instead.
      */
     async #workerStillDeployed(
         decoded: {
@@ -2860,7 +2859,7 @@ export class AuthService extends PuterService {
             workerSiteUid?: string;
             workerSite?: string;
         },
-        userId: Promise<unknown>,
+        userId: number,
     ): Promise<boolean> {
         if (!decoded.worker) return true;
         // Events handler sessions have no worker row; EventsService retires them.
@@ -2871,31 +2870,18 @@ export class AuthService extends PuterService {
             // row, so a deleted or re-created site fails.
             const name = decoded.workerSite;
             if (!name || name.startsWith(WORKER_SUBDOMAIN_PREFIX)) return false;
-            const [site, ownerId] = await Promise.all([
-                this.stores.subdomain.getBySubdomain(name),
-                userId,
-            ]);
+            const site = await this.stores.subdomain.getBySubdomain(name);
             return (
                 !!site &&
                 site.uuid === decoded.workerSiteUid &&
-                Number(site.user_id) === Number(ownerId)
+                Number(site.user_id) === Number(userId)
             );
         }
-        const [row, ownerId] = await Promise.all([
-            this.stores.subdomain.getBySubdomain(
-                `${WORKER_SUBDOMAIN_PREFIX}${decoded.worker_name}`,
-            ),
-            userId,
-        ]);
-        if (!row || Number(row.user_id) !== Number(ownerId)) return false;
+        const row = await this.stores.subdomain.getBySubdomain(
+            `${WORKER_SUBDOMAIN_PREFIX}${decoded.worker_name}`,
+        );
+        if (!row || Number(row.user_id) !== Number(userId)) return false;
         return !decoded.worker_uid || row.uuid === decoded.worker_uid;
-    }
-
-    /** The id of the user `lookup` finds, for `#workerStillDeployed`. */
-    async #userIdOf(
-        lookup: Promise<{ id?: unknown } | null | undefined>,
-    ): Promise<unknown> {
-        return (await lookup)?.id;
     }
 
     async #actorFromSessionToken(
@@ -2915,12 +2901,12 @@ export class AuthService extends PuterService {
                   ) as Promise<SessionRow | null>,
               )
             : null;
-        const deployed = awaitLater(
-            this.#workerStillDeployed(decoded, this.#userIdOf(userLookup)),
-        );
 
         const user = await userLookup;
         if (!user) return { invalid: true };
+        const deployed = awaitLater(
+            this.#workerStillDeployed(decoded, user.id as number),
+        );
 
         const rawRow = sessionLookup ? await sessionLookup : null;
 
@@ -2971,12 +2957,12 @@ export class AuthService extends PuterService {
                   ) as Promise<SessionRow | null>,
               )
             : null;
-        const deployed = awaitLater(
-            this.#workerStillDeployed(decoded, this.#userIdOf(userLookup)),
-        );
 
         const user = await userLookup;
         if (!user) return { invalid: true };
+        const deployed = awaitLater(
+            this.#workerStillDeployed(decoded, user.id as number),
+        );
 
         const app = await appLookup;
         if (!app) return { invalid: true };
