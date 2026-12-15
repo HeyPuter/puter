@@ -28,7 +28,12 @@ import { handlerDepthOf } from '../../actor.js';
 import { Context } from '../../context.js';
 import { CallSlot } from '../callSlot.js';
 import { HttpError } from '../HttpError.js';
-import { workerVisitorOf, workerVisitorUserOf } from '../workerVisitor.js';
+import {
+    WORKER_VISITOR_HEADER,
+    WORKER_VISITOR_USER_HEADER,
+    workerVisitorOf,
+    workerVisitorUserOf,
+} from '../workerVisitor.js';
 import { subscriptionOverride } from '../../../services/metering/consts.js';
 
 /**
@@ -1167,12 +1172,13 @@ function driverCaller(req) {
  * Returns true if allowed, false if rate-limited.
  */
 export async function checkDriverRateLimit(req, ifaceName, method, opts = {}) {
-    return charge(
+    const window = opts.window ?? 60_000;
+    const allowed = await charge(
         req,
         `driver:${ifaceName}:${method}:${driverCaller(req)}`,
         {
             limit: opts.limit ?? 600,
-            window: opts.window ?? 60_000,
+            window,
             bySubscription: opts.bySubscription,
             workerScale: opts.workerScale,
         },
@@ -1182,6 +1188,44 @@ export async function checkDriverRateLimit(req, ifaceName, method, opts = {}) {
             label: '[rate-limit] driver check',
         },
     );
+    if (!allowed) {
+        const key = refusalKey(req, ifaceName, method);
+        if (
+            !driverRefusals.has(key) &&
+            driverRefusals.size >= MEMORY_MAX_KEYS
+        ) {
+            driverRefusals.delete(driverRefusals.keys().next().value);
+        }
+        driverRefusals.set(key, Date.now() + window);
+    }
+    return allowed;
+}
+
+/**
+ * Callers this node refused a driver call within the method's window: key →
+ * when that window ends. Lets the controller check their rate limit before
+ * taking an in-flight slot.
+ */
+const driverRefusals = new Map();
+
+// A worker's visitors are charged apart, so each one is remembered apart.
+const refusalKey = (req, ifaceName, method) =>
+    [
+        ifaceName,
+        method,
+        driverCaller(req),
+        req?.headers?.[WORKER_VISITOR_HEADER] ?? '',
+        req?.headers?.[WORKER_VISITOR_USER_HEADER] ?? '',
+    ].join('|');
+
+/** Whether this node refused this caller's `method` within its window. */
+export function driverRateRefusedRecently(req, ifaceName, method) {
+    const key = refusalKey(req, ifaceName, method);
+    const until = driverRefusals.get(key);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    driverRefusals.delete(key);
+    return false;
 }
 
 // -- Imperative helper -----------------------------------------------

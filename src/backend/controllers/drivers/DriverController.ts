@@ -29,6 +29,7 @@ import { assertActorMeetsReputation } from '../../core/reputation.js';
 import {
     acquireDriverConcurrent,
     checkDriverRateLimit,
+    driverRateRefusedRecently,
 } from '../../core/http/middleware/rateLimit.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
 import type { LifecycleRejectStatus } from '../../clients/event/types.js';
@@ -429,12 +430,12 @@ export class DriverController extends PuterController {
         // drains and work that continues after a disconnect still counts.
         const rateLimitSpec = resolvePerMethod(driverMeta?.rateLimit, method);
         const concurrentSpec = resolvePerMethod(driverMeta?.concurrent, method);
-        // Asked together; both fail open rather than throw. A slot taken by a
-        // call the rate limit refuses is given back at once. Only acquire when
-        // the driver declared a cap, so the unbounded case attaches no release
-        // listeners.
-        const [allowed, handle] = await Promise.all([
-            checkDriverRateLimit(req, ifaceName, method, rateLimitSpec),
+        // Asked together, except for a caller this node refused within the
+        // window: it is checked first, so an over-limit caller doesn't hold an
+        // in-flight slot others could use. A slot a refused call took is
+        // given back at once. Only acquire when the driver declared a cap, so
+        // the unbounded case attaches no release listeners.
+        const acquire = () =>
             concurrentSpec
                 ? acquireDriverConcurrent(
                       req,
@@ -442,8 +443,28 @@ export class DriverController extends PuterController {
                       method,
                       concurrentSpec,
                   )
-                : null,
-        ]);
+                : null;
+        const checkRate = () =>
+            checkDriverRateLimit(req, ifaceName, method, rateLimitSpec);
+        let allowed: boolean;
+        let handle: Awaited<ReturnType<typeof acquire>> = null;
+        if (driverRateRefusedRecently(req, ifaceName, method)) {
+            allowed = await checkRate();
+            if (allowed) handle = await acquire();
+        } else {
+            const [rate, slotTaken] = await Promise.allSettled([
+                checkRate(),
+                acquire(),
+            ]);
+            if (slotTaken.status === 'fulfilled') handle = slotTaken.value;
+            if (rate.status === 'rejected' || slotTaken.status === 'rejected') {
+                if (handle?.ok) void handle.release();
+                throw rate.status === 'rejected'
+                    ? rate.reason
+                    : (slotTaken as PromiseRejectedResult).reason;
+            }
+            allowed = rate.value;
+        }
         if (!allowed) {
             if (handle?.ok) void handle.release();
             // Deliberately unalarmed: a caller spending its own budget is

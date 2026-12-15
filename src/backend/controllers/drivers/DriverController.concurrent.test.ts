@@ -247,6 +247,44 @@ describe('DriverController — concurrent acquire/release', () => {
         await slot.release();
     });
 
+    it('takes no in-flight slot for a caller this node already refused', async () => {
+        // Every acquire reaches this backend: counted, and failed open.
+        let acquires = 0;
+        const counting = new Proxy(
+            {},
+            {
+                get: () => () => {
+                    acquires++;
+                    throw new Error('backend down');
+                },
+            },
+        );
+        configureRateLimit({ redis: counting as never });
+        const driver = {
+            ...makeSyntheticDriver(),
+            rateLimit: { default: { limit: 1, window: 60_000 } },
+            concurrent: { default: { limit: 1, backend: 'redis' } },
+        };
+        const handler = captureCallHandler(buildController(driver));
+        const req = () =>
+            makeReq({ interface: 'test-iface', method: 'ping' }, 'refused');
+        const refused = (e: unknown) =>
+            isHttpError(e) && (e as Error).message === 'Too many requests.';
+
+        const res1 = new StubRes();
+        await callInScope(handler, req(), res1 as unknown as Response);
+        res1.emit('finish');
+        await expect(
+            callInScope(handler, req(), new StubRes() as unknown as Response),
+        ).rejects.toSatisfy(refused);
+        const before = acquires;
+
+        await expect(
+            callInScope(handler, req(), new StubRes() as unknown as Response),
+        ).rejects.toSatisfy(refused);
+        expect(acquires).toBe(before);
+    });
+
     it("releases the slot on res 'finish' so the next caller is admitted", async () => {
         const controller = buildController(makeSyntheticDriver());
         const handler = captureCallHandler(controller);

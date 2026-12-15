@@ -48,6 +48,7 @@ import {
     claimCountedRateLimit,
     claimRateLimit,
     concurrencyGate,
+    driverRateRefusedRecently,
     consumeRouteRateLimit,
     configureRateLimit,
     listConfiguredRateLimitBackends,
@@ -1362,6 +1363,44 @@ describe('configureRateLimit — backend selection', () => {
 describe('checkDriverRateLimit', () => {
     beforeEach(() => {
         configureRateLimit();
+    });
+
+    it('remembers a refused caller for the window, apart from other visitors', async () => {
+        vi.useFakeTimers();
+        try {
+            const actor = { user: { uuid: 'user-refused' } };
+            const visitorA = {
+                actor,
+                headers: { [WORKER_VISITOR_HEADER]: 'a' },
+            };
+            const visitorB = {
+                actor,
+                headers: { [WORKER_VISITOR_HEADER]: 'b' },
+            };
+            const once = { limit: 1, window: 10_000 };
+            expect(
+                await checkDriverRateLimit(visitorA, 'kv', 'get', once),
+            ).toBe(true);
+            expect(driverRateRefusedRecently(visitorA, 'kv', 'get')).toBe(
+                false,
+            );
+            expect(
+                await checkDriverRateLimit(visitorA, 'kv', 'get', once),
+            ).toBe(false);
+            expect(driverRateRefusedRecently(visitorA, 'kv', 'get')).toBe(true);
+            expect(driverRateRefusedRecently(visitorB, 'kv', 'get')).toBe(
+                false,
+            );
+            expect(driverRateRefusedRecently(visitorA, 'kv', 'set')).toBe(
+                false,
+            );
+            vi.advanceTimersByTime(10_001);
+            expect(driverRateRefusedRecently(visitorA, 'kv', 'get')).toBe(
+                false,
+            );
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('buckets the same user separately per app and per worker', async () => {
