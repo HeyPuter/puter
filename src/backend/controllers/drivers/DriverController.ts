@@ -428,9 +428,24 @@ export class DriverController extends PuterController {
         // work has settled, so streamed responses hold it until the stream
         // drains and work that continues after a disconnect still counts.
         const rateLimitSpec = resolvePerMethod(driverMeta?.rateLimit, method);
-        if (
-            !(await checkDriverRateLimit(req, ifaceName, method, rateLimitSpec))
-        ) {
+        const concurrentSpec = resolvePerMethod(driverMeta?.concurrent, method);
+        // Asked together; both fail open rather than throw. A slot taken by a
+        // call the rate limit refuses is given back at once. Only acquire when
+        // the driver declared a cap, so the unbounded case attaches no release
+        // listeners.
+        const [allowed, handle] = await Promise.all([
+            checkDriverRateLimit(req, ifaceName, method, rateLimitSpec),
+            concurrentSpec
+                ? acquireDriverConcurrent(
+                      req,
+                      ifaceName,
+                      method,
+                      concurrentSpec,
+                  )
+                : null,
+        ]);
+        if (!allowed) {
+            if (handle?.ok) void handle.release();
             // Deliberately unalarmed: a caller spending its own budget is
             // the limit working, not an incident. The 429 is the signal.
             throw new HttpError(429, 'Too many requests.', {
@@ -438,19 +453,7 @@ export class DriverController extends PuterController {
             });
         }
 
-        const concurrentSpec = resolvePerMethod(driverMeta?.concurrent, method);
-        // Only acquire (and attach release listeners) when the driver
-        // actually declared a concurrency cap. Skipping in the unbounded
-        // case keeps the hot path free of needless event-listener churn
-        // and avoids requiring `res.once` on test stubs that mock only
-        // the response surface they care about.
-        if (concurrentSpec) {
-            const handle = await acquireDriverConcurrent(
-                req,
-                ifaceName,
-                method,
-                concurrentSpec,
-            );
+        if (handle) {
             if (!handle.ok) {
                 // Unalarmed for the same reason as the rate-limit rejection
                 // above: hitting a declared cap is the cap doing its job.
