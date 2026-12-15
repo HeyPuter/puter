@@ -26,7 +26,10 @@ import {
     it,
     vi,
 } from 'vitest';
-import { isSendingUndo } from '../../clients/redis/commandTimeout.ts';
+import {
+    isSendingUndo,
+    REDIS_UNAVAILABLE_MESSAGE,
+} from '../../clients/redis/commandTimeout.ts';
 import { PuterServer } from '../../server.ts';
 import { setupTestServer } from '../../testUtil.ts';
 import {
@@ -37,6 +40,7 @@ import {
 import {
     bucketTag,
     chunkAmounts,
+    IncrNotAppliedError,
     flattenAmounts,
     isBilledCounter,
     pairsToAmounts,
@@ -383,6 +387,92 @@ describe('MeteringBufferStore', () => {
             expect((res as { total: number }).total).toBe(9);
             expect(await storedTotal(key)).toBe(9);
             boom.mockRestore();
+        });
+
+        /** A store error as the AWS SDK shapes one. */
+        const storeError = (httpStatusCode?: number, attempts = 1) =>
+            Object.assign(new Error('store down'), {
+                $metadata: { httpStatusCode, attempts },
+            });
+
+        it('reports an increment neither write applied as safe to resend', async () => {
+            const redis = server.clients.redis as unknown as {
+                meterIncr: () => Promise<never>;
+            };
+            const unsent = vi
+                .spyOn(redis, 'meterIncr')
+                .mockRejectedValue(new Error(REDIS_UNAVAILABLE_MESSAGE));
+            const down = vi
+                .spyOn(kv, 'incr')
+                .mockRejectedValue(storeError(400));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                await expect(
+                    target.incr({ key, pathAndAmountMap: { total: 3 } }),
+                ).rejects.toBeInstanceOf(IncrNotAppliedError);
+            } finally {
+                unsent.mockRestore();
+                down.mockRestore();
+                warn.mockRestore();
+            }
+        });
+
+        it.each([
+            ['timed out', storeError(undefined)],
+            ['failed on the server', storeError(500)],
+            ['was refused after a retry', storeError(400, 2)],
+            ['failed without a status', new Error('socket hang up')],
+        ])(
+            'does not call an increment unapplied when its direct write %s',
+            async (_case, writeError) => {
+                const redis = server.clients.redis as unknown as {
+                    meterIncr: () => Promise<never>;
+                };
+                const unsent = vi
+                    .spyOn(redis, 'meterIncr')
+                    .mockRejectedValue(new Error(REDIS_UNAVAILABLE_MESSAGE));
+                const down = vi.spyOn(kv, 'incr').mockRejectedValue(writeError);
+                const warn = vi
+                    .spyOn(console, 'warn')
+                    .mockImplementation(() => {});
+                let failure: unknown = null;
+                try {
+                    await target.incr({ key, pathAndAmountMap: { total: 3 } });
+                } catch (e) {
+                    failure = e;
+                } finally {
+                    unsent.mockRestore();
+                    down.mockRestore();
+                    warn.mockRestore();
+                }
+                expect(failure).toBeInstanceOf(Error);
+                expect(failure).not.toBeInstanceOf(IncrNotAppliedError);
+            },
+        );
+
+        it('does not call an increment unapplied when its buffering may land', async () => {
+            const redis = server.clients.redis as unknown as {
+                meterIncr: () => Promise<never>;
+            };
+            const late = vi
+                .spyOn(redis, 'meterIncr')
+                .mockRejectedValue(new Error('Command timed out'));
+            const down = vi.spyOn(kv, 'incr').mockRejectedValue(storeError(400));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                let failure: unknown = null;
+                try {
+                    await target.incr({ key, pathAndAmountMap: { total: 3 } });
+                } catch (e) {
+                    failure = e;
+                }
+                expect(failure).toBeInstanceOf(Error);
+                expect(failure).not.toBeInstanceOf(IncrNotAppliedError);
+            } finally {
+                late.mockRestore();
+                down.mockRestore();
+                warn.mockRestore();
+            }
         });
 
         it('counts an increment once when its buffering times out but lands', async () => {

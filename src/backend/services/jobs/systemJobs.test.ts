@@ -218,7 +218,7 @@ describe('system jobs', () => {
         );
         // Node-local: the usage buffer flush.
         expect(armedFrom('services/metering/MeteringService')).toEqual([
-            { kind: 'interval', ms: 10_000 },
+            { kind: 'interval', ms: 1_000 },
         ]);
         // Node-local: the share-job runner (DB claims per job), and its kick.
         expect(armedFrom('services/kvShare/KvShareService')).toEqual([

@@ -1133,6 +1133,28 @@ describe('KVStoreDriver', () => {
     // user has granted it. These tests use real user and app rows, because the
     // grant lands in `user_to_app_permissions` and the driver resolves the
     // target app row for its existence and sharing checks.
+    describe('metering', () => {
+        it('buffers a call’s usage and writes it on the next flush, one count per call', async () => {
+            const metering = server.services.metering;
+            await metering.flushBufferedUsages();
+            const writes = async () =>
+                (await metering.getActorCurrentMonthUsageDetails(actor)).usage[
+                    'kv:write'
+                ]?.count ?? 0;
+            const before = await writes();
+            const direct = vi.spyOn(metering, 'batchIncrementUsages');
+            try {
+                await inCtx(() => target.set({ key: 'metered-1', value: 1 }));
+                await inCtx(() => target.set({ key: 'metered-2', value: 2 }));
+                expect(direct).not.toHaveBeenCalled();
+            } finally {
+                direct.mockRestore();
+            }
+            await metering.flushBufferedUsages();
+            expect(await writes()).toBe(before + 2);
+        });
+    });
+
     describe('cross-app access', () => {
         const permissions = () => server.services.permission;
 

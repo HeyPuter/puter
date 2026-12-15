@@ -27,6 +27,7 @@ import {
 } from '../systemKv/SystemKVStore';
 import {
     isCommandTimeout,
+    isRedisUnavailable,
     sendAsUndo,
 } from '../../clients/redis/commandTimeout.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
@@ -819,6 +820,28 @@ type ScriptRunner = {
 
 // -- MeteringBufferStore ----------------------------------------------
 
+/** An `incr` neither write of which was applied, so it is safe to resend. */
+export class IncrNotAppliedError extends Error {}
+
+/**
+ * Whether the store answered a write with a refusal on its only attempt: a 4xx
+ * is never applied. A timeout, a 5xx or a retried request may have been.
+ */
+const isRefusedUnapplied = (error: unknown): boolean => {
+    const meta = (
+        error as {
+            $metadata?: { httpStatusCode?: number; attempts?: number };
+        } | null
+    )?.$metadata;
+    const status = meta?.httpStatusCode;
+    return (
+        status !== undefined &&
+        status >= 400 &&
+        status < 500 &&
+        (meta?.attempts ?? 1) <= 1
+    );
+};
+
 /**
  * Absorbs metering counter increments in the cache and writes each counter
  * onward once per cycle instead of once per call.
@@ -919,7 +942,22 @@ export class MeteringBufferStore extends PuterStore {
             console.warn(
                 `[metering] buffered incr failed, writing through: ${(e as Error).message}`,
             );
-            const { res } = await this.#writeThrough(input);
+            let res: RecursiveRecord<number>;
+            try {
+                ({ res } = await this.#writeThrough(input));
+            } catch (writeError) {
+                if (
+                    !buffered &&
+                    isRedisUnavailable(e) &&
+                    isRefusedUnapplied(writeError)
+                ) {
+                    throw new IncrNotAppliedError(
+                        (writeError as Error).message,
+                        { cause: writeError },
+                    );
+                }
+                throw writeError;
+            }
             // A buffered copy, or a timed-out one that may land, comes back out.
             if (buffered || isCommandTimeout(e)) void this.#unbuffer(input);
             // The cached base doesn't have this write; the next read reseeds it.

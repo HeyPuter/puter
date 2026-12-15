@@ -48,6 +48,8 @@ export interface UsageInput {
      * reserve; nothing else may draw on it. Never recorded.
      */
     storageReserveCost?: number;
+    /** How many calls this entry sums; one when absent. */
+    count?: number;
 }
 
 export type UsageByType = {

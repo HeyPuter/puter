@@ -14,7 +14,10 @@ import type { Actor } from '../../core/actor.ts';
 import { SYSTEM_ACTOR, makeActor as resolveActor } from '../../core/actor.ts';
 import { PuterServer } from '../../server.ts';
 import { testJobContext } from '../jobs/jobsTestUtil.ts';
-import { bucketTag } from '../../stores/metering/MeteringBufferStore.ts';
+import {
+    bucketTag,
+    IncrNotAppliedError,
+} from '../../stores/metering/MeteringBufferStore.ts';
 import { actorMonthRecord, setupTestServer } from '../../testUtil.ts';
 import type { IConfig } from '../../types.ts';
 import {
@@ -2039,6 +2042,275 @@ describe('MeteringService', () => {
                 units: 4_096,
                 cost: 512,
             });
+        });
+
+        const internalsOf = () =>
+            target as unknown as { usageBuffer: Map<string, unknown> };
+        const egress = (cost: number): UsageInput[] => [
+            { usageType: 'egress:bytes', usageAmount: 1, costOverride: cost },
+        ];
+        /** Usage whose caller counts its calls, as KV's does. */
+        const counted = (cost: number): UsageInput[] => [
+            {
+                usageType: 'kv:read',
+                usageAmount: 1,
+                costOverride: cost,
+                count: 1,
+            },
+        ];
+
+        it('counts calls for callers that count them, and flushes otherwise', async () => {
+            for (let i = 0; i < 3; i++) {
+                target.bufferIncrementUsages(actor, egress(1));
+                target.bufferIncrementUsages(actor, counted(1));
+            }
+            await target.flushBufferedUsages();
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage[escape('egress:bytes')]).toMatchObject({
+                cost: 3,
+                count: 1,
+            });
+            expect(usage[escape('kv:read')]).toMatchObject({
+                cost: 3,
+                count: 3,
+            });
+        });
+
+        it('flushes on its own once the interval is up', async () => {
+            target.bufferIncrementUsages(actor, egress(3));
+            await vi.waitFor(
+                async () => {
+                    const { usage } =
+                        await target.getActorCurrentMonthUsageDetails(actor);
+                    expect(usage.total).toBe(3);
+                },
+                { timeout: 5000, interval: 50 },
+            );
+            expect(internalsOf().usageBuffer.size).toBe(0);
+        });
+
+        it('flushes early once too many increments are buffered', async () => {
+            const service = target.constructor as typeof MeteringService;
+            const limit = service.USAGE_BUFFER_INCREMENT_LIMIT;
+            service.USAGE_BUFFER_INCREMENT_LIMIT = 3;
+            try {
+                for (let i = 0; i < 3; i++) {
+                    target.bufferIncrementUsages(actor, counted(1));
+                }
+                await waitFor(async () => {
+                    const { usage } =
+                        await target.getActorCurrentMonthUsageDetails(actor);
+                    expect(usage[escape('kv:read')]).toMatchObject({
+                        cost: 3,
+                        count: 3,
+                    });
+                });
+            } finally {
+                service.USAGE_BUFFER_INCREMENT_LIMIT = limit;
+            }
+        });
+
+        it('makes a new actor wait for room while the buffer is full', async () => {
+            const service = target.constructor as typeof MeteringService;
+            const limit = service.USAGE_BUFFER_LIMIT;
+            service.USAGE_BUFFER_LIMIT = 1;
+            const real = server.stores.meteringBuffer.incr.bind(
+                server.stores.meteringBuffer,
+            );
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockImplementation(async (input) => {
+                    await gate;
+                    return real(input);
+                });
+            const direct = vi.spyOn(target, 'batchIncrementUsages');
+            const [first, held, waiting] = [
+                makeActor(),
+                makeActor(),
+                makeActor(),
+            ];
+            try {
+                // The first fills the buffer and starts a flush that can't
+                // finish yet; the second fills it again; the third must wait.
+                await target.bufferIncrementUsages(first, egress(1));
+                await target.bufferIncrementUsages(held, egress(2));
+                let accepted = false;
+                const third = (async () => {
+                    await target.bufferIncrementUsages(waiting, egress(4));
+                    accepted = true;
+                })();
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                expect(accepted).toBe(false);
+                expect(internalsOf().usageBuffer.size).toBe(1);
+
+                release();
+                await third;
+                expect(internalsOf().usageBuffer.size).toBeLessThanOrEqual(1);
+                await target.flushBufferedUsages();
+                await target.flushBufferedUsages();
+                expect(direct).not.toHaveBeenCalled();
+            } finally {
+                incr.mockRestore();
+                direct.mockRestore();
+                service.USAGE_BUFFER_LIMIT = limit;
+            }
+            for (const [each, total] of [
+                [first, 1],
+                [held, 2],
+                [waiting, 4],
+            ] as const) {
+                await waitFor(async () => {
+                    const { usage } =
+                        await target.getActorCurrentMonthUsageDetails(each);
+                    expect(usage.total).toBe(total);
+                });
+            }
+        });
+
+        it('starts the next cycle as soon as one ends if usage arrived meanwhile', async () => {
+            const real = server.stores.meteringBuffer.incr.bind(
+                server.stores.meteringBuffer,
+            );
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockImplementation(async (input) => {
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                    return real(input);
+                });
+            try {
+                target.bufferIncrementUsages(actor, egress(1));
+                const cycle = target.flushBufferedUsages();
+                target.bufferIncrementUsages(makeActor(), egress(1));
+                void target.flushBufferedUsages();
+                expect(internalsOf().usageBuffer.size).toBe(1);
+                await cycle;
+                // Taken by the next cycle without waiting for a tick.
+                expect(internalsOf().usageBuffer.size).toBe(0);
+                await target.flushBufferedUsages();
+            } finally {
+                incr.mockRestore();
+            }
+        });
+
+        it('records usage in the month it happened, flushed after the month ends', async () => {
+            // This month's last moment and the next one's first, so both
+            // records are inside retention.
+            const now = new Date();
+            const nextMonth = Date.UTC(
+                now.getUTCFullYear(),
+                now.getUTCMonth() + 1,
+                1,
+            );
+            const monthOf = (at: number) =>
+                new Date(at).toISOString().slice(0, 7);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(nextMonth - 500);
+                target.bufferIncrementUsages(actor, counted(7));
+                vi.setSystemTime(nextMonth + 1_000);
+                await target.flushBufferedUsages();
+            } finally {
+                vi.useRealTimers();
+            }
+            const { res } = await server.stores.meteringBuffer.readExact({
+                key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${monthOf(nextMonth - 500)}`,
+            });
+            expect((res as { total?: number } | null)?.total).toBe(7);
+            const { res: next } = await server.stores.meteringBuffer.readExact(
+                {
+                    key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${monthOf(nextMonth)}`,
+                },
+            );
+            expect((next as { total?: number } | null)?.total ?? 0).toBe(0);
+        });
+
+        it('keeps a bucket none of which was written, and writes it once next cycle', async () => {
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockRejectedValueOnce(new IncrNotAppliedError('down'));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                target.bufferIncrementUsages(actor, counted(5));
+                await target.flushBufferedUsages();
+                expect(internalsOf().usageBuffer.size).toBe(1);
+
+                target.bufferIncrementUsages(actor, counted(2));
+                await target.flushBufferedUsages();
+            } finally {
+                incr.mockRestore();
+                warn.mockRestore();
+            }
+            expect(internalsOf().usageBuffer.size).toBe(0);
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage.total).toBe(7);
+            expect(usage[escape('kv:read')]).toMatchObject({
+                cost: 7,
+                count: 2,
+            });
+        });
+
+        it('raises an alarm for usage still unwritten when shutdown ends', async () => {
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockRejectedValue(new IncrNotAppliedError('down'));
+            const alarm = vi.spyOn(server.clients.alarm, 'create');
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                target.bufferIncrementUsages(actor, counted(1));
+                await target.onServerShutdown();
+                expect(alarm).toHaveBeenCalledWith(
+                    'metering_usage_unwritten_at_shutdown',
+                    expect.any(String),
+                    { buckets: 1 },
+                    'info',
+                    { channel: 'billing' },
+                );
+            } finally {
+                incr.mockRestore();
+                alarm.mockRestore();
+                warn.mockRestore();
+                internalsOf().usageBuffer.clear();
+                // Shutdown stopped the flush timer the other tests run under.
+                (
+                    target as unknown as {
+                        usageBufferTimer: ReturnType<typeof setInterval>;
+                    }
+                ).usageBufferTimer = setInterval(
+                    () => void target.flushBufferedUsages(),
+                    1_000,
+                ).unref();
+            }
+        });
+
+        it('does not resend a bucket that may have been written', async () => {
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockRejectedValueOnce(new Error('Command timed out'));
+            const error = vi
+                .spyOn(console, 'error')
+                .mockImplementation(() => {});
+            try {
+                target.bufferIncrementUsages(actor, egress(5));
+                await target.flushBufferedUsages();
+            } finally {
+                incr.mockRestore();
+                error.mockRestore();
+            }
+            expect(internalsOf().usageBuffer.size).toBe(0);
+        });
+
+        it('leaves usage it is not handed, such as AI calls, to be written per call', async () => {
+            await target.incrementUsage(actor, 'ai:chat', 1, 9);
+            expect(internalsOf().usageBuffer.size).toBe(0);
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage.total).toBe(9);
         });
     });
 

@@ -57,18 +57,14 @@ describe('KVStoreDriver read-cache metering', () => {
 
     it('charges the cached rate for the read the cache answered', async () => {
         const actor = actorFor();
-        const increment = vi.spyOn(
-            server.services.metering,
-            'batchIncrementUsages',
-        );
-        const reads = () =>
-            increment.mock.calls
-                .flatMap(([, usages]) => usages)
-                .filter((usage) => usage.usageType === 'kv:read');
         const buffer = vi.spyOn(
             server.services.metering,
             'bufferIncrementUsages',
         );
+        const reads = () =>
+            buffer.mock.calls
+                .flatMap(([, usages]) => usages)
+                .filter((usage) => usage.usageType === 'kv:read');
 
         // A key that was never written: the absence is what gets cached, so no
         // write is involved and the second read is free to be served from it.
@@ -80,7 +76,7 @@ describe('KVStoreDriver read-cache metering', () => {
         expect(uncached!.costOverride).toBe(KV_COSTS['kv:read'] * units);
 
         await settle();
-        increment.mockClear();
+        buffer.mockClear();
         await runWithContext({ actor }, () => target.get({ key: 'absent' }));
 
         // Nothing consumed capacity, so nothing is charged at the read rate.
@@ -90,6 +86,7 @@ describe('KVStoreDriver read-cache metering', () => {
                 usageType: 'kv:read:cached',
                 usageAmount: units,
                 costOverride: KV_COSTS['kv:read:cached'] * units,
+                count: 1,
             },
         ]);
     });
