@@ -311,7 +311,7 @@ describe('menus', () => {
         ['disableMenuItem', ['save'], { id: 'save' }],
         ['enableMenuItem', ['save'], { id: 'save' }],
         ['setMenuItemIcon', ['save', 'data:image/png;base64,AA'], { id: 'save', icon: 'data:image/png;base64,AA' }],
-        ['setMenuItemIconActive', ['save', 'data:image/png;base64,BB'], { id: 'save', icon: 'data:image/png;base64,BB' }],
+        ['setMenuItemIconActive', ['save', 'data:image/png;base64,BB'], { id: 'save', icon_active: 'data:image/png;base64,BB' }],
         ['setMenuItemChecked', ['wrap', true], { id: 'wrap', checked: true }],
     ])('%s() names the item', (method, args, value) => {
         makeUI()[method](...args);

@@ -3113,7 +3113,7 @@ export class UIModule extends EventListener {
      * @returns {void}
      */
     setMenuItemIconActive (item_id, icon) {
-        this.#postMessageWithObject('setMenuItemIconActive', { id: item_id, icon: icon });
+        this.#postMessageWithObject('setMenuItemIconActive', { id: item_id, icon_active: icon });
     };
 
     /**
