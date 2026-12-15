@@ -1262,12 +1262,12 @@ interface IConfigOptional {
      */
     maxGlobalUsagePerMinute?: number;
     /**
-     * How long per-request usage (response bytes, object-store requests) is
-     * held in memory before being written, in milliseconds. This is the dial
-     * between how promptly that usage lands and how many writes it costs: every
-     * actor active in a window settles once per window, so halving it doubles
-     * the write rate. Unset uses the service default; a non-positive value is
-     * ignored.
+     * How long per-request usage (response bytes, object-store requests, KV
+     * calls) is held in memory before being written, in milliseconds. This is
+     * the dial between how promptly that usage lands and how many writes it
+     * costs: every actor active in a window settles once per window, so halving
+     * it doubles the write rate. Unset uses the service default of one second;
+     * a non-positive value is ignored.
      */
     meteringUsageBufferFlushMs?: number;
     /**

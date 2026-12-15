@@ -14,7 +14,10 @@ import type { Actor } from '../../core/actor.ts';
 import { SYSTEM_ACTOR, makeActor as resolveActor } from '../../core/actor.ts';
 import { PuterServer } from '../../server.ts';
 import { testJobContext } from '../jobs/jobsTestUtil.ts';
-import { bucketTag } from '../../stores/metering/MeteringBufferStore.ts';
+import {
+    bucketTag,
+    IncrNotAppliedError,
+} from '../../stores/metering/MeteringBufferStore.ts';
 import { actorMonthRecord, setupTestServer } from '../../testUtil.ts';
 import type { IConfig } from '../../types.ts';
 import {
@@ -1862,8 +1865,8 @@ describe('MeteringService', () => {
             expect(usage[escape('egress:bytes')]).toMatchObject({
                 units: 50,
                 cost: 10,
-                // One write stands in for all five requests.
-                count: 1,
+                // One write, still counting all five requests.
+                count: 5,
             });
             expect(usage[escape('storage:read:ops')]).toMatchObject({
                 units: 5,
@@ -2039,6 +2042,131 @@ describe('MeteringService', () => {
                 units: 4_096,
                 cost: 512,
             });
+        });
+
+        const internalsOf = () =>
+            target as unknown as { usageBuffer: Map<string, unknown> };
+        const egress = (cost: number): UsageInput[] => [
+            { usageType: 'egress:bytes', usageAmount: 1, costOverride: cost },
+        ];
+
+        it('flushes on its own once the interval is up', async () => {
+            target.bufferIncrementUsages(actor, egress(3));
+            await vi.waitFor(
+                async () => {
+                    const { usage } =
+                        await target.getActorCurrentMonthUsageDetails(actor);
+                    expect(usage.total).toBe(3);
+                },
+                { timeout: 5000, interval: 50 },
+            );
+            expect(internalsOf().usageBuffer.size).toBe(0);
+        });
+
+        it('flushes early once too many increments are buffered', async () => {
+            const service = target.constructor as typeof MeteringService;
+            const limit = service.USAGE_BUFFER_INCREMENT_LIMIT;
+            service.USAGE_BUFFER_INCREMENT_LIMIT = 3;
+            try {
+                for (let i = 0; i < 3; i++) {
+                    target.bufferIncrementUsages(actor, egress(1));
+                }
+                await waitFor(async () => {
+                    const { usage } =
+                        await target.getActorCurrentMonthUsageDetails(actor);
+                    expect(usage[escape('egress:bytes')]).toMatchObject({
+                        cost: 3,
+                        count: 3,
+                    });
+                });
+            } finally {
+                service.USAGE_BUFFER_INCREMENT_LIMIT = limit;
+            }
+        });
+
+        it('writes a new actor’s usage directly while the buffer is full', async () => {
+            const service = target.constructor as typeof MeteringService;
+            const limit = service.USAGE_BUFFER_LIMIT;
+            service.USAGE_BUFFER_LIMIT = 1;
+            const direct = vi.spyOn(target, 'batchIncrementUsages');
+            const [first, held, overflow] = [makeActor(), makeActor(), makeActor()];
+            try {
+                // The first fills the buffer and starts a flush, which the
+                // second waits behind; the third finds no room.
+                target.bufferIncrementUsages(first, egress(1));
+                target.bufferIncrementUsages(held, egress(2));
+                target.bufferIncrementUsages(overflow, egress(4));
+                expect(direct).toHaveBeenCalledTimes(1);
+                expect(direct.mock.calls[0]![0]).toBe(overflow);
+                expect(internalsOf().usageBuffer.size).toBe(1);
+            } finally {
+                direct.mockRestore();
+                service.USAGE_BUFFER_LIMIT = limit;
+            }
+            await target.flushBufferedUsages();
+            await target.flushBufferedUsages();
+            for (const [each, total] of [
+                [first, 1],
+                [held, 2],
+                [overflow, 4],
+            ] as const) {
+                await waitFor(async () => {
+                    const { usage } =
+                        await target.getActorCurrentMonthUsageDetails(each);
+                    expect(usage.total).toBe(total);
+                });
+            }
+        });
+
+        it('keeps a bucket none of which was written, and writes it once next cycle', async () => {
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockRejectedValueOnce(new IncrNotAppliedError('down'));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                target.bufferIncrementUsages(actor, egress(5));
+                await target.flushBufferedUsages();
+                expect(internalsOf().usageBuffer.size).toBe(1);
+
+                target.bufferIncrementUsages(actor, egress(2));
+                await target.flushBufferedUsages();
+            } finally {
+                incr.mockRestore();
+                warn.mockRestore();
+            }
+            expect(internalsOf().usageBuffer.size).toBe(0);
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage.total).toBe(7);
+            expect(usage[escape('egress:bytes')]).toMatchObject({
+                cost: 7,
+                count: 2,
+            });
+        });
+
+        it('does not resend a bucket that may have been written', async () => {
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockRejectedValueOnce(new Error('Command timed out'));
+            const error = vi
+                .spyOn(console, 'error')
+                .mockImplementation(() => {});
+            try {
+                target.bufferIncrementUsages(actor, egress(5));
+                await target.flushBufferedUsages();
+            } finally {
+                incr.mockRestore();
+                error.mockRestore();
+            }
+            expect(internalsOf().usageBuffer.size).toBe(0);
+        });
+
+        it('leaves usage it is not handed, such as AI calls, to be written per call', async () => {
+            await target.incrementUsage(actor, 'ai:chat', 1, 9);
+            expect(internalsOf().usageBuffer.size).toBe(0);
+            const { usage } =
+                await target.getActorCurrentMonthUsageDetails(actor);
+            expect(usage.total).toBe(9);
         });
     });
 
@@ -6609,14 +6737,14 @@ describe('MeteringService', () => {
             await target.flushBufferedUsages();
             expect(await reserveUsed(actor)).toBe(200);
 
-            // Still one usage type, written once for the flush.
+            // Still one usage type, written once for both requests.
             await server.stores.meteringBuffer.flushCycle();
             const { usage } =
                 await target.getActorCurrentMonthUsageDetails(actor);
             expect(usage['egress:bytes']).toEqual({
                 units: 20,
                 cost: 500,
-                count: 1,
+                count: 2,
             });
         });
 

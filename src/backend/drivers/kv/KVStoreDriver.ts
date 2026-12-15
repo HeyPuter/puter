@@ -875,36 +875,16 @@ export class KVStoreDriver extends PuterDriver {
                     costOverride: KV_COSTS[usageType] * amount,
                 },
             ]);
-        if (usage.read > 0) {
-            void metering
-                .batchIncrementUsages(actor, usageOf('kv:read', usage.read))
-                .catch((e) =>
-                    console.warn(
-                        '[kv] metering kv:read failed:',
-                        (e as Error).message,
-                    ),
-                );
-        }
-        if (usage.cachedRead > 0) {
-            // A tenth of a read's rate is small enough that a metering write per
-            // call would cost more than the call records, which would undo the
-            // saving the cache exists for. Buffered in with the actor's other
-            // sub-microcent usage and written once for all of it.
-            metering.bufferIncrementUsages(
-                actor,
-                usageOf('kv:read:cached', usage.cachedRead),
-            );
-        }
-        if (usage.write > 0) {
-            void metering
-                .batchIncrementUsages(actor, usageOf('kv:write', usage.write))
-                .catch((e) =>
-                    console.warn(
-                        '[kv] metering kv:write failed:',
-                        (e as Error).message,
-                    ),
-                );
-        }
+        // A KV call costs a fraction of a microcent, so its usage is buffered
+        // with the actor's other usage and written once per flush.
+        const usages = [
+            ...(usage.read > 0 ? usageOf('kv:read', usage.read) : []),
+            ...(usage.cachedRead > 0
+                ? usageOf('kv:read:cached', usage.cachedRead)
+                : []),
+            ...(usage.write > 0 ? usageOf('kv:write', usage.write) : []),
+        ];
+        if (usages.length > 0) metering.bufferIncrementUsages(actor, usages);
     }
 
     /**

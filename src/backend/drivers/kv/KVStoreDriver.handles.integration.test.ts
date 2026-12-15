@@ -1491,13 +1491,11 @@ describe('what a call costs', () => {
         const prefix = region('bill');
         const { handle } = await share(prefix, 'write');
         const metering = env.server.services.metering;
-        const charged = vi.spyOn(metering, 'batchIncrementUsages');
+        const charged = vi.spyOn(metering, 'bufferIncrementUsages');
         try {
             await guestSet(handle, 'k', 1);
             await guestGet(handle, 'k');
-            await vi.waitFor(() =>
-                expect(charged.mock.calls.length).toBeGreaterThanOrEqual(2),
-            );
+            expect(charged.mock.calls.length).toBeGreaterThanOrEqual(2);
             const billed = charged.mock.calls.map(
                 ([actor]) => (actor as Actor).user.id,
             );

@@ -21,6 +21,7 @@ describe('kv', () => {
     let appToken = '';
     let workerToken = '';
     let reserveToken = '';
+    let meteredActor: ReturnType<typeof makeActor>;
 
     const kv = (
         method: string,
@@ -59,6 +60,7 @@ describe('kv', () => {
             env.users.user.username,
         );
         const actor = makeActor({ user: owner! });
+        meteredActor = actor;
         const app = await env.server.stores.app.create(
             {
                 name: 'kv-bench-app',
@@ -153,6 +155,18 @@ describe('kv', () => {
 
     env.scenario('get a key as a worker for a visitor', async () => {
         await kv('get', { key: 'single' }, workerToken, visitorHeader());
+    });
+
+    // What the calls above leave for the next flush: one actor's KV usage,
+    // however many calls made it, settles in one write.
+    env.scenario('write the buffered usage of 20 KV calls', async () => {
+        const { metering } = env.server.services;
+        for (let i = 0; i < 20; i++) {
+            metering.bufferIncrementUsages(meteredActor, [
+                { usageType: 'kv:read', usageAmount: 1, costOverride: 1 },
+            ]);
+        }
+        await metering.flushBufferedUsages();
     });
 
     env.scenario('set a key on the storage reserve', async () => {
