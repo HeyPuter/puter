@@ -501,12 +501,24 @@ export const UNPUBLISHED_INTERNAL_EVENTS = [
         reason: 'Reports that a backing object was duplicated, for extensions that mirror it — the copied entry itself publishes as `add` through its own create dispatch.',
     },
     {
+        event: 'fs.copy.root',
+        reason: 'A node-local report of one copy call as a whole; each entry it makes publishes as `add`.',
+    },
+    {
         event: 'fs.create.shortcut',
         reason: 'A shortcut names another node, so the projection has to say whether `uid`/`path` describe the link or its target.',
     },
     {
         event: 'fs.create.symlink',
         reason: 'Same unresolved link-versus-target question as a shortcut.',
+    },
+    {
+        event: 'fs.read.file',
+        reason: 'A read changes nothing, and who reads a file is not for its other readers to know.',
+    },
+    {
+        event: 'fs.remove.root',
+        reason: 'A node-local report of one delete call as a whole; each entry it removes publishes as `remove`.',
     },
     {
         event: 'fs.storage.upload-progress',
