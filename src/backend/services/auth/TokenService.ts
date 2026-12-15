@@ -17,7 +17,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { createHash, createSecretKey, type KeyObject } from 'node:crypto';
+import {
+    createHash,
+    createPrivateKey,
+    createPublicKey,
+    createSecretKey,
+    type KeyObject,
+} from 'node:crypto';
 import jwt, { type SignOptions } from 'jsonwebtoken';
 import { PuterService } from '../types';
 
@@ -199,6 +205,19 @@ const SHIPPED_PLACEHOLDER_SECRETS = new Set([
     'dev-url-signature-secret-change-me',
 ]);
 
+/** Whether jsonwebtoken would read `secret` as a public or private key. */
+const parsesAsAsymmetricKey = (secret: string): boolean => {
+    for (const parse of [createPrivateKey, createPublicKey]) {
+        try {
+            parse(secret);
+            return true;
+        } catch {
+            // Not this kind of key.
+        }
+    }
+    return false;
+};
+
 export class TokenService extends PuterService {
     // Secrets are read straight from `this.config`, which is populated at
     // construction (before any onServerStart runs). They are deliberately NOT
@@ -211,7 +230,7 @@ export class TokenService extends PuterService {
         return this.config.jwt_secret_v2 ?? '';
     }
 
-    #keyV2: { secret: string; key: KeyObject } | undefined;
+    #keyV2: { secret: string; key: KeyObject | string } | undefined;
 
     /**
      * The v2 secret as a key object, rebuilt when the configured secret
@@ -225,7 +244,11 @@ export class TokenService extends PuterService {
         if (this.#keyV2?.secret !== secret) {
             this.#keyV2 = {
                 secret,
-                key: createSecretKey(Buffer.from(secret, 'utf8')),
+                // A secret that parses as an asymmetric key stays a string, so
+                // jsonwebtoken classifies it (and refuses HS256) as before.
+                key: parsesAsAsymmetricKey(secret)
+                    ? secret
+                    : createSecretKey(Buffer.from(secret, 'utf8')),
             };
         }
         return this.#keyV2.key;
