@@ -79,6 +79,10 @@ interface RowCacheHost {
     readWithTombstone: (
         key: string,
     ) => Promise<{ raw: string | null; tombstoned: boolean }>;
+    /** {@link readWithTombstone} for many keys, in one round trip. */
+    readManyWithTombstones: (
+        keys: string[],
+    ) => Promise<{ raw: Array<string | null>; tombstoned: Set<string> }>;
     writeUnlessDeleted: (
         keys: string[],
         write: () => Promise<void>,
@@ -155,12 +159,6 @@ export class RowCache<T extends object> {
         }
     }
 
-    /** One pipelined read; a miss is `null`. */
-    async readMany(keys: string[]): Promise<Array<T | null>> {
-        const values = await readCacheValues(this.host.redis(), keys);
-        return values.map((raw) => this.#parse(raw));
-    }
-
     /**
      * The row under `key`, else `load`ed and cached. `load` reads the primary
      * when asked to or when `key` is tombstoned. Concurrent replica loads of
@@ -219,8 +217,9 @@ export class RowCache<T extends object> {
 
     /**
      * Rows by `prop`, keyed by requested value for hits and by the row's own
-     * value for loads: one pipelined read, one `load` for the misses, a primary
-     * `load` for misses whose key is tombstoned, one pipelined backfill.
+     * value for loads. As {@link get} does per key: a tombstoned key is a miss
+     * read from the primary. Other misses are read from a replica and
+     * re-checked against tombstones before they are trusted.
      */
     async getMany<V>(
         prop: string,
@@ -231,16 +230,27 @@ export class RowCache<T extends object> {
         const unique = [...new Set(values)];
         if (unique.length === 0) return result;
 
-        const hits = await this.readMany(unique.map((v) => this.key(prop, v)));
-        const missing = unique.filter((value, i) => {
-            const hit = hits[i];
+        const keys = unique.map((v) => this.key(prop, v));
+        const cached = await this.host.readManyWithTombstones(keys);
+        const missing: V[] = [];
+        const deletedMisses: V[] = [];
+        unique.forEach((value, i) => {
+            if (cached.tombstoned.has(keys[i]!)) {
+                deletedMisses.push(value);
+                return;
+            }
+            const hit = this.#parse(cached.raw[i] ?? null);
             if (hit) result.set(value, hit);
-            return !hit;
+            else missing.push(value);
         });
-        if (missing.length === 0) return result;
+        if (missing.length === 0 && deletedMisses.length === 0) return result;
 
         const valueOf = (row: T) => (row as Record<string, unknown>)[prop] as V;
-        const rows = await load(missing, false);
+        const [rows, fromPrimary] = await Promise.all([
+            missing.length > 0 ? load(missing, false) : [],
+            deletedMisses.length > 0 ? load(deletedMisses, true) : [],
+        ]);
+        for (const row of fromPrimary) result.set(valueOf(row), row);
         const deleted = await this.host.tombstoned(
             rows.map((row) => this.key(prop, valueOf(row))),
         );
@@ -556,6 +566,8 @@ export const PuterStore = class PuterStore implements WithLifecycle {
                         await this.readCacheAndTombstones([key]);
                     return { raw: raw[0]!, tombstoned: tombstoned.size > 0 };
                 },
+                readManyWithTombstones: (keys) =>
+                    this.readCacheAndTombstones(keys),
                 writeUnlessDeleted: (keys, write) =>
                     this.writeCacheUnlessDeleted(keys, write),
             },

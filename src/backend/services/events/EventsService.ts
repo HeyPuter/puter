@@ -106,6 +106,7 @@ import {
 } from '../../stores/events/types.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import { parseKvNamespace } from '../../stores/systemKv/SystemKVStore.js';
+import type { UserRow } from '../../stores/user/UserStore.js';
 import {
     awaitLater,
     runWithConcurrencyLimit,
@@ -5334,11 +5335,12 @@ export class EventsService extends PuterService {
         if (rows.length === 0) return rows;
 
         const node = this.#eventDescriptor(context);
+        const deps = await this.#holdersReadTogether(rows);
         const identities = new Map<string, Promise<GrantIdentity | null>>();
         const decisions = new Map<string, Promise<boolean>>();
         const allowed = await Promise.all(
             rows.map((row) =>
-                this.#recheck(row, node, context.entry.uid, {
+                this.#recheck(row, node, context.entry.uid, deps, {
                     identities,
                     decisions,
                 }),
@@ -5351,6 +5353,7 @@ export class EventsService extends PuterService {
         row: DispatchSubscription,
         node: ResourceDescriptor,
         nodeUid: string,
+        deps: EventAclDeps,
         memo: {
             identities: Map<string, Promise<GrantIdentity | null>>;
             decisions: Map<string, Promise<boolean>>;
@@ -5359,7 +5362,7 @@ export class EventsService extends PuterService {
         const identityKey = `${row.holderUserId}|${row.appUid ?? ''}`;
         let identity = memo.identities.get(identityKey);
         if (!identity) {
-            identity = this.#grantIdentity(row);
+            identity = this.#grantIdentity(row, deps);
             memo.identities.set(identityKey, identity);
         }
         // An identity that cannot be resolved — a deleted app, a deleted user —
@@ -5382,7 +5385,7 @@ export class EventsService extends PuterService {
                 resolved.actor,
                 row.permission as AclMode,
                 node,
-                this.#aclDeps(),
+                deps,
             );
             memo.decisions.set(decisionKey, decision);
         }
@@ -5415,6 +5418,13 @@ export class EventsService extends PuterService {
     ): Promise<DispatchSubscription[]> {
         if (rows.length === 0) return rows;
 
+        const asking = rows.filter(
+            (row) =>
+                !privateEntry &&
+                (kvHandleFromSubject(row.subject) !== null ||
+                    isCrossAppKvRow(row.appUid, targetAppUid)),
+        );
+        const deps = await this.#holdersReadTogether(asking);
         const decisions = new Map<string, Promise<boolean>>();
         const served = await Promise.all(
             rows.map(async (row): Promise<DispatchSubscription | null> => {
@@ -5430,13 +5440,13 @@ export class EventsService extends PuterService {
                 if (shared)
                     return servedAtStanding(
                         row,
-                        await this.#kvShareStanding(row),
+                        await this.#kvShareStanding(row, deps),
                     );
                 if (!isCrossAppKvRow(row.appUid, targetAppUid)) return row;
                 const key = `${row.holderUserId}|${row.appUid ?? ''}`;
                 let decision = decisions.get(key);
                 if (!decision) {
-                    decision = this.#kvGrantHolds(row, targetAppUid);
+                    decision = this.#kvGrantHolds(row, targetAppUid, deps);
                     decisions.set(key, decision);
                 }
                 return (await decision) ? row : null;
@@ -5455,6 +5465,7 @@ export class EventsService extends PuterService {
      */
     async #kvShareStanding(
         row: DispatchSubscription,
+        deps: EventAclDeps = this.#aclDeps(),
     ): Promise<KvShareStanding> {
         const handle = kvHandleFromSubject(row.subject);
         if (handle === null) return 'revoked';
@@ -5465,7 +5476,7 @@ export class EventsService extends PuterService {
             if (!handleUsableBy(live, row.holderUserId)) return 'revoked';
             // Lifted by an unsuspend, so the row waits instead of ending.
             if (live.ownerSuspended) return 'unknown';
-            identity = await this.#resolveGrantIdentity(row);
+            identity = await this.#resolveGrantIdentity(row, deps);
         } catch {
             return 'unknown';
         }
@@ -5497,9 +5508,10 @@ export class EventsService extends PuterService {
     async #kvGrantHolds(
         row: SubscriptionGrant,
         targetAppUid: string,
+        deps: EventAclDeps = this.#aclDeps(),
     ): Promise<boolean> {
         try {
-            const actor = await resolveGrantActor(row, this.#aclDeps());
+            const actor = await resolveGrantActor(row, deps);
             if (!actor) return false;
             return (
                 (await crossAppKvDenial(
@@ -5519,9 +5531,10 @@ export class EventsService extends PuterService {
      */
     async #grantIdentity(
         row: DispatchSubscription,
+        deps: EventAclDeps,
     ): Promise<GrantIdentity | null> {
         try {
-            return await this.#resolveGrantIdentity(row);
+            return await this.#resolveGrantIdentity(row, deps);
         } catch {
             return null;
         }
@@ -5530,8 +5543,8 @@ export class EventsService extends PuterService {
     /** {@link #grantIdentity}, throwing when the lookup fails. */
     async #resolveGrantIdentity(
         row: DispatchSubscription,
+        deps: EventAclDeps = this.#aclDeps(),
     ): Promise<GrantIdentity | null> {
-        const deps = this.#aclDeps();
         const actor = await resolveGrantActor(row, deps);
         if (!actor) return null;
         return {
@@ -7867,6 +7880,30 @@ export class EventsService extends PuterService {
             getApp: (uid) => this.stores.app.getByUid(uid),
             getCacheGeneration: (uid) =>
                 this.stores.permission.getCacheGeneration(uid),
+        };
+    }
+
+    /**
+     * ACL lookups for one event's rows, with their holders read in one batch
+     * instead of one read per row. A holder the batch misses is read the usual
+     * way, which can fall back to the primary.
+     */
+    async #holdersReadTogether(
+        rows: SubscriptionGrant[],
+    ): Promise<EventAclDeps> {
+        const deps = this.#aclDeps();
+        const ids = [...new Set(rows.map((row) => row.holderUserId))];
+        if (ids.length < 2) return deps;
+        let holders: Map<number, UserRow>;
+        try {
+            holders = await this.stores.user.getByIds(ids);
+        } catch {
+            return deps;
+        }
+        return {
+            ...deps,
+            getUser: async (userId) =>
+                holders.get(userId) ?? (await deps.getUser(userId)),
         };
     }
 
