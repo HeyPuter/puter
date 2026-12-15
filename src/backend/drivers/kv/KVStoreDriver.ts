@@ -848,7 +848,7 @@ export class KVStoreDriver extends PuterDriver {
      * Bill the caller for what the call consumed. A holder's call through a
      * handle also spends it from its budgets, past the unit admission took.
      */
-    #meter(opts: DriverKvOpts, usage: KVUsage): void {
+    async #meter(opts: DriverKvOpts, usage: KVUsage): Promise<void> {
         const budget = opts.handleBudget;
         if (budget) {
             const units = Math.ceil(
@@ -873,10 +873,12 @@ export class KVStoreDriver extends PuterDriver {
                     usageType,
                     usageAmount: amount,
                     costOverride: KV_COSTS[usageType] * amount,
+                    count: 1,
                 },
             ]);
         // A KV call costs a fraction of a microcent, so its usage is buffered
-        // with the actor's other usage and written once per flush.
+        // with the actor's other usage and written once per flush. Waits only
+        // while the buffer is full.
         const usages = [
             ...(usage.read > 0 ? usageOf('kv:read', usage.read) : []),
             ...(usage.cachedRead > 0
@@ -884,7 +886,8 @@ export class KVStoreDriver extends PuterDriver {
                 : []),
             ...(usage.write > 0 ? usageOf('kv:write', usage.write) : []),
         ];
-        if (usages.length > 0) metering.bufferIncrementUsages(actor, usages);
+        if (usages.length > 0)
+            await metering.bufferIncrementUsages(actor, usages);
     }
 
     /**
@@ -906,7 +909,7 @@ export class KVStoreDriver extends PuterDriver {
         const { res, usage } = await this.#inRegion(opts, [key], () =>
             call(this.#storeKey(key, opts), opts),
         );
-        this.#meter(opts, usage);
+        await this.#meter(opts, usage);
         return { res, opts };
     }
 
@@ -940,7 +943,7 @@ export class KVStoreDriver extends PuterDriver {
                     opts,
                 ),
             );
-            this.#meter(opts, usage);
+            await this.#meter(opts, usage);
             return res;
         }
 
@@ -948,7 +951,7 @@ export class KVStoreDriver extends PuterDriver {
         const { res, usage } = await this.#inRegion(opts, [coerced], () =>
             this.stores.kv.get({ key: this.#storeKey(coerced, opts) }, opts),
         );
-        this.#meter(opts, usage);
+        await this.#meter(opts, usage);
         return res;
     }
 
@@ -983,7 +986,7 @@ export class KVStoreDriver extends PuterDriver {
                 opts,
             ),
         );
-        this.#meter(opts, usage);
+        await this.#meter(opts, usage);
         return res;
     }
 
@@ -1049,7 +1052,7 @@ export class KVStoreDriver extends PuterDriver {
                     opts,
                 ),
         );
-        this.#meter(opts, usage);
+        await this.#meter(opts, usage);
         return res;
     }
 
@@ -1125,7 +1128,7 @@ export class KVStoreDriver extends PuterDriver {
             },
             opts,
         );
-        this.#meter(opts, usage);
+        await this.#meter(opts, usage);
         if (!listing) return res;
         return this.#foreignResult(res as KvListResult, args.as, listing);
     }
@@ -1133,7 +1136,7 @@ export class KVStoreDriver extends PuterDriver {
     async flush(args: { optConfig?: KvOptConfig }): Promise<boolean> {
         const opts = await this.#opts('flush', args);
         const { res, usage } = await this.stores.kv.flush(opts);
-        this.#meter(opts, usage);
+        await this.#meter(opts, usage);
         return res;
     }
 

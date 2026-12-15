@@ -824,6 +824,25 @@ type ScriptRunner = {
 export class IncrNotAppliedError extends Error {}
 
 /**
+ * Whether the store answered a write with a refusal on its only attempt: a 4xx
+ * is never applied. A timeout, a 5xx or a retried request may have been.
+ */
+const isRefusedUnapplied = (error: unknown): boolean => {
+    const meta = (
+        error as {
+            $metadata?: { httpStatusCode?: number; attempts?: number };
+        } | null
+    )?.$metadata;
+    const status = meta?.httpStatusCode;
+    return (
+        status !== undefined &&
+        status >= 400 &&
+        status < 500 &&
+        (meta?.attempts ?? 1) <= 1
+    );
+};
+
+/**
  * Absorbs metering counter increments in the cache and writes each counter
  * onward once per cycle instead of once per call.
  *
@@ -927,7 +946,11 @@ export class MeteringBufferStore extends PuterStore {
             try {
                 ({ res } = await this.#writeThrough(input));
             } catch (writeError) {
-                if (!buffered && isRedisUnavailable(e)) {
+                if (
+                    !buffered &&
+                    isRedisUnavailable(e) &&
+                    isRefusedUnapplied(writeError)
+                ) {
                     throw new IncrNotAppliedError(
                         (writeError as Error).message,
                         { cause: writeError },

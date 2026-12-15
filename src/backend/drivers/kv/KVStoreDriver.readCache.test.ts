@@ -86,6 +86,7 @@ describe('KVStoreDriver read-cache metering', () => {
                 usageType: 'kv:read:cached',
                 usageAmount: units,
                 costOverride: KV_COSTS['kv:read:cached'] * units,
+                count: 1,
             },
         ]);
     });

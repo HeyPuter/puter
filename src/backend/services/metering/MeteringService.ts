@@ -119,16 +119,26 @@ type UsageWriteResult = {
     detail: Promise<FlatUsageDetail>;
 };
 
-/** One buffered usage type's sums; `count` is the increments folded in. */
+/**
+ * One buffered usage type's sums. `count` sums the calls of callers that count
+ * them (`UsageInput.count`); without one the type counts once per flush.
+ */
 type BufferedAmount = {
     units: number;
     cost: number;
     storageReserveCost: number;
-    count: number;
+    count?: number;
 };
 
-/** An actor-and-app's buffered usage, with the actor it settles against. */
-type UsageBucket = { actor: Actor; amounts: Map<string, BufferedAmount> };
+/**
+ * An actor-and-app's buffered usage for one month, with the actor it settles
+ * against. The month is the one the usage happened in, not the flush's.
+ */
+type UsageBucket = {
+    actor: Actor;
+    month: string;
+    amounts: Map<string, BufferedAmount>;
+};
 
 /** The actor's total was not written, so none of the batch landed. */
 class UsageNotRecordedError extends Error {}
@@ -204,16 +214,15 @@ function addBufferedAmount(
     usageType: string,
     { units, cost, storageReserveCost, count }: BufferedAmount,
 ): void {
-    const amount = amounts.get(usageType) ?? {
+    const amount: BufferedAmount = amounts.get(usageType) ?? {
         units: 0,
         cost: 0,
         storageReserveCost: 0,
-        count: 0,
     };
     amount.units += units;
     amount.cost += cost;
     amount.storageReserveCost += storageReserveCost;
-    amount.count += count;
+    if (count !== undefined) amount.count = (amount.count ?? 0) + count;
     amounts.set(usageType, amount);
 }
 
@@ -223,7 +232,7 @@ const usagesOfBuffered = (amounts: Map<string, BufferedAmount>): UsageInput[] =>
             usageType,
             usageAmount: units,
             costOverride: cost,
-            count,
+            ...(count !== undefined ? { count } : {}),
             ...(storageReserveCost > 0 ? { storageReserveCost } : {}),
         }),
     );
@@ -374,6 +383,7 @@ export class MeteringService extends PuterService {
      * without warning takes at most this much unbilled usage with it.
      */
     static USAGE_BUFFER_FLUSH_MS = 1_000;
+    /** New buckets held at once; buckets kept for a retry may double it. */
     static USAGE_BUFFER_LIMIT = 5_000;
 
     /** Buffered increments that start a flush before the interval is up. */
@@ -526,6 +536,9 @@ export class MeteringService extends PuterService {
     /** Increments added since the last flush took the buffer. */
     #bufferedIncrements = 0;
 
+    /** A flush was asked for while one ran; start the next when it ends. */
+    #flushAgain = false;
+
     /** The flush cycle currently running, so ticks join it instead of stacking. */
     private usageFlushInFlight: Promise<void> | null = null;
 
@@ -609,6 +622,15 @@ export class MeteringService extends PuterService {
         // when the listener was severed. Stores and clients are still up;
         // the buffer store flushes this right after.
         await this.#drainUsageBuffer();
+        if (this.usageBuffer.size > 0) {
+            this.clients.alarm.create(
+                'metering_usage_unwritten_at_shutdown',
+                'Buffered usage could not be written before shutdown and is lost',
+                { buckets: this.usageBuffer.size },
+                'info',
+                { channel: 'billing' },
+            );
+        }
     }
 
     /**
@@ -739,24 +761,31 @@ export class MeteringService extends PuterService {
         actor: Actor,
         usages: UsageInput[],
     ): Promise<UsageByType> {
-        return this.#incrementUsages(actor, usages, false);
+        return this.#incrementUsages(actor, usages);
     }
 
     /**
      * `rethrowUnrecorded` hands a batch none of which landed back to the
-     * caller, which may retry it without counting anything twice.
+     * caller, which may retry it without counting anything twice. `month` is
+     * the one the usage happened in, when that was before this call.
      */
     async #incrementUsages(
         actor: Actor,
         usages: UsageInput[],
-        rethrowUnrecorded: boolean,
+        {
+            rethrowUnrecorded = false,
+            month,
+        }: {
+            rethrowUnrecorded?: boolean;
+            month?: string;
+        } = {},
     ): Promise<UsageByType> {
         try {
             if (!usages || usages.length === 0 || !actor)
                 return { total: 0 } as UsageByType;
             if (isSystemActor(actor)) return { total: 0 } as UsageByType;
 
-            const currentMonth = this.monthYearString();
+            const currentMonth = month ?? this.monthYearString();
             const byType: Record<
                 string,
                 { units: number; cost: number; count: number }
@@ -1315,12 +1344,16 @@ export class MeteringService extends PuterService {
      * one this call has not applied yet; use `batchIncrementUsages` where the
      * answer gates what happens next.
      *
-     * Per-type `count` counts the increments folded in. Units and cost are
-     * exact. A full buffer writes a new actor's usage directly instead.
+     * Units and cost are exact. Per-type `count` sums `UsageInput.count` where
+     * the caller gives one, and is one per flush where it doesn't.
+     *
+     * The buffer holds at most `USAGE_BUFFER_LIMIT` buckets of new usage. Past
+     * that the returned promise waits for a flush to make room; a caller that
+     * must not hold memory meanwhile awaits it.
      */
-    bufferIncrementUsages(actor: Actor, usages: UsageInput[]): void {
-        if (!usages?.length || !actor?.user?.uuid) return;
-        if (isSystemActor(actor)) return;
+    bufferIncrementUsages(actor: Actor, usages: UsageInput[]): Promise<void> {
+        if (!usages?.length || !actor?.user?.uuid) return Promise.resolve();
+        if (isSystemActor(actor)) return Promise.resolve();
 
         const amounts = new Map<string, BufferedAmount>();
         for (const {
@@ -1343,50 +1376,60 @@ export class MeteringService extends PuterService {
                     storageReserveCost,
                     cost,
                 ),
-                count: countOf(count),
+                ...(count !== undefined ? { count: countOf(count) } : {}),
             });
         }
-        if (amounts.size === 0) return;
+        if (amounts.size === 0) return Promise.resolve();
 
-        this.#holdUsage({ actor, amounts });
-
+        const bucket = { actor, month: this.monthYearString(), amounts };
+        if (!this.#holdUsage(bucket)) return this.#holdWhenRoom(bucket);
         if (
             this.usageBuffer.size >= MeteringService.USAGE_BUFFER_LIMIT ||
             this.#bufferedIncrements >=
                 MeteringService.USAGE_BUFFER_INCREMENT_LIMIT
         ) {
-            this.flushBufferedUsages().catch((e) => {
-                console.error('[metering] usage buffer flush failed', e);
-            });
+            void this.#flushQuietly();
         }
+        return Promise.resolve();
     }
 
-    /** Merge into the buffer, or write directly when a new bucket won't fit. */
-    #holdUsage({ actor, amounts }: UsageBucket): void {
-        const key = `${actor.user.uuid}:${actor.effectiveApp?.uid ?? GLOBAL_APP_KEY}`;
+    /**
+     * Merge into the buffer. False when the bucket is new and the buffer is
+     * full, unless `requeue`: a bucket a flush took and could not write.
+     */
+    #holdUsage(
+        { actor, month, amounts }: UsageBucket,
+        requeue = false,
+    ): boolean {
+        const key = `${actor.user.uuid}:${actor.effectiveApp?.uid ?? GLOBAL_APP_KEY}:${month}`;
         let bucket = this.usageBuffer.get(key);
         if (!bucket) {
-            if (this.usageBuffer.size >= MeteringService.USAGE_BUFFER_LIMIT) {
-                void this.#writeDirect(actor, amounts);
-                return;
+            if (
+                !requeue &&
+                this.usageBuffer.size >= MeteringService.USAGE_BUFFER_LIMIT
+            ) {
+                return false;
             }
-            bucket = { actor, amounts: new Map() };
+            bucket = { actor, month, amounts: new Map() };
             this.usageBuffer.set(key, bucket);
         }
         for (const [usageType, amount] of amounts) {
             addBufferedAmount(bucket.amounts, usageType, amount);
-            this.#bufferedIncrements += amount.count;
+            this.#bufferedIncrements += amount.count ?? 1;
         }
+        return true;
     }
 
-    async #writeDirect(
-        actor: Actor,
-        amounts: Map<string, BufferedAmount>,
-    ): Promise<void> {
+    /** Wait for flushes until the bucket fits. A flush empties the buffer. */
+    async #holdWhenRoom(bucket: UsageBucket): Promise<void> {
+        while (!this.#holdUsage(bucket)) await this.#flushQuietly();
+    }
+
+    async #flushQuietly(): Promise<void> {
         try {
-            await this.batchIncrementUsages(actor, usagesOfBuffered(amounts));
+            await this.flushBufferedUsages();
         } catch (e) {
-            console.error('[metering] direct usage write failed', e);
+            console.error('[metering] usage buffer flush failed', e);
         }
     }
 
@@ -1401,12 +1444,14 @@ export class MeteringService extends PuterService {
      * read. Releasing all of them into the same tick is how a flush turns into
      * a latency spike for everything else sharing those connections.
      *
-     * A cycle already running is joined rather than doubled — a flush slower
-     * than the interval would otherwise have every subsequent tick pile another
-     * fan-out on top of it.
+     * A call while a cycle runs joins it, and the next cycle starts as soon as
+     * it ends rather than on the next tick.
      */
     flushBufferedUsages(): Promise<void> {
-        if (this.usageFlushInFlight) return this.usageFlushInFlight;
+        if (this.usageFlushInFlight) {
+            this.#flushAgain = true;
+            return this.usageFlushInFlight;
+        }
         if (this.usageBuffer.size === 0) return Promise.resolve();
 
         const buckets = [...this.usageBuffer.values()];
@@ -1422,12 +1467,12 @@ export class MeteringService extends PuterService {
                     await this.#incrementUsages(
                         bucket.actor,
                         usagesOfBuffered(bucket.amounts),
-                        true,
+                        { rethrowUnrecorded: true, month: bucket.month },
                     );
                 } catch (e) {
                     if (!(e instanceof UsageNotRecordedError)) throw e;
                     kept++;
-                    this.#holdUsage(bucket);
+                    this.#holdUsage(bucket, true);
                 }
             },
         )
@@ -1440,6 +1485,11 @@ export class MeteringService extends PuterService {
             })
             .finally(() => {
                 this.usageFlushInFlight = null;
+                const again = this.#flushAgain;
+                this.#flushAgain = false;
+                if (again && this.usageBuffer.size > 0) {
+                    void this.#flushQuietly();
+                }
             });
 
         return this.usageFlushInFlight;
