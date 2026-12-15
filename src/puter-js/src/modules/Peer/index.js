@@ -51,8 +51,7 @@ export class PeerModule extends PuterModule {
         // Credentials belong to whoever pays for them on one API origin, so a
         // change of either drops the cached servers, a previous failure and the
         // shared load in flight.
-        const payer = options.turnGrant ? `grant:${options.turnGrant}` : `session:${this.authToken ?? ''}`;
-        const source = `${this.APIOrigin} ${payer}`;
+        const source = this.#turnSourceFor(options);
         if ( source !== this.#turnSource ) {
             this.#turnSource = source;
             this.#turnServers = undefined;
@@ -73,6 +72,28 @@ export class PeerModule extends PuterModule {
         } finally {
             if ( this.#turnLoad?.promise === promise ) this.#turnLoad = undefined;
         }
+    }
+
+    /** @param {{ turnGrant?: string }} options */
+    #turnSourceFor (options) {
+        const payer = options.turnGrant ? `grant:${options.turnGrant}` : `session:${this.authToken ?? ''}`;
+        return `${this.APIOrigin} ${payer}`;
+    }
+
+    /**
+     * Whether `source` is still the one to cache for. A sign-in change while
+     * its load was out forgets the source, since the reply may be for the
+     * new sign-in.
+     *
+     * @param {{ turnGrant?: string }} options
+     * @param {string} source
+     */
+    #turnCurrent (options, source) {
+        if ( this.#turnSource !== source ) return false;
+        if ( this.#turnSourceFor(options) === source ) return true;
+        this.#turnSource = undefined;
+        this.#turnServers = undefined;
+        return false;
     }
 
     /**
@@ -99,7 +120,7 @@ export class PeerModule extends PuterModule {
                 });
 
             if ( ! response.ok ) {
-                if ( this.#turnSource === source ) this.#turnFailed = true;
+                if ( this.#turnCurrent(options, source) ) this.#turnFailed = true;
                 return undefined;
             }
 
@@ -107,7 +128,7 @@ export class PeerModule extends PuterModule {
             // Loads for two sources can overlap, and the cache holds one. The
             // credentials are still returned to whoever asked for them; only
             // the source that is current now gets to cache.
-            if ( this.#turnSource === source ) {
+            if ( this.#turnCurrent(options, source) ) {
                 this.#turnServers = iceServers;
                 this.#turnTTL = ttl;
                 this.#turnStartedAt = Date.now();
@@ -116,7 +137,7 @@ export class PeerModule extends PuterModule {
         } catch {
             // Relays are an optimisation, not a requirement: an unreachable
             // endpoint or an unreadable reply leaves the fallback to serve.
-            if ( this.#turnSource === source ) this.#turnFailed = true;
+            if ( this.#turnCurrent(options, source) ) this.#turnFailed = true;
             return undefined;
         }
     }

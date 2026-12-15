@@ -189,6 +189,27 @@ describe('puter.peer.serve', () => {
             .toEqual(['Bearer other-token', 'Bearer session-token']);
     });
 
+    it('keeps no relays from a load the signed-in user changed under', async () => {
+        let release;
+        const held = new Promise(resolve => {
+            release = resolve;
+        });
+        routes['/peer/generate-turn'] = async () => {
+            await held;
+            return { body: { iceServers: TURN, ttl: 3600 } };
+        };
+        const first = peer.ensureTurnRelays();
+        for ( let i = 0; i < 500 && requests.length === 0; i++ ) {
+            await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        sdk.authToken = 'other-token';
+        release();
+        expect(await first).toEqual(TURN);
+        sdk.authToken = 'session-token';
+        await peer.ensureTurnRelays();
+        expect(sent('/peer/generate-turn')).toHaveLength(2);
+    });
+
     it('asks for relays again after the signed-in user changes', async () => {
         expect(await peer.ensureTurnRelays()).toEqual(TURN);
         sdk.authToken = 'other-token';
