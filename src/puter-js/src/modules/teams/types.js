@@ -84,4 +84,13 @@
  * @property {string} createdAt When it happened, in `YYYY-MM-DDTHH:MM:SSZ` format.
  */
 
+/**
+ * Something the signed-in user did, for `Teams.reportActivity()`.
+ *
+ * @typedef {Object} TeamActivityEvent
+ * @property {string} action Lowercase words joined by dots or underscores, at most 64 characters, such as `board.opened`.
+ * @property {{ type: string, id?: string | null, name?: string | null } | null} [target] What it was done to.
+ * @property {Record<string, unknown> | null} [details] At most 4096 bytes of JSON.
+ */
+
 export {};

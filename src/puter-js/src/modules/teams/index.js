@@ -6,11 +6,13 @@ import { deleteMemberAccount } from './deleteMemberAccount.js';
 import { disableMember } from './disableMember.js';
 import { enableMember } from './enableMember.js';
 import { get } from './get.js';
+import { ActivityQueue } from './lib/activityQueue.js';
 import { list } from './list.js';
 import { listAudit } from './listAudit.js';
 import { listDirectory } from './listDirectory.js';
 import { listMembers } from './listMembers.js';
 import { listOwnAudit } from './listOwnAudit.js';
+import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
@@ -25,14 +27,15 @@ const METHODS = [
     'create', 'list', 'get', 'update', 'delete',
     'listMembers', 'createMember', 'resendActivation',
     'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount',
-    'listAudit', 'listOwnAudit', 'listDirectory',
+    'listAudit', 'listOwnAudit', 'listDirectory', 'reportActivity',
 ];
 
 /**
  * The `puter.teams` module. The public surface (`list`, `listMembers`,
  * `listDirectory`) is read-only; team administration — creating teams,
  * provisioning and suspending accounts — only an account's own session can
- * call, so those methods are omitted from the public types below.
+ * call, and `reportActivity` is limited to apps the deployment allows, so those
+ * methods are omitted from the public types below.
  *
  * Every method takes a team `uid`, never a handle: a handle is a mutable
  * label that deleting the team releases, so a stored one can later resolve
@@ -65,10 +68,12 @@ export class TeamsModule extends PuterModule {
     listAudit = listAudit;
     listOwnAudit = listOwnAudit;
     listDirectory = listDirectory;
+    reportActivity = reportActivity;
 
     /** @param {Puter} puter */
     constructor (puter) {
         super(puter);
+        this.activityQueue = new ActivityQueue(puter);
 
         const methods = /** @type {Record<string, (...args: unknown[]) => unknown>} */ (
             /** @type {unknown} */ (this)
@@ -81,18 +86,18 @@ export class TeamsModule extends PuterModule {
 
 /**
  * The public face of the module: derived from the class, with the internal
- * `puter` handle, the legacy `authToken` accessor, and every administration
- * method omitted — those need the account's own session. `list`,
- * `listMembers`, and `listDirectory` are what remains.
+ * `puter` handle and queue, the legacy `authToken` accessor, and every method
+ * most callers can't use omitted. `list`, `listMembers`, and `listDirectory`
+ * are what remains.
  *
  * @typedef {import('../../lib/types.js').OmitMembers<
  *     typeof TeamsModule,
- *     'puter' | 'authToken'
+ *     'puter' | 'authToken' | 'activityQueue'
  *     | 'create' | 'get' | 'update' | 'delete'
  *     | 'createMember' | 'resendActivation'
  *     | 'disableMember' | 'enableMember' | 'resetPassword' | 'resetTwoFactor'
  *     | 'deleteMemberAccount'
- *     | 'listAudit' | 'listOwnAudit'
+ *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
  * >} TeamsConstructor
  */
 
