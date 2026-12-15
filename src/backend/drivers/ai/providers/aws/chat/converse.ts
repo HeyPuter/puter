@@ -31,10 +31,7 @@ import {
 import type { ChatCompletionCreateParamsBase } from 'openai/resources/chat/completions';
 import type { DocumentType } from '@smithy/types';
 import { HttpError } from '../../../../../core/http/HttpError.js';
-import {
-    malformedUpstreamResponse,
-    UpstreamResponseError,
-} from '../../../../util/upstreamErrors.js';
+import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
 import { parseDataUri } from '../../../interfaces/chat/utils/mediaParts.js';
 import { SDK_TIMEOUT_MS } from '../../../interfaces/chat/utils/sdkClient.js';
 import { sendWithDeadline } from '../sendWithDeadline.js';
@@ -69,6 +66,19 @@ const usage = (value?: TokenUsage) => {
     };
 };
 
+// A tool result given as text parts is sent as their text, not as JSON.
+const toolResultText = (content: unknown): string => {
+    if (typeof content === 'string') return content;
+    if (
+        Array.isArray(content) &&
+        content.every(
+            (part) => part?.type === 'text' && typeof part.text === 'string',
+        )
+    )
+        return content.map((part) => part.text).join('');
+    return JSON.stringify(content);
+};
+
 function request(params: ChatCompletionCreateParamsBase): ConverseCommandInput {
     const system: NonNullable<ConverseCommandInput['system']> = [];
     const messages: Message[] = [];
@@ -83,14 +93,7 @@ function request(params: ChatCompletionCreateParamsBase): ConverseCommandInput {
             content.push({
                 toolResult: {
                     toolUseId: message.tool_call_id,
-                    content: [
-                        {
-                            text:
-                                typeof message.content === 'string'
-                                    ? message.content
-                                    : JSON.stringify(message.content),
-                        },
-                    ],
+                    content: [{ text: toolResultText(message.content) }],
                 },
             });
         } else {
@@ -98,7 +101,13 @@ function request(params: ChatCompletionCreateParamsBase): ConverseCommandInput {
                 typeof message.content === 'string'
                     ? [{ type: 'text' as const, text: message.content }]
                     : (message.content ?? []);
+            if (!Array.isArray(parts))
+                throw badRequest(
+                    'Message content must be a string or an array of parts',
+                );
             for (const part of parts) {
+                if (!part || typeof part !== 'object')
+                    throw badRequest('Message content parts must be objects');
                 if (part.type === 'text') {
                     if (
                         message.role === 'system' ||
@@ -107,7 +116,9 @@ function request(params: ChatCompletionCreateParamsBase): ConverseCommandInput {
                         system.push({ text: part.text });
                     else if (part.text) content.push({ text: part.text });
                 } else if (part.type === 'image_url') {
-                    const data = parseDataUri(part.image_url.url);
+                    const url = part.image_url?.url;
+                    const data =
+                        typeof url === 'string' ? parseDataUri(url) : null;
                     const format = data?.mimeType.replace('image/', '');
                     if (
                         !data?.base64 ||
@@ -135,8 +146,11 @@ function request(params: ChatCompletionCreateParamsBase): ConverseCommandInput {
                 }
             }
             if (message.role === 'assistant') {
-                for (const call of message.tool_calls ?? []) {
-                    if (call.type !== 'function')
+                const calls = message.tool_calls ?? [];
+                if (!Array.isArray(calls))
+                    throw badRequest('tool_calls must be an array');
+                for (const call of calls) {
+                    if (call?.type !== 'function')
                         throw badRequest('Bedrock supports function tools');
                     let input;
                     try {
@@ -221,23 +235,6 @@ async function* streamChunks(events: AsyncIterable<ConverseStreamOutput>) {
     let metered = false;
     try {
         for await (const event of events) {
-            const exception = Object.keys(event).find((key) =>
-                key.endsWith('Exception'),
-            );
-            if (exception) {
-                const status =
-                    exception === 'throttlingException'
-                        ? 429
-                        : exception === 'validationException'
-                          ? 400
-                          : 502;
-                throw new UpstreamResponseError(
-                    'Bedrock stream failed',
-                    status,
-                    'bedrock',
-                    exception,
-                );
-            }
             if (event.contentBlockStart?.start?.toolUse) {
                 const call = event.contentBlockStart.start.toolUse;
                 yield {

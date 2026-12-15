@@ -76,4 +76,33 @@ describe('Bedrock transport', () => {
         const error = new Error('connection closed');
         expect(() => rethrowBedrockError(error)).toThrow(error);
     });
+    it.each([
+        ['ThrottlingException', 'client', 429],
+        ['ValidationException', 'client', 400],
+        ['ModelStreamErrorException', 'client', 502],
+        ['InternalServerException', 'server', 502],
+        ['somethingNewException', undefined, 502],
+    ])('maps the stream exception %s without its message', (name, fault, status) => {
+        const error = Object.assign(new Error('private detail'), {
+            name,
+            ...(fault ? { $fault: fault, $metadata: {} } : {}),
+        });
+        let thrown: unknown;
+        try {
+            rethrowBedrockError(error);
+        } catch (e) {
+            thrown = e;
+        }
+        expect(thrown).toMatchObject({ status, code: name });
+        expect(String((thrown as Error).message)).not.toContain('private');
+    });
+    it('maps an undecodable event stream on a 200 response to 502', () => {
+        expect(() =>
+            rethrowBedrockError(
+                Object.assign(new Error('Truncated event message received.'), {
+                    $metadata: { httpStatusCode: 200 },
+                }),
+            ),
+        ).toThrow(expect.objectContaining({ status: 502 }));
+    });
 });

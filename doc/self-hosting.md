@@ -426,10 +426,6 @@ the key was generated. The region defaults to `us-east-1`.
     "bedrock": {
         "apiKey": "YOUR_BEDROCK_API_KEY",
         "region": "eu-north-1"
-    },
-    "bedrock-image-generation": {
-        "apiKey": "YOUR_US_WEST_2_BEDROCK_API_KEY",
-        "region": "us-west-2"
     }
 }
 ```
@@ -453,17 +449,10 @@ needs access to its inference profile and destination foundation models.
 Creating an API key doesn't grant these permissions. See
 [AWS's inference prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html).
 
-Image generation supports Stable Image Core, Stable Image Ultra, and Stable
-Diffusion 3.5 Large in `us-west-2`. Use
-`model: 'bedrock:stability.stable-image-core-v1:1'` with
-[`puter.ai.txt2img()`](https://docs.puter.com/AI/txt2img/). The image-specific
-config overrides the shared Bedrock config. With only a shared config, image
-models are offered when its region is `us-west-2`. A short-term key generated
-in another region can't authenticate image requests there.
+Bedrock serves chat only. Image generation uses the other image providers.
 
 Live provider tests are opt-in. Set `PUTER_TEST_AI_BEDROCK_API_KEY` and
-`PUTER_TEST_AI_BEDROCK_REGION` for chat, or
-`PUTER_TEST_AI_BEDROCK_IMAGE_API_KEY` for an image key in `us-west-2`.
+`PUTER_TEST_AI_BEDROCK_REGION`.
 
 ### Per-user storage quota
 

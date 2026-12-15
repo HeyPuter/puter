@@ -387,6 +387,8 @@ The `usageDetails.serviceSpeed` field reports the served speed. Billing uses the
 
 Select Bedrock with `provider: 'bedrock'` or a model ID such as `bedrock:amazon.nova-micro-v1:0`. Available models include Nova Micro, Nova Lite, Nova Pro, Claude Haiku 4.5, and Claude Sonnet 4.5. These models support text, streaming, and function tools. Nova Lite, Nova Pro, and the Claude models also accept PNG, JPEG, GIF, and WebP images. Each request accepts up to 20 images, each at most 3.75 MiB.
 
+A Bedrock model ID, such as `bedrock:anthropic.claude-haiku-4-5-20251001-v1:0`, starts the request on Bedrock. With `fallback` on, a Claude Haiku 4.5 request that Bedrock can't serve is answered by Anthropic instead, and you're billed at Anthropic's rate. The answer then has the format Anthropic returns for that model. See [Providers](#providers). Plain model names, such as `claude-haiku-4-5`, go to Anthropic first.
+
 The supported sampling options are `temperature` and `top_p`. Use `stopSequences` for stop strings and `tool_choice` to choose automatic, required, named, or disabled function tools. Bedrock models use standard service speed. Claude-specific thinking, caching, server tools, and compaction options aren't forwarded on Bedrock routes.
 
 ### OpenAI models

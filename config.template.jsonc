@@ -511,8 +511,6 @@
         },
 
         // ─ Image generation ─
-        // Stability image models require us-west-2 and a key valid there.
-        "bedrock-image-generation": { "apiKey": "", "region": "us-west-2" },
         "openai-image-generation": { "apiKey": "" },
         "gemini-image-generation": { "apiKey": "" },
         "together-image-generation": { "apiKey": "" },

@@ -27,7 +27,6 @@
 import { Readable } from 'node:stream';
 
 import { PollyClient } from '@aws-sdk/client-polly';
-import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { TextractClient } from '@aws-sdk/client-textract';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -99,7 +98,6 @@ const TARGETS: Target[] = [
         driver: 'aiImage',
         method: 'generate',
         providers: [
-            'bedrock-image-generation',
             'byteplus-image-generation',
             'cloudflare-image-generation',
             'gemini-image-generation',
@@ -585,7 +583,6 @@ const aws = {
     aws: { access_key: 'AKIAFUZZ', secret_key: 'x', region: 'us-west-2' },
 };
 const providers = {
-    'bedrock-image-generation': { ...key, region: 'us-west-2' },
     openai: key,
     'openai-completion': key,
     gemini: key,
@@ -622,7 +619,6 @@ beforeAll(async () => {
         });
     };
     vi.spyOn(PollyClient.prototype, 'send').mockImplementation(refuse);
-    vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockImplementation(refuse);
     vi.spyOn(TextractClient.prototype, 'send').mockImplementation(refuse);
     server = await setupTestServer({
         providers,

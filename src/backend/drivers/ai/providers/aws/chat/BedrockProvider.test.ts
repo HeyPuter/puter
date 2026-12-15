@@ -16,6 +16,7 @@ import {
 } from 'vitest';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { ChatCompletionDriver } from '../../../interfaces/chat/ChatCompletionDriver.js';
+import { clearUnhealthyRoutes } from '../../../interfaces/chat/utils/providerHealth.js';
 import { AIChatStream } from '../../../interfaces/chat/utils/Streaming.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { BedrockProvider } from './BedrockProvider.js';
@@ -66,13 +67,48 @@ describe('Bedrock chat', () => {
 
     it.each(['truncated', 'throttled', 'sdk-error'])('rejects a failed stream: %s', async (kind) => {
         async function* events() {
-            if (kind === 'throttled') yield { throttlingException: { message: 'private' } };
+            if (kind === 'throttled') throw Object.assign(new Error('private'), { name: 'ThrottlingException', $fault: 'client', $metadata: {} });
             if (kind === 'sdk-error') throw Object.assign(new Error('private'), { $metadata: { httpStatusCode: 503 } });
         }
         vi.mocked(BedrockRuntimeClient.prototype.send).mockResolvedValueOnce({ stream: events() } as never);
         const result = await complete(new BedrockProvider(config, server.services.metering), { stream: true });
         const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
         await expect(result.init_chat_stream!({ chatStream: new AIChatStream({ stream: sink }) })).rejects.toBeDefined();
+    });
+
+    it('reports an exception inside a stream with its status and without its message', async () => {
+        async function* events() {
+            yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Hi' } } };
+            throw Object.assign(new Error('private'), { name: 'ThrottlingException', $fault: 'client', $metadata: {} });
+        }
+        vi.mocked(BedrockRuntimeClient.prototype.send).mockResolvedValueOnce({ stream: events() } as never);
+        const result = await complete(new BedrockProvider(config, server.services.metering), { stream: true });
+        const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+        const failure = await result.init_chat_stream!({ chatStream: new AIChatStream({ stream: sink }) }).catch((e: unknown) => e);
+        expect(failure).toMatchObject({ status: 429, code: 'ThrottlingException' });
+        expect((failure as Error).message).not.toContain('private');
+    });
+
+    it.each([
+        ['tool_calls that are not an array', [{ role: 'assistant', content: 'Hi', tool_calls: false }, { role: 'user', content: 'Hi' }]],
+        ['an image part without a URL', [{ role: 'user', content: [{ type: 'image_url' }] }]],
+        ['tool_calls given as an object', [{ role: 'assistant', content: 'Hi', tool_calls: { id: 'call_1' } }, { role: 'user', content: 'Hi' }]],
+        ['a null tool call', [{ role: 'assistant', content: 'Hi', tool_calls: [null] }, { role: 'user', content: 'Hi' }]],
+    ])('rejects %s with a 400 before calling Bedrock', async (_name, messages) => {
+        await expect(complete(new BedrockProvider(config, server.services.metering), { messages })).rejects.toMatchObject({ statusCode: 400 });
+        expect(BedrockRuntimeClient.prototype.send).not.toHaveBeenCalled();
+    });
+
+    it('sends a tool result given as text parts as its text', async () => {
+        await complete(new BedrockProvider(config, server.services.metering), {
+            messages: [
+                { role: 'user', content: 'Weather?' },
+                { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_weather', arguments: '{}' } }] },
+                { role: 'tool', tool_call_id: 'call_1', content: [{ type: 'text', text: 'Sun' }, { type: 'text', text: 'ny' }] },
+            ],
+        });
+        const command = vi.mocked(BedrockRuntimeClient.prototype.send).mock.calls[0][0] as ConverseCommand;
+        expect(command.input.messages?.at(-1)?.content).toEqual([{ toolResult: { toolUseId: 'call_1', content: [{ text: 'Sunny' }] } }]);
     });
 
     it('keeps a usable default when regional pricing is unavailable', async () => {
@@ -121,6 +157,83 @@ describe('Bedrock chat', () => {
         } finally {
             driver.onServerShutdown();
         }
+    });
+
+    describe('next to the first-party Claude provider', () => {
+        const haiku = 'bedrock:anthropic.claude-haiku-4-5-20251001-v1:0';
+        const anthropicCalls: string[] = [];
+        let driver: ChatCompletionDriver;
+        beforeEach(async () => {
+            anthropicCalls.length = 0;
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (input: string | URL | Request) => {
+                    const url = new URL(input instanceof Request ? input.url : String(input));
+                    if (url.hostname !== 'api.anthropic.com') return Response.json(prices);
+                    anthropicCalls.push(url.pathname);
+                    if (url.pathname.endsWith('/count_tokens')) return Response.json({ input_tokens: 3 });
+                    return Response.json({
+                        id: 'msg_1',
+                        type: 'message',
+                        role: 'assistant',
+                        model: 'claude-haiku-4-5-20251001',
+                        content: [{ type: 'text', text: 'From Anthropic' }],
+                        stop_reason: 'end_turn',
+                        stop_sequence: null,
+                        usage: { input_tokens: 3, output_tokens: 2 },
+                    });
+                }),
+            );
+            driver = new ChatCompletionDriver(
+                { providers: { bedrock: config, claude: { apiKey: 'anthropic-test-key' }, ollama: { enabled: false } } } as never,
+                server.clients,
+                server.stores,
+                server.services,
+            );
+            driver.onServerStart();
+            await driver.models();
+        });
+        afterEach(() => {
+            driver.onServerShutdown();
+            clearUnhealthyRoutes();
+        });
+        // Anthropic answers in its own block format, Bedrock with a string.
+        const ask = async (args: Record<string, unknown>) => {
+            const result = (await withTestActor(() => driver.complete({ messages: [{ role: 'user', content: 'Hi' }], max_tokens: 16, ...args } as never))) as { message: { content: string | { text: string }[] } };
+            const { content } = result.message;
+            return typeof content === 'string' ? content : content.map((part) => part.text).join('');
+        };
+        const refuseAccess = () =>
+            vi.mocked(BedrockRuntimeClient.prototype.send).mockRejectedValue(
+                Object.assign(new Error('Model use case details have not been submitted'), {
+                    name: 'ResourceNotFoundException',
+                    $fault: 'client',
+                    $metadata: { httpStatusCode: 404 },
+                }) as never,
+            );
+
+        it('serves a model named by its Bedrock id on Bedrock', async () => {
+            expect(await ask({ model: haiku })).toBe('Hello');
+            expect(anthropicCalls).toEqual([]);
+        });
+
+        it('falls back to Anthropic when Bedrock refuses the model', async () => {
+            refuseAccess();
+            expect(await ask({ model: haiku })).toBe('From Anthropic');
+            expect(BedrockRuntimeClient.prototype.send).toHaveBeenCalledOnce();
+            expect(anthropicCalls).toContain('/v1/messages');
+        });
+
+        it('returns the Bedrock failure with fallback off', async () => {
+            refuseAccess();
+            await expect(ask({ model: haiku, fallback: false })).rejects.toBeDefined();
+            expect(anthropicCalls).not.toContain('/v1/messages');
+        });
+
+        it('keeps the vendor model name on Anthropic', async () => {
+            expect(await ask({ model: 'claude-haiku-4-5' })).toBe('From Anthropic');
+            expect(BedrockRuntimeClient.prototype.send).not.toHaveBeenCalled();
+        });
     });
 
     it('caches public pricing and applies the Claude geographic premium', async () => {

@@ -70,17 +70,37 @@ export const bedrockClient = (
     return client;
 };
 
+const STREAM_EXCEPTION_STATUS: Record<string, number> = {
+    ThrottlingException: 429,
+    ValidationException: 400,
+    ModelTimeoutException: 408,
+    ServiceUnavailableException: 503,
+};
+
 export function rethrowBedrockError(error: unknown): never {
     const sdkError = error as {
         $metadata?: { httpStatusCode?: number };
+        $fault?: string;
         name?: string;
     };
-    if (sdkError?.$metadata?.httpStatusCode) {
+    const status = sdkError?.$metadata?.httpStatusCode;
+    if (status && status >= 400) {
         throw new UpstreamResponseError(
             'Bedrock request failed',
-            sdkError.$metadata.httpStatusCode,
+            status,
             'bedrock',
             sdkError.name,
+        );
+    }
+    // An exception inside an event stream, or a frame the SDK can't decode,
+    // arrives on a 200 response, so its status comes from its type.
+    const name = typeof sdkError?.name === 'string' ? sdkError.name : '';
+    if (status || sdkError?.$fault || name.endsWith('Exception')) {
+        throw new UpstreamResponseError(
+            'Bedrock stream failed',
+            STREAM_EXCEPTION_STATUS[name] ?? 502,
+            'bedrock',
+            name || undefined,
         );
     }
     throw error;

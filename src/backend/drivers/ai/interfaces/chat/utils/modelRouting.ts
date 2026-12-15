@@ -33,15 +33,19 @@ export const AGGREGATOR_PROVIDERS = new Set([
     'hoonify',
 ]);
 
-// Lower rank is served first: direct vendors, then the resellers with
-// `openrouter`, `together-ai` and `infron` at the very bottom, in that order.
-// Infron's upstreams rate-limit often enough that it serves only when every
-// other route has failed.
+// Lower rank is served first: direct vendors, then Bedrock and the other
+// resellers, with `openrouter`, `together-ai` and `infron` at the very bottom,
+// in that order. Infron's upstreams rate-limit often enough that it serves only
+// when every other route has failed.
 const providerRank = (provider?: string): number => {
     if (provider === 'infron') return 4;
     if (provider === 'together-ai') return 3;
     if (provider === 'openrouter') return 2;
-    if (provider && AGGREGATOR_PROVIDERS.has(provider)) return 1;
+    if (
+        provider === 'bedrock' ||
+        (provider && AGGREGATOR_PROVIDERS.has(provider))
+    )
+        return 1;
     return 0;
 };
 

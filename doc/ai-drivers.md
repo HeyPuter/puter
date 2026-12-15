@@ -119,12 +119,13 @@ Vendors share one constants-only folder only when at least six of them differ in
 
 ## Fuzz tests
 
-Two seeded suites send malformed input through the real drivers and providers. They run with the rest of the backend tests.
+Three seeded suites send malformed input through the real drivers and providers. They run with the rest of the backend tests.
 
 | Suite | Covers |
 | --- | --- |
 | [interfaces/chat/ChatCompletionDriver.fuzz.test.ts](../src/backend/drivers/ai/interfaces/chat/ChatCompletionDriver.fuzz.test.ts) | Chat requests with a few values changed, and valid requests against wrong statuses, bodies of the wrong shape, and broken event streams. |
 | [interfaces/mediaDrivers.fuzz.test.ts](../src/backend/drivers/ai/interfaces/mediaDrivers.fuzz.test.ts) | Image, video, speech and OCR requests with a few values changed. Every vendor refuses the request. |
+| [providers/aws/bedrock.fuzz.test.ts](../src/backend/drivers/ai/providers/aws/bedrock.fuzz.test.ts) | Bedrock chat requests with a few values changed, and valid requests against AWS errors, malformed JSON, and broken or cut-off event streams. The AWS SDK serializes each request and parses each reply; the suite stubs its HTTP/2 handler and makes `http2.connect` throw. A stream's error line must not carry a crash or the upstream message. |
 
 What the suites assert:
 
@@ -133,7 +134,7 @@ What the suites assert:
 - When the upstream misbehaves, chat ends with an answer or an `HttpError`. A stream only has to end: the error line a stream carries isn't checked, so a malformed event can still end one with a 500.
 - Requests reach the vendors, and with the vendors answering some chat requests are answered, so a suite that stops exercising the providers fails.
 
-The vendors are played at the HTTP boundary by `upstream` in [shared/fuzzTestUtil.ts](../src/backend/drivers/ai/shared/fuzzTestUtil.ts), which stands in for global `fetch`, undici `fetch` and axios, and makes `https.request` throw so an SDK with its own client fails the suite. The vendors' SDKs run, except Groq's, which is swapped for the OpenAI SDK, and the AWS clients, whose `send` is stubbed. The media suite calls the drivers as a user with unlimited metering, so a request gets past file input and the credit hold to the vendor. A provider that loads its catalog from the vendor registers no models there, so the suites skip it.
+The vendors are played at the HTTP boundary by `upstream` in [shared/fuzzTestUtil.ts](../src/backend/drivers/ai/shared/fuzzTestUtil.ts), which stands in for global `fetch`, undici `fetch` and axios, and makes `https.request` throw so an SDK with its own client fails the suite. The vendors' SDKs run, except Groq's, which is swapped for the OpenAI SDK, and the AWS clients, whose `send` is stubbed outside the Bedrock suite. The media suite calls the drivers as a user with unlimited metering, so a request gets past file input and the credit hold to the vendor. A provider that loads its catalog from the vendor registers no models there, so the suites skip it.
 
 A failure lists each distinct finding with its case number and input. Each case is generated from the seed and its own number, so the same case fails again on the next run. Routes are picked by rendezvous hashing: a model added to a catalog takes only the cases it wins, and every other case keeps its route. To search further, raise the case count:
 

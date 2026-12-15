@@ -13,15 +13,6 @@ globalThis.fetch = (input, init) =>
 const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 };
 vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockImplementation(
     async (command) => {
-        if (command.constructor.name === 'InvokeModelCommand')
-            return {
-                body: Buffer.from(
-                    JSON.stringify({
-                        images: ['iVBORw0KGgo='],
-                        finish_reasons: [null],
-                    }),
-                ),
-            };
         if (command.constructor.name === 'ConverseStreamCommand')
             return {
                 stream: (async function* () {
@@ -50,10 +41,6 @@ describe('Bedrock', () => {
         config: {
             providers: {
                 bedrock: { apiKey: 'bench', region: 'eu-north-1' },
-                'bedrock-image-generation': {
-                    apiKey: 'bench',
-                    region: 'us-west-2',
-                },
             },
             meteringEnforcement: { subscriptions: false },
         } as IConfig,
@@ -66,7 +53,6 @@ describe('Bedrock', () => {
                 1_000_000_000,
             );
             await chat(false);
-            await image();
         },
     });
     const chat = (stream: boolean) =>
@@ -82,17 +68,6 @@ describe('Bedrock', () => {
                 },
             },
         });
-    const image = () =>
-        env.request('/drivers/call', {
-            json: {
-                interface: 'puter-image-generation',
-                method: 'generate',
-                args: {
-                    model: 'bedrock:stability.stable-image-core-v1:1',
-                    prompt: 'A red cube',
-                },
-            },
-        });
     env.scenario('complete chat', async () => {
         await chat(false);
     });
@@ -101,8 +76,5 @@ describe('Bedrock', () => {
         const lines = (await response.text()).trim().split('\n');
         if (JSON.parse(lines.at(-1)!).type !== 'usage')
             throw new Error('Chat stream ended without usage');
-    });
-    env.scenario('generate one image', async () => {
-        await image();
     });
 });

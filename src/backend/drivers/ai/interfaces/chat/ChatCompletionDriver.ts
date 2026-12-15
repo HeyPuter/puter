@@ -2114,12 +2114,17 @@ export class ChatCompletionDriver extends PuterDriver {
         return undefined;
     }
 
-    /** The route whose `puterId` is exactly `modelId`, if any. */
+    /** The route `modelId` names by its `puterId` or prefixed id, if any. */
     #namedRoute(modelId: string): IChatModel | undefined {
         const key = normalizeModelKey(modelId);
+        const { service } = splitServicePrefix(key);
         return this.#modelIdMap[key]?.find(
             (m) =>
-                m.puterId !== undefined && normalizeModelKey(m.puterId) === key,
+                (m.puterId !== undefined &&
+                    normalizeModelKey(m.puterId) === key) ||
+                // An id its provider prefixes with its own name, such as
+                // `bedrock:amazon.nova-micro-v1:0`, names that route too.
+                (service === m.provider && m.id === key),
         );
     }
 

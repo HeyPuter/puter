@@ -22,8 +22,19 @@ import { usdPerMToken } from '../../../interfaces/chat/utils/pricing.js';
 
 export const BEDROCK_DEFAULT_MODEL = 'bedrock:amazon.nova-micro-v1:0';
 
-// Standard on-demand prices from https://aws.amazon.com/bedrock/pricing/.
-const entries: [string, string, number, number, number, number, boolean][] = [
+// Standard on-demand prices from https://aws.amazon.com/bedrock/pricing/. The
+// last column is the model's id at its own vendor, which puts both routes in
+// one bucket so a failed Bedrock call falls back to the vendor.
+const entries: [
+    string,
+    string,
+    number,
+    number,
+    number,
+    number,
+    boolean,
+    string?,
+][] = [
     [
         'amazon.nova-micro-v1:0',
         'Nova Micro',
@@ -43,6 +54,7 @@ const entries: [string, string, number, number, number, number, boolean][] = [
         1,
         5,
         true,
+        'claude-haiku-4-5-20251001',
     ],
     [
         'anthropic.claude-sonnet-4-5-20250929-v1:0',
@@ -56,10 +68,10 @@ const entries: [string, string, number, number, number, number, boolean][] = [
 ];
 
 export const BEDROCK_MODELS: IChatModel[] = entries.map(
-    ([id, name, context, maxTokens, input, output, vision]) => ({
+    ([id, name, context, maxTokens, input, output, vision, vendorId]) => ({
         id: `bedrock:${id}`,
         name: `${name} (Bedrock)`,
-        aliases: [id, `bedrock/${id}`],
+        aliases: [id, `bedrock/${id}`, ...(vendorId ? [vendorId] : [])],
         context: context,
         max_tokens: maxTokens,
         costs_currency: 'usd-cents',
