@@ -17,7 +17,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { createHash } from 'node:crypto';
+import {
+    createHash,
+    createPrivateKey,
+    createPublicKey,
+    createSecretKey,
+    type KeyObject,
+} from 'node:crypto';
 import jwt, { type SignOptions } from 'jsonwebtoken';
 import { PuterService } from '../types';
 
@@ -199,6 +205,19 @@ const SHIPPED_PLACEHOLDER_SECRETS = new Set([
     'dev-url-signature-secret-change-me',
 ]);
 
+/** Whether jsonwebtoken would read `secret` as a public or private key. */
+const parsesAsAsymmetricKey = (secret: string): boolean => {
+    for (const parse of [createPrivateKey, createPublicKey]) {
+        try {
+            parse(secret);
+            return true;
+        } catch {
+            // Not this kind of key.
+        }
+    }
+    return false;
+};
+
 export class TokenService extends PuterService {
     // Secrets are read straight from `this.config`, which is populated at
     // construction (before any onServerStart runs). They are deliberately NOT
@@ -209,6 +228,30 @@ export class TokenService extends PuterService {
     // Reading config directly closes that window entirely.
     get #secretV2(): string {
         return this.config.jwt_secret_v2 ?? '';
+    }
+
+    #keyV2: { secret: string; key: KeyObject | string } | undefined;
+
+    /**
+     * The v2 secret as a key object, rebuilt when the configured secret
+     * changes. `jsonwebtoken` turns a string secret into one on every call, and
+     * first tries it as a PEM public key, which throws.
+     */
+    get #signingKeyV2(): KeyObject | string {
+        const secret = this.#secretV2;
+        // Left as the empty string so jsonwebtoken reports the missing secret.
+        if (!secret) return secret;
+        if (this.#keyV2?.secret !== secret) {
+            this.#keyV2 = {
+                secret,
+                // A secret that parses as an asymmetric key stays a string, so
+                // jsonwebtoken classifies it (and refuses HS256) as before.
+                key: parsesAsAsymmetricKey(secret)
+                    ? secret
+                    : createSecretKey(Buffer.from(secret, 'utf8')),
+            };
+        }
+        return this.#keyV2.key;
     }
 
     override onServerStart(): void {
@@ -260,7 +303,7 @@ export class TokenService extends PuterService {
     ): string {
         const context = COMPRESSION[scope];
         const compressed = this.#compressPayload(context, payload);
-        return jwt.sign(compressed, this.#secretV2, {
+        return jwt.sign(compressed, this.#signingKeyV2, {
             ...(options ?? {}),
             // `keyid` is the SignOption name; it surfaces in the JWT header
             // as `kid`. Caller-supplied options can't override this — `kid`
@@ -305,7 +348,7 @@ export class TokenService extends PuterService {
                 : null;
 
         if (kid === 'v2') {
-            const payload = jwt.verify(token, this.#secretV2, {
+            const payload = jwt.verify(token, this.#signingKeyV2, {
                 clockTolerance: CLOCK_TOLERANCE_SECONDS,
                 // Secrets are symmetric; never accept asymmetric algs here.
                 algorithms: ['HS256'],

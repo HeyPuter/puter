@@ -400,6 +400,37 @@ describe('SystemKVStore read cache', () => {
             expect(dynamoCallsHere(after)).toHaveLength(0);
         });
 
+        it('sends no cache fill for a key a write is holding off', async () => {
+            await warm('k', 'old');
+            await seed('other', 'value');
+            await target.set({ key: 'k', value: 'new' }, opts);
+
+            const filled: string[] = [];
+            const redis = server.clients.redis;
+            const pipeline = redis.pipeline.bind(redis);
+            vi.spyOn(redis, 'pipeline').mockImplementation(
+                (...args: Parameters<typeof pipeline>) => {
+                    const batch = pipeline(...args);
+                    const set = batch.set.bind(batch) as (
+                        ...setArgs: unknown[]
+                    ) => unknown;
+                    (batch as unknown as { set: unknown }).set = (
+                        ...setArgs: unknown[]
+                    ) => {
+                        filled.push(String(setArgs[0]));
+                        return set(...setArgs);
+                    };
+                    return batch;
+                },
+            );
+            await target.get({ key: 'k' }, opts);
+            await target.get({ key: ['k', 'other'] }, opts);
+            await settle();
+
+            expect(filled).not.toContain(kvCacheKey(namespace, 'k'));
+            expect(filled).toContain(kvCacheKey(namespace, 'other'));
+        });
+
         it('serves what is stored after a path write fails once its containers were built', async () => {
             const key = 'fails-after-containers';
             // Cache a miss so a stale cached absence can't hide the bug on its own.

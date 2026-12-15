@@ -16,6 +16,8 @@ export class PeerModule extends PuterModule {
     #turnStartedAt;
     #turnFailed;
     #turnSource;
+    /** @type {{ source: string, promise: Promise<RTCIceServer[] | undefined> } | undefined} */
+    #turnLoad;
 
     /**
      * Creates a grant that lets guests without a Puter session use the
@@ -46,22 +48,60 @@ export class PeerModule extends PuterModule {
      * @returns {Promise<RTCIceServer[] | undefined>} the relays, if there are any
      */
     async ensureTurnRelays (options = {}) {
-        // Credentials are tied to whoever is paying for them, so a change of
-        // source invalidates both the cached servers and a previous failure —
-        // otherwise a guest who tried before holding a grant would be stuck
-        // with the fallback for the rest of the page's life.
-        const source = options.turnGrant ? `grant:${options.turnGrant}` : 'session';
+        // Credentials belong to whoever pays for them on one API origin, so a
+        // change of either drops the cached servers, a previous failure and the
+        // shared load in flight.
+        const source = this.#turnSourceFor(options);
         if ( source !== this.#turnSource ) {
             this.#turnSource = source;
             this.#turnServers = undefined;
             this.#turnFailed = false;
         }
 
-        if ( this.#turnFailed ) return undefined;
         if ( this.#turnServers && Date.now() - this.#turnStartedAt < this.#turnTTL * 1000 ) {
             return this.#turnServers;
         }
+        if ( this.#turnFailed ) return undefined;
 
+        // Peers started together share one request for the same source.
+        if ( this.#turnLoad?.source === source ) return this.#turnLoad.promise;
+        const promise = this.#loadTurnRelays(options, source);
+        this.#turnLoad = { source, promise };
+        try {
+            return await promise;
+        } finally {
+            if ( this.#turnLoad?.promise === promise ) this.#turnLoad = undefined;
+        }
+    }
+
+    /** @param {{ turnGrant?: string }} options */
+    #turnSourceFor (options) {
+        const payer = options.turnGrant ? `grant:${options.turnGrant}` : `session:${this.authToken ?? ''}`;
+        return `${this.APIOrigin} ${payer}`;
+    }
+
+    /**
+     * Whether `source` is still the one to cache for. A sign-in change while
+     * its load was out forgets the source, since the reply may be for the
+     * new sign-in.
+     *
+     * @param {{ turnGrant?: string }} options
+     * @param {string} source
+     */
+    #turnCurrent (options, source) {
+        if ( this.#turnSource !== source ) return false;
+        if ( this.#turnSourceFor(options) === source ) return true;
+        this.#turnSource = undefined;
+        this.#turnServers = undefined;
+        return false;
+    }
+
+    /**
+     * @param {{ turnGrant?: string }} options
+     * @param {string} source
+     * @returns {Promise<RTCIceServer[] | undefined>}
+     */
+    async #loadTurnRelays (options, source) {
         try {
             const response = options.turnGrant
                 ? await fetchUrl(`${this.APIOrigin}/peer/guest-turn`, {
@@ -80,7 +120,7 @@ export class PeerModule extends PuterModule {
                 });
 
             if ( ! response.ok ) {
-                if ( this.#turnSource === source ) this.#turnFailed = true;
+                if ( this.#turnCurrent(options, source) ) this.#turnFailed = true;
                 return undefined;
             }
 
@@ -88,7 +128,7 @@ export class PeerModule extends PuterModule {
             // Loads for two sources can overlap, and the cache holds one. The
             // credentials are still returned to whoever asked for them; only
             // the source that is current now gets to cache.
-            if ( this.#turnSource === source ) {
+            if ( this.#turnCurrent(options, source) ) {
                 this.#turnServers = iceServers;
                 this.#turnTTL = ttl;
                 this.#turnStartedAt = Date.now();
@@ -97,7 +137,7 @@ export class PeerModule extends PuterModule {
         } catch {
             // Relays are an optimisation, not a requirement: an unreachable
             // endpoint or an unreadable reply leaves the fallback to serve.
-            if ( this.#turnSource === source ) this.#turnFailed = true;
+            if ( this.#turnCurrent(options, source) ) this.#turnFailed = true;
             return undefined;
         }
     }

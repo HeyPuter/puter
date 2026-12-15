@@ -17,9 +17,14 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { createHmac } from 'node:crypto';
+import {
+    createHmac,
+    createSecretKey,
+    generateKeyPairSync,
+    KeyObject,
+} from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tokenClaimsDigest } from '../../../gui/src/helpers/guiToken.js';
 import { isTokenForAnotherUser } from '../../../gui/src/helpers/tokenUser.js';
 import { TokenService } from './TokenService.js';
@@ -260,6 +265,83 @@ describe('TokenService.verify — v2', () => {
             noTimestamp: true,
         });
         expect(() => svc.verify('auth', token)).not.toThrow();
+    });
+});
+
+describe('TokenService signing key', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('hands jsonwebtoken a ready key object rather than the secret string', () => {
+        const svc = createTokenService();
+        const sign = vi.spyOn(jwt, 'sign');
+        const verify = vi.spyOn(jwt, 'verify');
+        const token = svc.sign('auth', { type: 'session' });
+        svc.verify('auth', token);
+        svc.verify('auth', token);
+
+        const keys = [
+            sign.mock.calls[0]![1],
+            ...verify.mock.calls.map((c) => c[1]),
+        ];
+        for (const key of keys) expect(key).toBeInstanceOf(KeyObject);
+        // Built once and reused.
+        expect(new Set(keys).size).toBe(1);
+    });
+
+    it('rebuilds the cached key when the configured secret changes', () => {
+        const config = {
+            jwt_secret_v2: V2_SECRET,
+        } as ConstructorParameters<typeof TokenService>[0];
+        const svc = new TokenService(
+            config,
+            ...([{}, {}, {}] as [
+                ConstructorParameters<typeof TokenService>[1],
+                ConstructorParameters<typeof TokenService>[2],
+                ConstructorParameters<typeof TokenService>[3],
+            ]),
+        );
+        const before = svc.sign('auth', { type: 'session' });
+        config.jwt_secret_v2 = 'rotated-v2-secret';
+        const after = svc.sign('auth', { type: 'session' });
+
+        expect(() => jwt.verify(after, 'rotated-v2-secret')).not.toThrow();
+        expect(() => svc.verify('auth', before)).toThrow(/invalid signature/);
+        expect(() => svc.verify('auth', after)).not.toThrow();
+    });
+
+    it('treats a secret that parses as a PEM key the way jsonwebtoken treats the string', () => {
+        const { publicKey, privateKey } = generateKeyPairSync('ec', {
+            namedCurve: 'P-256',
+            publicKeyEncoding: { type: 'spki', format: 'pem' },
+            privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+        });
+        const outcome = (run: () => unknown) => {
+            try {
+                run();
+                return 'ok';
+            } catch (error) {
+                return (error as Error).message;
+            }
+        };
+        for (const pem of [publicKey, privateKey]) {
+            const svc = createTokenService({ jwt_secret_v2: pem });
+            // Signed with the PEM's bytes as an HMAC secret.
+            const token = jwt.sign(
+                { type: 'session' },
+                createSecretKey(Buffer.from(pem)),
+                { keyid: 'v2' },
+            );
+            expect(outcome(() => svc.sign('auth', { type: 'session' }))).toBe(
+                outcome(() => jwt.sign({ type: 'session' }, pem)),
+            );
+            expect(outcome(() => svc.verify('auth', token))).toBe(
+                outcome(() =>
+                    jwt.verify(token, pem, { algorithms: ['HS256'] }),
+                ),
+            );
+        }
     });
 });
 

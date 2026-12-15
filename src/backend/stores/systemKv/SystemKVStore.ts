@@ -1445,7 +1445,8 @@ export class SystemKVStore extends PuterStore {
     /**
      * Look `keys` up in the cache. `resolved` holds the keys the cache answered
      * — a hit or a cached absence — and is what the caller subtracts from the
-     * set it still has to fetch.
+     * set it still has to fetch. `blocked` holds the keys a recent write is
+     * holding off, which a fill would only bounce off.
      */
     async #cacheRead(
         namespace: string,
@@ -1453,11 +1454,13 @@ export class SystemKVStore extends PuterStore {
     ): Promise<{
         items: KvCachedItem[];
         resolved: Set<string>;
+        blocked: Set<string>;
         readUnits: number;
     }> {
         const empty = {
             items: [] as KvCachedItem[],
             resolved: new Set<string>(),
+            blocked: new Set<string>(),
             readUnits: 0,
         };
         if (keys.length === 0) return empty;
@@ -1474,6 +1477,7 @@ export class SystemKVStore extends PuterStore {
 
             const items: KvCachedItem[] = [];
             const resolved = new Set<string>();
+            const blocked = new Set<string>();
             let readUnits = 0;
             const now = Date.now() / 1000;
             const outcomes = countedOutcomes();
@@ -1500,12 +1504,14 @@ export class SystemKVStore extends PuterStore {
                     readUnits += cached.readUnits;
                     return;
                 }
-                if (cached.state === 'blocked') outcomes.blocked++;
-                else outcomes.absent++;
+                if (cached.state === 'blocked') {
+                    outcomes.blocked++;
+                    blocked.add(key);
+                } else outcomes.absent++;
             });
 
             recordCacheOutcomes(outcomes);
-            return { items, resolved, readUnits };
+            return { items, resolved, blocked, readUnits };
         } catch (e) {
             // A cache that is down degrades to no cache, never to an error.
             // Counted so that a cache which has stopped answering reads as
@@ -2343,12 +2349,14 @@ export class SystemKVStore extends PuterStore {
         // once, matching what `getBatches` already does.
         const wanted = [...new Set(keys)];
         let toFetch = wanted;
+        let blocked = new Set<string>();
 
         if (useCache) {
             const cached = await this.#cacheRead(namespace, wanted);
             kvEntries = cached.items;
             usage = addUsage(usage, cachedReadUsage(cached.readUnits));
             toFetch = wanted.filter((k) => !cached.resolved.has(k));
+            blocked = cached.blocked;
         }
 
         if (toFetch.length > 0) {
@@ -2386,7 +2394,7 @@ export class SystemKVStore extends PuterStore {
                 // replays the batch's average rather than an exact figure.
                 this.#cachePopulate({
                     namespace,
-                    keys: toFetch,
+                    keys: toFetch.filter((k) => !blocked.has(k)),
                     items: fetched,
                     readUnitsPerKey: fetchUnits / toFetch.length,
                     startedAt,
