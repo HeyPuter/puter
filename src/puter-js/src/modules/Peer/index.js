@@ -48,11 +48,11 @@ export class PeerModule extends PuterModule {
      * @returns {Promise<RTCIceServer[] | undefined>} the relays, if there are any
      */
     async ensureTurnRelays (options = {}) {
-        // Credentials are tied to whoever is paying for them, so a change of
-        // source invalidates both the cached servers and a previous failure —
-        // otherwise a guest who tried before holding a grant would be stuck
-        // with the fallback for the rest of the page's life.
-        const source = options.turnGrant ? `grant:${options.turnGrant}` : 'session';
+        // Credentials belong to whoever pays for them on one API origin, so a
+        // change of either drops the cached servers, a previous failure and the
+        // shared load in flight.
+        const payer = options.turnGrant ? `grant:${options.turnGrant}` : `session:${this.authToken ?? ''}`;
+        const source = `${this.APIOrigin} ${payer}`;
         if ( source !== this.#turnSource ) {
             this.#turnSource = source;
             this.#turnServers = undefined;

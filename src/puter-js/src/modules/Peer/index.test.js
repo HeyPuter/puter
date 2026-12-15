@@ -32,7 +32,7 @@ const FALLBACK = [{ urls: 'stun:stun.test' }];
 
 let api;
 let origin;
-/** URL path -> `{ status?, body? }` the Puter API answers with. */
+/** URL path -> `{ status?, body? }`, or a function of the request returning one, the Puter API answers with. */
 let routes;
 let requests;
 let sdk;
@@ -47,8 +47,10 @@ beforeEach(async () => {
     api = createServer(async (req, res) => {
         const chunks = [];
         for await ( const chunk of req ) chunks.push(chunk);
-        requests.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
-        const reply = routes[req.url] ?? { status: 404 };
+        const request = { method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() };
+        requests.push(request);
+        const route = routes[req.url] ?? { status: 404 };
+        const reply = typeof route === 'function' ? await route(request) : route;
         res.statusCode = reply.status ?? 200;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(reply.body ?? {}));
@@ -151,7 +153,7 @@ describe('puter.peer.serve', () => {
         expect(sent('/peer/generate-turn')).toHaveLength(1);
     });
 
-    it('asks a guest grant and the session for relays separately when both load at once', async () => {
+    it('keeps a guest grant\'s relay request apart from a pending session load', async () => {
         routes['/peer/guest-turn'] = { body: { iceServers: TURN, ttl: 600 } };
         await Promise.all([
             peer.ensureTurnRelays({ turnGrant: 'grant-1' }),
@@ -159,6 +161,40 @@ describe('puter.peer.serve', () => {
         ]);
         expect(sent('/peer/guest-turn')).toHaveLength(1);
         expect(sent('/peer/generate-turn')).toHaveLength(1);
+    });
+
+    it('asks for its own relays when the signed-in user changes while a load is pending', async () => {
+        const OTHER = [{ urls: 'turn:other.test', username: 'u2', credential: 'c2' }];
+        let release;
+        const held = new Promise(resolve => {
+            release = resolve;
+        });
+        routes['/peer/generate-turn'] = async (request) => {
+            if ( request.headers.authorization !== 'Bearer session-token' ) {
+                return { body: { iceServers: OTHER, ttl: 3600 } };
+            }
+            await held;
+            return { status: 500 };
+        };
+        const first = peer.ensureTurnRelays();
+        for ( let i = 0; i < 500 && requests.length === 0; i++ ) {
+            await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        sdk.authToken = 'other-token';
+        const second = peer.ensureTurnRelays();
+        release();
+        expect(await second).toEqual(OTHER);
+        expect(await first).toBeUndefined();
+        expect(sent('/peer/generate-turn').map(request => request.headers.authorization).sort())
+            .toEqual(['Bearer other-token', 'Bearer session-token']);
+    });
+
+    it('asks for relays again after the signed-in user changes', async () => {
+        expect(await peer.ensureTurnRelays()).toEqual(TURN);
+        sdk.authToken = 'other-token';
+        expect(await peer.ensureTurnRelays()).toEqual(TURN);
+        expect(sent('/peer/generate-turn').map(request => request.headers.authorization))
+            .toEqual(['Bearer session-token', 'Bearer other-token']);
     });
 
     it('fails when Puter cannot say where the signaller is', async () => {
