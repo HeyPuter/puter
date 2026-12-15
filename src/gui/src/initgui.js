@@ -114,7 +114,6 @@ import { ProcessService } from './services/ProcessService.js';
 // factory name so a bare `privacy_aware_path(path)` call in this module can't
 // silently resolve to the factory — use `window.privacy_aware_path` instead.
 import { privacy_aware_path as privacy_aware_path_factory } from './util/desktop.js';
-import { resolveAPIOrigin } from './util/apiOrigin.js';
 import {
     deliversTokenAtBoot,
     relationshipIsConsent,
@@ -1574,27 +1573,6 @@ window.initgui = async function (options) {
     if (window.auth_token && puter.authToken !== window.auth_token) {
         puter.setAuthToken(window.auth_token);
     }
-    // Point the SDK at this deployment's own API. Anywhere but a Puter served
-    // off the developer's own machine, that is the only origin we'll use — see
-    // resolveAPIOrigin for why, and for the dev flow that is the exception.
-    if (window.api_origin) {
-        const api_origin = resolveAPIOrigin({
-            configuredOrigin: window.api_origin,
-            guiOrigin: window.location.origin,
-            urlOrigin: window.url_query_params.get('api_origin'),
-            storedOrigin: localStorage.getItem('api_origin'),
-        });
-        if (api_origin === window.api_origin) {
-            localStorage.removeItem('api_origin');
-        } else {
-            // Sticks for the rest of the session: only the boot that carried
-            // the parameter has it in the URL.
-            localStorage.setItem('api_origin', api_origin);
-            window.api_origin = api_origin;
-        }
-        if (puter.APIOrigin !== api_origin) puter.setAPIOrigin(api_origin);
-    }
-
     // Print the version to the console
     puter.os
         .version()

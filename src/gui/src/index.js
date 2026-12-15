@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { resolveAPIOrigin } from './util/apiOrigin.js';
+
 window.puter_gui_enabled = true;
 
 /**
@@ -52,7 +54,24 @@ window.gui = async (options) => {
     window.gui_origin = options.gui_origin ?? options.app_origin ?? 'https://puter.com';
     window.app_domain = options.app_domain ?? new URL(window.gui_origin).hostname;
     window.hosting_domain = options.hosting_domain ?? 'puter.site';
-    window.api_origin = options.api_origin ?? 'https://api.puter.com';
+    // Only a Puter served from the developer's machine may take its API origin
+    // from the URL or a past boot; see resolveAPIOrigin.
+    const configuredOrigin = options.api_origin ?? 'https://api.puter.com';
+    window.api_origin = resolveAPIOrigin({
+        configuredOrigin,
+        guiOrigin: window.location.origin,
+        urlOrigin: new URLSearchParams(window.location.search).get('api_origin'),
+        storedOrigin: localStorage.getItem('api_origin'),
+    });
+    // A local override sticks across reloads, since only the first boot has it in the URL.
+    if ( window.api_origin === configuredOrigin ) {
+        localStorage.removeItem('api_origin');
+    } else {
+        localStorage.setItem('api_origin', window.api_origin);
+    }
+    // Must be set before the SDK loads below: a signed-in SDK opens its socket
+    // as soon as it loads, to its default origin (api.puter.com) if this isn't set.
+    window.PUTER_API_ORIGIN = window.api_origin;
     window.max_item_name_length = options.max_item_name_length ?? 500;
     window.require_email_verification_to_publish_website = options.require_email_verification_to_publish_website ?? true;
     // window.disable_temp_users might be set somewhere else, so we need to check if it is already set and if not, use the value from the options
