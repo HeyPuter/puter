@@ -2320,6 +2320,7 @@ describe('MeteringService', () => {
                     await target.flushBufferedUsages();
                 } finally {
                     incr.mockRestore();
+                    internalsOf().usageBuffer.clear();
                     restartFlushTimer();
                 }
                 const { usage } =

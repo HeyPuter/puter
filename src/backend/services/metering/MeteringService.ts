@@ -636,7 +636,7 @@ export class MeteringService extends PuterService {
     /**
      * Write everything buffered, and everything that arrives while that is
      * happening. Looped because a cycle already in flight took its buckets
-     * before the ones added since, and joining it says nothing about those.
+     * before the ones added since, and awaiting it says nothing about those.
      */
     async #drainUsageBuffer(): Promise<void> {
         try {
