@@ -27,7 +27,9 @@ const stores = extension.import('store');
 
 type ThumbnailEntryStore = Pick<FSEntryStore, 'updateEntryThumbnailByUuid'>;
 
-const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+// Thumbnails don't count toward storage. One is drawn at up to 128 px a side,
+// which is at most 64 KiB of raw pixels.
+const MAX_THUMBNAIL_BYTES = 256 * 1024;
 const MAX_THUMBNAIL_PIXELS = 64e6;
 
 // Raster types only: objects are served from storage with their stored type,

@@ -20,7 +20,7 @@ describe('changing an email that is still waiting for its code', () => {
         env = await setupPuterTestEnv();
         vi.spyOn(env.server.clients.email, 'send').mockImplementation(
             async (to, template, values) => {
-                if (template === 'email_verification_link')
+                if (template === 'change_email_link')
                     links.set(to, String(values?.link));
                 return null;
             },
@@ -160,7 +160,12 @@ describe('changing an email that is still waiting for its code', () => {
 
         expect((await change(user.token, newEmail)).status).toBe(200);
         expect(
-            (await fetch(links.get(newEmail)!, { redirect: 'manual' })).status,
+            (
+                await fetch(links.get(newEmail)!, {
+                    method: 'POST',
+                    redirect: 'manual',
+                })
+            ).status,
         ).toBe(200);
         const after = await env.server.stores.user.getById(user.id, {
             force: true,

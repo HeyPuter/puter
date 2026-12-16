@@ -1,6 +1,6 @@
 // Shared constants for the upload pipeline.
 
-export const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+export const MAX_THUMBNAIL_BYTES = 256 * 1024;
 export const DEFAULT_THUMBNAIL_DIMENSION = 128;
 export const MIN_THUMBNAIL_DIMENSION = 32;
 export const THUMBNAIL_UPLOAD_TIMEOUT_MS = 5000;

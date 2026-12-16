@@ -327,6 +327,54 @@ describe('GeminiImageProvider.generate Flash path (generateContent)', () => {
         },
     };
 
+    it.each([
+        ['a spaced, mixed-case hint', ' Image/PNG '],
+        ['a hint that is not an image type', 'text/plain'],
+    ])('sends and prices an input image given %s', async (_label, hint) => {
+        generateContentMock.mockResolvedValueOnce(inlineImageResponse);
+        await withTestActor(() =>
+            makeProvider().generate({
+                model: 'gemini-3.1-flash-lite-image',
+                prompt: 'edit',
+                input_image: 'iVBORw0KGgoAAAANSUhEUg==',
+                input_image_mime_type: hint,
+            }),
+        );
+        expect(JSON.stringify(generateContentMock.mock.calls[0]![0])).toContain(
+            '"mimeType":"image/png"',
+        );
+    });
+
+    it('takes a missing prompt count from the reported total', async () => {
+        const charged = async (usageMetadata: Record<string, unknown>) => {
+            batchIncrementUsagesSpy.mockClear();
+            generateContentMock.mockResolvedValueOnce({
+                ...inlineImageResponse,
+                usageMetadata,
+            });
+            await withTestActor(() =>
+                makeProvider().generate({
+                    model: 'gemini-3.1-flash-lite-image',
+                    prompt: 'edit',
+                }),
+            );
+            return batchIncrementUsagesSpy.mock.calls.map((call) =>
+                call.slice(1),
+            );
+        };
+        const { promptTokenCount: _omitted, ...withoutPrompt } =
+            inlineImageResponse.usageMetadata;
+
+        const reported = await charged({
+            ...withoutPrompt,
+            promptTokenCount: 900,
+        });
+        expect(reported.length).toBeGreaterThan(0);
+        expect(
+            await charged({ ...withoutPrompt, totalTokenCount: 2400 }),
+        ).toEqual(reported);
+    });
+
     it.each(['gemini-3-pro-image-preview', 'gemini-3.1-flash-image-preview'])(
         'routes %s to its stable endpoint and accepts equivalent pixel ratios',
         async (model) => {

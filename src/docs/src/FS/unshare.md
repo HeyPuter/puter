@@ -33,7 +33,7 @@ The path to the file or directory. If `path` is not absolute, it will be resolve
 
 Whose access to withdraw. A string containing `@` is treated as an email address, and any other string as a username.
 
-Pass **yourself** to leave a share someone else gave you. Pass `{ team: uid }` to withdraw a team's access, or `{ anyone: true }` to stop sharing with anyone with the link — the latter is the owner's call, in person, as opening it was.
+Pass **yourself** to leave a share someone else gave you, which an app can't do for you. Pass `{ team: uid }` to withdraw a team's access, or `{ anyone: true }` to stop sharing with anyone with the link — the latter is the owner's call, in person, as opening it was.
 
 #### `options` (Object) (optional)
 
@@ -92,8 +92,8 @@ The codes a refused pair carries, in `failed` or on a rejection:
 
 - The item's **owner** can withdraw any share of it, whoever granted it.
 - Anyone else can withdraw the shares **they** granted.
-- An **app** acting for you withdraws only the shares that app issued, whatever authority you have over the rest: your own shares, another app's and a delegate's all report `revoked: 0` to it. Leaving a share yourself still works through an app, since that is your own access to drop.
-- **Anyone** can withdraw their own access, whoever granted it — except access held only through a team, which is the team's (see `team_share` above).
+- An **app** acting for you withdraws only the shares that app issued, whatever authority you have over the rest: your own shares, another app's and a delegate's all report `revoked: 0` to it. An app can't leave a share for you either.
+- **Anyone** can withdraw their own access in person, whoever granted it — except access held only through a team, which is the team's (see `team_share` above).
 
 An item's owner cannot be removed from their own item.
 

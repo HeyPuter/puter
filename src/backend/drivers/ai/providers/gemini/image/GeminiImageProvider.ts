@@ -62,7 +62,16 @@ const MIME_SIGNATURES: Record<string, string> = {
     UklGR: 'image/webp',
 };
 
+const IMAGE_MIME_PATTERN = /^image\/[a-z0-9.+-]+$/;
+
+/** The caller's MIME hint, trimmed and lowercased; unset unless an image type. */
+const normalizeMimeHint = (hint: unknown): string | undefined => {
+    const mime = typeof hint === 'string' ? hint.trim().toLowerCase() : '';
+    return IMAGE_MIME_PATTERN.test(mime) ? mime : undefined;
+};
+
 interface GeminiUsageMetadata {
+    /** 0 when neither the prompt count nor the total was reported. */
     promptTokenCount: number;
     candidatesTokenCount: number;
     candidatesTextTokenCount: number;
@@ -94,8 +103,10 @@ export class GeminiImageProvider implements IImageProvider {
     }
 
     async generate(params: IGenerateParams): Promise<string> {
-        const { prompt, test_mode, input_image, input_image_mime_type, model } =
-            params;
+        const { prompt, test_mode, input_image, model } = params;
+        const input_image_mime_type = normalizeMimeHint(
+            params.input_image_mime_type,
+        );
         let { ratio, input_images, quality } = params;
 
         const selectedModel =
@@ -390,12 +401,24 @@ export class GeminiImageProvider implements IImageProvider {
             candidatesTokenCount - candidatesImageTokenCount,
         );
 
+        const thoughtsTokenCount = reportedTokenCount(
+            usage?.thoughtsTokenCount,
+        );
+
         return {
-            promptTokenCount: reportedTokenCount(usage?.promptTokenCount),
+            // A missing prompt count is what the total leaves after the output.
+            promptTokenCount:
+                reportedTokenCount(usage?.promptTokenCount) ||
+                Math.max(
+                    0,
+                    reportedTokenCount(usage?.totalTokenCount) -
+                        candidatesTokenCount -
+                        thoughtsTokenCount,
+                ),
             candidatesTokenCount,
             candidatesTextTokenCount,
             candidatesImageTokenCount,
-            thoughtsTokenCount: reportedTokenCount(usage?.thoughtsTokenCount),
+            thoughtsTokenCount,
         };
     }
 

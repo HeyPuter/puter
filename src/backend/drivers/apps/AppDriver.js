@@ -231,7 +231,7 @@ export class AppDriver extends PuterDriver {
         const customSite = await this.#customSiteForIndexUrl(fields.index_url);
         await this.#ensurePuterSiteSubdomainIsOwned(
             fields.index_url,
-            actor.user,
+            actor,
             customSite,
         );
         const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
@@ -454,7 +454,7 @@ export class AppDriver extends PuterDriver {
             );
             await this.#ensurePuterSiteSubdomainIsOwned(
                 fields.index_url,
-                actor.user,
+                actor,
                 customSite,
             );
             const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
@@ -1087,7 +1087,13 @@ export class AppDriver extends PuterDriver {
             : Promise.resolve(null);
     }
 
-    async #ensurePuterSiteSubdomainIsOwned(indexUrl, user, customSite) {
+    /**
+     * The site behind `indexUrl` must belong to the caller. An app may use only
+     * the sites it created, unless the user let it manage all of theirs: the
+     * same bound SubdomainDriver puts on changing one.
+     */
+    async #ensurePuterSiteSubdomainIsOwned(indexUrl, actor, customSite) {
+        const user = actor.user;
         if (!user) return;
         const subdomain =
             customSite?.subdomain ??
@@ -1116,6 +1122,22 @@ export class AppDriver extends PuterDriver {
                         ? { hostname: customSite.host }
                         : { subdomain },
                 },
+            );
+        }
+        if (
+            !actorOwnsRow(actor, {
+                ownerUserId: row.user_id,
+                appOwnerId: row.app_owner,
+            }) &&
+            !(await this.permService.check(
+                actor,
+                `subdomains-of-user:${user.uuid}:write`,
+            ))
+        ) {
+            throw new HttpError(
+                403,
+                'This app needs write access to your websites to use this site',
+                { legacyCode: 'forbidden' },
             );
         }
     }

@@ -1060,7 +1060,7 @@ export class LegacyFSController extends PuterController {
             : undefined;
         res.json({
             moved: movedEntry,
-            old_path: oldPath,
+            old_path: maskEntryPath({ ...source, path: oldPath }),
             ...(overwritten ? { overwritten } : {}),
         });
     };

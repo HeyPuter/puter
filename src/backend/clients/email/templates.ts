@@ -358,6 +358,16 @@ page.</p>
 <p>Puter</p>
         `,
     },
+    change_email_link: {
+        subject: 'Confirm your new Puter email',
+        html: `
+<p>Hi there,</p>
+<p>The Puter account <strong>{{username}}</strong> asked to change its email address to this one. To confirm, use this link: <strong><a href="{{link}}">{{link}}</a></strong>.</p>
+<p>If this isn't your account, ignore this email.</p>
+<p>Sincerely,</p>
+<p>Puter</p>
+        `,
+    },
     email_password_recovery: {
         subject: 'Password Recovery',
         html: `

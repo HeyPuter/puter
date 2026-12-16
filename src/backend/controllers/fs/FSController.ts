@@ -139,7 +139,7 @@ class UploadProgressTracker implements UploadProgressTrackerLike {
     }
 }
 
-const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES = 256 * 1024;
 // Hard cap on how many levels below the target a recursive readdir descends.
 const MAX_READDIR_DEPTH = 10;
 const DEFAULT_BATCH_ACL_CHECK_CONCURRENCY = 32;
