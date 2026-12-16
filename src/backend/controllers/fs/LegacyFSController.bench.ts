@@ -12,6 +12,8 @@ describe('legacy fs', () => {
             { length: FILES_PER_DELETE },
             (_, i) => `${home()}/Documents/deletes/run-${run}-file-${i}.txt`,
         );
+    const deleteAlone = (run: number) =>
+        `${home()}/Documents/deletes/run-${run}-alone.txt`;
 
     let openedUid = '';
     // A 1x1 PNG, which is what the thumbnails extension will accept.
@@ -37,7 +39,7 @@ describe('legacy fs', () => {
             path: `${home()}/Documents/deletes`,
         });
         for (let run = 0; run < SEEDED_DELETE_RUNS; run++) {
-            for (const path of deleteBatch(run)) {
+            for (const path of [...deleteBatch(run), deleteAlone(run)]) {
                 await env.server.services.fs.write(owner!.id, {
                     fileMetadata: {
                         path,
@@ -86,6 +88,13 @@ describe('legacy fs', () => {
 
     env.scenario('read my storage usage', async () => {
         await env.request('/df', { json: {} });
+    });
+
+    let aloneRun = 0;
+    env.scenario('delete a file through the SDK route', async () => {
+        await env.request('/delete', {
+            json: { paths: [deleteAlone(aloneRun++)] },
+        });
     });
 
     let deleteRun = 0;

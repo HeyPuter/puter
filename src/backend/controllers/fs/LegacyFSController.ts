@@ -1116,16 +1116,21 @@ export class LegacyFSController extends PuterController {
                     { legacyCode: 'bad_request' },
                 );
             }
-            const checked = await runWithConcurrencyLimitSettled(
-                pathsArray,
-                DELETE_PATHS_CONCURRENCY,
-                resolveWritable,
-            );
-            const paths = checked.flatMap((result) =>
-                result.status === 'fulfilled' ? [result.value.path] : [],
-            );
+            const allWritableAndApart = async () => {
+                const checked = await runWithConcurrencyLimitSettled(
+                    pathsArray,
+                    DELETE_PATHS_CONCURRENCY,
+                    resolveWritable,
+                );
+                const paths = checked.flatMap((result) =>
+                    result.status === 'fulfilled' ? [result.value.path] : [],
+                );
+                return (
+                    paths.length === pathsArray.length && !pathsOverlap(paths)
+                );
+            };
             const removableTogether =
-                paths.length === pathsArray.length && !pathsOverlap(paths);
+                pathsArray.length > 1 && (await allWritableAndApart());
             const removedEntries = await runWithConcurrencyLimitUntilFailure(
                 pathsArray,
                 removableTogether ? DELETE_PATHS_CONCURRENCY : 1,
