@@ -282,8 +282,8 @@ describe('OIDC account second-factor login', () => {
         const { otp } = await account();
         const seen: unknown[] = [];
         const listener = (_key: string, event: unknown) => {
-            const { method, via_oidc } = event as Record<string, unknown>;
-            seen.push({ method, via_oidc });
+            const { method, oidc_provider } = event as Record<string, unknown>;
+            seen.push({ method, oidc_provider });
         };
         env.server.clients.event.on('puter.signin.validate', listener);
         try {
@@ -295,7 +295,7 @@ describe('OIDC account second-factor login', () => {
         } finally {
             env.server.clients.event.off('puter.signin.validate', listener);
         }
-        expect(seen).toEqual([{ method: 'otp', via_oidc: true }]);
+        expect(seen).toEqual([{ method: 'otp', oidc_provider: 'custom' }]);
     });
 
     it('validates continuation account binding before creating any session', async () => {

@@ -36,6 +36,7 @@ import { TOTP } from 'otpauth';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EventClient } from '../../clients/event/EventClient.js';
+import type { EventMap } from '../../clients/event/types.js';
 import { PreludeRequestError } from '../../clients/prelude/PreludeClient.js';
 import { RedisClient } from '../../clients/redis/RedisClient.js';
 import { makeActor, type Actor } from '../../core/actor.js';
@@ -8229,6 +8230,53 @@ describe('AuthController user-protected mutations (validation paths)', () => {
         } finally {
             cfg.blockedEmailDomains = prev;
         }
+    });
+
+    it('change_email/confirm: asks the address check again when the link is used', async () => {
+        const { user, actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        const newEmail = `cha_${uniq()}@test.local`;
+        await controller.handleChangeEmail(
+            makeReq({ new_email: newEmail }, { actor }),
+            makeRes(),
+        );
+        const staged = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        const req = makeReq({});
+        (req as unknown as { query: Record<string, string> }).query = {
+            token: server.services.token.sign(
+                'otp',
+                {
+                    token: staged!.change_email_confirm_token,
+                    user_id: user.id,
+                    purpose: 'change-email',
+                },
+                { expiresIn: '1h' },
+            ),
+        };
+        const heard: unknown[] = [];
+        const refuse = (_key: string, event: unknown) => {
+            const check = event as EventMap['email.validate'];
+            if (check.user_id !== user.id) return;
+            heard.push([check.source, check.email, check.current_email]);
+            check.allow = false;
+        };
+        eventClient.on('email.validate', refuse);
+        try {
+            await expect(
+                controller.handleChangeEmailConfirm(req, makeRes()),
+            ).rejects.toMatchObject({ statusCode: 400 });
+        } finally {
+            eventClient.off('email.validate', refuse);
+        }
+        expect(heard).toEqual([['change_email', newEmail, user.email]]);
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.email).toBe(user.email);
     });
 
     it('change_email/confirm: completes the swap when the token matches the staged row', async () => {

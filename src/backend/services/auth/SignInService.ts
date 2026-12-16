@@ -214,8 +214,8 @@ export interface SignInInput {
     user: UserRow;
     /** `signup` covers every sign-in `/signup` or a new OIDC account makes. */
     method: SignInMethod | 'signup';
-    /** This second factor completes a sign-in an identity provider vouched for. */
-    viaOidc?: boolean;
+    /** The identity provider that vouched for this sign-in, if one did. */
+    oidcProvider?: string | null;
     /** Started by the caller before the sign-in; null when unknowable. */
     device: Promise<SignInDevice | null>;
     /**
@@ -252,10 +252,7 @@ const VALIDATE_OUTPUTS = [
     'requires_card_verification',
 ] as const;
 
-/**
- * A sign-in a `puter.signin.attempt` or `.validate` listener refused; nothing
- * was minted.
- */
+/** A sign-in a `puter.signin.*` listener refused; nothing was minted. */
 export class SignInRefusedError extends HttpError {
     readonly requestCode: string | undefined;
 
@@ -434,7 +431,7 @@ export class SignInService extends PuterService {
                 // A copy, so no listener edits the row written below.
                 user: withoutSecrets(user),
                 method: signInMethod,
-                via_oidc: signInMethod === 'oidc' || input.viaOidc === true,
+                oidc_provider: input.oidcProvider ?? null,
                 ip,
                 user_agent: userAgent,
                 tls_fingerprint: tlsFingerprint,
@@ -787,6 +784,28 @@ export class SignInService extends PuterService {
         }
     }
 
+    /**
+     * Ask `puter.signin.continue` listeners about a client let in on the
+     * strength of a recent sign-in. Throws {@link SignInRefusedError} when one
+     * refuses.
+     */
+    async checkContinued(user: UserRow): Promise<void> {
+        if (!this.clients.event?.hasListeners('puter.signin.continue')) return;
+        await this.#decide(
+            'puter.signin.continue',
+            {
+                user: withoutSecrets(user),
+                method: 'webdav',
+                allow: true,
+                message: null,
+                code: null,
+                trail_id: undefined,
+            },
+            ATTEMPT_OUTPUTS,
+            `continue listener failed user=${user.uuid}`,
+        );
+    }
+
     /** Record that this address just completed a sign-in for the account. */
     async rememberPasswordClient(req: Request, user: UserRow): Promise<void> {
         try {
@@ -1072,7 +1091,12 @@ export class SignInService extends PuterService {
      * Run a sign-in event's listeners and throw their refusal. A listener that
      * fails has no opinion: its outputs are undone, the others count.
      */
-    async #decide<K extends 'puter.signin.attempt' | 'puter.signin.validate'>(
+    async #decide<
+        K extends
+            | 'puter.signin.attempt'
+            | 'puter.signin.validate'
+            | 'puter.signin.continue',
+    >(
         key: K,
         event: EventMap[K],
         outputs: readonly string[],

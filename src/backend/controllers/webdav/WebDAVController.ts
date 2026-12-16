@@ -544,6 +544,7 @@ export class WebDAVController extends PuterController {
             return null;
         }
 
+        if (client.recent) await this.#checkContinued(req, user);
         const signedIn = client.recent
             ? user
             : await this.#signIn(req, res, user, basePassword, client.known);
@@ -552,6 +553,18 @@ export class WebDAVController extends PuterController {
         // gates in #context see every flag (requires_password_change,
         // otp_enabled, the verification flags) rather than a hand-picked few.
         return this.services.auth.buildPasswordActor(signedIn);
+    }
+
+    /** Counted like {@link #signIn}'s refusals, so a retrying client stops. */
+    async #checkContinued(req: Request, user: UserRow): Promise<void> {
+        try {
+            await this.services.signIn.checkContinued(user);
+        } catch (e) {
+            if (e instanceof SignInRefusedError) {
+                await this.#recordAuthFailure(req, user.username);
+            }
+            throw e;
+        }
     }
 
     /**

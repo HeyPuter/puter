@@ -25,6 +25,8 @@ const POPUP_RETURN_PURPOSE = 'popup-return';
 
 export interface OidcLoginContinuation {
     userUuid: string;
+    /** Who vouched for the account; sign-in listeners are told. */
+    provider?: string;
     redirectUri: string;
     embeddedInPopup: boolean;
     /**
@@ -165,7 +167,9 @@ export async function finishOidcLogin(
         return;
     }
     try {
-        await startWebSession(req, res, user, deps, options.method);
+        await startWebSession(req, res, user, deps, options.method, {
+            oidcProvider: continuation.provider,
+        });
     } catch (e) {
         // A sign-in that has to be made again lands back on its page.
         const retry = e instanceof HttpError && e.code === 'signin_retry';
@@ -201,6 +205,7 @@ export function completeOidcLoginReturn(
         data.userUuid !== user.uuid ||
         typeof data.redirectUri !== 'string' ||
         typeof data.embeddedInPopup !== 'boolean' ||
+        (data.provider !== undefined && typeof data.provider !== 'string') ||
         (data.openerOrigin !== null && typeof data.openerOrigin !== 'string') ||
         (data.messageId !== null && typeof data.messageId !== 'string')
     ) {

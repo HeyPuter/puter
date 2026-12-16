@@ -76,7 +76,7 @@ export async function startWebSession(
         user: Pick<UserStore, 'getById'>;
     } & KnownDeviceDeps,
     method: SignInInput['method'],
-    { viaOidc = false }: Pick<SignInInput, 'viaOidc'> = {},
+    { oidcProvider = null }: Pick<SignInInput, 'oidcProvider'> = {},
 ): Promise<SignInResult> {
     // A temporary account has no credential to guard or address to notify.
     // A cross-site POST (a provider's form_post callback) can't carry the
@@ -94,7 +94,7 @@ export async function startWebSession(
         req,
         user,
         method,
-        viaOidc,
+        oidcProvider,
         device,
         openSession: async (sessionUser) => {
             const owesProof = owesProofOnFile(sessionUser);

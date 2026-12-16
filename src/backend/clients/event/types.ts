@@ -404,10 +404,10 @@ export type EventMap = {
         user: Record<string, unknown>;
         method: SignInMethod;
         /**
-         * An identity provider vouched for this sign-in: `oidc`, or the second
-         * factor that completes one.
+         * The identity provider that vouched for this sign-in, for `oidc` and
+         * for the second factor that completes one.
          */
-        via_oidc: boolean;
+        oidc_provider: string | null;
         ip: string | null;
         user_agent: string | null;
         tls_fingerprint: string | null;
@@ -438,6 +438,21 @@ export type EventMap = {
         requires_phone_verification: boolean;
         requires_card_verification: boolean;
         /** Shown to a refused user as the Request Code. */
+        trail_id: string | undefined;
+    };
+    /**
+     * A request from a client that sends its password every time, between its
+     * sign-ins, via `emitAndWait` once the password is verified. A listener
+     * refuses with `allow = false`; keep it to checks that need no I/O for most
+     * accounts. One that throws counts as no opinion.
+     */
+    'puter.signin.continue': {
+        /** The account row without credentials or single-use tokens. */
+        user: Record<string, unknown>;
+        method: 'webdav';
+        allow: boolean;
+        message: string | null;
+        code: string | null;
         trail_id: string | undefined;
     };
     /** After a sign-in's session exists, signups included. */
