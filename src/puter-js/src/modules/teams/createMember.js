@@ -4,8 +4,7 @@ import { req, requireSegment } from './lib/req.js';
 /**
  * Provisions a new account owned by the team. The team's owner or an admin only.
  *
- * There is no role: the owner account is the sole administrator and every
- * provisioned account is an ordinary member.
+ * It starts as an ordinary member; `setMemberRole()` makes it an admin.
  *
  * The returned password is shown once and is not retrievable afterwards —
  * deliver it out of band. The member must change it at first sign-in.
