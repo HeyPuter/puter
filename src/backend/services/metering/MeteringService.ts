@@ -641,8 +641,9 @@ export class MeteringService extends PuterService {
     async #drainUsageBuffer(): Promise<void> {
         try {
             for (let pass = 0; pass < 3; pass++) {
-                await this.flushBufferedUsages();
-                if (this.usageBuffer.size === 0) break;
+                await (this.usageFlushInFlight ?? this.flushBufferedUsages());
+                if (this.usageBuffer.size === 0 && !this.usageFlushInFlight)
+                    break;
             }
         } catch (e) {
             console.warn('[metering] usage buffer shutdown flush failed', e);

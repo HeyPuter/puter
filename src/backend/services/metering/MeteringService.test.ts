@@ -2255,6 +2255,18 @@ describe('MeteringService', () => {
             });
         });
 
+        const restartFlushTimer = () => {
+            (
+                target as unknown as {
+                    usageBufferTimer: ReturnType<typeof setInterval>;
+                }
+            ).usageBufferTimer = setInterval(
+                () => void target.flushBufferedUsages(),
+                1_000,
+            ).unref();
+        };
+        const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
         it('raises an alarm for usage still unwritten when shutdown ends', async () => {
             const incr = vi
                 .spyOn(server.stores.meteringBuffer, 'incr')
@@ -2276,15 +2288,73 @@ describe('MeteringService', () => {
                 alarm.mockRestore();
                 warn.mockRestore();
                 internalsOf().usageBuffer.clear();
-                // Shutdown stopped the flush timer the other tests run under.
-                (
-                    target as unknown as {
-                        usageBufferTimer: ReturnType<typeof setInterval>;
-                    }
-                ).usageBufferTimer = setInterval(
-                    () => void target.flushBufferedUsages(),
-                    1_000,
-                ).unref();
+                restartFlushTimer();
+            }
+        });
+
+        it.each([
+            { joined: 'only shutdown', tickFirst: false },
+            { joined: 'a timer tick, then shutdown', tickFirst: true },
+        ])(
+            'writes usage buffered while a cycle runs before shutdown returns, when $joined joined that cycle',
+            async ({ tickFirst }) => {
+                const real = server.stores.meteringBuffer.incr.bind(
+                    server.stores.meteringBuffer,
+                );
+                let storesDown = false;
+                const incr = vi
+                    .spyOn(server.stores.meteringBuffer, 'incr')
+                    .mockImplementation(async (input) => {
+                        await nextTurn();
+                        if (storesDown) throw new Error('client closed');
+                        return real(input);
+                    });
+                const later = makeActor();
+                try {
+                    target.bufferIncrementUsages(actor, egress(3));
+                    void target.flushBufferedUsages();
+                    target.bufferIncrementUsages(later, egress(7));
+                    if (tickFirst) void target.flushBufferedUsages();
+                    await target.onServerShutdown();
+                    storesDown = true;
+                    await target.flushBufferedUsages();
+                } finally {
+                    incr.mockRestore();
+                    restartFlushTimer();
+                }
+                const { usage } =
+                    await target.getActorCurrentMonthUsageDetails(later);
+                expect(usage.total ?? 0).toBe(7);
+            },
+        );
+
+        it('counts the usage of a cycle running at shutdown in the unwritten alarm', async () => {
+            const incr = vi
+                .spyOn(server.stores.meteringBuffer, 'incr')
+                .mockImplementation(async () => {
+                    await nextTurn();
+                    throw new IncrNotAppliedError('down');
+                });
+            const alarm = vi.spyOn(server.clients.alarm, 'create');
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                target.bufferIncrementUsages(actor, counted(1));
+                void target.flushBufferedUsages();
+                target.bufferIncrementUsages(makeActor(), counted(1));
+                await target.onServerShutdown();
+                expect(alarm).toHaveBeenCalledWith(
+                    'metering_usage_unwritten_at_shutdown',
+                    expect.any(String),
+                    { buckets: 2 },
+                    'info',
+                    { channel: 'billing' },
+                );
+            } finally {
+                incr.mockRestore();
+                alarm.mockRestore();
+                warn.mockRestore();
+                internalsOf().usageBuffer.clear();
+                restartFlushTimer();
             }
         });
 
