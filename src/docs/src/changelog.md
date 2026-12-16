@@ -2,6 +2,15 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 15, 2026
+
+- Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) so an app can set `indexURL` to a website hosted on Puter only if the app created that website or has write access to `'subdomains'` from [`puter.perms.request()`](/Perms/request/). Other calls fail with the code `forbidden`.
+- Changed [`puter.fs.unshare()`](/FS/unshare/) so an app can't leave a share for its user. The call reports `revoked: 0`, and the user can leave the share in person.
+- Changed the largest stored thumbnail from 2 MiB to 256 KiB. [`puter.fs.upload()`](/FS/upload/) saves a file with a larger `thumbnail` without it.
+- Fixed [`puter.perms.request()`](/Perms/request/) granting the first file permissions in an array when the user can't reach the path of a later one. Nothing is granted.
+- Fixed [`puter.fs.move()`](/FS/move/) returning the owner's real path in `old_path` for an item someone else shared. It is a masked path, as [`puter.fs.listShared()`](/FS/listShared/) describes.
+- Fixed [`puter.ai.txt2img()`](/AI/txt2img/) refusing an `input_image_mime_type` with spaces or capital letters for Gemini models.
+
 ## December 14, 2026
 
 - Fixed [`puter.kv.list()`](/KV/list/) returning a cursor that the next call refused with `bad_request` when a listing with `endBefore`, or a reversed listing with `startAfter`, was paged up to an excluded key that had expired. The listing ends without a cursor.

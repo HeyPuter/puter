@@ -3151,6 +3151,28 @@ describe('ShareService', () => {
         expect(await canRead(recipient.actor, file.path)).toBe(false);
     });
 
+    it('does not let an app leave a share for its user', async () => {
+        const owner = await makeUser();
+        const recipient = await makeUser();
+        const file = await makeFile(owner.user);
+        const app = await makeApp(recipient.user.id);
+        const leave = {
+            uid: file.uuid,
+            recipient: { email: recipient.email },
+        };
+        await share(owner.actor, { ...leave, mode: 'read' });
+        await grantAppReach(recipient, app, file);
+        expect(await canRead(asApp(recipient, app), file.path)).toBe(true);
+
+        const result = await unshare(asApp(recipient, app), leave);
+
+        expect(result.revoked).toBe(0);
+        expect(await canRead(recipient.actor, file.path)).toBe(true);
+        expect(await canRead(asApp(recipient, app), file.path)).toBe(true);
+        expect((await unshare(recipient.actor, leave)).revoked).toBe(1);
+        expect(await canRead(recipient.actor, file.path)).toBe(false);
+    });
+
     it('will not let leaving a share reveal a file you cannot see', async () => {
         const owner = await makeUser();
         const stranger = await makeUser();

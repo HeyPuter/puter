@@ -31,6 +31,8 @@ An object containing the attributes to update. The object can contain the follow
 | `feedbackEnabled` | `Boolean` | Whether users can send feedback to you through [`puter.ui.showFeedbackDialog()`](/UI/showFeedbackDialog/). Omitted leaves the app's current value unchanged. |
 | `metadata` | `Object` | An object containing custom metadata for the app. This can be used to store arbitrary key-value pairs associated with the app. At most 16 KiB when serialized as JSON. |
 
+If the new `indexURL` is a website hosted on Puter, it must belong to the user. An app can use the websites it created, and needs write access to `'subdomains'` from [`puter.perms.request()`](/Perms/request/) to use the user's other websites.
+
 Changing `indexURL` can merge the app into an existing app for that hosted origin. The returned app can have a different UID. The deleted source app's KV data and KV shares are removed. Data already belonging to the surviving app is retained.
 
 ## Return value

@@ -19,6 +19,7 @@
 
 import bcrypt from 'bcrypt';
 import type { Request, Response } from 'express';
+import Handlebars from 'handlebars';
 import crypto from 'node:crypto';
 import { posix as pathPosix } from 'node:path';
 import { v4 as uuidv4, validate as validateUuid } from 'uuid';
@@ -95,6 +96,7 @@ import {
 } from '../../util/email.js';
 import { isGodmodeApp } from '../../util/godmodeApps.js';
 import { parsePhone, phoneLastDigits } from '../../util/phone.js';
+import { renderLinkPage } from '../../util/linkPage.js';
 import { deleteIfEqual } from '../../util/redisLock.js';
 import { requestIp } from '../../util/requestIp.js';
 import {
@@ -2921,8 +2923,8 @@ if (window.opener) {
             try {
                 await this.clients.email.send(
                     new_email,
-                    'email_verification_link',
-                    { link },
+                    'change_email_link',
+                    { link, username: user.username },
                     { stream: 'auth' },
                 );
             } catch (e) {
@@ -3076,15 +3078,8 @@ if (window.opener) {
         }
     }
 
-    @Get('/change_email/confirm', {
-        subdomain: ['api', ''],
-        rateLimit: {
-            scope: 'change-email-confirm',
-            limit: 10,
-            window: 60 * 60_000,
-        },
-    })
-    async handleChangeEmailConfirm(req: Request, res: Response): Promise<void> {
+    /** The account and staged address behind a change-email link, or a 400. */
+    async #resolveEmailChange(req: Request) {
         const jwtToken = req.query?.token;
         if (!jwtToken || typeof jwtToken !== 'string') {
             throw new HttpError(400, 'Missing `token`', {
@@ -3126,7 +3121,54 @@ if (window.opener) {
             });
         }
 
-        const newEmail = user.unconfirmed_change_email;
+        return {
+            user,
+            token: decoded.token as string,
+            jwtToken,
+            newEmail: user.unconfirmed_change_email,
+        };
+    }
+
+    // Mail scanners and link previews fetch GET links, so GET only asks and the
+    // form's POST makes the change.
+    @Get('/change_email/confirm', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'change-email-confirm-page',
+            limit: 30,
+            window: 60 * 60_000,
+        },
+    })
+    async handleChangeEmailConfirmPage(
+        req: Request,
+        res: Response,
+    ): Promise<void> {
+        const { user, jwtToken, newEmail } =
+            await this.#resolveEmailChange(req);
+        const escape = Handlebars.escapeExpression;
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Referrer-Policy', 'same-origin');
+        res.send(
+            renderLinkPage(this.config, {
+                icon: '&#9993;',
+                title: 'Confirm email change',
+                msg: `The Puter account <strong>${escape(user.username)}</strong> asked to change its email address to <strong>${escape(newEmail)}</strong>. If this isn't your account, close this page.`,
+                color: '#3182ce',
+                action: `<form method="post" action="/change_email/confirm?token=${encodeURIComponent(jwtToken)}"><button type="submit">Confirm</button></form>`,
+            }),
+        );
+    }
+
+    @Post('/change_email/confirm', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'change-email-confirm',
+            limit: 10,
+            window: 60 * 60_000,
+        },
+    })
+    async handleChangeEmailConfirm(req: Request, res: Response): Promise<void> {
+        const { user, token, newEmail } = await this.#resolveEmailChange(req);
         // Staged by an earlier request, so gated by whatever ran back then.
         if (!isStorableEmail(newEmail)) {
             throw new HttpError(400, 'Please enter a valid email address.', {
@@ -3189,7 +3231,7 @@ if (window.opener) {
             !user.email_confirmed &&
             (await claimOnce(
                 this.stores.kv,
-                `change-email-confirmed:${decoded.token}`,
+                `change-email-confirmed:${token}`,
                 60 * 60,
             ))
         ) {
@@ -3215,7 +3257,14 @@ if (window.opener) {
             // best-effort
         }
 
-        res.send('Email changed successfully. You may close this window.');
+        res.send(
+            renderLinkPage(this.config, {
+                icon: '&#10003;',
+                title: 'Success',
+                msg: 'Email changed successfully. You may close this window.',
+                color: '#38a169',
+            }),
+        );
     }
 
     // -- Save account (convert temp user to permanent) ---------------

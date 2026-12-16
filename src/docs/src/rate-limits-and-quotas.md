@@ -412,6 +412,7 @@ Per minute unless stated:
 | Signed-URL writes | 600/min | Per network |
 | Signed-URL write body | 1 file, 5 GiB per file, 16 fields, 64 KiB per field, 5 GiB + 2 MiB total | Per request |
 | Signed-URL concurrent requests | 60 | Per network |
+| Stored thumbnail | 256 KiB. The file is saved without a larger one | Per file |
 | Thumbnail read URLs | Valid for at least 6 days and 23 hours, refreshed hourly | Per URL |
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |
 | `revokeReadURL()` | 60/min | |
@@ -437,7 +438,7 @@ The Puter desktop makes PDF upload thumbnails locally within these budgets. Goin
 | Intermediate canvas area | 4,194,304 pixels |
 | Image resize budget passed to PDF.js | 16 MiB |
 | Output | First page, at most 128 × 128 pixels, aspect ratio preserved |
-| Thumbnail payload | 2 MiB |
+| Thumbnail payload | 256 KiB |
 | Thumbnail transfer | 5 seconds each |
 
 The Puter desktop makes a PSD or PSB upload thumbnail from the preview image stored in the document, within these budgets. For a document saved without a preview, the desktop scales down the document's merged image, which it can read from RGB and grayscale documents with 8 or 16 bits per channel. A document over a budget, or one with neither image, keeps its file icon.

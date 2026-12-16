@@ -19,7 +19,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
-import { SYSTEM_ACTOR, type Actor } from '../../core/actor.js';
+import { makeActor, SYSTEM_ACTOR, type Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { extensionStore } from '../../extensions.js';
 import { PuterServer } from '../../server.js';
@@ -2515,6 +2515,85 @@ describe('AppDriver custom-domain index_url', () => {
 
 describe('AppDriver hosted-subdomain ownership check', () => {
     const hostedUrl = (sub: string) => `https://${sub}.site.puter.localhost/`;
+
+    describe('called by an app', () => {
+        /** A user, an app acting for them, and one of their sites. */
+        const setup = async ({ createdByApp }: { createdByApp: boolean }) => {
+            const { actor, userId } = await makeUser();
+            const app = (await server.stores.app.create(
+                {
+                    name: uniqueName('caller'),
+                    title: 'Caller',
+                    index_url: uniqueIndexUrl(),
+                },
+                { ownerUserId: userId },
+            )) as { uid: string; id: number };
+            const sub = uniqueName('site');
+            await server.stores.subdomain.create({
+                userId,
+                subdomain: sub,
+                appOwner: createdByApp ? app.id : null,
+            });
+            const asApp = makeActor({
+                ...actor,
+                app: { uid: app.uid, id: app.id },
+            });
+            const create = (as: Actor, index_url = hostedUrl(sub)) =>
+                withActor(as, () =>
+                    driver.create({
+                        object: {
+                            name: uniqueName('hosted'),
+                            title: 'Hosted',
+                            index_url,
+                        },
+                    }),
+                );
+            return { actor, app, asApp, sub, create };
+        };
+
+        it("refuses the user's site it did not create, on create and update", async () => {
+            const { actor, asApp, sub, create } = await setup({
+                createdByApp: false,
+            });
+            const refusal = { statusCode: 403, legacyCode: 'forbidden' };
+            await expect(create(asApp)).rejects.toMatchObject(refusal);
+
+            const created = await create(asApp, uniqueIndexUrl());
+            await expect(
+                withActor(asApp, () =>
+                    driver.update({
+                        uid: created.uid,
+                        object: { index_url: hostedUrl(sub) },
+                    }),
+                ),
+            ).rejects.toMatchObject(refusal);
+
+            expect((await create(actor)).uid).toEqual(expect.any(String));
+        });
+
+        it('accepts a site it created', async () => {
+            const { asApp, create } = await setup({ createdByApp: true });
+            expect((await create(asApp)).uid).toEqual(expect.any(String));
+        });
+
+        it('accepts any of the user sites with write access to them, not read', async () => {
+            const { actor, app, asApp, create } = await setup({
+                createdByApp: false,
+            });
+            const grant = (access: string) =>
+                server.services.permission.grantUserAppPermission(
+                    actor,
+                    app.uid,
+                    `subdomains-of-user:${actor.user!.uuid}:${access}`,
+                );
+            await grant('read');
+            await expect(create(asApp)).rejects.toMatchObject({
+                statusCode: 403,
+            });
+            await grant('write');
+            expect((await create(asApp)).uid).toEqual(expect.any(String));
+        });
+    });
 
     it('accepts a hosted index_url when the subdomain row has not reached the replica yet', async () => {
         const { actor, userId } = await makeUser();

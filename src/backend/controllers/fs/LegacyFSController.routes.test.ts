@@ -461,6 +461,23 @@ describe('LegacyFSController.updateFsentryThumbnail', () => {
         });
     });
 
+    it('refuses a thumbnail over the size limit', async () => {
+        const { actor } = await makeUser();
+        const { res } = makeRes();
+        const thumbnail = `data:image/png;base64,${Buffer.alloc(256 * 1024 + 1).toString('base64')}`;
+        await expect(
+            withActor(actor, () =>
+                controller.updateFsentryThumbnail(
+                    makeReq({ body: { uid: uuidv4(), thumbnail }, actor }),
+                    res,
+                ),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            message: '`thumbnail` is too large',
+        });
+    });
+
     it('404s an unknown uid', async () => {
         const { actor } = await makeUser();
         const { res } = makeRes();

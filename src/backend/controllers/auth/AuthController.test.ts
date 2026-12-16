@@ -3580,6 +3580,30 @@ describe('AuthController.handleGrantUserApp `create` flag', () => {
         expect(perms).toContain(`fs:${entry!.uuid}:read`);
     });
 
+    it('grants nothing when a later entry names a path the user cannot reach', async () => {
+        const goodPath = path(`reachable-${rand()}`);
+        await server.services.fs.mkdir(user.id, {
+            path: goodPath,
+            createMissingParents: true,
+        });
+        const good = await server.stores.fsEntry.getEntryByPath(goodPath);
+        const privatePath = `/${target.username}/private-${rand()}`;
+        await server.services.fs.mkdir(target.id, {
+            path: privatePath,
+            createMissingParents: true,
+        });
+
+        await expect(
+            grant({
+                permissions: [`fs:${goodPath}:read`, `fs:${privatePath}:read`],
+                create: false,
+            }),
+        ).rejects.toMatchObject({ legacyCode: 'permission_denied' });
+        expect(await grantedPermissions()).not.toContain(
+            `fs:${good!.uuid}:read`,
+        );
+    });
+
     it('creates and grants nothing when a later entry fails phase-A validation', async () => {
         const goodPath = path(`.batchmail-${rand()}`);
         await expect(
@@ -12535,8 +12559,8 @@ describe('AuthController account mail streams', () => {
             );
             expect(send).toHaveBeenCalledWith(
                 newEmail,
-                'email_verification_link',
-                expect.anything(),
+                'change_email_link',
+                expect.objectContaining({ username: user.username }),
                 { stream: 'auth' },
             );
             expect(sendRaw).toHaveBeenCalledWith(

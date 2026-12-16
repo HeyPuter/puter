@@ -26,6 +26,8 @@ The name of the app to create. App names are unique across all Puter accounts. I
 
 The URL of the app's index page. This URL must be accessible to the user. The index page is the page that will be displayed when the app is started. If this parameter is not provided, the promise will be rejected.
 
+If the URL is a website hosted on Puter, it must belong to the user. An app can use the websites it created, and needs write access to `'subdomains'` from [`puter.perms.request()`](/Perms/request/) to use the user's other websites.
+
 **IMPORTANT**: The URL _must_ start with either `http://` or `https://`. Any other protocols (including `file://`, `ftp://`, etc.) are not allowed and will result in an error. For example:
 
 ✅ `https://example.com/app/index.html` <br>

@@ -1624,7 +1624,8 @@ export class PermissionService extends PuterService {
 
     /**
      * What `grantUserAppPermission` checks before it writes: the rewrite that
-     * decides what the row stores, and the width of the column it lands in.
+     * decides what the row stores, whether the caller can reach the path it
+     * names, and the width of the column it lands in.
      *
      * Exposed so a caller granting several at once can reject the whole set
      * before committing any of it — a half-written set reads to the caller as a
@@ -1636,6 +1637,7 @@ export class PermissionService extends PuterService {
     ): Promise<void> {
         const rewritten = await this.#rewriteForUserAppWrite(actor, permission);
         this.assertGrantableFsPermission(rewritten);
+        await this.#assertReachableFsPath(actor, permission, rewritten);
         this.#assertFitsColumn(rewritten);
     }
 

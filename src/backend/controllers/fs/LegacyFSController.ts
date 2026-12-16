@@ -78,6 +78,7 @@ import {
     buildHostedBackingDenial,
     hostedIndexUrlBackingsAreUnavailable,
 } from '../../util/hostedAppBacking.js';
+import { isOversizedThumbnail } from '../../util/thumbnailSize.js';
 import { listClientShares } from '../share/clientShare.js';
 import { SHARE_LIST_LIMIT } from '../share/limits.js';
 import { consumeRouteRateLimit } from '../../core/http/middleware/rateLimit.js';
@@ -1060,7 +1061,7 @@ export class LegacyFSController extends PuterController {
             : undefined;
         res.json({
             moved: movedEntry,
-            old_path: oldPath,
+            old_path: maskEntryPath({ ...source, path: oldPath }),
             ...(overwritten ? { overwritten } : {}),
         });
     };
@@ -1263,6 +1264,10 @@ export class LegacyFSController extends PuterController {
         // the server would then sign reads of, and delete, on their behalf.
         if (!thumbnail.startsWith('data:'))
             throw new HttpError(400, '`thumbnail` must be a data: URL', {
+                legacyCode: 'bad_request',
+            });
+        if (isOversizedThumbnail(thumbnail))
+            throw new HttpError(400, '`thumbnail` is too large', {
                 legacyCode: 'bad_request',
             });
         // The `modified` time of the contents the thumbnail was made from, so

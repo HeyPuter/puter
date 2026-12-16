@@ -10,6 +10,9 @@ import { installSeatStub } from '../../testFixtures/seatStub.js';
 
 describe('account change second-factor verification', () => {
     let env: PuterTestEnv;
+    /** What the button on the linked page does. */
+    const confirm = (link: string | URL) =>
+        fetch(link, { method: 'POST', redirect: 'manual' });
     const password = 'email-change-password';
     const links = new Map<string, string>();
 
@@ -17,7 +20,7 @@ describe('account change second-factor verification', () => {
         env = await setupPuterTestEnv();
         vi.spyOn(env.server.clients.email, 'send').mockImplementation(
             async (to, template, values) => {
-                if (template === 'email_verification_link')
+                if (template === 'change_email_link')
                     links.set(to, String(values?.link));
                 return null;
             },
@@ -155,6 +158,32 @@ describe('account change second-factor verification', () => {
         ).toBe(200);
     });
 
+    it('names the account and changes nothing until the link is confirmed', async () => {
+        const user = await account(false);
+        const newEmail = `o'brien+${uuidv4()}@example.com`;
+        expect(
+            (await change(user.token, { password, new_email: newEmail }))
+                .status,
+        ).toBe(200);
+        const current = async () =>
+            (await env.server.stores.user.getById(user.id, { force: true }))!;
+        const before = await current();
+        const link = links.get(newEmail)!;
+
+        const page = await fetch(link, { redirect: 'manual' });
+        expect(page.status).toBe(200);
+        const html = await page.text();
+        expect(html).toContain(before.username);
+        expect(html).toContain(newEmail.replace("'", '&#x27;'));
+        expect(html).not.toContain(newEmail);
+        expect((await current()).email).toBe(before.email);
+
+        // The page's own form is what confirms.
+        const action = /<form method="post" action="([^"]+)"/.exec(html)![1];
+        expect((await confirm(new URL(action, link))).status).toBe(200);
+        expect((await current()).email).toBe(newEmail);
+    });
+
     it.each([true, false])(
         'completes the change with the required factors (2FA enabled: %s)',
         async (enabled) => {
@@ -171,9 +200,7 @@ describe('account change second-factor verification', () => {
             ).toBe(200);
             const link = links.get(newEmail)!;
             expect(link).toBeTruthy();
-            expect((await fetch(link, { redirect: 'manual' })).status).toBe(
-                200,
-            );
+            expect((await confirm(link)).status).toBe(200);
             expect(
                 (await env.server.stores.user.getById(user.id, {
                     force: true,
@@ -190,9 +217,7 @@ describe('account change second-factor verification', () => {
                 .status,
         ).toBe(200);
         await env.server.stores.user.update(user.id, { otp_enabled: true });
-        expect(
-            (await fetch(links.get(newEmail)!, { redirect: 'manual' })).status,
-        ).toBe(400);
+        expect((await confirm(links.get(newEmail)!)).status).toBe(400);
         expect(
             (await env.server.stores.user.getById(user.id, { force: true }))!
                 .email,
@@ -215,9 +240,8 @@ describe('account change second-factor verification', () => {
             },
             { expiresIn: '1h' },
         );
-        const response = await fetch(
+        const response = await confirm(
             new URL(`/change_email/confirm?token=${link}`, env.origin),
-            { redirect: 'manual' },
         );
         expect(response.status).toBe(400);
         expect(

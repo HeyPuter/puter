@@ -243,7 +243,7 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
     it('drops and removes an uploaded object over the size bound', async () => {
         const entryUuid = crypto.randomUUID();
         const key = mintedKey(entryUuid);
-        await putObject(s3, key, Buffer.alloc(2 * 1024 * 1024 + 1));
+        await putObject(s3, key, Buffer.alloc(256 * 1024 + 1));
 
         expect(await created(`s3://${BUCKET}/${key}`, entryUuid)).toBeNull();
         expect(await objectExists(s3, key)).toBe(false);
@@ -1450,7 +1450,7 @@ describe('thumbnails extension — handleFsCopyNodeThumbnail', () => {
     // copying one would multiply bytes no allowance counts.
     it('drops the pointer instead of duplicating an object over the size bound', async () => {
         const sourceKey = legacyKey();
-        await putObject(s3, sourceKey, Buffer.alloc(2 * 1024 * 1024 + 1));
+        await putObject(s3, sourceKey, Buffer.alloc(256 * 1024 + 1));
 
         const copyUuid = crypto.randomUUID();
         const update = await copyNode(`s3://${BUCKET}/${sourceKey}`, copyUuid);
@@ -1471,7 +1471,7 @@ describe('thumbnails extension — handleFsCopyNodeThumbnail', () => {
                     await putObject(
                         s3,
                         sourceKey,
-                        Buffer.alloc(2 * 1024 * 1024 + 1),
+                        Buffer.alloc(256 * 1024 + 1),
                     );
                 }
                 return result;

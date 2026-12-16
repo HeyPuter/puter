@@ -1410,13 +1410,16 @@ export class ShareService extends PuterService {
             });
         }
 
+        // Leaving also takes back what the user re-shared, so it is theirs to
+        // do in person.
+        if (isLeaving && actingApp) return { revoked: 0 };
+
         // An owner may clear any issuer's share of their node; anyone else may
         // clear the ones they issued, or their own access. An app is held to
         // the rows it issued itself, the same bound `revokeSharedByMe` puts on
-        // a row addressed by uid — dropping the user's own access is still
-        // theirs to drop.
+        // a row addressed by uid.
         const isOwner = entry.userId === issuerId;
-        const appScoped = Boolean(actingApp) && !isLeaving;
+        const appScoped = Boolean(actingApp);
         const rows = (await this.stores.share.listByFsentry(entry.id)).filter(
             (row: ShareIndexRow) =>
                 row.holder_user_id === holder.id &&

@@ -169,11 +169,28 @@ describe('mcp oauth bridge', () => {
             ['http://client.example/callback'],
             ['https://client.example/callback#fragment'],
             ['not a url'],
+            // No host for the consent dialog to name.
+            ['client:/callback'],
+            ['client:callback'],
         ]) {
             const { status, body } = await registerClient(redirectUris);
             expect(status).toBe(400);
             expect(body.error).toBe('invalid_redirect_uri');
         }
+    });
+
+    it('names a custom-scheme destination with its scheme', async () => {
+        const redirectUri = 'client://client.example/callback';
+        const { body: client } = await registerClient([redirectUri]);
+        const res = await authorize({ client_id: client.client_id, redirect_uri: redirectUri });
+        const approved = new URL(new URL(res.headers.get('Location')).searchParams.get('redirectURL'));
+        expect(approved.searchParams.get('forwards_to')).toBe('client://client.example');
+        approved.searchParams.set('token', 'puter-token');
+
+        const deliver = () => call('GET', `${approved.pathname}${approved.search}`);
+        expect((await deliver()).headers.get('Location')).toMatch(/^client:\/\/client\.example\/callback\?/);
+        approved.searchParams.set('forwards_to', 'client.example');
+        expect((await deliver()).status).toBe(400);
     });
 
     it("refuses redirect_uris on the deployment's own hosts", async () => {
