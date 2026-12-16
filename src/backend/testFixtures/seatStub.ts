@@ -19,8 +19,10 @@
 
 import { onTestFinished } from 'vitest';
 
+import { TEAM_FEATURE_NAMES } from '../core/teamFeatures.js';
 import type {
     OrgSeatRow,
+    TeamPolicy,
     TeamServiceContract,
     TeamStoreContract,
 } from '../core/teams.js';
@@ -35,6 +37,10 @@ export interface SeatStubOptions {
     require2fa?: boolean;
     teamUid?: string;
     teamName?: string | null;
+    /** What the team lets the seats do, if it limits them at all. */
+    policy?: Partial<TeamPolicy>;
+    /** Whether another account is in the team too. */
+    members?: number[];
     /** What `releaseUnconfirmedSeatEmail` reports back. */
     released?: boolean;
     /** Called with the id the signup path asked to release. */
@@ -75,7 +81,8 @@ export const installSeatStub = (
 
     const storeStub: TeamStoreContract = {
         getOrgSeat: async (userId: number) => seatFor(userId),
-        isMember: async () => false,
+        isMember: async (_teamUid, userId) =>
+            (opts.members ?? []).includes(userId),
         getByUid: async () => null,
         getByHandle: async () => null,
         getByIdIncludingDeleted: async () => null,
@@ -107,6 +114,20 @@ export const installSeatStub = (
         },
     };
     server.services.team = serviceStub;
+    const previousPolicies = server.stores.teamPolicies;
+    if (opts.policy) {
+        // Read each time: a test may change the policy it passed.
+        const effectiveFor = async () => ({
+            ...Object.fromEntries(
+                TEAM_FEATURE_NAMES.map((name) => [name, true]),
+            ),
+            sharing: 'on',
+            publicLinks: true,
+            apps: { mode: 'all', uids: [] as string[] },
+            ...opts.policy,
+        });
+        server.stores.teamPolicies = { effectiveFor };
+    }
 
     // Deleted rather than set undefined: shutdown walks the registry values.
     const restore = () => {
@@ -114,6 +135,8 @@ export const installSeatStub = (
         else server.stores.team = previousStore;
         if (previousService === undefined) delete server.services.team;
         else server.services.team = previousService;
+        if (previousPolicies === undefined) delete server.stores.teamPolicies;
+        else server.stores.teamPolicies = previousPolicies;
     };
     // Put back when the test ends, so a caller need not unwind it.
     onTestFinished(restore);

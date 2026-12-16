@@ -59,6 +59,9 @@ export type LegacyErrorCodes =
     | 'not_the_team_owner'
     | 'not_a_team_admin'
     | 'not_an_org_account'
+    | 'team_feature_disabled'
+    | 'team_app_not_allowed'
+    | 'team_policy_unavailable'
     | 'team_limit_reached'
     | 'seat_limit_reached';
 

@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { TeamFeature } from './teamFeatures';
+
 /**
  * What core asks of Teams. Nothing here is an implementation: the pair is
  * registered by whatever provides the feature, and a deployment that does not
@@ -60,6 +62,31 @@ export interface OrgSeatRow {
 
 /** Most members one notification fans out to. */
 export const NOTIFY_FANOUT_CAP = 500;
+
+/** Who an account may share with: anyone, its own team, or nobody. */
+export type TeamSharing = 'on' | 'team' | 'off';
+
+/** `uids` are the only apps allowed, or the ones blocked; unused with `all`. */
+export interface TeamAppAccess {
+    mode: 'all' | 'allow' | 'block';
+    uids: string[];
+}
+
+/** What an account of a team may do, with nothing left unset. */
+export type TeamPolicy = Record<TeamFeature, boolean> & {
+    sharing: TeamSharing;
+    /** Sharing with anyone who has the link. */
+    publicLinks: boolean;
+    apps: TeamAppAccess;
+};
+
+/** What limits a team's accounts; not registered where nothing does. */
+export interface TeamPolicyStoreContract {
+    /** The policy a seat is held to. Throws when it can't be read. */
+    effectiveFor(
+        seat: Pick<OrgSeatRow, 'team_uid' | 'user_id' | 'role'>,
+    ): Promise<TeamPolicy>;
+}
 
 /** The reads core makes of teams it did not create. */
 export interface TeamStoreContract {
