@@ -747,6 +747,80 @@ describe('LegacyFSController.stat', () => {
 });
 
 describe('LegacyFSController.delete', () => {
+    const writeFiles = async (userId: number, dir: string, count: number) => {
+        await server.services.fs.mkdir(userId, { path: dir });
+        const paths = Array.from(
+            { length: count },
+            (_, i) => `${dir}/file-${i}.txt`,
+        );
+        for (const path of paths) {
+            const content = Buffer.from(path);
+            await server.services.fs.write(userId, {
+                fileMetadata: {
+                    path,
+                    size: content.byteLength,
+                    contentType: 'text/plain',
+                },
+                fileContent: content,
+            });
+        }
+        return paths;
+    };
+
+    const deletePaths = (actor: Actor, body: Record<string, unknown>) => {
+        const { res, captured } = makeRes();
+        return withActor(actor, () =>
+            controller.delete(makeReq({ body, actor }), res),
+        ).then(() => captured.body as Array<Record<string, unknown>>);
+    };
+
+    const stillThere = async (paths: string[]) => {
+        const entries = await Promise.all(
+            paths.map((path) => server.stores.fsEntry.getEntryByPath(path)),
+        );
+        return paths.filter((_, i) => entries[i] !== null);
+    };
+
+    const holdObjectDeletes = () => {
+        const s3 = server.stores.s3Object;
+        const client = server.clients.s3.get(s3.resolveRegion(null));
+        const send = client.send.bind(client);
+        const gates = new Map<
+            string,
+            { release: () => void; fail: (error: Error) => void }
+        >();
+        const deletes = { started: 0, inFlight: 0, mostInFlight: 0 };
+        let holding = true;
+        const spy = vi.spyOn(client, 'send').mockImplementation((async (
+            command: unknown,
+        ) => {
+            if (!(command instanceof DeleteObjectCommand)) {
+                return send(command as never);
+            }
+            deletes.started++;
+            deletes.inFlight++;
+            deletes.mostInFlight = Math.max(
+                deletes.mostInFlight,
+                deletes.inFlight,
+            );
+            try {
+                if (holding) {
+                    await new Promise<void>((release, fail) => {
+                        gates.set(String(command.input.Key), { release, fail });
+                    });
+                }
+                return await send(command as never);
+            } finally {
+                deletes.inFlight--;
+            }
+        }) as never);
+        const releaseAll = () => {
+            holding = false;
+            for (const gate of [...gates.values()].reverse()) gate.release();
+        };
+        return { spy, deletes, gates, releaseAll };
+    };
+
     it('removes a single entry by uid and returns `{ ok, uid }`', async () => {
         const { actor } = await makeUser();
         const username = actor.user!.username!;
@@ -806,85 +880,7 @@ describe('LegacyFSController.delete', () => {
         expect(await server.stores.fsEntry.getEntryByPath(b)).toBeNull();
     });
 
-    const writeFiles = async (userId: number, dir: string, count: number) => {
-        await server.services.fs.mkdir(userId, { path: dir });
-        const paths = Array.from(
-            { length: count },
-            (_, i) => `${dir}/file-${i}.txt`,
-        );
-        for (const path of paths) {
-            const content = Buffer.from(path);
-            await server.services.fs.write(userId, {
-                fileMetadata: {
-                    path,
-                    size: content.byteLength,
-                    contentType: 'text/plain',
-                },
-                fileContent: content,
-            });
-        }
-        return paths;
-    };
-
-    const deletePaths = (actor: Actor, body: Record<string, unknown>) => {
-        const { res, captured } = makeRes();
-        return withActor(actor, () =>
-            controller.delete(makeReq({ body, actor }), res),
-        ).then(() => captured.body as Array<Record<string, unknown>>);
-    };
-
-    const stillThere = async (paths: string[]) => {
-        const entries = await Promise.all(
-            paths.map((path) => server.stores.fsEntry.getEntryByPath(path)),
-        );
-        return paths.filter((_, i) => entries[i] !== null);
-    };
-
-    it('removes many independent paths and answers one entry per path in request order', async () => {
-        const { actor, userId } = await makeUser();
-        const paths = await writeFiles(
-            userId,
-            `/${actor.user!.username}/Documents/many`,
-            24,
-        );
-
-        const answered = await deletePaths(actor, { paths });
-
-        expect(answered.map((entry) => entry.path)).toEqual(paths);
-        expect(await stillThere(paths)).toEqual([]);
-    });
-
-    const holdObjectDeletes = (failingKey?: string) => {
-        const s3 = server.stores.s3Object;
-        const client = server.clients.s3.get(s3.resolveRegion(null));
-        const send = client.send.bind(client);
-        const deletes = { started: 0, inFlight: 0, mostInFlight: 0 };
-        const spy = vi.spyOn(client, 'send').mockImplementation((async (
-            command: unknown,
-        ) => {
-            if (!(command instanceof DeleteObjectCommand)) {
-                return send(command as never);
-            }
-            deletes.started++;
-            if (command.input.Key === failingKey) {
-                throw new Error('object storage unavailable');
-            }
-            deletes.inFlight++;
-            deletes.mostInFlight = Math.max(
-                deletes.mostInFlight,
-                deletes.inFlight,
-            );
-            try {
-                await new Promise((resolve) => setTimeout(resolve, 50));
-                return await send(command as never);
-            } finally {
-                deletes.inFlight--;
-            }
-        }) as never);
-        return { spy, deletes };
-    };
-
-    it('removes independent paths with more than one and at most 8 object deletes in flight', async () => {
+    it('removes independent paths 8 at a time and answers in request order when they finish out of order', async () => {
         const { actor, userId } = await makeUser();
         const paths = await writeFiles(
             userId,
@@ -892,21 +888,23 @@ describe('LegacyFSController.delete', () => {
             20,
         );
 
-        const { spy, deletes } = holdObjectDeletes();
+        const { spy, deletes, gates, releaseAll } = holdObjectDeletes();
         let answered: Array<Record<string, unknown>>;
         try {
-            answered = await deletePaths(actor, { paths });
+            const answer = deletePaths(actor, { paths });
+            await vi.waitFor(() => expect(gates.size).toBe(8));
+            releaseAll();
+            answered = await answer;
         } finally {
             spy.mockRestore();
         }
 
-        expect(deletes.mostInFlight).toBeGreaterThan(1);
-        expect(deletes.mostInFlight).toBeLessThanOrEqual(8);
+        expect(deletes.mostInFlight).toBe(8);
         expect(answered.map((entry) => entry.path)).toEqual(paths);
         expect(await stillThere(paths)).toEqual([]);
     });
 
-    it('starts no removal after one fails and leaves none running once it answers', async () => {
+    it('starts no removal after one has failed and answers once the removals in flight have settled', async () => {
         const { actor, userId } = await makeUser();
         const paths = await writeFiles(
             userId,
@@ -915,16 +913,19 @@ describe('LegacyFSController.delete', () => {
         );
         const failing = await server.stores.fsEntry.getEntryByPath(paths[2]!);
 
-        const { spy, deletes } = holdObjectDeletes(failing!.uuid);
+        const { spy, deletes, gates, releaseAll } = holdObjectDeletes();
         try {
-            await expect(deletePaths(actor, { paths })).rejects.toMatchObject({
-                statusCode: 500,
-            });
-            const startedWhenAnswered = deletes.started;
+            const answer = deletePaths(actor, { paths }).catch(
+                (error: unknown) => error,
+            );
+            await vi.waitFor(() => expect(gates.size).toBe(8));
+            gates
+                .get(failing!.uuid)!
+                .fail(new Error('object storage unavailable'));
+            releaseAll();
+            expect(await answer).toMatchObject({ statusCode: 500 });
             expect(deletes.inFlight).toBe(0);
-            expect(startedWhenAnswered).toBeLessThanOrEqual(8);
-            await new Promise((resolve) => setTimeout(resolve, 100));
-            expect(deletes.started).toBe(startedWhenAnswered);
+            expect(deletes.started).toBe(8);
         } finally {
             spy.mockRestore();
         }
@@ -934,6 +935,84 @@ describe('LegacyFSController.delete', () => {
         expect(kept).toEqual(expect.arrayContaining(paths.slice(8)));
         expect(kept).not.toContain(paths[0]);
         expect(kept).not.toContain(paths[1]);
+    });
+
+    it('answers 404 for a shared file its owner moves away while earlier paths are being removed, and keeps the file', async () => {
+        const owner = await makeUser();
+        const { actor } = await makeUser();
+        const documents = `/${owner.actor.user!.username}/Documents`;
+        const paths = await writeFiles(owner.userId, `${documents}/shared`, 10);
+        await server.services.fs.mkdir(owner.userId, {
+            path: `${documents}/private`,
+        });
+        const shared = await server.stores.fsEntry.getEntryByPath(
+            `${documents}/shared`,
+        );
+        await server.services.permission.grantUserUserPermission(
+            owner.actor,
+            actor.user!.username!,
+            `fs:${shared!.uuid}:write`,
+            {},
+        );
+
+        const { spy, deletes, releaseAll } = holdObjectDeletes();
+        try {
+            const answer = deletePaths(actor, { paths }).catch(
+                (error: unknown) => error,
+            );
+            await vi.waitFor(() => expect(deletes.inFlight).toBeGreaterThan(0));
+            await withActor(owner.actor, () =>
+                controller.move(
+                    makeReq({
+                        body: {
+                            source: paths[9],
+                            destination: `${documents}/private`,
+                        },
+                        actor: owner.actor,
+                    }),
+                    makeRes().res,
+                ),
+            );
+            releaseAll();
+            expect(await answer).toMatchObject({ statusCode: 404 });
+        } finally {
+            spy.mockRestore();
+        }
+
+        const moved = await server.stores.fsEntry.getEntryByPath(
+            `${documents}/private/file-9.txt`,
+            { skipCache: true },
+        );
+        expect(moved).not.toBeNull();
+        expect(await readFileText(moved!)).toBe(paths[9]);
+    });
+
+    it('answers 404 for a path another request removes while earlier paths are being removed', async () => {
+        const { actor, userId } = await makeUser();
+        const dir = `/${actor.user!.username}/Documents/racing`;
+        const files = await writeFiles(userId, dir, 9);
+        const folder = `${dir}/folder`;
+        await server.services.fs.mkdir(userId, { path: folder });
+
+        const { spy, deletes, releaseAll } = holdObjectDeletes();
+        try {
+            const answer = deletePaths(actor, {
+                paths: [...files, folder],
+            }).catch((error: unknown) => error);
+            await vi.waitFor(() => expect(deletes.inFlight).toBeGreaterThan(0));
+            await withActor(actor, () =>
+                controller.delete(
+                    makeReq({ body: { path: folder }, actor }),
+                    makeRes().res,
+                ),
+            );
+            releaseAll();
+            expect(await answer).toMatchObject({ statusCode: 404 });
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(await stillThere([...files, folder])).toEqual([]);
     });
 
     it.each([true, false])(

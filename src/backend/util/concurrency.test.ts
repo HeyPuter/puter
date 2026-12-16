@@ -25,6 +25,7 @@ import {
     settleWithin,
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
+    runWithConcurrencyLimitUntilFailure,
     withTimeout,
 } from './concurrency.ts';
 
@@ -174,6 +175,85 @@ describe('runWithConcurrencyLimitSettled', () => {
                 async (value) => value,
             ),
         ).rejects.toThrow('Missing value at index 0');
+    });
+});
+
+describe('runWithConcurrencyLimitUntilFailure', () => {
+    const gate = () => {
+        let release!: () => void;
+        let fail!: (error: Error) => void;
+        const promise = new Promise<void>((resolve, reject) => {
+            release = resolve;
+            fail = reject;
+        });
+        return { promise, release, fail };
+    };
+    const flushMicrotasks = () =>
+        new Promise((resolve) => setImmediate(resolve));
+
+    it('returns results in input order within the limit', async () => {
+        const { state, worker } = makeTracker();
+        const values = Array.from({ length: 12 }, (_, i) => i);
+        const out = await runWithConcurrencyLimitUntilFailure(
+            values,
+            3,
+            worker,
+        );
+        expect(out).toEqual(values);
+        expect(state.peak).toBe(3);
+    });
+
+    it('starts no value after a failure and rejects once the values in flight settle', async () => {
+        const gates = Array.from({ length: 6 }, gate);
+        for (const later of gates.slice(3)) later.release();
+        const started: number[] = [];
+        const finished: number[] = [];
+        let settled = false;
+        const run = runWithConcurrencyLimitUntilFailure(
+            gates,
+            3,
+            async (held, index) => {
+                started.push(index);
+                await held.promise;
+                finished.push(index);
+                return index;
+            },
+        ).finally(() => {
+            settled = true;
+        });
+
+        gates[0]!.fail(new Error('first failed'));
+        await flushMicrotasks();
+        expect(settled).toBe(false);
+
+        gates[1]!.release();
+        gates[2]!.release();
+        await expect(run).rejects.toThrow('first failed');
+        expect(started).toEqual([0, 1, 2]);
+        expect(finished).toEqual([1, 2]);
+    });
+
+    it('throws the failure with the lowest index, not the earliest one', async () => {
+        const gates = Array.from({ length: 3 }, gate);
+        const run = runWithConcurrencyLimitUntilFailure(
+            gates,
+            3,
+            (held) => held.promise,
+        );
+
+        gates[2]!.fail(new Error('third'));
+        await flushMicrotasks();
+        gates[0]!.fail(new Error('first'));
+        gates[1]!.release();
+        await expect(run).rejects.toThrow('first');
+    });
+
+    it('short-circuits on an empty input without invoking the worker', async () => {
+        const worker = vi.fn(async (value: number) => value);
+        expect(
+            await runWithConcurrencyLimitUntilFailure([], 4, worker),
+        ).toEqual([]);
+        expect(worker).not.toHaveBeenCalled();
     });
 });
 

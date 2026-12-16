@@ -61,6 +61,7 @@ import {
     awaitLater,
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
+    runWithConcurrencyLimitUntilFailure,
 } from '../../util/concurrency.js';
 import {
     assertChildName,
@@ -185,8 +186,8 @@ function resolveBatchRef(raw: string, refs: Map<string, string>): string {
     return normalizeAbsolutePath(base + rest);
 }
 
-function pathsOverlap(entries: FSEntry[]): boolean {
-    const prefixes = entries.map((entry) => `${entry.path}/`).sort();
+function pathsOverlap(paths: string[]): boolean {
+    const prefixes = paths.map((path) => `${path}/`).sort();
     return prefixes.some(
         (prefix, i) => i > 0 && prefix.startsWith(prefixes[i - 1]),
     );
@@ -1086,6 +1087,26 @@ export class LegacyFSController extends PuterController {
 
         // /delete can take `paths: []` for bulk delete, or a single selector.
         const descendantsOnly = getBoolean(body, 'descendants_only') ?? false;
+        const recursive = getBoolean(body, 'recursive') ?? true;
+        const resolveWritable = async (selector: unknown) => {
+            const entry = await resolveV1Selector(
+                this.stores.fsEntry,
+                selector,
+            );
+            await assertAccess(this.services.acl, actor, entry.path, 'write');
+            return entry;
+        };
+        const removeAndAnnounce = async (entry: FSEntry) => {
+            await this.services.fs.remove(userId, {
+                entry,
+                recursive,
+                descendantsOnly,
+            });
+            await this.#emitGuiEvent('outer.gui.item.removed', entry, {
+                descendants_only: descendantsOnly,
+            });
+        };
+
         const pathsArray = Array.isArray(body.paths) ? body.paths : null;
         if (pathsArray) {
             if (pathsArray.length > FS_BATCH_WRITE_MAX_ITEMS) {
@@ -1095,79 +1116,31 @@ export class LegacyFSController extends PuterController {
                     { legacyCode: 'bad_request' },
                 );
             }
-            const resolveWritable = async (raw: unknown) => {
-                const entry = await resolveV1Selector(this.stores.fsEntry, raw);
-                await assertAccess(
-                    this.services.acl,
-                    actor,
-                    entry.path,
-                    'write',
-                );
-                return entry;
-            };
-            const removeEntry = async (entry: FSEntry) => {
-                await this.services.fs.remove(userId, {
-                    entry,
-                    recursive: getBoolean(body, 'recursive') ?? true,
-                    descendantsOnly,
-                });
-                await this.#emitGuiEvent('outer.gui.item.removed', entry, {
-                    descendants_only: descendantsOnly,
-                });
-                return toLegacyEntry(this.clients.event, entry);
-            };
-
             const checked = await runWithConcurrencyLimitSettled(
                 pathsArray,
                 DELETE_PATHS_CONCURRENCY,
                 resolveWritable,
             );
-            const entries = checked.flatMap((result) =>
-                result.status === 'fulfilled' ? [result.value] : [],
+            const paths = checked.flatMap((result) =>
+                result.status === 'fulfilled' ? [result.value.path] : [],
             );
-            const removedEntries: unknown[] = [];
-            if (entries.length < pathsArray.length || pathsOverlap(entries)) {
-                for (const raw of pathsArray) {
-                    removedEntries.push(
-                        await removeEntry(await resolveWritable(raw)),
-                    );
-                }
-                res.json(removedEntries);
-                return;
-            }
-
-            let failed = false;
-            const removals = await runWithConcurrencyLimitSettled(
-                entries,
-                DELETE_PATHS_CONCURRENCY,
-                async (entry) => {
-                    if (failed) return null;
-                    try {
-                        return await removeEntry(entry);
-                    } catch (error) {
-                        failed = true;
-                        throw error;
-                    }
+            const removableTogether =
+                paths.length === pathsArray.length && !pathsOverlap(paths);
+            const removedEntries = await runWithConcurrencyLimitUntilFailure(
+                pathsArray,
+                removableTogether ? DELETE_PATHS_CONCURRENCY : 1,
+                async (selector) => {
+                    const entry = await resolveWritable(selector);
+                    await removeAndAnnounce(entry);
+                    return toLegacyEntry(this.clients.event, entry);
                 },
             );
-            for (const removal of removals) {
-                if (removal.status === 'rejected') throw removal.reason;
-                removedEntries.push(removal.value);
-            }
             res.json(removedEntries);
             return;
         }
 
-        const entry = await resolveV1Selector(this.stores.fsEntry, body);
-        await assertAccess(this.services.acl, actor, entry.path, 'write');
-        await this.services.fs.remove(userId, {
-            entry,
-            recursive: getBoolean(body, 'recursive') ?? true,
-            descendantsOnly,
-        });
-        await this.#emitGuiEvent('outer.gui.item.removed', entry, {
-            descendants_only: descendantsOnly,
-        });
+        const entry = await resolveWritable(body);
+        await removeAndAnnounce(entry);
         res.json({ ok: true, uid: entry.uuid });
     };
 

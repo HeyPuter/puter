@@ -72,6 +72,30 @@ export async function runWithConcurrencyLimitSettled<TInput, TOutput>(
 }
 
 /**
+ * `runWithConcurrencyLimit`, except that once a worker rejects no further value
+ * is started, and the rejection with the lowest index is thrown only after the
+ * values already in flight have settled.
+ */
+export async function runWithConcurrencyLimitUntilFailure<TInput, TOutput>(
+    values: TInput[],
+    concurrency: number,
+    worker: (value: TInput, index: number) => Promise<TOutput>,
+): Promise<TOutput[]> {
+    const results = new Array<TOutput>(values.length);
+    const failures = new Map<number, unknown>();
+    await runWithConcurrencyLimit(values, concurrency, async (value, index) => {
+        if (failures.size > 0) return;
+        try {
+            results[index] = await worker(value, index);
+        } catch (reason) {
+            failures.set(index, reason);
+        }
+    });
+    if (failures.size > 0) throw failures.get(Math.min(...failures.keys()));
+    return results;
+}
+
+/**
  * For a promise started before the code that needs it: marks it handled, so an
  * early return or throw that never awaits it doesn't leave an unhandled
  * rejection. Its rejection still surfaces where it is awaited.

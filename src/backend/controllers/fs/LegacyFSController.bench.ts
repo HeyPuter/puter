@@ -1,7 +1,7 @@
 import { describe } from 'vitest';
 import { useBenchEnv, type BenchEnv } from '../../benchUtil.js';
 
-const WARM_UP_AND_RECORDED_RUNS = 2 + 7;
+const SEEDED_DELETE_RUNS = 12;
 const FILES_PER_DELETE = 16;
 
 // The routes puter.js and the desktop still call outside `/fs/*`.
@@ -36,7 +36,7 @@ describe('legacy fs', () => {
         await env.server.services.fs.mkdir(owner!.id, {
             path: `${home()}/Documents/deletes`,
         });
-        for (let run = 0; run < WARM_UP_AND_RECORDED_RUNS; run++) {
+        for (let run = 0; run < SEEDED_DELETE_RUNS; run++) {
             for (const path of deleteBatch(run)) {
                 await env.server.services.fs.write(owner!.id, {
                     fileMetadata: {
