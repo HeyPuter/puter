@@ -72,6 +72,31 @@ export async function runWithConcurrencyLimitSettled<TInput, TOutput>(
 }
 
 /**
+ * Runs the tasks passed to the returned function at most `limit` at a time.
+ * Tasks over the limit wait, and start in the order they were passed.
+ */
+export function limitConcurrency(
+    limit: number,
+): <T>(task: () => Promise<T>) => Promise<T> {
+    let freeSlots = limit;
+    const waiting: Array<() => void> = [];
+    return async <T>(task: () => Promise<T>): Promise<T> => {
+        if (freeSlots > 0) {
+            freeSlots--;
+        } else {
+            await new Promise<void>((resolve) => waiting.push(resolve));
+        }
+        try {
+            return await task();
+        } finally {
+            const next = waiting.shift();
+            if (next) next();
+            else freeSlots++;
+        }
+    };
+}
+
+/**
  * For a promise started before the code that needs it: marks it handled, so an
  * early return or throw that never awaits it doesn't leave an unhandled
  * rejection. Its rejection still surfaces where it is awaited.

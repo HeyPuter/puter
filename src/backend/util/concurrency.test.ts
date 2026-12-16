@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     awaitLater,
     chunk,
+    limitConcurrency,
     settleWithin,
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
@@ -174,6 +175,43 @@ describe('runWithConcurrencyLimitSettled', () => {
                 async (value) => value,
             ),
         ).rejects.toThrow('Missing value at index 0');
+    });
+});
+
+describe('limitConcurrency', () => {
+    it('never runs more than `limit` tasks at once and returns each result', async () => {
+        const { state, worker } = makeTracker();
+        const limit = limitConcurrency(3);
+        const values = Array.from({ length: 12 }, (_, i) => i);
+        const out = await Promise.all(
+            values.map((value, index) => limit(() => worker(value, index))),
+        );
+        expect(out).toEqual(values);
+        expect(state.peak).toBe(3);
+    });
+
+    it('starts waiting tasks in the order they were passed', async () => {
+        const limit = limitConcurrency(2);
+        const started: number[] = [];
+        await Promise.all(
+            [30, 20, 10, 5, 1].map((ms, index) =>
+                limit(async () => {
+                    started.push(index);
+                    await new Promise((r) => setTimeout(r, ms));
+                }),
+            ),
+        );
+        expect(started).toEqual([0, 1, 2, 3, 4]);
+    });
+
+    it('frees the slot of a task that rejects', async () => {
+        const limit = limitConcurrency(1);
+        const failed = limit(async () => {
+            throw new Error('boom');
+        });
+        const next = limit(async () => 'ran');
+        await expect(failed).rejects.toThrow('boom');
+        await expect(next).resolves.toBe('ran');
     });
 });
 

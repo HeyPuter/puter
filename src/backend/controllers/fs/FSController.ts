@@ -29,6 +29,7 @@ import {
     FS_ROUTE_REFUSAL,
     type ResourceDescriptor,
 } from '../../services/acl/ACLService.js';
+import { BATCH_OBJECT_REQUEST_CONCURRENCY } from '../../services/fs/FSService.js';
 import { clientParentUid } from '../../services/fs/rootListing.js';
 import { appDataScopeForActor } from '../../services/permission/appDataScopes.js';
 import {
@@ -60,6 +61,7 @@ import type {
 } from '../../stores/fs/FSEntry.js';
 import {
     awaitLater,
+    limitConcurrency,
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
@@ -600,6 +602,9 @@ export class FSController extends PuterController {
             let manifestPreparationPromise: Promise<void> | null = null;
             let parseFailure: Error | null = null;
             const uploadPromises: Promise<UploadedBatchWriteItem | null>[] = [];
+            const limitUploads = limitConcurrency(
+                BATCH_OBJECT_REQUEST_CONCURRENCY,
+            );
             const uploadedIndexes = new Set<number>();
             // Prepared indexes whose upload reached the store. One that then
             // failed may have been stored all the same.
@@ -832,12 +837,17 @@ export class FSController extends PuterController {
                             preparedItem.guiMetadata,
                         );
 
-                        startedIndexes.add(preparedIndex);
-                        return await this.services.fs.uploadPreparedBatchItem({
-                            preparedBatch,
-                            itemIndex: preparedIndex,
-                            fileContent: stream,
-                            uploadTracker,
+                        return await limitUploads(async () => {
+                            if (stream.errored) throw stream.errored;
+                            startedIndexes.add(preparedIndex);
+                            return await this.services.fs.uploadPreparedBatchItem(
+                                {
+                                    preparedBatch,
+                                    itemIndex: preparedIndex,
+                                    fileContent: stream,
+                                    uploadTracker,
+                                },
+                            );
                         });
                     } catch (error) {
                         if (!stream.readableEnded && !stream.destroyed) {

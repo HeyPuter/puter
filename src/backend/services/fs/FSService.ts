@@ -372,8 +372,9 @@ type HeldUploadReservation = {
 };
 
 /**
- * Object-store requests one batch completion keeps in flight. A batch holds up
- * to 500 items, and all of them at once queue behind the connection pool.
+ * Object-store requests one batch upload or completion keeps in flight. A batch
+ * holds up to 500 items, and all of them at once queue behind the connection
+ * pool.
  */
 export const BATCH_OBJECT_REQUEST_CONCURRENCY = 32;
 

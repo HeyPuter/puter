@@ -407,6 +407,79 @@ describe('an upload whose body stops arriving', () => {
         }
     }, 60_000);
 
+    it('answers 408 without uploading a part it stopped reading while the part waited to upload', async () => {
+        const id = randomUUID().slice(0, 8);
+        const small = Array.from(
+            { length: BATCH_OBJECT_REQUEST_CONCURRENCY + 8 },
+            (_, index) => ({
+                path: `${documents()}/stall-${id}-${index}.bin`,
+                size: 15,
+            }),
+        );
+        const large = {
+            path: `${documents()}/stall-${id}-large.bin`,
+            size: largeContent.length,
+        };
+        const stallFirst = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let puts = 0;
+        let inFlight = 0;
+        const client = objectClient();
+        const original = client.send.bind(client);
+        send = vi.spyOn(client, 'send').mockImplementation((async (
+            command: unknown,
+            ...rest: unknown[]
+        ) => {
+            if (!(command instanceof PutObjectCommand)) {
+                return original(command as never, ...(rest as []));
+            }
+            const put = ++puts;
+            inFlight++;
+            try {
+                if (put === 1) {
+                    await stallFirst.promise;
+                    throw stalled();
+                }
+                await release.promise;
+                return await original(command as never, ...(rest as []));
+            } finally {
+                inFlight--;
+            }
+        }) as never);
+        const request = openBatchWrite([...small, large]);
+
+        try {
+            small.forEach((_, index) =>
+                request.write(filePart(index, 'arrived in full')),
+            );
+            request.end(
+                `${filePart(small.length, largeContent).slice(0, -2)}--\r\n`,
+            );
+            await vi.waitFor(() =>
+                expect(inFlight).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            stallFirst.resolve();
+            await vi.waitFor(() =>
+                expect(puts).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY + 1),
+            );
+            release.resolve();
+            const response = await responseTo(request);
+
+            expect(response.status).toBe(408);
+            expect(response.body).toMatchObject({
+                code: 'client_upload_stalled',
+            });
+            expect(alarms).not.toHaveBeenCalled();
+            expect(puts).toBe(small.length);
+            expect(await entryAt(large.path)).toBeNull();
+            expect(await entryAt(small[1]!.path)).toBeNull();
+        } finally {
+            release.resolve();
+            request.destroy();
+        }
+    }, 60_000);
+
     it.each([3, BATCH_OBJECT_REQUEST_CONCURRENCY + 8])(
         'stores a batch write of %i files with no more uploads in flight than the batch limit',
         async (count) => {
