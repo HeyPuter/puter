@@ -235,10 +235,10 @@ describe('environment detection', () => {
         delete window.auth_token;
     });
 
-    const bootGui = async () => {
+    const bootGui = async (search = '/') => {
         globalThis.puter_gui_enabled = true;
         window.auth_token = 'gui-session-token';
-        history.replaceState(null, '', '/');
+        history.replaceState(null, '', search);
         vi.resetModules();
         const { puter } = await import('./index.js');
         return puter;
@@ -249,6 +249,17 @@ describe('environment detection', () => {
         expect(puter.env).toBe('gui');
         expect(puter.authToken).toBe('gui-session-token');
         expect(puter.fs).toBeDefined();
+    });
+
+    it('stays the desktop in a frame whose URL carries app launch parameters', async () => {
+        const other = encodeURIComponent('https://api.other.test');
+        for (const param of [`puter.api_origin=${other}`, 'puter.domain=other.test']) {
+            const puter = await bootGui(`/${LAUNCH}&${param}&puter.auth.token=${APP_TOKEN}`);
+            expect(puter.env).toBe('gui');
+            expect(puter.APIOrigin).toBe(API_ORIGIN);
+            expect(puter.authToken).toBe('gui-session-token');
+            expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+        }
     });
 
     it('hands itself to the desktop\'s when_puter_happens callbacks', async () => {

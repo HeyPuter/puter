@@ -24,7 +24,7 @@
 // every request is recorded in order.
 import { Blob as NodeBlob } from 'node:buffer';
 import { webcrypto } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jQuery from './lib/jquery-3.6.1/jquery-3.6.1.min.js';
 import { tokenClaimsDigest } from './helpers/guiToken.js';
 
@@ -67,6 +67,7 @@ vi.mock('./UI/UIWindow.js', () => ({ default: vi.fn(async () => null) }));
 vi.mock('./UI/UIWindowProgress.js', () => ({ default: vi.fn() }));
 vi.mock('./UI/UIWindowSaveAccount.js', () => ({ default: vi.fn() }));
 vi.mock('./UI/Auth/UIAuthLogin.js', () => ({ default: vi.fn(async () => false) }));
+vi.mock('./UI/Auth/UIAuthSignup.js', () => ({ default: vi.fn(async () => false) }));
 vi.mock('./UI/Auth/UIAuthAccountPicker.js', () => ({ default: vi.fn(async () => true) }));
 vi.mock('./helpers/updateUsernameInGui.js', () => ({ default: vi.fn() }));
 
@@ -122,6 +123,9 @@ class RecordingXHR {
     getResponseHeader (n) {
         return n.toLowerCase() === 'content-type' ? 'application/json' : null;
     }
+    getAllResponseHeaders () {
+        return 'content-type: application/json\r\n';
+    }
     abort () {}
     send () {
         const [status, body, delay = 1] = answer(this._u);
@@ -135,6 +139,8 @@ class RecordingXHR {
             if ( this._u.pathname === '/cache/last-change-timestamp' ) dashboard.timestampAnswered = true;
             for ( const f of this._l.readystatechange ?? [] ) f.call(this);
             for ( const f of this._l.load ?? [] ) f.call(this, { target: this });
+            // jQuery listens here.
+            this.onload?.();
         }, delay);
     }
 }
@@ -160,9 +166,10 @@ const apiSockets = () => sockets.filter((s) => s.origin === API);
 /**
  * Loads the page and runs `initgui` the way a signed-in dashboard visit does.
  * `navigation` is the page's Navigation Timing entry; `guiParams` what the
- * shell rendered; `savedUsers` the browser's other saved accounts.
+ * shell rendered; `savedUsers` the browser's other saved accounts; `mocks` runs
+ * once this page's modules are loaded, to set what its dialogs answer.
  */
-const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferSize: 4096 }, beforeInit, url = '/', savedUsers = [], signedOut = false } = {}) => {
+const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferSize: 4096 }, beforeInit, url = '/', savedUsers = [], signedOut = false, mocks } = {}) => {
     // The previous test's page keeps its timers; they write the local cache mark.
     globalThis.puter?.fs?.stopCacheUpdateTimer?.();
     clearInterval(globalThis.puter?.guiFSCacheTimer_);
@@ -175,6 +182,10 @@ const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferS
 
     globalThis.$ = jQuery;
     globalThis.jQuery = jQuery;
+    // UIWindow.js adds this, and is mocked.
+    jQuery.fn.close ??= function () {
+        return this;
+    };
     globalThis.i18n = (k) => k;
     globalThis.html_encode = (v) => jQuery('<div>').text(v).html();
     globalThis.def = globalThis.def ?? ((v) => v);
@@ -238,6 +249,7 @@ const boot = async ({ guiParams = {}, navigation = { type: 'navigate', transferS
         locale: window.locale,
         url: location.pathname + location.search + location.hash,
     });
+    await mocks?.();
     beforeInit?.(puter);
 
     requests = [];
@@ -705,5 +717,178 @@ describe('a link token the server refuses at boot', () => {
         expect(UIAuthLogin).toHaveBeenCalledTimes(1);
         expect(count('POST gui/signup')).toBe(0);
         expect(localStorage.getItem('auth_token_v2')).toBeNull();
+    });
+});
+
+describe('the API origin the stored token is sent to', () => {
+    it('is the configured one before the SDK gets the token', async () => {
+        const origins = [];
+        await boot({
+            beforeInit: (puter) => {
+                puter.setAPIOrigin('https://api.other.test');
+                puter.authToken = null;
+                const { setAuthToken } = puter;
+                puter.setAuthToken = function (token) {
+                    origins.push(this.APIOrigin);
+                    return setAuthToken.call(this, token);
+                };
+            },
+        });
+
+        expect(origins.length).toBeGreaterThan(0);
+        expect([...new Set(origins)]).toEqual([API]);
+    });
+});
+
+describe('a popup that signs its opener in', () => {
+    const SITE = 'https://site.test';
+    const APP = { token: 'app-token', app_uid: 'app-1' };
+    const TEMP = { ...USER, username: 'temp_user', is_temp: true };
+    let opener;
+    let UIAuthLogin;
+    let UIAuthSignup;
+    let UIAuthAccountPicker;
+
+    beforeEach(() => {
+        opener = { postMessage: vi.fn() };
+        window.opener = opener;
+        window.is_dashboard_mode = false;
+        delete window.popup_signin_consent;
+        delete window.attempt_temp_user_creation;
+        Object.defineProperty(document, 'referrer', { value: `${SITE}/`, configurable: true });
+        jQuery(document).off('login');
+        routes['/auth/get-user-app-token'] = () => [200, APP];
+        routes['/auth/check-app'] = () => [200, { app_uid: APP.app_uid, authenticated: false }];
+        routes['/auth/app-uid-from-origin'] = () => [200, { uid: APP.app_uid }];
+    });
+
+    afterEach(() => {
+        jQuery(document).off('login');
+        delete document.referrer;
+        delete window.embedded_in_popup;
+        delete window.is_dashboard_mode;
+        delete window.popup_signin_consent;
+        delete window.attempt_temp_user_creation;
+        window.opener = null;
+    });
+
+    const bootPopup = async ({ action, params = '', session = true, firstVisit = false, savedUsers = [], answers = {} }) => {
+        if ( ! session ) routes['/get-gui-token'] = () => [401, { code: 'token_auth_failed' }];
+        return boot({
+            url: `/action/${action}?embedded_in_popup=true&msg_id=m1${params}`,
+            // A session known only from its cookie, unless a test stores one.
+            signedOut: firstVisit || ! session,
+            savedUsers,
+            beforeInit: () => {
+                window.first_visit_ever = firstVisit;
+            },
+            mocks: async () => {
+                ({ default: UIAuthLogin } = await import('./UI/Auth/UIAuthLogin.js'));
+                ({ default: UIAuthSignup } = await import('./UI/Auth/UIAuthSignup.js'));
+                ({ default: UIAuthAccountPicker } = await import('./UI/Auth/UIAuthAccountPicker.js'));
+                for ( const dialog of [UIAuthLogin, UIAuthSignup, UIAuthAccountPicker] ) dialog.mockClear();
+                UIAuthLogin.mockResolvedValue(!!answers.login);
+                UIAuthSignup.mockResolvedValue(!!answers.signup);
+                UIAuthAccountPicker.mockResolvedValue(!!answers.picker);
+            },
+        });
+    };
+    const tokensHandedOver = () => opener.postMessage.mock.calls
+        .filter(([m]) => m?.msg === 'puter.token' && m.token)
+        .map(([m, target]) => [m.token, new URL(target).origin]);
+    const refusals = () => opener.postMessage.mock.calls
+        .filter(([m]) => m?.msg === 'puter.token' && m.success === false).length;
+
+    const TEMP_REQUEST = '&attempt_temp_user_creation=true';
+
+    it('shows the account picker for a session found on a first visit that asks for a temporary user', async () => {
+        await bootPopup({ action: 'sign-in', params: TEMP_REQUEST, firstVisit: true, answers: { picker: false } });
+
+        expect(UIAuthAccountPicker).toHaveBeenCalledTimes(1);
+        expect(tokensHandedOver()).toEqual([]);
+        expect(refusals()).toBe(1);
+        expect(count('POST api/auth/get-user-app-token')).toBe(0);
+        expect(count('POST gui/signup')).toBe(0);
+    });
+
+    it('hands over the token once the account is picked there', async () => {
+        await bootPopup({ action: 'sign-in', params: TEMP_REQUEST, firstVisit: true, answers: { picker: true } });
+
+        expect(tokensHandedOver()).toEqual([[APP.token, SITE]]);
+    });
+
+    it('relays no token for that session until the account is picked', async () => {
+        const params = `${TEMP_REQUEST}&cross_origin_isolated=true&signin_session=s1`;
+        await bootPopup({ action: 'sign-in', params, firstVisit: true, answers: { picker: false } });
+        expect(count('POST api/login/set')).toBe(0);
+
+        await bootPopup({ action: 'sign-in', params, firstVisit: true, answers: { picker: true } });
+        expect(count('POST api/login/set')).toBe(1);
+    });
+
+    it('creates the temporary user and signs the opener in without a picker when there is no session', async () => {
+        routes['/signup'] = () => [200, { token: guiToken(), user: TEMP }];
+        window.turnstile_success_ts = 0;
+        // The page ends its sign-in with this event, after the hand-over.
+        const finished = new Promise((r) => document.addEventListener('login', r, { once: true }));
+        await bootPopup({ action: 'sign-in', params: TEMP_REQUEST, session: false, firstVisit: true });
+
+        expect(count('POST gui/signup')).toBe(1);
+        await finished;
+        await settle();
+        expect(tokensHandedOver()).toContainEqual([APP.token, SITE]);
+        expect(UIAuthAccountPicker).not.toHaveBeenCalled();
+        expect(UIAuthSignup).not.toHaveBeenCalled();
+    });
+
+    it.each(['login', 'signup'])('hands over nothing when the %s form is dismissed, also for a connected site', async (action) => {
+        routes['/auth/check-app'] = () => [200, { ...APP, authenticated: true }];
+        await bootPopup({ action });
+
+        expect(action === 'login' ? UIAuthLogin : UIAuthSignup).toHaveBeenCalledTimes(1);
+        expect(tokensHandedOver()).toEqual([]);
+        expect(refusals()).toBe(1);
+        expect(count('POST api/auth/get-user-app-token')).toBe(0);
+    });
+
+    it.each(['login', 'signup'])('hands over the token when the %s form is completed', async (action) => {
+        await bootPopup({ action, answers: { [action]: true } });
+
+        const form = action === 'login' ? UIAuthLogin : UIAuthSignup;
+        expect(form.mock.calls[0][0]).toMatchObject({ reload_on_success: false });
+        expect(tokensHandedOver()).toEqual([[APP.token, SITE]]);
+        expect(count('POST api/auth/get-user-app-token')).toBe(1);
+    });
+
+    it.each([
+        ['login', true], ['login', false], ['signup', true], ['signup', false],
+    ])('takes the %s form as the whole answer with several saved accounts (completed: %s)', async (action, completed) => {
+        await bootPopup({
+            action,
+            params: '&request_auth=true',
+            savedUsers: [{ uuid: OTHER, username: 'bob', auth_token: guiToken({ user: OTHER }) }],
+            answers: { [action]: completed, picker: ! completed },
+        });
+
+        expect(UIAuthAccountPicker).not.toHaveBeenCalled();
+        expect(tokensHandedOver()).toEqual(completed ? [[APP.token, SITE]] : []);
+    });
+
+    it('signs a connected site in from the account picker', async () => {
+        routes['/auth/check-app'] = () => [200, { ...APP, authenticated: true }];
+        await bootPopup({ action: 'sign-in', answers: { picker: true } });
+
+        expect(UIAuthAccountPicker).toHaveBeenCalledTimes(1);
+        expect(tokensHandedOver()).toEqual([[APP.token, SITE]]);
+    });
+
+    it('opens a file picker without asking to sign in, and hands over nothing before its answer', async () => {
+        await bootPopup({ action: 'show-open-file-picker' });
+
+        const { default: UIWindow } = await import('./UI/UIWindow.js');
+        expect(UIWindow).toHaveBeenCalled();
+        expect(UIAuthAccountPicker).not.toHaveBeenCalled();
+        expect(tokensHandedOver()).toEqual([]);
+        expect(refusals()).toBe(0);
     });
 });

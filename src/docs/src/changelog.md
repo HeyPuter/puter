@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 16, 2026
+
+- Changed [`puter.auth.signIn()`](/Auth/signIn/) with `attempt_temp_user_creation: true` to show the account picker when the browser is already signed in to Puter. A temporary user is created only when nobody is signed in.
+
 ## December 15, 2026
 
 - Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) so an app can set `indexURL` to a website hosted on Puter only if the app created that website or has write access to `'subdomains'` from [`puter.perms.request()`](/Perms/request/). Other calls fail with the code `forbidden`.

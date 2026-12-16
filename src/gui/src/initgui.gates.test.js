@@ -48,7 +48,7 @@ describe('the popup token hand-off in postAuthActions', () => {
         src.indexOf('window.initgui = async'),
     );
     const gate = postAuthActions.indexOf(
-        'if (deliversTokenAtBoot(action) && !consented)',
+        'if (deliversTokenAtBoot(action) && !window.popup_signin_consent)',
     );
 
     it('asks for consent on every action that hands over a token at boot', () => {
@@ -195,24 +195,5 @@ describe('the permission popup and browser push', () => {
         expect(answered).toBeGreaterThan(dialog);
         expect(closed).toBeGreaterThan(answered);
         expect(enablePush).toContain('const origin = window.openerOrigin;');
-    });
-});
-
-describe('the account pickers in a popup', () => {
-    const PICKER = 'picked_a_user_for_sdk_login = await UIAuthAccountPicker(';
-
-    it('record that they were shown', () => {
-        // A dismissed picker has to outrank an existing relationship, so the
-        // relationship check needs to know one was shown.
-        const chunks = src.split(PICKER);
-        expect(chunks.length - 1).toBe(2);
-        for (const before of chunks.slice(0, -1)) {
-            expect(before.trimEnd()).toMatch(/showed_account_picker = true;$/);
-        }
-    });
-
-    it('only let the relationship stand in when no picker was shown', () => {
-        expect(src).toContain('showedAccountPicker: showed_account_picker');
-        expect(src).not.toMatch(/if \(window\.userAppToken\) \{\s*window\.popup_signin_consent = true;/);
     });
 });
