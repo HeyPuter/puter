@@ -69,6 +69,7 @@ export const installSeatStub = (
                   team_name: opts.teamName ?? 'Acme',
                   owner_user_id: 0,
                   require_2fa: opts.require2fa ? 1 : 0,
+                  role: null,
               } as OrgSeatRow)
             : null;
 

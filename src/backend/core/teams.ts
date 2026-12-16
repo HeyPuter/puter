@@ -37,7 +37,12 @@ export interface TeamRow {
     directory_enabled: number;
     /** Whether the accounts this team provisioned must hold 2FA. */
     require_2fa: number;
+    /** The most accounts it may hold; null for what its owner's plan gives. */
+    seat_cap: number | null;
 }
+
+/** `null` is an ordinary member. The owner is `TeamRow.owner_user_id`. */
+export type TeamRole = 'admin' | null;
 
 /** The seat a user holds, for the gates that ask whether they hold one. */
 export interface OrgSeatRow {
@@ -50,6 +55,7 @@ export interface OrgSeatRow {
     owner_user_id: number;
     /** Carried here so the per-request 2FA gate costs no extra read. */
     require_2fa: number;
+    role: TeamRole;
 }
 
 /** Most members one notification fans out to. */
