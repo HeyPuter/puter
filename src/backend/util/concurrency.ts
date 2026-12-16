@@ -78,7 +78,7 @@ export async function runWithConcurrencyLimitSettled<TInput, TOutput>(
 export function limitConcurrency(
     limit: number,
 ): <T>(task: () => Promise<T>) => Promise<T> {
-    let freeSlots = limit;
+    let freeSlots = limit >= 1 ? Math.floor(limit) : 1;
     const waiting: Array<() => void> = [];
     return async <T>(task: () => Promise<T>): Promise<T> => {
         if (freeSlots > 0) {

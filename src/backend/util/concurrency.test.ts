@@ -204,6 +204,21 @@ describe('limitConcurrency', () => {
         expect(started).toEqual([0, 1, 2, 3, 4]);
     });
 
+    it.each([0, -5, Number.NaN])(
+        'runs tasks one at a time for a limit of %s',
+        async (badLimit) => {
+            const { state, worker } = makeTracker();
+            const limit = limitConcurrency(badLimit);
+            const out = await Promise.all(
+                [1, 2, 3].map((value, index) =>
+                    limit(() => worker(value, index)),
+                ),
+            );
+            expect(out).toEqual([1, 2, 3]);
+            expect(state.peak).toBe(1);
+        },
+    );
+
     it('frees the slot of a task that rejects', async () => {
         const limit = limitConcurrency(1);
         const failed = limit(async () => {

@@ -109,20 +109,21 @@ describe('an upload whose body stops arriving', () => {
             (command) => command instanceof PutObjectCommand && fails(command),
         );
 
-    const holdPuts = (ms: number) => {
+    const holdPuts = (hold: (put: number) => Promise<void>) => {
         const client = objectClient();
         const original = client.send.bind(client);
-        const puts = { inFlight: 0, mostInFlight: 0 };
+        const puts = { started: 0, inFlight: 0, mostInFlight: 0 };
         send = vi.spyOn(client, 'send').mockImplementation((async (
             command: unknown,
         ) => {
             if (!(command instanceof PutObjectCommand)) {
                 return original(command as never);
             }
+            const put = ++puts.started;
             puts.inFlight++;
             puts.mostInFlight = Math.max(puts.mostInFlight, puts.inFlight);
             try {
-                await new Promise((resolve) => setTimeout(resolve, ms));
+                await hold(put);
                 return await original(command as never);
             } finally {
                 puts.inFlight--;
@@ -135,6 +136,19 @@ describe('an upload whose body stops arriving', () => {
         Object.assign(new Error('Upload body sent no data for 15000 ms'), {
             name: UPLOAD_BODY_STALLED,
         });
+
+    const stallFirstPut = () => {
+        const stall = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const puts = holdPuts(async (put) => {
+            if (put === 1) {
+                await stall.promise;
+                throw stalled();
+            }
+            await release.promise;
+        });
+        return { puts, stall: stall.resolve, release: release.resolve };
+    };
 
     const isStored = async (objectKey: string) => {
         const s3 = env.server.stores.s3Object;
@@ -420,32 +434,7 @@ describe('an upload whose body stops arriving', () => {
             path: `${documents()}/stall-${id}-large.bin`,
             size: largeContent.length,
         };
-        const stallFirst = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
-        let puts = 0;
-        let inFlight = 0;
-        const client = objectClient();
-        const original = client.send.bind(client);
-        send = vi.spyOn(client, 'send').mockImplementation((async (
-            command: unknown,
-            ...rest: unknown[]
-        ) => {
-            if (!(command instanceof PutObjectCommand)) {
-                return original(command as never, ...(rest as []));
-            }
-            const put = ++puts;
-            inFlight++;
-            try {
-                if (put === 1) {
-                    await stallFirst.promise;
-                    throw stalled();
-                }
-                await release.promise;
-                return await original(command as never, ...(rest as []));
-            } finally {
-                inFlight--;
-            }
-        }) as never);
+        const { puts, stall, release } = stallFirstPut();
         const request = openBatchWrite([...small, large]);
 
         try {
@@ -456,14 +445,10 @@ describe('an upload whose body stops arriving', () => {
                 `${filePart(small.length, largeContent).slice(0, -2)}--\r\n`,
             );
             await vi.waitFor(() =>
-                expect(inFlight).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY),
+                expect(puts.inFlight).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY),
             );
-            await new Promise((resolve) => setTimeout(resolve, 200));
-            stallFirst.resolve();
-            await vi.waitFor(() =>
-                expect(puts).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY + 1),
-            );
-            release.resolve();
+            stall();
+            release();
             const response = await responseTo(request);
 
             expect(response.status).toBe(408);
@@ -471,12 +456,45 @@ describe('an upload whose body stops arriving', () => {
                 code: 'client_upload_stalled',
             });
             expect(alarms).not.toHaveBeenCalled();
-            expect(puts).toBe(small.length);
+            expect(puts.started).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY);
             expect(await entryAt(large.path)).toBeNull();
             expect(await entryAt(small[1]!.path)).toBeNull();
         } finally {
-            release.resolve();
+            release();
             request.destroy();
+        }
+    }, 60_000);
+
+    it('starts none of the uploads still waiting once a batch write has failed', async () => {
+        const id = randomUUID().slice(0, 8);
+        const files = Array.from(
+            { length: BATCH_OBJECT_REQUEST_CONCURRENCY + 8 },
+            (_, index) => ({
+                path: `${documents()}/stall-${id}-${index}.txt`,
+                content: 'arrived in full',
+            }),
+        );
+        const { puts, stall, release } = stallFirstPut();
+
+        try {
+            const response = batchWrite(files);
+            await vi.waitFor(() =>
+                expect(puts.inFlight).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY),
+            );
+            stall();
+            release();
+            const { status, body } = await response;
+
+            expect(status).toBe(408);
+            expect(body).toMatchObject({ code: 'client_upload_stalled' });
+            expect(alarms).not.toHaveBeenCalled();
+            expect(puts.started).toBe(BATCH_OBJECT_REQUEST_CONCURRENCY);
+            const entries = await Promise.all(
+                files.map((file) => entryAt(file.path)),
+            );
+            expect(entries.filter((entry) => entry !== null)).toEqual([]);
+        } finally {
+            release();
         }
     }, 60_000);
 
@@ -488,9 +506,17 @@ describe('an upload whose body stops arriving', () => {
                 path: `${documents()}/batch-${id}-${index}.txt`,
                 content: `file ${index}`,
             }));
-            const puts = holdPuts(100);
+            const release = Promise.withResolvers<void>();
+            const puts = holdPuts(() => release.promise);
 
-            const response = await batchWrite(files);
+            const pending = batchWrite(files);
+            await vi.waitFor(() =>
+                expect(puts.inFlight).toBeGreaterThanOrEqual(
+                    Math.min(count, BATCH_OBJECT_REQUEST_CONCURRENCY),
+                ),
+            );
+            release.resolve();
+            const response = await pending;
 
             expect(response.status).toBe(200);
             expect(

@@ -628,6 +628,8 @@ export class FSController extends PuterController {
                 }
                 parseFailure = new Error(String(error));
             };
+            const batchFailed = () =>
+                parseFailure !== null || uploadFailure !== undefined;
 
             const busboy = Busboy({ headers: req.headers });
 
@@ -770,7 +772,7 @@ export class FSController extends PuterController {
                 stream.on('error', () => undefined);
                 const currentFileOrder = fileOrderIndex;
                 fileOrderIndex++;
-                const uploadPromise = (async () => {
+                const uploadPromise = limitUploads(async () => {
                     try {
                         if (parseFailure) {
                             throw parseFailure;
@@ -837,17 +839,15 @@ export class FSController extends PuterController {
                             preparedItem.guiMetadata,
                         );
 
-                        return await limitUploads(async () => {
-                            if (stream.errored) throw stream.errored;
-                            startedIndexes.add(preparedIndex);
-                            return await this.services.fs.uploadPreparedBatchItem(
-                                {
-                                    preparedBatch,
-                                    itemIndex: preparedIndex,
-                                    fileContent: stream,
-                                    uploadTracker,
-                                },
-                            );
+                        if (batchFailed()) {
+                            throw parseFailure ?? uploadFailure;
+                        }
+                        startedIndexes.add(preparedIndex);
+                        return await this.services.fs.uploadPreparedBatchItem({
+                            preparedBatch,
+                            itemIndex: preparedIndex,
+                            fileContent: stream,
+                            uploadTracker,
                         });
                     } catch (error) {
                         if (!stream.readableEnded && !stream.destroyed) {
@@ -857,7 +857,7 @@ export class FSController extends PuterController {
                         stopWaitingForBody();
                         throw error;
                     }
-                })();
+                });
                 uploadPromises.push(uploadPromise);
                 // Failures are collected with `Promise.allSettled` once
                 // parsing finishes, which is many ticks away — attach an

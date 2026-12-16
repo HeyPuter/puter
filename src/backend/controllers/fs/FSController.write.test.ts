@@ -2246,7 +2246,7 @@ describe('FSController.batchWrites (multipart)', () => {
         });
     });
 
-    it('answers with the first failure when a later file fails differently', async () => {
+    it('answers with the first failure and starts no upload for a later file', async () => {
         const { actor, username } = await makeUser();
         const upload = vi
             .spyOn(server.services.fs, 'uploadPreparedBatchItem')
@@ -2287,7 +2287,7 @@ describe('FSController.batchWrites (multipart)', () => {
                 statusCode: 400,
                 message: 'Batch write manifest must come before file content',
             });
-            expect(upload).toHaveBeenCalledTimes(1);
+            expect(upload).not.toHaveBeenCalled();
         } finally {
             upload.mockRestore();
         }
