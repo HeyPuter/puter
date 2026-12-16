@@ -36,6 +36,7 @@ import {
 } from 'vitest';
 import { UPLOAD_BODY_STALLED } from '../../clients/s3/S3Client.js';
 import { describeInFlightRequests } from '../../core/http/inFlightRequests.js';
+import { BATCH_OBJECT_REQUEST_CONCURRENCY } from '../../services/fs/FSService.js';
 import { isMissingObjectError } from '../../stores/fs/S3ObjectStore.js';
 import {
     setupPuterTestEnv,
@@ -107,6 +108,28 @@ describe('an upload whose body stops arriving', () => {
             error,
             (command) => command instanceof PutObjectCommand && fails(command),
         );
+
+    const holdPuts = (ms: number) => {
+        const client = objectClient();
+        const original = client.send.bind(client);
+        const puts = { inFlight: 0, mostInFlight: 0 };
+        send = vi.spyOn(client, 'send').mockImplementation((async (
+            command: unknown,
+        ) => {
+            if (!(command instanceof PutObjectCommand)) {
+                return original(command as never);
+            }
+            puts.inFlight++;
+            puts.mostInFlight = Math.max(puts.mostInFlight, puts.inFlight);
+            try {
+                await new Promise((resolve) => setTimeout(resolve, ms));
+                return await original(command as never);
+            } finally {
+                puts.inFlight--;
+            }
+        }) as never);
+        return puts;
+    };
 
     const stalled = () =>
         Object.assign(new Error('Upload body sent no data for 15000 ms'), {
@@ -383,6 +406,37 @@ describe('an upload whose body stops arriving', () => {
             cleanup.mockRestore();
         }
     }, 60_000);
+
+    it.each([3, BATCH_OBJECT_REQUEST_CONCURRENCY + 8])(
+        'stores a batch write of %i files with no more uploads in flight than the batch limit',
+        async (count) => {
+            const id = randomUUID().slice(0, 8);
+            const files = Array.from({ length: count }, (_, index) => ({
+                path: `${documents()}/batch-${id}-${index}.txt`,
+                content: `file ${index}`,
+            }));
+            const puts = holdPuts(100);
+
+            const response = await batchWrite(files);
+
+            expect(response.status).toBe(200);
+            expect(
+                response.body.map(
+                    (item: { fsEntry: { path: string } }) => item.fsEntry.path,
+                ),
+            ).toEqual(files.map((file) => file.path));
+            const entries = await Promise.all(
+                files.map((file) => entryAt(file.path)),
+            );
+            expect(entries.map((entry) => entry?.size)).toEqual(
+                files.map((file) => Buffer.byteLength(file.content)),
+            );
+            expect(puts.mostInFlight).toBe(
+                Math.min(count, BATCH_OBJECT_REQUEST_CONCURRENCY),
+            );
+        },
+        60_000,
+    );
 
     it('leaves a timeout the store answers a streamed upload it buffered with as a 500 that alarms', async () => {
         const path = `${documents()}/stall-${randomUUID().slice(0, 8)}.bin`;
