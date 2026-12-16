@@ -57,7 +57,11 @@ import {
 } from '../../util/fileSigning.js';
 import { APP_ICON_SIZES } from '../../util/appIcon.js';
 import { toAppSummary } from '../../util/appView.js';
-import { awaitLater, runWithConcurrencyLimit } from '../../util/concurrency.js';
+import {
+    awaitLater,
+    runWithConcurrencyLimit,
+    runWithConcurrencyLimitSettled,
+} from '../../util/concurrency.js';
 import {
     assertChildName,
     joinChildPath,
@@ -151,6 +155,8 @@ const BATCH_MUTATING_OPS = new Set(['mkdir', 'shortcut', 'move', 'delete']);
 /** `/sign` items resolved, checked and granted at once. */
 const SIGN_CONCURRENCY = 16;
 
+const DELETE_PATHS_CONCURRENCY = 8;
+
 /** Rows per `readdir-subdomains` read; the response pages until done. */
 const SUBDOMAIN_PAGE_SIZE = 500;
 
@@ -177,6 +183,13 @@ function resolveBatchRef(raw: string, refs: Map<string, string>): string {
     }
     // Rejects non-normalized results, so `$ref/../x` can't escape.
     return normalizeAbsolutePath(base + rest);
+}
+
+function pathsOverlap(entries: FSEntry[]): boolean {
+    const prefixes = entries.map((entry) => `${entry.path}/`).sort();
+    return prefixes.some(
+        (prefix, i) => i > 0 && prefix.startsWith(prefixes[i - 1]),
+    );
 }
 
 const malformedMultipart = (err: unknown): HttpError =>
@@ -1082,8 +1095,7 @@ export class LegacyFSController extends PuterController {
                     { legacyCode: 'bad_request' },
                 );
             }
-            const removedEntries: unknown[] = [];
-            for (const raw of pathsArray) {
+            const resolveWritable = async (raw: unknown) => {
                 const entry = await resolveV1Selector(this.stores.fsEntry, raw);
                 await assertAccess(
                     this.services.acl,
@@ -1091,6 +1103,9 @@ export class LegacyFSController extends PuterController {
                     entry.path,
                     'write',
                 );
+                return entry;
+            };
+            const removeEntry = async (entry: FSEntry) => {
                 await this.services.fs.remove(userId, {
                     entry,
                     recursive: getBoolean(body, 'recursive') ?? true,
@@ -1099,9 +1114,45 @@ export class LegacyFSController extends PuterController {
                 await this.#emitGuiEvent('outer.gui.item.removed', entry, {
                     descendants_only: descendantsOnly,
                 });
-                removedEntries.push(
-                    await toLegacyEntry(this.clients.event, entry),
-                );
+                return toLegacyEntry(this.clients.event, entry);
+            };
+
+            const checked = await runWithConcurrencyLimitSettled(
+                pathsArray,
+                DELETE_PATHS_CONCURRENCY,
+                resolveWritable,
+            );
+            const entries = checked.flatMap((result) =>
+                result.status === 'fulfilled' ? [result.value] : [],
+            );
+            const removedEntries: unknown[] = [];
+            if (entries.length < pathsArray.length || pathsOverlap(entries)) {
+                for (const raw of pathsArray) {
+                    removedEntries.push(
+                        await removeEntry(await resolveWritable(raw)),
+                    );
+                }
+                res.json(removedEntries);
+                return;
+            }
+
+            let failed = false;
+            const removals = await runWithConcurrencyLimitSettled(
+                entries,
+                DELETE_PATHS_CONCURRENCY,
+                async (entry) => {
+                    if (failed) return null;
+                    try {
+                        return await removeEntry(entry);
+                    } catch (error) {
+                        failed = true;
+                        throw error;
+                    }
+                },
+            );
+            for (const removal of removals) {
+                if (removal.status === 'rejected') throw removal.reason;
+                removedEntries.push(removal.value);
             }
             res.json(removedEntries);
             return;

@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -851,6 +852,88 @@ describe('LegacyFSController.delete', () => {
 
         expect(answered.map((entry) => entry.path)).toEqual(paths);
         expect(await stillThere(paths)).toEqual([]);
+    });
+
+    const holdObjectDeletes = (failingKey?: string) => {
+        const s3 = server.stores.s3Object;
+        const client = server.clients.s3.get(s3.resolveRegion(null));
+        const send = client.send.bind(client);
+        const deletes = { started: 0, inFlight: 0, mostInFlight: 0 };
+        const spy = vi.spyOn(client, 'send').mockImplementation((async (
+            command: unknown,
+        ) => {
+            if (!(command instanceof DeleteObjectCommand)) {
+                return send(command as never);
+            }
+            deletes.started++;
+            if (command.input.Key === failingKey) {
+                throw new Error('object storage unavailable');
+            }
+            deletes.inFlight++;
+            deletes.mostInFlight = Math.max(
+                deletes.mostInFlight,
+                deletes.inFlight,
+            );
+            try {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return await send(command as never);
+            } finally {
+                deletes.inFlight--;
+            }
+        }) as never);
+        return { spy, deletes };
+    };
+
+    it('removes independent paths with more than one and at most 8 object deletes in flight', async () => {
+        const { actor, userId } = await makeUser();
+        const paths = await writeFiles(
+            userId,
+            `/${actor.user!.username}/Documents/together`,
+            20,
+        );
+
+        const { spy, deletes } = holdObjectDeletes();
+        let answered: Array<Record<string, unknown>>;
+        try {
+            answered = await deletePaths(actor, { paths });
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(deletes.mostInFlight).toBeGreaterThan(1);
+        expect(deletes.mostInFlight).toBeLessThanOrEqual(8);
+        expect(answered.map((entry) => entry.path)).toEqual(paths);
+        expect(await stillThere(paths)).toEqual([]);
+    });
+
+    it('starts no removal after one fails and leaves none running once it answers', async () => {
+        const { actor, userId } = await makeUser();
+        const paths = await writeFiles(
+            userId,
+            `/${actor.user!.username}/Documents/failing`,
+            20,
+        );
+        const failing = await server.stores.fsEntry.getEntryByPath(paths[2]!);
+
+        const { spy, deletes } = holdObjectDeletes(failing!.uuid);
+        try {
+            await expect(deletePaths(actor, { paths })).rejects.toMatchObject({
+                statusCode: 500,
+            });
+            const startedWhenAnswered = deletes.started;
+            expect(deletes.inFlight).toBe(0);
+            expect(startedWhenAnswered).toBeLessThanOrEqual(8);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            expect(deletes.started).toBe(startedWhenAnswered);
+        } finally {
+            spy.mockRestore();
+        }
+
+        const kept = await stillThere(paths);
+        expect(kept).toContain(paths[2]);
+        expect(kept).toEqual(expect.arrayContaining(paths.slice(8)));
+        expect(kept).not.toContain(paths[0]);
+        expect(kept).not.toContain(paths[1]);
     });
 
     it.each([true, false])(
