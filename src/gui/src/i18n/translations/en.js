@@ -62,6 +62,7 @@ const en = {
         app_launch_failed_retry_unnamed: "Couldn't open this app. Please try again.",
         app_launch_no_access: "You don't have access to {{app}}.",
         app_launch_no_access_unnamed: "You don't have access to this app.",
+        app_launch_team_blocked: 'Your team does not allow this app.',
         ascending: 'Ascending',
         associated_websites: 'Associated Websites',
         back: 'Back',

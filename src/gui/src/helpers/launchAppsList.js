@@ -17,9 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { teamAllowsApp } from './teamPolicy.js';
+
 /**
- * Drop `/get-launch-apps` entries the viewer can no longer launch, preserving
- * order. The backend marks an unlaunchable entry with a `privateAccess`
+ * Drop `/get-launch-apps` entries the viewer can no longer launch, or whose
+ * app their team blocks, preserving order. The backend marks an unlaunchable entry with a `privateAccess`
  * decision of `hasAccess: false` and no usable `index_url` — a private app the
  * viewer lacks access to, or a puter-hosted app whose backing is gone.
  *
@@ -28,6 +30,6 @@
  */
 export function filterLaunchableApps (apps) {
     return (apps ?? []).filter(
-        (app) => app && app.privateAccess?.hasAccess !== false,
+        (app) => app && app.privateAccess?.hasAccess !== false && teamAllowsApp(app),
     );
 }

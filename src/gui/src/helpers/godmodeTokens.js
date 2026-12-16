@@ -100,7 +100,7 @@ export const sameTokenRow = (a, b) => {
  * @param {string} [deps.authToken]
  * @returns {Promise<
  *     | { ok: true; token: string; expiresAt: number }
- *     | { ok: false; status?: number; error?: unknown }
+ *     | { ok: false; status?: number; responseCode?: string; responseMessage?: string; error?: unknown }
  * >}
  */
 export const mintGodmodeToken = async (appUid, deps = {}) => {
@@ -117,8 +117,10 @@ export const mintGodmodeToken = async (appUid, deps = {}) => {
             },
             body: JSON.stringify({ app_uid: appUid }),
         });
-        if ( ! response.ok ) return { ok: false, status: response.status };
         const body = await response.json().catch(() => null);
+        if ( ! response.ok ) {
+            return { ok: false, status: response.status, responseCode: body?.code, responseMessage: body?.message };
+        }
         if ( body?.godmode === true && typeof body.token === 'string' && body.token ) {
             const expiresAt = Number(body.expires_at);
             if ( generation === mintGeneration ) {
