@@ -338,9 +338,17 @@ export type {
 export type {
     CreateMemberOptions,
     CreateTeamOptions,
+    OwnTeamPolicy,
+    ResolvedTeamPolicy,
     Team,
+    TeamAppAccess,
     TeamAuditEntry,
     TeamMember,
+    TeamPolicy,
+    TeamPolicyApp,
+    TeamPolicyLayer,
+    TeamPolicyPage,
+    TeamPolicyTarget,
     TemporaryCredential,
     UpdateTeamAttributes,
 } from './types/modules/teams/types.js';

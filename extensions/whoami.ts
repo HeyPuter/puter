@@ -1,5 +1,13 @@
 import { Context } from '@heyputer/backend/src/core';
-import type { OrgSeatRow } from '@heyputer/backend/src/core/teams.js';
+import {
+    readTeamLimits,
+    readTeamSeat,
+} from '@heyputer/backend/src/core/teamPolicy.js';
+import type {
+    OrgSeatRow,
+    TeamPolicy,
+} from '@heyputer/backend/src/core/teams.js';
+import { storesContainers } from '@heyputer/backend/src/exports.js';
 import { extension } from '@heyputer/backend/src/extensions';
 import { puterEmailAddressesOf } from '@heyputer/backend/src/services/email/mailbox.js';
 import {
@@ -36,9 +44,30 @@ const readOrgSeat = async (
 ): Promise<OrgSeatRow | null | undefined> => {
     if (extension.config.teams_enabled !== true) return null;
     try {
-        return await stores.team?.getOrgSeat(userId);
+        return stores.team && (await readTeamSeat(userId, stores.team));
     } catch (error) {
         console.warn('[whoami] team lookup failed:', error);
+        return undefined;
+    }
+};
+
+/**
+ * What the account's team lets it do; undefined for no seat or a failed read.
+ * An app learns which features are off, not which apps the team picked.
+ */
+const readOwnPolicy = async (
+    userId: number,
+    seat: OrgSeatRow | null | undefined,
+    isUser: boolean,
+): Promise<Partial<TeamPolicy> | undefined> => {
+    try {
+        // Not the imported `stores`, where an absent store looks present.
+        const { policy } = await readTeamLimits(userId, storesContainers, seat);
+        if (!policy || isUser) return policy ?? undefined;
+        const { apps: _, ...features } = policy;
+        return features;
+    } catch (error) {
+        console.warn('[whoami] team policy lookup failed:', error);
         return undefined;
     }
 };
@@ -114,6 +143,8 @@ export const handleWhoami = async (
         const senderEmail = senderEmailOf(user, seat);
         if (senderEmail) details.senderEmail = senderEmail;
     }
+    const teamPolicy = await readOwnPolicy(user.id, seat, isUser);
+    if (teamPolicy) details.teamPolicy = teamPolicy;
     details.human_readable_age = user.timestamp
         ? timeago.format(new Date(user.timestamp as string))
         : null;

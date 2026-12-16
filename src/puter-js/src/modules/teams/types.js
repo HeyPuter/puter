@@ -85,6 +85,65 @@
  */
 
 /**
+ * What a team lets one of its accounts do. A feature that is `false` fails with
+ * `team_feature_disabled`.
+ *
+ * @typedef {Object} TeamPolicy
+ * @property {boolean} ai AI models, voices and images.
+ * @property {boolean} email Sending email.
+ * @property {boolean} hosting Creating and changing websites.
+ * @property {boolean} workers Creating and deploying workers.
+ * @property {boolean} apiTokens Creating API tokens.
+ * @property {'on' | 'team' | 'off'} sharing Sharing with anyone, only with people in the team, or with nobody.
+ * @property {boolean} publicLinks Sharing with anyone who has the link.
+ * @property {TeamAppAccess} apps The apps it can use.
+ */
+
+/**
+ * An account's own policy. `apps` is missing when an app asks.
+ *
+ * @typedef {Omit<TeamPolicy, 'apps'> & { apps?: TeamAppAccess }} OwnTeamPolicy
+ */
+
+/**
+ * @typedef {Object} TeamAppAccess
+ * @property {'all' | 'allow' | 'block'} mode Every app, only `uids`, or every app except `uids`.
+ * @property {string[]} uids App uids. Empty when `mode` is `all`.
+ */
+
+/**
+ * Who a policy is for: everyone in the team, the accounts with a role, or one
+ * account.
+ *
+ * @typedef {'team' | { role: 'admin' | 'member' } | { userUuid: string }} TeamPolicyTarget
+ */
+
+/**
+ * The settings made for the team, a role or an account.
+ *
+ * @typedef {Object} TeamPolicyLayer
+ * @property {'team' | 'role' | 'user'} scope Who the settings are for.
+ * @property {string | null} scopeId The role, or the account's uuid. `null` for the team.
+ * @property {string | null} username The account's username. `null` for the team and roles.
+ * @property {Partial<TeamPolicy>} policy Only the keys that are set.
+ * @property {number | null} updatedAt When it last changed, in milliseconds. `null` once cleared.
+ */
+
+/** @typedef {{ uid: string, name: string, title: string }} TeamPolicyApp */
+
+/**
+ * A page of settings, with the apps those settings name.
+ *
+ * @typedef {import('../../lib/types.js').ListPage<TeamPolicyLayer> & { apps: TeamPolicyApp[] }} TeamPolicyPage
+ */
+
+/**
+ * @typedef {Object} ResolvedTeamPolicy
+ * @property {TeamPolicy} policy What the account may do.
+ * @property {Record<keyof TeamPolicy, 'user' | 'role' | 'team' | 'default'>} sources Where each value comes from.
+ */
+
+/**
  * Something the signed-in user did, for `Teams.reportActivity()`.
  *
  * @typedef {Object} TeamActivityEvent
