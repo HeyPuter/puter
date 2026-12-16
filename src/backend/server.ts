@@ -57,6 +57,7 @@ import {
     requireReputationGate,
     requireSubscriptionGate,
     requireTeam2fa,
+    requireTeamFeature,
     type Team2faLookup,
     requireVerifiedAccount,
     requireNonAccessTokenGate,
@@ -66,6 +67,8 @@ import {
 } from './core/http/middleware/gates';
 import { guiOriginGate } from './core/http/middleware/originGate';
 import { validateReputationRequirement } from './core/reputation';
+import { teamFeatureOfRoute } from './core/teamFeatures';
+import type { TeamPolicyStores } from './core/teamPolicy';
 import {
     actorOnPaidPlan,
     validateSubscriptionRequirement,
@@ -1316,6 +1319,24 @@ export class PuterServer {
             mwChain.push(allowedAppIdsGate(opts.allowedAppIds));
         }
 
+        const fullPath =
+            route.path !== undefined
+                ? PuterServer.#joinPath(routerPrefix, route.path)
+                : undefined;
+
+        const teamFeature =
+            typeof fullPath === 'string'
+                ? teamFeatureOfRoute(route.method, fullPath)
+                : null;
+        if (teamFeature) {
+            mwChain.push(
+                requireTeamFeature(
+                    teamFeature,
+                    this.stores as TeamPolicyStores,
+                ),
+            );
+        }
+
         // 2a. Email verification. Keyed off `strict_email_verification_required`
         // so self-hosted boxes without SMTP don't break every fs route.
         if (opts.requireVerified) {
@@ -1520,11 +1541,6 @@ export class PuterServer {
 
         // 4. Caller-supplied middleware runs after gates + parsers, before the handler.
         if (opts.middleware) mwChain.push(...opts.middleware);
-
-        const fullPath =
-            route.path !== undefined
-                ? PuterServer.#joinPath(routerPrefix, route.path)
-                : undefined;
 
         // 5. Per-endpoint lifecycle events. Skipped for `use` middleware
         // (those aren't endpoints). Pushed last so the `before` hook sees a

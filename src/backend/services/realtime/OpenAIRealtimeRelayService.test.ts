@@ -15,6 +15,7 @@ import {
     it,
     vi,
 } from 'vitest';
+import { v4 as uuidv4 } from 'uuid';
 import WebSocket, { WebSocketServer } from 'ws';
 import { EventClient } from '../../clients/event/EventClient.js';
 import { BroadcastService } from '../broadcast/BroadcastService.js';
@@ -3170,6 +3171,59 @@ describe('OpenAIRealtimeRelayService relay', () => {
             error: { code: 'invalid_api_key' },
         });
         expect((await live.closed).code).toBe(1008);
+    });
+
+    it('refuses a seat whose team turned AI off, and closes what is open', async () => {
+        const url = `${relayUrl}?model=gpt-realtime-mini&auth_token=${user.token}`;
+        const row = await server.stores.user.getByUsername(user.username);
+        const policy = { ai: true };
+        installSeatStub(server as never, [row!.id], { policy });
+        const [live, other] = [open(url), open(url)];
+        await live.waitFor('session.created');
+        await other.waitFor('session.created');
+
+        policy.ai = false;
+        const refusal = {
+            error: {
+                code: 'team_feature_disabled',
+                message: 'Your team has turned off AI.',
+            },
+        };
+        server.clients.event.emit(
+            'outer.pubsub.team.policyChanged',
+            { userIds: [row!.id] },
+            {},
+        );
+        for (const c of [live, other]) {
+            expect(await c.waitFor('error')).toMatchObject(refusal);
+            expect((await c.closed).code).toBe(1008);
+        }
+        const fresh = open(url);
+        expect(await fresh.waitFor('error')).toMatchObject(refusal);
+    });
+
+    it('refuses an app the team blocks', async () => {
+        const row = await server.stores.user.getByUsername(user.username);
+        const app = await server.stores.app.create(
+            {
+                name: `relay-${uuidv4()}`,
+                title: 'Relay',
+                index_url: `https://${uuidv4()}.example/`,
+            },
+            { ownerUserId: row!.id },
+        );
+        const token = await server.services.auth.getUserAppToken(
+            makeActor({ user: row! }),
+            app!.uid,
+        );
+        installSeatStub(server as never, [row!.id], {
+            policy: { apps: { mode: 'block', uids: [app!.uid] } },
+        });
+        const c = open(`${relayUrl}?auth_token=${token}`);
+        expect(await c.waitFor('error')).toMatchObject({
+            error: { code: 'team_app_not_allowed' },
+        });
+        expect((await c.closed).code).toBe(1008);
     });
 
     it('holds credit for each response until its usage is recorded', async () => {

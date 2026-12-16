@@ -26,6 +26,8 @@ import { Controller } from '../../core/http/decorators.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
 import { assertNotUserSession } from '../../core/http/middleware/gates.js';
 import { assertActorMeetsReputation } from '../../core/reputation.js';
+import { teamFeatureOfDriver } from '../../core/teamFeatures.js';
+import { assertTeamFeature } from '../../core/teamPolicy.js';
 import {
     acquireDriverConcurrent,
     checkDriverRateLimit,
@@ -379,6 +381,11 @@ export class DriverController extends PuterController {
                 }
             }
         }
+
+        // Ahead of the plan and the limits: no upgrade or wait changes it.
+        const teamFeature = teamFeatureOfDriver(ifaceName, method);
+        if (teamFeature)
+            await assertTeamFeature(req.actor, teamFeature, this.stores);
 
         // Methods that ask for a trusted-enough account. Declared per-driver
         // (`requireReputation`) for the same reason the
