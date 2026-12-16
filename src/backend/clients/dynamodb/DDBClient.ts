@@ -50,7 +50,7 @@ import {
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import {
     chunk,
-    runWithConcurrencyLimitSettled,
+    runWithConcurrencyLimitUntilFailure,
 } from '../../util/concurrency.js';
 import { Span } from '../../util/span.js';
 import { PuterClient } from '../types';
@@ -406,53 +406,38 @@ export class DDBClient extends PuterClient {
 
         const client = await this.#getDocumentClient();
         const capacity = new ConsumedCapacityTally();
-        // Once a chunk fails, the rest aren't started. Those in flight settle
-        // before the error is thrown, so no write lands after the caller's
-        // cleanup.
-        let failed = false;
 
-        const outcomes = await runWithConcurrencyLimitSettled(
+        await runWithConcurrencyLimitUntilFailure(
             chunk(params, MAX_BATCH_WRITE_ITEMS),
             BATCH_WRITE_CONCURRENCY,
             async (chunk) => {
-                if (failed) return;
                 const requestItems: BatchWriteItems = {};
                 for (const { table, request } of chunk) {
                     (requestItems[table] ??= []).push(request);
                 }
-                try {
-                    const drained = await this.#sendWithUnprocessedRetry(
-                        requestItems,
-                        async (pending) => {
-                            const response = await sendRepairingValues(
-                                pending,
-                                (itemsToWrite) =>
-                                    client.send(
-                                        new BatchWriteCommand({
-                                            RequestItems: itemsToWrite,
-                                            ReturnConsumedCapacity: 'TOTAL',
-                                        }),
-                                    ),
-                                () =>
-                                    `a batch write to ${Object.keys(pending).join(', ')}`,
-                            );
-                            capacity.add(response.ConsumedCapacity);
-                            return response.UnprocessedItems as
-                                BatchWriteItems | undefined;
-                        },
-                    );
-                    if (!drained) throw throttledBatchError();
-                } catch (error) {
-                    failed = true;
-                    throw error;
-                }
+                const drained = await this.#sendWithUnprocessedRetry(
+                    requestItems,
+                    async (pending) => {
+                        const response = await sendRepairingValues(
+                            pending,
+                            (itemsToWrite) =>
+                                client.send(
+                                    new BatchWriteCommand({
+                                        RequestItems: itemsToWrite,
+                                        ReturnConsumedCapacity: 'TOTAL',
+                                    }),
+                                ),
+                            () =>
+                                `a batch write to ${Object.keys(pending).join(', ')}`,
+                        );
+                        capacity.add(response.ConsumedCapacity);
+                        return response.UnprocessedItems as
+                            BatchWriteItems | undefined;
+                    },
+                );
+                if (!drained) throw throttledBatchError();
             },
         );
-        const rejected = outcomes.find(
-            (outcome): outcome is PromiseRejectedResult =>
-                outcome.status === 'rejected',
-        );
-        if (rejected) throw rejected.reason;
 
         return { ConsumedCapacity: capacity.entries() };
     }
