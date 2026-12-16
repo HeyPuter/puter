@@ -327,22 +327,33 @@ describe('GeminiImageProvider.generate Flash path (generateContent)', () => {
         },
     };
 
-    it.each([
-        ['a spaced, mixed-case hint', ' Image/PNG '],
-        ['a hint that is not an image type', 'text/plain'],
-    ])('sends and prices an input image given %s', async (_label, hint) => {
+    it('normalizes the MIME hint of an input image whose type is not detectable', async () => {
         generateContentMock.mockResolvedValueOnce(inlineImageResponse);
         await withTestActor(() =>
             makeProvider().generate({
                 model: 'gemini-3.1-flash-lite-image',
                 prompt: 'edit',
-                input_image: 'iVBORw0KGgoAAAANSUhEUg==',
-                input_image_mime_type: hint,
+                input_image: 'UNRECOGNIZED',
+                input_image_mime_type: ' Image/PNG ',
             }),
         );
-        expect(JSON.stringify(generateContentMock.mock.calls[0]![0])).toContain(
-            '"mimeType":"image/png"',
-        );
+        expect(generateContentMock.mock.calls[0]![0].contents).toContainEqual({
+            inlineData: { mimeType: 'image/png', data: 'UNRECOGNIZED' },
+        });
+    });
+
+    it('ignores a MIME hint that is not an image type', async () => {
+        await expect(
+            withTestActor(() =>
+                makeProvider().generate({
+                    model: 'gemini-3.1-flash-lite-image',
+                    prompt: 'edit',
+                    input_image: 'UNRECOGNIZED',
+                    input_image_mime_type: 'text/plain',
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(generateContentMock).not.toHaveBeenCalled();
     });
 
     it('takes a missing prompt count from the reported total', async () => {

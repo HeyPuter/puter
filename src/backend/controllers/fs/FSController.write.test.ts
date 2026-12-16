@@ -354,27 +354,32 @@ describe('FSController.write', () => {
         expect(stored?.thumbnail).toBe(thumbnail);
     });
 
-    it('drops an oversized inline thumbnail instead of storing it', async () => {
+    it('stores an inline thumbnail of exactly 256 KiB and drops a larger one', async () => {
         const { actor, username } = await makeUser();
-        const target = `/${username}/Documents/write-big-thumb.txt`;
-        // 3 MiB of base64 payload — over the 2 MiB thumbnail cap.
-        const oversized = `data:image/png;base64,${'A'.repeat(3 * 1024 * 1024)}`;
-        const { res } = makeRes();
-        await withActor(actor, () =>
-            controller.write(
-                makeReq<WriteRequest>({
-                    body: {
-                        fileMetadata: { path: target, size: 2 },
-                        fileContent: 'hi',
-                        thumbnailData: oversized,
-                    } as WriteRequest,
-                    actor,
-                }),
-                res,
-            ),
-        );
-        const stored = await server.stores.fsEntry.getEntryByPath(target);
-        expect(stored?.thumbnail).toBeNull();
+        const write = async (name: string, bytes: number) => {
+            const target = `/${username}/Documents/${name}`;
+            const thumbnailData = `data:image/png;base64,${Buffer.alloc(bytes).toString('base64')}`;
+            await withActor(actor, () =>
+                controller.write(
+                    makeReq<WriteRequest>({
+                        body: {
+                            fileMetadata: { path: target, size: 2 },
+                            fileContent: 'hi',
+                            thumbnailData,
+                        } as WriteRequest,
+                        actor,
+                    }),
+                    makeRes().res,
+                ),
+            );
+            const stored = await server.stores.fsEntry.getEntryByPath(target);
+            return { sent: thumbnailData, stored: stored?.thumbnail };
+        };
+
+        const largest = await write('write-largest-thumb.txt', 256 * 1024);
+        expect(largest.stored).toBe(largest.sent);
+        const oversized = await write('write-big-thumb.txt', 256 * 1024 + 1);
+        expect(oversized.stored).toBeNull();
     });
 
     it('skips thumbnails for AppData paths', async () => {

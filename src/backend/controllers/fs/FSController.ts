@@ -63,6 +63,10 @@ import {
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
+import {
+    isOversizedThumbnail,
+    MAX_THUMBNAIL_BYTES,
+} from '../../util/thumbnailSize.js';
 import { listClientShares } from '../share/clientShare.js';
 import { SHARE_LIST_LIMIT } from '../share/limits.js';
 import { consumeRouteRateLimit } from '../../core/http/middleware/rateLimit.js';
@@ -139,7 +143,6 @@ class UploadProgressTracker implements UploadProgressTrackerLike {
     }
 }
 
-const MAX_THUMBNAIL_BYTES = 256 * 1024;
 // Hard cap on how many levels below the target a recursive readdir descends.
 const MAX_READDIR_DEPTH = 10;
 const DEFAULT_BATCH_ACL_CHECK_CONCURRENCY = 32;
@@ -2693,20 +2696,6 @@ export class FSController extends PuterController {
         return pathParts.length >= 2 && pathParts[1] === 'AppData';
     }
 
-    #estimateDataUrlSize(dataUrl: string): number {
-        const commaIndex = dataUrl.indexOf(',');
-        const base64 =
-            commaIndex === -1 ? dataUrl : dataUrl.slice(commaIndex + 1);
-        return Math.ceil((base64.length * 3) / 4);
-    }
-
-    #isOversizedThumbnailDataUrl(thumbnail: string): boolean {
-        if (!thumbnail.startsWith('data:')) {
-            return false;
-        }
-        return this.#estimateDataUrlSize(thumbnail) > MAX_THUMBNAIL_BYTES;
-    }
-
     /** The thumbnail a write should store on `fsEntry`, or null for none. */
     async #thumbnailToStore(
         fsEntry: FSEntry,
@@ -2715,7 +2704,7 @@ export class FSController extends PuterController {
         if (!requestedThumbnail || this.#isAppDataPath(fsEntry.path)) {
             return null;
         }
-        if (this.#isOversizedThumbnailDataUrl(requestedThumbnail)) {
+        if (isOversizedThumbnail(requestedThumbnail)) {
             return null;
         }
 
