@@ -299,6 +299,7 @@ export async function buildUserDetails(
             details.team = {
                 uid: team.seat.team_uid,
                 name: team.seat.team_name ?? null,
+                role: team.seat.role ?? 'member',
             };
         }
     }

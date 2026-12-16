@@ -26,7 +26,7 @@ import { mapListResult, toAuditEntry } from './lib/shapes.js';
  */
 /**
  * Returns everything the team has done to its accounts, newest first.
- * Owner account only, and still readable after the team is deleted.
+ * The team's owner or an admin only, and still readable after the team is deleted.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid

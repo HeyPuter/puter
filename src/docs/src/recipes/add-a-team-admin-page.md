@@ -8,7 +8,7 @@ order: 62
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
 On Puter, a user can create a team and add accounts to it. The user who creates
-the team becomes its owner, and everyone else on it is a member. If your app has
+the team becomes its owner, and everyone else on it is a member or an admin. If your app has
 an admin page for the team, you can check whether the signed-in user is the
 owner and show the page only to them.
 
@@ -23,6 +23,16 @@ Each team from [`puter.teams.list()`](/Teams/list/) has an `isOwner` flag. It is
 const [team] = await puter.teams.list();
 
 if (team?.isOwner) {
+    showAdminPage();
+}
+```
+
+The owner can make members admins, who manage the team's accounts and settings.
+To show the page to them too, check `role`, which is `owner`, `admin` or
+`member`:
+
+```js
+if (team && team.role !== 'member') {
     showAdminPage();
 }
 ```

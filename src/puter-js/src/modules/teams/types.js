@@ -1,6 +1,13 @@
 // Shapes shared across the `puter.teams` operations. JSDoc-only; no runtime exports.
 
 /**
+ * What an account is in a team. An `admin` manages its accounts and settings;
+ * billing, admins and the team's deletion are the `owner`'s.
+ *
+ * @typedef {'owner' | 'admin' | 'member'} TeamMemberRole
+ */
+
+/**
  * A team. `uid` is the only stable reference: `handle` is a label that
  * `update()` can change and deleting the team releases, so a stored
  * handle can later resolve to a different team.
@@ -10,10 +17,21 @@
  * @property {string | null} name The team's display name.
  * @property {string | null} handle The team's short handle, unique while it exists. `null` when unset.
  * @property {boolean} isOwner Whether the caller is the owner account of this team.
+ * @property {TeamMemberRole} role What the caller is in this team.
  * @property {boolean} directoryEnabled Whether apps acting for a member may read the member list
- * @property {boolean} require2fa Whether the accounts this team provisioned must hold 2FA
- * through `Teams.listDirectory()`. Off unless the owner account turns it on.
+ * through `Teams.listDirectory()`. Off unless the owner or an admin turns it on.
+ * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
  * @property {string} createdAt When the team was created, in `YYYY-MM-DDTHH:MM:SSZ` format.
+ * @property {TeamSeats} [seats] From `Teams.get()`, for the team's owner and admins only.
+ */
+
+/**
+ * The accounts a team created.
+ *
+ * @typedef {Object} TeamSeats
+ * @property {number} used How many there are, suspended ones included.
+ * @property {number} disabled How many of them are suspended.
+ * @property {number | null} limit The most the team may have. `null` when it couldn't be read.
  */
 
 /**
@@ -48,10 +66,12 @@
  * @property {string} username The member's Puter username.
  * @property {boolean} [orgOwned] Whether the team provisioned and pays for this account, as opposed
  * to a pre-existing account that joined it. Absent when an app calls: it gets `username` only.
+ * @property {TeamMemberRole} [role] What the account is in the team. Absent when an app calls.
  * @property {string} [createdAt] When the account joined the team. Absent when an app calls.
- * @property {string} [uuid] Present only when the team owner calls with their own session or
+ * @property {string} [uuid] Present only when the team's owner or an admin calls with their own session or
  * API token; billing keys a seat's plan on it.
- * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team owner only.
+ * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins only.
+ * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins only.
  */
 
 /**

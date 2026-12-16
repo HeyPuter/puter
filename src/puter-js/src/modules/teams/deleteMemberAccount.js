@@ -2,7 +2,7 @@ import { req, requireSegment } from './lib/req.js';
 
 /**
  * Permanently removes an account the team owns: its files go, its username
- * returns to the pool, and every credential is invalidated. Owner account only.
+ * returns to the pool, and every credential is invalidated. The team's owner or an admin only.
  *
  * Irreversible, and there is no restore window. The account must already be
  * disabled — a live one is refused with `account_must_be_disabled_first`, so

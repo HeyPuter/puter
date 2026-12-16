@@ -37,7 +37,7 @@ export interface TeamRow {
     created_at: string;
     /** Whether an app acting for a member may read the member list. */
     directory_enabled: number;
-    /** Whether the accounts this team provisioned must hold 2FA. */
+    /** Whether its seats, its admins and its owner must hold 2FA. */
     require_2fa: number;
     /** The most accounts it may hold; null for what its owner's plan gives. */
     seat_cap: number | null;
@@ -55,7 +55,6 @@ export interface OrgSeatRow {
     team_uid: string;
     team_name: string | null;
     owner_user_id: number;
-    /** Carried here so the per-request 2FA gate costs no extra read. */
     require_2fa: number;
     role: TeamRole;
 }
@@ -91,6 +90,8 @@ export interface TeamPolicyStoreContract {
 /** The reads core makes of teams it did not create. */
 export interface TeamStoreContract {
     getOrgSeat(userId: number): Promise<OrgSeatRow | null>;
+    /** Whether a team holds this account to 2FA. Cached: it runs per request. */
+    requiresTwoFactor(userId: number): Promise<boolean>;
     isMember(teamUid: string, userId: number): Promise<boolean>;
     getByUid(uid: string): Promise<TeamRow | null>;
     getByHandle(handle: string): Promise<TeamRow | null>;

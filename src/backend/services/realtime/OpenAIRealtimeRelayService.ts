@@ -2492,9 +2492,13 @@ export class OpenAIRealtimeRelayService extends PuterService {
             : typeof user?.id === 'number'
               ? await this.stores.team?.getOrgSeat(user.id)
               : null;
+        const teamRequires2fa =
+            user && !user.otp_enabled && typeof user.id === 'number'
+                ? await this.stores.team?.requiresTwoFactor(user.id)
+                : false;
         const decision = decideSocketAuth(result, {
             allowAppActors: true,
-            teamRequires2fa: Number(seat?.require_2fa) === 1,
+            teamRequires2fa: teamRequires2fa === true,
         });
         if (!('accept' in decision)) return null;
         await assertTeamFeature(

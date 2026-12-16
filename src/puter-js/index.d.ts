@@ -349,6 +349,8 @@ export type {
     TeamPolicyLayer,
     TeamPolicyPage,
     TeamPolicyTarget,
+    TeamMemberRole,
+    TeamSeats,
     TemporaryCredential,
     UpdateTeamAttributes,
 } from './types/modules/teams/types.js';

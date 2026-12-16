@@ -42,7 +42,8 @@ import {
     createLargeJsonBodyParser,
     DEFAULT_JSON_LIMIT_BYTES,
 } from './core/http/middleware/largeJsonBody';
-import { actorUid, type Actor } from './core/actor';
+import { actorUid, makeActor, type Actor } from './core/actor';
+import type { TeamStoreContract } from './core/teams';
 import { isHttpError } from './core/http/HttpError';
 import { upstreamAlarmSummary } from './core/http/upstreamAlarmSummary';
 import {
@@ -58,7 +59,6 @@ import {
     requireSubscriptionGate,
     requireTeam2fa,
     requireTeamFeature,
-    type Team2faLookup,
     requireVerifiedAccount,
     requireNonAccessTokenGate,
     requireUserActorGate,
@@ -1255,7 +1255,7 @@ export class PuterServer {
             mwChain.push(requireVerifiedAccount());
             // Same opt-out: a member owing 2FA must still reach those routes.
             mwChain.push(
-                requireTeam2fa((this.stores as { team?: Team2faLookup })?.team),
+                requireTeam2fa(this.#teams),
             );
         }
 
@@ -1373,6 +1373,7 @@ export class PuterServer {
                     requireAnyVerifiedGate(opts.requireAnyVerified, {
                         ...cardFallbackDepsFrom(this.clients),
                         hasPaidPlan,
+                        teamOwnerOf: (actor) => this.#teamOwnerOf(actor),
                     }),
                 );
             }
@@ -1600,6 +1601,19 @@ export class PuterServer {
             ...mwChain,
             route.handler,
         );
+    }
+
+    get #teams(): TeamStoreContract | undefined {
+        return (this.stores as { team?: TeamStoreContract }).team;
+    }
+
+    /** For an account a team created: the owner, as an actor. */
+    async #teamOwnerOf(actor: Actor): Promise<Actor | null> {
+        if (typeof actor.user.id !== 'number') return null;
+        const seat = await this.#teams?.getOrgSeat(actor.user.id);
+        const owner =
+            seat && (await this.stores.user.getById(seat.owner_user_id));
+        return owner ? makeActor({ user: owner }) : null;
     }
 
     #claimRouter(name: string): Router {
