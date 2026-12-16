@@ -805,6 +805,147 @@ describe('LegacyFSController.delete', () => {
         expect(await server.stores.fsEntry.getEntryByPath(b)).toBeNull();
     });
 
+    const writeFiles = async (userId: number, dir: string, count: number) => {
+        await server.services.fs.mkdir(userId, { path: dir });
+        const paths = Array.from(
+            { length: count },
+            (_, i) => `${dir}/file-${i}.txt`,
+        );
+        for (const path of paths) {
+            const content = Buffer.from(path);
+            await server.services.fs.write(userId, {
+                fileMetadata: {
+                    path,
+                    size: content.byteLength,
+                    contentType: 'text/plain',
+                },
+                fileContent: content,
+            });
+        }
+        return paths;
+    };
+
+    const deletePaths = (actor: Actor, body: Record<string, unknown>) => {
+        const { res, captured } = makeRes();
+        return withActor(actor, () =>
+            controller.delete(makeReq({ body, actor }), res),
+        ).then(() => captured.body as Array<Record<string, unknown>>);
+    };
+
+    const stillThere = async (paths: string[]) => {
+        const entries = await Promise.all(
+            paths.map((path) => server.stores.fsEntry.getEntryByPath(path)),
+        );
+        return paths.filter((_, i) => entries[i] !== null);
+    };
+
+    it('removes many independent paths and answers one entry per path in request order', async () => {
+        const { actor, userId } = await makeUser();
+        const paths = await writeFiles(
+            userId,
+            `/${actor.user!.username}/Documents/many`,
+            24,
+        );
+
+        const answered = await deletePaths(actor, { paths });
+
+        expect(answered.map((entry) => entry.path)).toEqual(paths);
+        expect(await stillThere(paths)).toEqual([]);
+    });
+
+    it.each([true, false])(
+        'removes a folder after a path inside it (recursive: %s)',
+        async (recursive) => {
+            const { actor, userId } = await makeUser();
+            const dir = `/${actor.user!.username}/Documents/parent`;
+            const [child] = await writeFiles(userId, dir, 1);
+
+            const answered = await deletePaths(actor, {
+                paths: [child, dir],
+                recursive,
+            });
+
+            expect(answered.map((entry) => entry.path)).toEqual([child, dir]);
+            expect(await stillThere([child!, dir])).toEqual([]);
+        },
+    );
+
+    it('removes a folder and then answers 404 for a path inside it', async () => {
+        const { actor, userId } = await makeUser();
+        const dir = `/${actor.user!.username}/Documents/parent`;
+        const [child] = await writeFiles(userId, dir, 1);
+
+        await expect(
+            deletePaths(actor, { paths: [dir, child] }),
+        ).rejects.toMatchObject({ statusCode: 404 });
+        expect(await stillThere([dir, child!])).toEqual([]);
+    });
+
+    it('removes a path and then answers 404 for its repeat', async () => {
+        const { actor, userId } = await makeUser();
+        const [file] = await writeFiles(
+            userId,
+            `/${actor.user!.username}/Documents/twice`,
+            1,
+        );
+
+        await expect(
+            deletePaths(actor, { paths: [file, file] }),
+        ).rejects.toMatchObject({ statusCode: 404 });
+        expect(await stillThere([file!])).toEqual([]);
+    });
+
+    it('removes the paths before a missing one, answers 404 and keeps the paths after it', async () => {
+        const { actor, userId } = await makeUser();
+        const dir = `/${actor.user!.username}/Documents/gap`;
+        const paths = await writeFiles(userId, dir, 4);
+
+        await expect(
+            deletePaths(actor, {
+                paths: [
+                    ...paths.slice(0, 2),
+                    `${dir}/missing.txt`,
+                    ...paths.slice(2),
+                ],
+            }),
+        ).rejects.toMatchObject({ statusCode: 404 });
+        expect(await stillThere(paths)).toEqual(paths.slice(2));
+    });
+
+    it("removes the paths before another user's read-only file, refuses it and keeps the paths after it", async () => {
+        const { actor, userId } = await makeUser();
+        const other = await makeUser();
+        const paths = await writeFiles(
+            userId,
+            `/${actor.user!.username}/Documents/mixed`,
+            4,
+        );
+        const [foreign] = await writeFiles(
+            other.userId,
+            `/${other.actor.user!.username}/Documents/theirs`,
+            1,
+        );
+        const foreignEntry = await server.stores.fsEntry.getEntryByPath(
+            foreign!,
+        );
+        await server.services.permission.grantUserUserPermission(
+            other.actor,
+            actor.user!.username!,
+            `fs:${foreignEntry!.uuid}:read`,
+            {},
+        );
+
+        await expect(
+            deletePaths(actor, {
+                paths: [...paths.slice(0, 2), foreign, ...paths.slice(2)],
+            }),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(await stillThere([...paths, foreign!])).toEqual([
+            ...paths.slice(2),
+            foreign,
+        ]);
+    });
+
     it('refuses more `paths` than one batch may hold, before deleting any', async () => {
         const { actor } = await makeUser();
         const username = actor.user!.username!;
