@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 16, 2026
+
+- Fixed [`puter.fs.getReadURL()`](/FS/getReadURL/) making a URL that stopped working after a few seconds when `expiresIn` was a string of digits such as `'3600'`, and failing with a server error when `expiresIn` had a space or tab before or inside it, such as `' 24h'`. A string of digits counts as seconds, the same as a number.
+
 ## December 15, 2026
 
 - Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) so an app can set `indexURL` to a website hosted on Puter only if the app created that website or has write access to `'subdomains'` from [`puter.perms.request()`](/Perms/request/). Other calls fail with the code `forbidden`.

@@ -874,3 +874,54 @@ describe('session token helpers over HTTP', () => {
         });
     });
 });
+
+describe('create-access-token expiresIn over HTTP', () => {
+    let env: PuterTestEnv;
+
+    beforeAll(async () => {
+        env = await setupPuterTestEnv();
+    }, 120_000);
+
+    afterAll(async () => {
+        await env?.shutdown();
+    });
+
+    const create = (expiresIn: unknown) =>
+        fetch(new URL('/auth/create-access-token', env.apiOrigin), {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${env.users.user.token}`,
+            },
+            body: JSON.stringify({
+                permissions: ['service:foo:ii:read'],
+                expiresIn,
+            }),
+        });
+
+    const lifetimeSeconds = (token: string) => {
+        const { iat, exp } = env.server.services.token.verify(
+            'auth',
+            token,
+        ) as { iat: number; exp: number };
+        return exp - iat;
+    };
+
+    it.each([3600, '3600', '1h', ' 1h', '1\th', '60m '])(
+        'gives the token an hour for %j',
+        async (expiresIn) => {
+            const res = await create(expiresIn);
+            expect(res.status).toBe(200);
+            const { token } = (await res.json()) as { token: string };
+            expect(lifetimeSeconds(token)).toBe(3600);
+        },
+    );
+
+    it.each(['1.5h', '1hr', 'soon', -5, 1.5])(
+        'rejects %j with 400',
+        async (expiresIn) => {
+            const res = await create(expiresIn);
+            expect(res.status).toBe(400);
+        },
+    );
+});

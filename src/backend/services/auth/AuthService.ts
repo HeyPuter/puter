@@ -806,19 +806,21 @@ export class AuthService extends PuterService {
     }
 
     /**
-     * Convert a jsonwebtoken-style `expiresIn` (seconds, or `'1h'`/`'30d'`)
-     * into an absolute unix-seconds timestamp for the session row. Returns
-     * `null` when no expiry is requested (caller passed `undefined`). Mirrors
-     * `jsonwebtoken`'s allowed unit suffixes (s/m/h/d/w/y).
+     * Convert an access token's `expiresIn` (whole seconds, or a duration like
+     * `'1h'`/`'30d'`) to seconds, or `null` when none is requested. Throws on a
+     * string it can't parse rather than leave the token open-ended. A bare
+     * number string counts as seconds, unlike jsonwebtoken's own parsing, which
+     * reads it as milliseconds.
      */
-    #hardExpiryFromExpiresIn(
-        expiresIn: string | number | undefined,
-    ): number | null {
+    #expiresInSeconds(expiresIn: string | number | undefined): number | null {
         if (expiresIn === undefined) return null;
-        const now = nowSeconds();
-        if (typeof expiresIn === 'number') return now + Math.floor(expiresIn);
+        if (typeof expiresIn === 'number') return Math.floor(expiresIn);
         const match = /^(\d+)\s*([smhdwy])?$/.exec(expiresIn.trim());
-        if (!match) return null;
+        if (!match) {
+            throw new HttpError(400, 'Invalid `expiresIn`', {
+                legacyCode: 'bad_request',
+            });
+        }
         const value = parseInt(match[1], 10);
         const unit = match[2] ?? 's';
         const multiplier: Record<string, number> = {
@@ -829,8 +831,7 @@ export class AuthService extends PuterService {
             w: 7 * 24 * 60 * 60,
             y: 365 * 24 * 60 * 60,
         };
-        const seconds = value * (multiplier[unit] ?? 1);
-        return now + seconds;
+        return value * (multiplier[unit] ?? 1);
     }
 
     async removeSessionByToken(token: string): Promise<void> {
@@ -2399,11 +2400,7 @@ export class AuthService extends PuterService {
     async createAccessToken(
         actor: Actor,
         permissions: Array<[string, Record<string, unknown>?]>,
-        // `expiresIn` follows jsonwebtoken's expiresIn semantics — either
-        // a number of seconds (integer) or a duration string ('1h',
-        // '30d'). `#hardExpiryFromExpiresIn` supports both, and existing
-        // callers / tests pass the string form, so narrowing to `number`
-        // here would force unsafe casts at every call site.
+        // `expiresIn` is whole seconds or a duration string ('1h', '30d').
         options: { expiresIn?: string | number; label?: string | null } = {},
     ): Promise<string> {
         if (!actor.user)
@@ -2520,7 +2517,9 @@ export class AuthService extends PuterService {
         // Access tokens carry a *hard* row-level expiry — no slide. If the
         // caller passed `expiresIn`, the row's `expires_at` matches the JWT
         // exp; otherwise both are absent (open-ended access tokens).
-        const expiresAt = this.#hardExpiryFromExpiresIn(options.expiresIn);
+        const expiresInSeconds = this.#expiresInSeconds(options.expiresIn);
+        const expiresAt =
+            expiresInSeconds === null ? null : nowSeconds() + expiresInSeconds;
 
         // App-issued access tokens parent to the issuing app's session row
         // so cascading the app authorization kills its scoped tokens; one a
@@ -2586,19 +2585,12 @@ export class AuthService extends PuterService {
             jwtPayload.handler_depth = actor.handlerDepth;
         }
 
-        // jsonwebtoken's SignOptions.expiresIn is typed as `number |
-        // ${number}${unit}` (template literal), so a plain string can't
-        // be statically proven safe. The runtime accepts the same range
-        // of strings #hardExpiryFromExpiresIn parses ('1h', '30d'), so
-        // the cast is faithful to actual behavior.
+        // The JWT gets the same number of seconds as the row, so a
+        // string never reaches jsonwebtoken's own duration parsing.
         const jwt = this.services.token.sign(
             'auth',
             jwtPayload,
-            // Only `expiresIn` is a valid jsonwebtoken sign option; `label` is
-            // ours (stored on the session row above), so don't forward it.
-            options.expiresIn !== undefined
-                ? { expiresIn: options.expiresIn as number }
-                : {},
+            expiresInSeconds !== null ? { expiresIn: expiresInSeconds } : {},
         );
 
         // The full-access sentinel is not a real grant — it lives in the
