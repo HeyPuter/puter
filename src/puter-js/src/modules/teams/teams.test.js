@@ -83,6 +83,37 @@ describe('teams', () => {
         expect(call(1).body).toEqual({ name: 'Acme Inc' });
     });
 
+    it('sets, clears and reads policies by who they are for', async () => {
+        const layer = { scope: 'role', scopeId: 'admin', username: null, policy: { ai: false }, updatedAt: 1 };
+        const resolved = { policy: { ai: false }, sources: { ai: 'role' } };
+        routes({
+            'PUT /teams/t-1/policies/team': { ...layer, scope: 'team', scopeId: null },
+            'PUT /teams/t-1/policies/role/admin': layer,
+            'DELETE /teams/t-1/policies/user/u-1': { ...layer, policy: {} },
+            'GET /teams/t-1/members/u-1/policy': resolved,
+        });
+        await expect(teams.setPolicy('t-1', 'team', { ai: false })).resolves.toMatchObject({ scope: 'team' });
+        await expect(teams.setPolicy('t-1', { role: 'admin' }, { ai: false })).resolves.toEqual(layer);
+        await expect(teams.clearPolicy('t-1', { userUuid: 'u-1' })).resolves.toBeUndefined();
+        await expect(teams.getMemberPolicy('t-1', 'u-1')).resolves.toEqual(resolved);
+        expect(call().body).toEqual({ policy: { ai: false } });
+    });
+
+    it.each([undefined, 'member', {}, { role: '' }, { userUuid: '' }])(
+        'refuses the policy target %j without making a request',
+        async (target) => {
+            await expect(teams.setPolicy('t-1', target, {})).rejects.toMatchObject({ code: 'invalid_request' });
+            expect(mockReq).not.toHaveBeenCalled();
+        },
+    );
+
+    it('lists policies with the apps they name', async () => {
+        const page = { items: [{ scope: 'team' }], apps: [{ uid: 'app-1' }] };
+        routes({ 'GET /teams/t-1/policies': page });
+        await expect(teams.listPolicies('t-1', { cursor: null })).resolves.toEqual(page);
+        await expect(teams.listPolicies('t-1', { limit: 5 })).resolves.toEqual(page.items);
+    });
+
     it('sends `handle: null` on update, which releases the handle', async () => {
         routes({ 'PUT /teams/t-1': { ...TEAM_ROW, handle: null } });
         await expect(teams.update('t-1', { handle: null })).resolves.toMatchObject({ handle: null });

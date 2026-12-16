@@ -327,6 +327,37 @@ export default suite('teams', needsTeams({
         );
     },
 
+    'policies are set, resolved for a member, listed and cleared': async (t) => {
+        const team = await makeTeam(t, 'policies');
+        const username = `tsq${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; uuid: string }>;
+        const { uuid } = members.find((m) => m.username === username)!;
+
+        await t.puter.teams.setPolicy(team.uid, 'team', { ai: false, sharing: 'team' });
+        await t.puter.teams.setPolicy(team.uid, { userUuid: uuid }, { ai: true });
+
+        const resolved = (await t.puter.teams.getMemberPolicy(team.uid, uuid)) as {
+            policy: Record<string, unknown>; sources: Record<string, string>;
+        };
+        t.assert.equal(resolved.policy.ai, true);
+        t.assert.equal(resolved.sources.ai, 'user');
+        t.assert.equal(resolved.policy.sharing, 'team');
+        t.assert.equal(resolved.sources.email, 'default');
+
+        await t.puter.teams.clearPolicy(team.uid, { userUuid: uuid });
+        const layers = (await t.puter.teams.listPolicies(team.uid)) as Array<{ scope: string }>;
+        t.assert.equal(layers.map((l) => l.scope).join(), 'team');
+    },
+
+    'a policy with an unknown setting rejects': async (t) => {
+        const team = await makeTeam(t, 'badpolicy');
+        await t.assert.rejects(
+            () => t.puter.teams.setPolicy(team.uid, 'team', { telepathy: false } as never),
+            'an unknown setting should reject',
+        );
+    },
+
     'another user cannot read a team they do not belong to': async (t) => {
         const team = await makeTeam(t, 'isolation');
         const resp = await fetch(`${t.env.apiOrigin}/teams/${team.uid}`, {
