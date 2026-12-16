@@ -47,6 +47,13 @@ import {
     assertActorMeetsReputation,
     type ReputationRequirement,
 } from '../../reputation.js';
+import {
+    assertTeamFeature,
+    readTeamSeat,
+    teamAppNotAllowed,
+    type TeamPolicyStores,
+} from '../../teamPolicy';
+import type { TeamFeature } from '../../teamFeatures';
 import { HttpError } from '../HttpError';
 import type { AccountGateUser, VerificationFactor } from '../types';
 import { assertVerifiedEmail } from '../verifiedEmail';
@@ -140,6 +147,7 @@ export const subdomainGate = (allowed: string | string[]): RequestHandler => {
 /** 401 for anonymous requests, 403 for suspended accounts. */
 export const requireAuthGate = (): RequestHandler =>
     gate((req) => {
+        if (req.appBlocked?.team) throw teamAppNotAllowed();
         if (req.appBlocked) {
             throw new HttpError(
                 403,
@@ -294,7 +302,7 @@ export const assertTeam2fa = async (
 ): Promise<void> => {
     if (!user || user.otp_enabled) return;
     if (typeof user.id !== 'number' || !teams?.getOrgSeat) return;
-    const seat = await teams.getOrgSeat(user.id);
+    const seat = await readTeamSeat(user.id, teams);
     if (!seat || Number(seat.require_2fa) !== 1) return;
     throw new HttpError(
         403,
@@ -302,6 +310,13 @@ export const assertTeam2fa = async (
         { legacyCode: 'two_factor_required' as never },
     );
 };
+
+/** Refuse when the account's team has turned `feature` off for it. */
+export const requireTeamFeature = (
+    feature: TeamFeature,
+    stores: TeamPolicyStores,
+): RequestHandler =>
+    gate((req) => assertTeamFeature(req.actor, feature, stores));
 
 /** {@link assertTeam2fa} as route middleware. */
 export const requireTeam2fa = (

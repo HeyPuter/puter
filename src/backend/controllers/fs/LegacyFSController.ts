@@ -37,6 +37,11 @@ import { RouteOptions } from '../../core/http/index.js';
 import { pipeToResponse } from '../../core/http/pipeToResponse.js';
 import { asRecord } from '../../core/http/requestBody.js';
 import {
+    readTeamLimits,
+    teamAllowsApp,
+    teamAppNotAllowed,
+} from '../../core/teamPolicy.js';
+import {
     assertNotSuspended,
     assertTeam2fa,
     assertVerifiedAccount,
@@ -2001,11 +2006,14 @@ export class LegacyFSController extends PuterController {
                 name: entry.name,
                 path: maskEntryPath(entry),
             })) ?? [];
+        const allowed = await this.#allowedByTeam(actor, suggested);
+        if (suggested.length > 0 && allowed.length === 0)
+            throw teamAppNotAllowed();
 
         let token: string | null = null;
         const defaultAppUid =
-            typeof suggested[0]?.uuid === 'string'
-                ? (suggested[0].uuid as string)
+            typeof allowed[0]?.uuid === 'string'
+                ? (allowed[0].uuid as string)
                 : undefined;
         if (defaultAppUid) {
             await this.services.permission.grantUserAppPermission(
@@ -2034,9 +2042,24 @@ export class LegacyFSController extends PuterController {
         res.json({
             signature,
             token,
-            suggested_apps: suggested,
+            suggested_apps: allowed,
         });
     };
+
+    /** The apps the account's team lets it open. */
+    async #allowedByTeam<T extends { uuid?: unknown }>(
+        actor: Actor,
+        apps: T[],
+    ): Promise<T[]> {
+        const { policy } = await readTeamLimits(actor.user?.id, this.stores);
+        if (!policy) return apps;
+        const allowed = await Promise.all(
+            apps.map((app) =>
+                teamAllowsApp(policy, String(app.uuid), this.stores),
+            ),
+        );
+        return apps.filter((_, i) => allowed[i]);
+    }
 
     /**
      * POST /auth/request-app-root-dir — an app-under-user requests stat on its

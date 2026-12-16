@@ -21,6 +21,8 @@
 const RESERVED_APP_NAMES: ReadonlySet<string> = new Set([
     'app-center',
     'dev-center',
+    'explorer',
+    'trash',
 ]);
 
 // The app an origin's first sign-in creates is named after its `app-<uuid>` uid.

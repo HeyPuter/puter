@@ -27,6 +27,13 @@ import {
 } from '../../core/actor';
 import type { EventMap } from '../../clients/event/types';
 import { HttpError } from '../../core/http/HttpError.js';
+import {
+    assertTeamApp,
+    assertTeamFeature,
+    readTeamLimits,
+    teamAllowsApp,
+    type TeamLimits,
+} from '../../core/teamPolicy.js';
 import { normalizeOrigin } from '../../core/http/middleware/originGate.js';
 import { WEB_AND_EXTENSION_PROTOCOLS } from '../../util/validation.js';
 import { awaitLater } from '../../util/concurrency.js';
@@ -148,12 +155,15 @@ export interface AuthResult {
     reauth?: { reason: ReauthReason; auth_id?: string };
     invalid?: true;
     /**
-     * The token authenticated, but its app is on the origin blocklist. The auth
-     * probe surfaces this as `req.appBlocked`; gates translate it to a 403
-     * `app_blocked`. Distinct from `invalid` so the client sees a clear "app
-     * blocked" error rather than a generic auth failure.
+     * The token authenticated, but its app is on the origin blocklist, or is
+     * one the account's team doesn't allow (`team`). The auth probe surfaces
+     * this as `req.appBlocked`; gates translate it to a 403 `app_blocked` or
+     * `team_app_not_allowed`. Distinct from `invalid` so the client sees a
+     * clear error rather than a generic auth failure.
      */
-    blocked?: { reason?: string };
+    blocked?: { reason?: string; team?: boolean };
+    /** The account's team limits, when checking the token's app read them. */
+    teamLimits?: TeamLimits & { userId: number };
 }
 
 /**
@@ -1966,6 +1976,7 @@ export class AuthService extends PuterService {
         // populated later via `SessionStore.touch` on the first verified
         // request that carries those headers.
         app ??= await this.stores.app.getByUid(appUid);
+        await assertTeamApp(actor, appUid, this.stores);
         const appSession = await this.stores.session.getOrCreateApp(
             actor.user.id,
             appUid,
@@ -2057,6 +2068,7 @@ export class AuthService extends PuterService {
             );
         }
 
+        await assertTeamApp(actor, app.uid, this.stores);
         const authId = this.#authIdFor(actor.user as UserRow);
         const minted = await this.stores.session.getOrCreateGodmodeToken(
             actor.user.id,
@@ -2432,6 +2444,9 @@ export class AuthService extends PuterService {
                 },
             );
         }
+
+        if (!actor.effectiveApp)
+            await assertTeamFeature(actor, 'apiTokens', this.stores);
 
         // Unrewritten: the column width is the limit, and no row exists yet.
         for (const [permission] of permissions) {
@@ -3010,6 +3025,8 @@ export class AuthService extends PuterService {
             this.#workerStillDeployed(decoded, user.id as number),
         );
 
+        const limitsRead = awaitLater(this.#teamLimitsOf(user));
+
         const app = await appLookup;
         if (!app) return { invalid: true };
 
@@ -3039,6 +3056,13 @@ export class AuthService extends PuterService {
         }
         if (!(await deployed)) return { invalid: true };
 
+        const teamLimits = await limitsRead;
+        if (
+            teamLimits &&
+            !(await teamAllowsApp(teamLimits.policy, app.uid, this.stores))
+        )
+            return { blocked: { team: true } };
+
         // An events handler's calls are background work, not the user being
         // active, and its session never expires, so they record no activity.
         // Nor do calls on a debug session, which aren't the user's own.
@@ -3050,7 +3074,14 @@ export class AuthService extends PuterService {
 
         const actor = this.#buildAppUnderUserActor(user, app, session);
         this.#applyHandlerDepth(actor, decoded);
-        return { actor };
+        return { actor, ...(teamLimits ? { teamLimits } : {}) };
+    }
+
+    /** Undefined where no team can limit an account. */
+    async #teamLimitsOf(user: UserRow): Promise<AuthResult['teamLimits']> {
+        if (!this.stores.teamPolicies) return undefined;
+        const userId = user.id as number;
+        return { userId, ...(await readTeamLimits(userId, this.stores)) };
     }
 
     /**
@@ -3165,6 +3196,28 @@ export class AuthService extends PuterService {
             godmodeApp = { uid: app.uid, id: app.id };
         }
 
+        // Whichever app acts through the token: the one that issued it, the one
+        // it was launched for, or the launched one whose token minted it.
+        const actingAppUid =
+            (decoded.app_uid as string | undefined) ??
+            godmodeApp?.uid ??
+            (parentSession?.kind === 'access_token'
+                ? parentSession.app_uid
+                : null);
+        let teamLimits: AuthResult['teamLimits'];
+        if (actingAppUid) {
+            teamLimits = await this.#teamLimitsOf(user);
+            if (
+                teamLimits &&
+                !(await teamAllowsApp(
+                    teamLimits.policy,
+                    actingAppUid,
+                    this.stores,
+                ))
+            )
+                return { blocked: { team: true } };
+        }
+
         if (session) void this.#touchSession(session.uuid, user.id, ctx);
 
         // The row `findActiveByAccessTokenUid` would return, already checked
@@ -3192,7 +3245,7 @@ export class AuthService extends PuterService {
             },
         });
         this.#applyHandlerDepth(actor, decoded);
-        return { actor };
+        return { actor, ...(teamLimits ? { teamLimits } : {}) };
     }
 
     /**
