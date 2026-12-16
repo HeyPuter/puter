@@ -31,7 +31,7 @@ Puter의 목표는 일하고, 만들고, 즐기는 데 필요한 모든 것을 �
 
 ### 개발자를 위해
 
-Puter는 웹 앱과 게임을 만들고 배포하는 데 필요한 모든 것을 제공합니다. [AI](https://developer.puter.com/ai/)부터 [클라우드 스토리지](https://developer.puter.com/object-storage/), [데이터베이스](https://developer.puter.com/key-value-database/), [서버리스 워커](https://developer.puter.com/serverless-workers/)까지 모두 갖추고 있습니다. 사용자 확보도 도와드립니다! 앱을 만든 뒤 [App Store](https://apps.puter.com/)에 게시하면 더 많은 사용자에게 다가가고 수익도 창출할 수 있습니다.
+Puter는 웹 앱과 게임을 만들고 배포하는 데 필요한 모든 것을 제공합니다. [AI](https://developer.puter.com/ai/)부터 [클라우드 스토리지](https://developer.puter.com/object-storage/), [데이터베이스](https://developer.puter.com/key-value-database/), [서버리스 워커](https://developer.puter.com/serverless-workers/)까지 모두 갖추고 있습니다.
 
 <br/>
 

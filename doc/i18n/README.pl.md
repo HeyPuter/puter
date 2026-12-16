@@ -31,7 +31,7 @@ Celem Putera jest zapewnienie wszystkiego, czego potrzebujesz do pracy, tworzeni
 
 ### Dla programistów
 
-Puter dostarcza wszystko, czego potrzebujesz do tworzenia i publikowania aplikacji webowych oraz gier. Od [AI](https://developer.puter.com/ai/) przez [przechowywanie plików w chmurze](https://developer.puter.com/object-storage/) i [bazę danych](https://developer.puter.com/key-value-database/) po [funkcje serverless](https://developer.puter.com/serverless-workers/) — Puter ma to wszystko. Puter pomaga też zdobywać użytkowników! Po stworzeniu aplikacji możesz opublikować ją w naszym [App Store](https://apps.puter.com/), aby dotrzeć do użytkowników i na niej zarabiać.
+Puter dostarcza wszystko, czego potrzebujesz do tworzenia i publikowania aplikacji webowych oraz gier. Od [AI](https://developer.puter.com/ai/) przez [przechowywanie plików w chmurze](https://developer.puter.com/object-storage/) i [bazę danych](https://developer.puter.com/key-value-database/) po [funkcje serverless](https://developer.puter.com/serverless-workers/) — Puter ma to wszystko.
 
 <br/>
 

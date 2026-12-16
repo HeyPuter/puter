@@ -31,7 +31,7 @@ Puter का लक्ष्य आपको काम करने, कुछ �
 
 ### डेवलपर्स के लिए
 
-Puter वेब ऐप्स और गेम्स बनाने और पब्लिश करने के लिए ज़रूरी सब कुछ देता है। [AI](https://developer.puter.com/ai/) से लेकर [क्लाउड स्टोरेज](https://developer.puter.com/object-storage/), [डेटाबेस](https://developer.puter.com/key-value-database/) और [सर्वरलेस वर्कर्स](https://developer.puter.com/serverless-workers/) तक, Puter में सब कुछ मौजूद है। Puter आपको यूज़र्स पाने में भी मदद करता है! अपना ऐप बनाने के बाद, आप उसे हमारे [App Store](https://apps.puter.com/) पर पब्लिश करके यूज़र्स तक पहुँच सकते हैं और उससे कमाई कर सकते हैं।
+Puter वेब ऐप्स और गेम्स बनाने और पब्लिश करने के लिए ज़रूरी सब कुछ देता है। [AI](https://developer.puter.com/ai/) से लेकर [क्लाउड स्टोरेज](https://developer.puter.com/object-storage/), [डेटाबेस](https://developer.puter.com/key-value-database/) और [सर्वरलेस वर्कर्स](https://developer.puter.com/serverless-workers/) तक, Puter में सब कुछ मौजूद है।
 
 <br/>
 

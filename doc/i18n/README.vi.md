@@ -31,7 +31,7 @@ Mục tiêu của Puter là mang đến cho bạn mọi thứ cần thiết đ�
 
 ### Dành Cho Nhà Phát Triển
 
-Puter cung cấp mọi thứ bạn cần để xây dựng và xuất bản ứng dụng web và trò chơi. Từ [AI](https://developer.puter.com/ai/) đến [Lưu trữ đám mây](https://developer.puter.com/object-storage/), [Cơ sở dữ liệu](https://developer.puter.com/key-value-database/) và [Serverless Workers](https://developer.puter.com/serverless-workers/), Puter đều đáp ứng được. Puter cũng giúp bạn tìm kiếm người dùng! Sau khi xây dựng xong ứng dụng, bạn có thể xuất bản nó trên [App Store](https://apps.puter.com/) của chúng tôi để tiếp cận người dùng và kiếm tiền.
+Puter cung cấp mọi thứ bạn cần để xây dựng và xuất bản ứng dụng web và trò chơi. Từ [AI](https://developer.puter.com/ai/) đến [Lưu trữ đám mây](https://developer.puter.com/object-storage/), [Cơ sở dữ liệu](https://developer.puter.com/key-value-database/) và [Serverless Workers](https://developer.puter.com/serverless-workers/), Puter đều đáp ứng được.
 
 <br/>
 

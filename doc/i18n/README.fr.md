@@ -31,7 +31,7 @@ L'objectif de Puter est de vous offrir tout ce dont vous avez besoin pour travai
 
 ### Pour les développeurs
 
-Puter vous fournit tout ce qu'il faut pour créer et publier des applications web et des jeux. De l'[IA](https://developer.puter.com/ai/) au [stockage cloud](https://developer.puter.com/object-storage/) et à la [base de données](https://developer.puter.com/key-value-database/), en passant par les [workers serverless](https://developer.puter.com/serverless-workers/), Puter vous couvre. Puter vous aide aussi à trouver des utilisateurs ! Une fois votre application créée, vous pouvez la publier sur notre [App Store](https://apps.puter.com/) pour toucher des utilisateurs et la monétiser.
+Puter vous fournit tout ce qu'il faut pour créer et publier des applications web et des jeux. De l'[IA](https://developer.puter.com/ai/) au [stockage cloud](https://developer.puter.com/object-storage/) et à la [base de données](https://developer.puter.com/key-value-database/), en passant par les [workers serverless](https://developer.puter.com/serverless-workers/), Puter vous couvre.
 
 <br/>
 

@@ -31,7 +31,7 @@ Puter möchte Ihnen alles bieten, was Sie zum Arbeiten, Gestalten und Spielen br
 
 ### Für Entwickler
 
-Puter bietet alles, was Sie zum Entwickeln und Veröffentlichen von Web-Apps und Spielen brauchen. Von [KI](https://developer.puter.com/ai/) über [Cloud-Speicher](https://developer.puter.com/object-storage/) und [Datenbank](https://developer.puter.com/key-value-database/) bis hin zu [Serverless Workers](https://developer.puter.com/serverless-workers/) ist alles dabei. Puter hilft Ihnen auch, Nutzer zu gewinnen! Sobald Ihre App fertig ist, können Sie sie in unserem [App Store](https://apps.puter.com/) veröffentlichen, um Nutzer zu erreichen und Einnahmen zu erzielen.
+Puter bietet alles, was Sie zum Entwickeln und Veröffentlichen von Web-Apps und Spielen brauchen. Von [KI](https://developer.puter.com/ai/) über [Cloud-Speicher](https://developer.puter.com/object-storage/) und [Datenbank](https://developer.puter.com/key-value-database/) bis hin zu [Serverless Workers](https://developer.puter.com/serverless-workers/) ist alles dabei.
 
 <br/>
 

@@ -31,7 +31,7 @@ Puter ଏକ ଉନ୍ନତ, ଖୋଲା-ମୂଳ, ସ୍ୱୟଂ-ହୋଷ�
 
 ### ଡେଭେଲପର୍ମାନଙ୍କ ପାଇଁ
 
-Puter ୱେବ୍ ଆପ୍ ଓ ଗେମ୍ ତିଆରି ଏବଂ ପ୍ରକାଶ କରିବା ପାଇଁ ଆବଶ୍ୟକ ସବୁକିଛି ଦିଏ। [AI](https://developer.puter.com/ai/) ଠାରୁ [କ୍ଲାଉଡ୍ ଷ୍ଟୋରେଜ୍](https://developer.puter.com/object-storage/) ଓ [ଡାଟାବେସ୍](https://developer.puter.com/key-value-database/) ଏବଂ [ସର୍ଭରଲେସ୍ ୱାର୍କର୍ସ](https://developer.puter.com/serverless-workers/) ପର୍ଯ୍ୟନ୍ତ, Puter ସବୁ ଦେଇଥାଏ। Puter ଆପଣଙ୍କୁ ଉପଯୋଗକର୍ତ୍ତା ପାଇବାରେ ମଧ୍ୟ ସାହାଯ୍ୟ କରେ! ଆପଣ ଆପ୍ ତିଆରି କରିସାରିଲେ, ଆମର [App Store](https://apps.puter.com/)ରେ ପ୍ରକାଶ କରି ଉପଯୋଗକର୍ତ୍ତାଙ୍କ ପାଖରେ ପହଞ୍ଚିପାରିବେ ଏବଂ ଆୟ କରିପାରିବେ।
+Puter ୱେବ୍ ଆପ୍ ଓ ଗେମ୍ ତିଆରି ଏବଂ ପ୍ରକାଶ କରିବା ପାଇଁ ଆବଶ୍ୟକ ସବୁକିଛି ଦିଏ। [AI](https://developer.puter.com/ai/) ଠାରୁ [କ୍ଲାଉଡ୍ ଷ୍ଟୋରେଜ୍](https://developer.puter.com/object-storage/) ଓ [ଡାଟାବେସ୍](https://developer.puter.com/key-value-database/) ଏବଂ [ସର୍ଭରଲେସ୍ ୱାର୍କର୍ସ](https://developer.puter.com/serverless-workers/) ପର୍ଯ୍ୟନ୍ତ, Puter ସବୁ ଦେଇଥାଏ।
 
 <br/>
 

@@ -31,7 +31,7 @@ Puter అనేది అధునాతన, ఓపెన్ సోర్స్,
 
 ### డెవలపర్ల కోసం
 
-వెబ్ యాప్‌లు మరియు గేమ్‌లను నిర్మించడానికి, ప్రచురించడానికి కావలసిన ప్రతిదీ Puter అందిస్తుంది. [AI](https://developer.puter.com/ai/), [క్లౌడ్ స్టోరేజ్](https://developer.puter.com/object-storage/), [డేటాబేస్](https://developer.puter.com/key-value-database/) నుండి [Serverless Workers](https://developer.puter.com/serverless-workers/) వరకు అన్నీ Puter‌లో ఉన్నాయి. వినియోగదారులను సంపాదించడంలో కూడా Puter సహాయపడుతుంది! మీ యాప్‌ను నిర్మించిన తర్వాత, మా [App Store](https://apps.puter.com/)లో ప్రచురించి వినియోగదారులను చేరుకోవచ్చు మరియు వారి నుండి ఆదాయం పొందవచ్చు.
+వెబ్ యాప్‌లు మరియు గేమ్‌లను నిర్మించడానికి, ప్రచురించడానికి కావలసిన ప్రతిదీ Puter అందిస్తుంది. [AI](https://developer.puter.com/ai/), [క్లౌడ్ స్టోరేజ్](https://developer.puter.com/object-storage/), [డేటాబేస్](https://developer.puter.com/key-value-database/) నుండి [Serverless Workers](https://developer.puter.com/serverless-workers/) వరకు అన్నీ Puter‌లో ఉన్నాయి.
 
 <br/>
 

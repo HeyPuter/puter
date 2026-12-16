@@ -31,7 +31,7 @@ Puter คือคอมพิวเตอร์อินเทอร์เน�
 
 ### สำหรับนักพัฒนา
 
-Puter มอบทุกสิ่งที่คุณต้องการสำหรับการสร้างและเผยแพร่เว็บแอปและเกม ตั้งแต่ [AI](https://developer.puter.com/ai/) ไปจนถึง [พื้นที่เก็บข้อมูลบนคลาวด์](https://developer.puter.com/object-storage/) และ [ฐานข้อมูล](https://developer.puter.com/key-value-database/) รวมถึง [Serverless Workers](https://developer.puter.com/serverless-workers/) Puter ครอบคลุมให้คุณแล้ว นอกจากนี้ Puter ยังช่วยให้คุณหาผู้ใช้ได้ด้วย! เมื่อสร้างแอปเสร็จแล้ว คุณสามารถเผยแพร่บน [App Store](https://apps.puter.com/) ของเรา เพื่อเข้าถึงผู้ใช้และสร้างรายได้
+Puter มอบทุกสิ่งที่คุณต้องการสำหรับการสร้างและเผยแพร่เว็บแอปและเกม ตั้งแต่ [AI](https://developer.puter.com/ai/) ไปจนถึง [พื้นที่เก็บข้อมูลบนคลาวด์](https://developer.puter.com/object-storage/) และ [ฐานข้อมูล](https://developer.puter.com/key-value-database/) รวมถึง [Serverless Workers](https://developer.puter.com/serverless-workers/) Puter ครอบคลุมให้คุณแล้ว
 
 <br/>
 

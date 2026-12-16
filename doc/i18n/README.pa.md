@@ -31,7 +31,7 @@ Puter ਦਾ ਟੀਚਾ ਤੁਹਾਨੂੰ ਕੰਮ ਕਰਨ, ਬਣਾ�
 
 ### ਡਿਵੈਲਪਰਾਂ ਲਈ
 
-Puter ਵੈੱਬ ਐਪਾਂ ਅਤੇ ਗੇਮਾਂ ਬਣਾਉਣ ਅਤੇ ਪ੍ਰਕਾਸ਼ਿਤ ਕਰਨ ਲਈ ਲੋੜੀਂਦੀ ਹਰ ਚੀਜ਼ ਦਿੰਦਾ ਹੈ। [AI](https://developer.puter.com/ai/) ਤੋਂ ਲੈ ਕੇ [ਕਲਾਉਡ ਸਟੋਰੇਜ](https://developer.puter.com/object-storage/), [ਡਾਟਾਬੇਸ](https://developer.puter.com/key-value-database/) ਅਤੇ [ਸਰਵਰਲੈੱਸ ਵਰਕਰ](https://developer.puter.com/serverless-workers/) ਤੱਕ, Puter ਕੋਲ ਸਭ ਕੁਝ ਹੈ। Puter ਤੁਹਾਨੂੰ ਯੂਜ਼ਰ ਲੱਭਣ ਵਿੱਚ ਵੀ ਮਦਦ ਕਰਦਾ ਹੈ! ਐਪ ਬਣਾਉਣ ਤੋਂ ਬਾਅਦ, ਤੁਸੀਂ ਇਸਨੂੰ ਸਾਡੇ [App Store](https://apps.puter.com/) 'ਤੇ ਪ੍ਰਕਾਸ਼ਿਤ ਕਰ ਕੇ ਯੂਜ਼ਰਾਂ ਤੱਕ ਪਹੁੰਚ ਸਕਦੇ ਹੋ ਅਤੇ ਕਮਾਈ ਕਰ ਸਕਦੇ ਹੋ।
+Puter ਵੈੱਬ ਐਪਾਂ ਅਤੇ ਗੇਮਾਂ ਬਣਾਉਣ ਅਤੇ ਪ੍ਰਕਾਸ਼ਿਤ ਕਰਨ ਲਈ ਲੋੜੀਂਦੀ ਹਰ ਚੀਜ਼ ਦਿੰਦਾ ਹੈ। [AI](https://developer.puter.com/ai/) ਤੋਂ ਲੈ ਕੇ [ਕਲਾਉਡ ਸਟੋਰੇਜ](https://developer.puter.com/object-storage/), [ਡਾਟਾਬੇਸ](https://developer.puter.com/key-value-database/) ਅਤੇ [ਸਰਵਰਲੈੱਸ ਵਰਕਰ](https://developer.puter.com/serverless-workers/) ਤੱਕ, Puter ਕੋਲ ਸਭ ਕੁਝ ਹੈ।
 
 <br/>
 

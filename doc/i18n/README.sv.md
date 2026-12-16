@@ -31,7 +31,7 @@ Puters mål är att ge dig allt du behöver för att arbeta, skapa och spela und
 
 ### För utvecklare
 
-Puter ger dig allt du behöver för att bygga och publicera webbappar och spel. Från [AI](https://developer.puter.com/ai/) till [molnlagring](https://developer.puter.com/object-storage/), [databas](https://developer.puter.com/key-value-database/) och [serverlösa workers](https://developer.puter.com/serverless-workers/) har Puter det du behöver. Puter hjälper dig också att få användare! När du har byggt din app kan du publicera den i vår [App Store](https://apps.puter.com/) för att nå och tjäna pengar på användare.
+Puter ger dig allt du behöver för att bygga och publicera webbappar och spel. Från [AI](https://developer.puter.com/ai/) till [molnlagring](https://developer.puter.com/object-storage/), [databas](https://developer.puter.com/key-value-database/) och [serverlösa workers](https://developer.puter.com/serverless-workers/) har Puter det du behöver.
 
 <br/>
 

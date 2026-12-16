@@ -31,7 +31,7 @@ Puter একটি উন্নত, ওপেন-সোর্স ও সেল�
 
 ### ডেভেলপারদের জন্য
 
-ওয়েব অ্যাপ ও গেম তৈরি এবং প্রকাশ করার জন্য যা কিছু দরকার, Puter তা-ই দেয়। [এআই](https://developer.puter.com/ai/) থেকে [ক্লাউড স্টোরেজ](https://developer.puter.com/object-storage/) ও [ডেটাবেস](https://developer.puter.com/key-value-database/), এমনকি [সার্ভারলেস ওয়ার্কার](https://developer.puter.com/serverless-workers/) পর্যন্ত সবই Puter-এ আছে। Puter আপনাকে ব্যবহারকারী পেতেও সাহায্য করে! অ্যাপ তৈরি হয়ে গেলে আমাদের [App Store](https://apps.puter.com/)-এ প্রকাশ করে ব্যবহারকারীদের কাছে পৌঁছাতে এবং আয় করতে পারবেন।
+ওয়েব অ্যাপ ও গেম তৈরি এবং প্রকাশ করার জন্য যা কিছু দরকার, Puter তা-ই দেয়। [এআই](https://developer.puter.com/ai/) থেকে [ক্লাউড স্টোরেজ](https://developer.puter.com/object-storage/) ও [ডেটাবেস](https://developer.puter.com/key-value-database/), এমনকি [সার্ভারলেস ওয়ার্কার](https://developer.puter.com/serverless-workers/) পর্যন্ত সবই Puter-এ আছে।
 
 <br/>
 

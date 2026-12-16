@@ -31,7 +31,7 @@ Puter کا مقصد آپ کو کام کرنے، تخلیق کرنے اور کھ�
 
 ### ڈویلپرز کے لیے
 
-Puter ویب ایپس اور گیمز بنانے اور شائع کرنے کے لیے درکار ہر چیز فراہم کرتا ہے۔ [اے آئی](https://developer.puter.com/ai/) سے لے کر [کلاؤڈ اسٹوریج](https://developer.puter.com/object-storage/)، [ڈیٹا بیس](https://developer.puter.com/key-value-database/) اور [سرور لیس ورکرز](https://developer.puter.com/serverless-workers/) تک، Puter آپ کی ضرورت پوری کرتا ہے۔ Puter آپ کو صارفین حاصل کرنے میں بھی مدد دیتا ہے! ایپ بنانے کے بعد، آپ اسے ہمارے [App Store](https://apps.puter.com/) پر شائع کر سکتے ہیں تاکہ صارفین تک پہنچ سکیں اور اس سے آمدنی کما سکیں۔
+Puter ویب ایپس اور گیمز بنانے اور شائع کرنے کے لیے درکار ہر چیز فراہم کرتا ہے۔ [اے آئی](https://developer.puter.com/ai/) سے لے کر [کلاؤڈ اسٹوریج](https://developer.puter.com/object-storage/)، [ڈیٹا بیس](https://developer.puter.com/key-value-database/) اور [سرور لیس ورکرز](https://developer.puter.com/serverless-workers/) تک، Puter آپ کی ضرورت پوری کرتا ہے۔
 
 <br/>
 

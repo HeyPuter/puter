@@ -31,7 +31,7 @@ Puter'ın amacı, çalışmak, üretmek ve eğlenmek için ihtiyacınız olan he
 
 ### Geliştiriciler İçin
 
-Puter, web uygulamaları ve oyunlar oluşturmak ve yayınlamak için ihtiyacınız olan her şeyi sunar. [Yapay Zeka](https://developer.puter.com/ai/) ve [Bulut Depolama](https://developer.puter.com/object-storage/) hizmetlerinden [Veritabanı](https://developer.puter.com/key-value-database/) ve [Sunucusuz Worker'lara](https://developer.puter.com/serverless-workers/) kadar Puter yanınızda. Puter ayrıca kullanıcı bulmanıza da yardımcı olur! Uygulamanızı oluşturduktan sonra, kullanıcılara ulaşmak ve gelir elde etmek için onu [App Store](https://apps.puter.com/)'umuzda yayınlayabilirsiniz.
+Puter, web uygulamaları ve oyunlar oluşturmak ve yayınlamak için ihtiyacınız olan her şeyi sunar. [Yapay Zeka](https://developer.puter.com/ai/) ve [Bulut Depolama](https://developer.puter.com/object-storage/) hizmetlerinden [Veritabanı](https://developer.puter.com/key-value-database/) ve [Sunucusuz Worker'lara](https://developer.puter.com/serverless-workers/) kadar Puter yanınızda.
 
 <br/>
 

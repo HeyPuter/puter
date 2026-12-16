@@ -31,7 +31,7 @@ Tujuan Puter adalah menyediakan semua yang Anda butuhkan untuk bekerja, berkarya
 
 ### Untuk Pengembang
 
-Puter menyediakan semua yang Anda butuhkan untuk membangun dan menerbitkan aplikasi web dan permainan. Mulai dari [AI](https://developer.puter.com/ai/) hingga [Penyimpanan Cloud](https://developer.puter.com/object-storage/), [Basis Data](https://developer.puter.com/key-value-database/), dan [Serverless Workers](https://developer.puter.com/serverless-workers/), Puter siap membantu Anda. Puter juga membantu Anda mendapatkan pengguna! Setelah aplikasi Anda selesai, Anda dapat menerbitkannya di [App Store](https://apps.puter.com/) kami untuk menjangkau pengguna dan memonetisasinya.
+Puter menyediakan semua yang Anda butuhkan untuk membangun dan menerbitkan aplikasi web dan permainan. Mulai dari [AI](https://developer.puter.com/ai/) hingga [Penyimpanan Cloud](https://developer.puter.com/object-storage/), [Basis Data](https://developer.puter.com/key-value-database/), dan [Serverless Workers](https://developer.puter.com/serverless-workers/), Puter siap membantu Anda.
 
 <br/>
 
