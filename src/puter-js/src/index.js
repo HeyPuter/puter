@@ -586,17 +586,18 @@ export class Puter {
 
         // Figure out the environment in which the SDK is running
         //
-        // App mode is gated on being framed: the parameter that selects it is
-        // URL-supplied, and app mode is what makes `puter.api_origin` and
-        // `puter.auth.token` authoritative. The GUI launches apps into an
-        // iframe, so a top-level document carrying those is a third-party site.
-        if (
+        // A GUI page is the GUI whatever its URL says. App mode is gated on
+        // being framed: the parameter that selects it is URL-supplied, and app
+        // mode is what makes `puter.api_origin` and `puter.auth.token`
+        // authoritative. The GUI launches apps into an iframe, so a top-level
+        // document carrying those is a third-party site.
+        if (globalThis.puter_gui_enabled === true) {
+            this.env = 'gui';
+        } else if (
             URLParams.has('puter.app_instance_id') &&
             isFramedDocument(globalThis)
         ) {
             this.env = 'app';
-        } else if (globalThis.puter_gui_enabled === true) {
-            this.env = 'gui';
         } else if (globalThis.WorkerGlobalScope) {
             if (globalThis.ServiceWorkerGlobalScope) {
                 this.env = 'service-worker';
