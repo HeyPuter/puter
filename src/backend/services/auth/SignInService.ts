@@ -214,6 +214,8 @@ export interface SignInInput {
     user: UserRow;
     /** `signup` covers every sign-in `/signup` or a new OIDC account makes. */
     method: SignInMethod | 'signup';
+    /** This second factor completes a sign-in an identity provider vouched for. */
+    viaOidc?: boolean;
     /** Started by the caller before the sign-in; null when unknowable. */
     device: Promise<SignInDevice | null>;
     /**
@@ -432,6 +434,7 @@ export class SignInService extends PuterService {
                 // A copy, so no listener edits the row written below.
                 user: withoutSecrets(user),
                 method: signInMethod,
+                via_oidc: signInMethod === 'oidc' || input.viaOidc === true,
                 ip,
                 user_agent: userAgent,
                 tls_fingerprint: tlsFingerprint,

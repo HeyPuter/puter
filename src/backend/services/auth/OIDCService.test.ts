@@ -21,6 +21,8 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runWithContext } from '../../core/context.js';
+import { v4 as uuidv4 } from 'uuid';
+import type { EventMap } from '../../clients/event/types.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
 import { cleanEmail } from '../../util/email.js';
@@ -210,6 +212,7 @@ describe('OIDCService.getUserInfo (microsoft)', () => {
             sub: 'ms-sub-1',
             email: 'someone@outlook.com',
             email_verified: true,
+            tid: MSA_TENANT,
         });
         expect(fetchedUrls).not.toContain(MS_USERINFO);
     });
@@ -895,7 +898,9 @@ describe('OIDCService — state tokens', () => {
 
     it('does not accept a revalidation token as a state', () => {
         expect(
-            oidc().verifyState(signRevalidation(server.services.token, 'user-uuid-1')),
+            oidc().verifyState(
+                signRevalidation(server.services.token, 'user-uuid-1'),
+            ),
         ).toBeNull();
     });
 });
@@ -1138,6 +1143,127 @@ describe('OIDCService — user lookup', () => {
         );
 
         expect(await oidc().findUserByEmail('nobody@example.com')).toBeNull();
+    });
+});
+
+describe('OIDCService.resolveOrCreateUser — account listeners', () => {
+    type AccountEvent = EventMap['oidc.account.validate'];
+
+    const makeUser = async (confirmed = true) => {
+        const username = `oah-${Math.random().toString(36).slice(2, 10)}`;
+        return server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: 'hash',
+            email: `${username}@example.com`,
+            clean_email: `${username}@example.com`,
+            email_confirmed: confirmed,
+        } as never);
+    };
+    const withListener = async <T>(
+        listener: (event: AccountEvent) => void | Promise<void>,
+        run: () => Promise<T>,
+    ): Promise<T> => {
+        const fn = (_key: string, event: unknown) =>
+            listener(event as AccountEvent);
+        server.clients.event.on('oidc.account.validate', fn);
+        try {
+            return await run();
+        } finally {
+            server.clients.event.off('oidc.account.validate', fn);
+        }
+    };
+
+    it('refuses an identity before it is linked, with the listener code', async () => {
+        const user = await makeUser();
+        const result = await withListener(
+            (event) => {
+                event.allow = false;
+                event.message = 'no';
+                event.code = 'organization_account_required';
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub: `refused-${user.uuid}`,
+                    email: user.email,
+                    email_verified: true,
+                }),
+        );
+        expect(result).toEqual({
+            error: 'no',
+            code: 'organization_account_required',
+        });
+        expect(await server.stores.oidc.listByUserId(user.id)).toHaveLength(0);
+    });
+
+    it('hands the listener the claims and the linked account without credentials', async () => {
+        const user = await makeUser();
+        const sub = `linked-${user.uuid}`;
+        await server.stores.oidc.link(user.id, 'google', sub, null);
+        let seen: AccountEvent | undefined;
+        const result = await withListener(
+            (event) => {
+                seen = { ...event };
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub,
+                    email: 'work@corp.example',
+                    email_verified: true,
+                    hd: 'corp.example',
+                }),
+        );
+        expect(result).toMatchObject({ user: { id: user.id } });
+        expect(seen).toMatchObject({
+            provider: 'google',
+            sub,
+            email: 'work@corp.example',
+            email_verified: true,
+            claims: { hd: 'corp.example' },
+            user: { id: user.id, uuid: user.uuid },
+        });
+        expect(seen!.user).not.toHaveProperty('password');
+    });
+
+    it('links an account the listener made ready', async () => {
+        const user = await makeUser(false);
+        const result = await withListener(
+            async (event) => {
+                await server.stores.user.update(user.id, {
+                    email_confirmed: 1,
+                });
+                event.accounts_changed = true;
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub: `ready-${user.uuid}`,
+                    email: user.email,
+                    email_verified: true,
+                }),
+        );
+        expect(result).toMatchObject({ user: { id: user.id } });
+    });
+
+    it('ignores what a listener that throws had set', async () => {
+        const user = await makeUser();
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const result = await withListener(
+                (event) => {
+                    event.allow = false;
+                    throw new Error('listener down');
+                },
+                () =>
+                    oidc().resolveOrCreateUser('google', {
+                        sub: `throws-${user.uuid}`,
+                        email: user.email,
+                        email_verified: true,
+                    }),
+            );
+            expect(result).toMatchObject({ user: { id: user.id } });
+        } finally {
+            error.mockRestore();
+        }
     });
 });
 

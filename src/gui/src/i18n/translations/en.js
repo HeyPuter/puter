@@ -872,6 +872,8 @@ const en = {
         'account_suspended_message': 'This account is suspended.',
         'signup_blocked_message': 'Your account could not be created.',
         'signin_blocked_message': 'This sign-in was blocked.',
+        'organization_provider_required_message': 'Your organization requires a different sign-in provider for this email address. Use the one your organization set up.',
+        'organization_account_required_message': 'Your organization manages accounts for this email address. Ask your administrator to add you.',
         'contact_support': 'Please contact support@puter.com.',
         'contact_support_with_code': 'Please contact support@puter.com and include this code: {{id}}.',
         'signup_bonus_code_invalid': 'This bonus code is invalid or no longer available.',

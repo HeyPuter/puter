@@ -640,6 +640,33 @@ describe('SignupService.validateEmail', () => {
             server.clients.event.off('email.validate', listener);
         }
     });
+
+    it('tells listeners what the address is for and who will hold it', async () => {
+        const listener = vi.fn();
+        server.clients.event.on('email.validate', listener);
+        try {
+            const email = `ctx-${slug()}@example.com`;
+            await server.services.signup.validateEmail(email);
+            await server.services.signup.validateEmail(email, {
+                source: 'change_email',
+                user: { id: 7, email: 'old@example.com' } as never,
+            });
+            expect(listener.mock.calls.map(([, event]) => event)).toEqual([
+                expect.objectContaining({
+                    source: null,
+                    user_id: null,
+                    current_email: null,
+                }),
+                expect.objectContaining({
+                    source: 'change_email',
+                    user_id: 7,
+                    current_email: 'old@example.com',
+                }),
+            ]);
+        } finally {
+            server.clients.event.off('email.validate', listener);
+        }
+    });
 });
 
 // -- Refusals and failing hooks ----------------------------------------
@@ -663,9 +690,10 @@ const withListener = async <T>(
     }
 };
 
-const patch = (fields: Record<string, unknown>) => (_k: string, data: unknown) => {
-    Object.assign(data as object, fields);
-};
+const patch =
+    (fields: Record<string, unknown>) => (_k: string, data: unknown) => {
+        Object.assign(data as object, fields);
+    };
 
 const throwing = () => {
     throw new Error('listener down');
@@ -690,7 +718,10 @@ describe('SignupService.validateEmail refusals', () => {
     it("answers with a listener's own message when it rejects the address", async () => {
         await withListener(
             'email.validate',
-            patch({ allow: false, message: 'Disposable addresses are refused.' }),
+            patch({
+                allow: false,
+                message: 'Disposable addresses are refused.',
+            }),
             async () => {
                 await expect(
                     server.services.signup.validateEmail(
@@ -810,7 +841,11 @@ describe('SignupService gate with failing or refusing hooks', () => {
     it('refuses only temp accounts when a listener sets no_temp_user', async () => {
         await withListener(
             'puter.signup.validate',
-            patch({ no_temp_user: true, message: 'Sign up first.', code: 'c1' }),
+            patch({
+                no_temp_user: true,
+                message: 'Sign up first.',
+                code: 'c1',
+            }),
             async () => {
                 expect(await gate(true)).toEqual({
                     verdict: 'no_temp_user',
@@ -868,7 +903,9 @@ describe('SignupService.signup refusals', () => {
                 });
             },
         );
-        expect(await server.stores.user.getByUsername(body.username)).toBeNull();
+        expect(
+            await server.stores.user.getByUsername(body.username),
+        ).toBeNull();
     });
 
     it('answers a blocked signup that names no reason with a generic 403', async () => {
@@ -897,7 +934,9 @@ describe('SignupService.signup refusals', () => {
                 });
             },
         );
-        expect(await server.stores.user.getByUsername(body.username)).toBeNull();
+        expect(
+            await server.stores.user.getByUsername(body.username),
+        ).toBeNull();
     });
 
     it('refuses a signup carrying a dead bonus code', async () => {
@@ -911,7 +950,9 @@ describe('SignupService.signup refusals', () => {
                 bonusCode: 'nosuchcode',
             }),
         ).rejects.toMatchObject({ statusCode: 400 });
-        expect(await server.stores.user.getByUsername(body.username)).toBeNull();
+        expect(
+            await server.stores.user.getByUsername(body.username),
+        ).toBeNull();
     });
 
     it('provisions a temp account with no address or password', async () => {
@@ -1200,7 +1241,9 @@ describe('SignupService address and username conflicts', () => {
             statusCode: 400,
             message: 'This username is not available.',
         });
-        expect(await server.stores.user.getByUsername(body.username)).toBeNull();
+        expect(
+            await server.stores.user.getByUsername(body.username),
+        ).toBeNull();
     });
 
     it('refuses to confirm an address another account already confirmed', async () => {

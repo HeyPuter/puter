@@ -1099,7 +1099,9 @@ if (window.opener) {
                     'Please enter a valid email address.',
                     { legacyCode: 'bad_request' },
                 );
-            await this.services.signup.validateEmail(body.email);
+            await this.services.signup.validateEmail(body.email, {
+                source: 'signup',
+            });
             if (!body.password)
                 throw new HttpError(400, 'Password is required', {
                     legacyCode: 'bad_request',
@@ -2882,7 +2884,10 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        await this.services.signup.validateEmail(new_email);
+        await this.services.signup.validateEmail(new_email, {
+            source: 'change_email',
+            user,
+        });
 
         // Block if any OTHER confirmed account (password or OIDC) already
         // owns that email. Match raw + canonical to collapse gmail
@@ -3313,7 +3318,10 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        await this.services.signup.validateEmail(email);
+        await this.services.signup.validateEmail(email, {
+            source: 'save_account',
+            user,
+        });
         if (!password || typeof password !== 'string') {
             throw new HttpError(400, 'Password is required.', {
                 legacyCode: 'password_required',
@@ -5418,6 +5426,7 @@ if (window.opener) {
                 user: this.stores.user,
             },
             method,
+            { viaOidc: oidcContinuation !== undefined },
         );
 
         // The whoami payload, so a no-reload login can store it as

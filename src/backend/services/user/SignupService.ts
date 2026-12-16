@@ -19,7 +19,11 @@
 
 import type { Request } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import type { EventMetadata } from '../../clients/event/types.js';
+import type {
+    EmailValidateSource,
+    EventMap,
+    EventMetadata,
+} from '../../clients/event/types.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
@@ -134,9 +138,15 @@ export class SignupService extends PuterService {
     /**
      * Puter mailbox addresses, the config blocklist (suffix match on the
      * cleaned address), then the `email.validate` hook. Throws 400 on
-     * rejection.
+     * rejection. `context` tells listeners what the address is for.
      */
-    async validateEmail(email: string): Promise<void> {
+    async validateEmail(
+        email: string,
+        context: {
+            source?: EmailValidateSource;
+            user?: Pick<UserRow, 'id' | 'email'>;
+        } = {},
+    ): Promise<void> {
         // A Puter mailbox can't be an account's own email: it is reached
         // through an account in the first place.
         if (isPuterEmailAddress(email.trim())) {
@@ -152,12 +162,11 @@ export class SignupService extends PuterService {
             });
         }
 
-        const validateEvent: {
-            email: string;
-            allow: boolean;
-            message: string | null;
-        } = {
+        const validateEvent: EventMap['email.validate'] = {
             email: cleanEmail(email),
+            source: context.source ?? null,
+            user_id: context.user?.id ?? null,
+            current_email: context.user?.email ?? null,
             allow: true,
             message: null,
         };
@@ -829,7 +838,7 @@ export class SignupService extends PuterService {
         { originalClientSocketId }: { originalClientSocketId?: unknown } = {},
     ): Promise<void> {
         const email = user.email as string;
-        await this.validateEmail(email);
+        await this.validateEmail(email, { source: 'confirm_email', user });
 
         const canonical = cleanEmail(email);
         const confirmedRival = await this.stores.user.findConfirmedOtherByEmail(

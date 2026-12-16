@@ -901,6 +901,8 @@ const ko = {
         account_suspended_message: '이 계정은 정지되었습니다.',
         signup_blocked_message: '계정을 만들 수 없습니다.',
         signin_blocked_message: '이 로그인이 차단되었습니다.',
+        organization_provider_required_message: '조직에서 이 이메일 주소에 다른 로그인 제공자를 사용하도록 요구합니다. 조직에서 설정한 제공자로 로그인하세요.',
+        organization_account_required_message: '이 이메일 주소의 계정은 조직에서 관리합니다. 관리자에게 추가를 요청하세요.',
         contact_support: 'support@puter.com으로 문의해주세요.',
         contact_support_with_code: 'support@puter.com으로 문의하실 때 다음 코드를 포함해주세요: {{id}}.',
         signup_bonus_code_invalid: '이 보너스 코드는 유효하지 않거나 더 이상 사용할 수 없습니다.',
