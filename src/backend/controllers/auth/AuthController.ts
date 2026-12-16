@@ -90,7 +90,6 @@ import {
 } from '../../util/credentials.js';
 import {
     cleanEmail,
-    isBlockedEmail,
     isStorableEmail,
     isWellFormedEmail,
 } from '../../util/email.js';
@@ -174,6 +173,7 @@ import {
 import {
     completeOidcLoginReturn,
     OIDC_POPUP_RETURN_COOKIE_NAME,
+    type OidcLoginContinuation,
     verifyOidcPopupReturn,
 } from './oidcLoginReturn.js';
 
@@ -1103,7 +1103,9 @@ if (window.opener) {
                     'Please enter a valid email address.',
                     { legacyCode: 'bad_request' },
                 );
-            await this.services.signup.validateEmail(body.email);
+            await this.services.signup.validateEmail(body.email, {
+                source: 'signup',
+            });
             if (!body.password)
                 throw new HttpError(400, 'Password is required', {
                     legacyCode: 'bad_request',
@@ -2896,7 +2898,10 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        await this.services.signup.validateEmail(new_email);
+        await this.services.signup.validateEmail(new_email, {
+            source: 'change_email',
+            user,
+        });
 
         // Block if any OTHER confirmed account (password or OIDC) already
         // owns that email. Match raw + canonical to collapse gmail
@@ -3189,11 +3194,10 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        if (isBlockedEmail(newEmail, this.config.blockedEmailDomains)) {
-            throw new HttpError(400, 'This email is not allowed.', {
-                legacyCode: 'email_not_allowed' as never,
-            });
-        }
+        await this.services.signup.validateEmail(newEmail, {
+            source: 'change_email',
+            user,
+        });
 
         // Re-check nobody claimed the new email meanwhile. Match raw +
         // canonical; block if any real account (confirmed OR
@@ -3327,7 +3331,10 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        await this.services.signup.validateEmail(email);
+        await this.services.signup.validateEmail(email, {
+            source: 'save_account',
+            user,
+        });
         if (!password || typeof password !== 'string') {
             throw new HttpError(400, 'Password is required.', {
                 legacyCode: 'password_required',
@@ -5463,6 +5470,12 @@ if (window.opener) {
                 user: this.stores.user,
             },
             method,
+            {
+                // Its shape was checked above.
+                oidcProvider: (
+                    oidcContinuation as OidcLoginContinuation | undefined
+                )?.provider,
+            },
         );
 
         // The whoami payload, so a no-reload login can store it as

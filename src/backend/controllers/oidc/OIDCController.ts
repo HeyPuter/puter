@@ -348,6 +348,7 @@ export class OIDCController extends PuterController {
                 req,
                 res,
                 user,
+                provider,
                 stateDecoded,
                 'login',
                 resolved.created ? 'signup' : 'oidc',
@@ -419,6 +420,7 @@ export class OIDCController extends PuterController {
                 req,
                 res,
                 user,
+                provider,
                 stateDecoded,
                 'signup',
                 resolved.created ? 'signup' : 'oidc',
@@ -577,6 +579,7 @@ export class OIDCController extends PuterController {
         req: Request,
         res: Response,
         user: UserRow,
+        provider: string,
         stateDecoded: Record<string, unknown>,
         sourceFlow: 'login' | 'signup',
         method: 'oidc' | 'signup',
@@ -584,6 +587,7 @@ export class OIDCController extends PuterController {
         const origin = this.config.origin;
         const continuation: OidcLoginContinuation = {
             userUuid: user.uuid,
+            provider,
             redirectUri:
                 typeof stateDecoded.redirect_uri === 'string'
                     ? stateDecoded.redirect_uri

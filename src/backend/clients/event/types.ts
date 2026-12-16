@@ -102,6 +102,15 @@ export type SignInMethod =
     | 'oidc'
     | 'webdav';
 
+/** What an address given to `email.validate` is for. */
+export type EmailValidateSource =
+    | 'signup'
+    | 'save_account'
+    | 'change_email'
+    | 'confirm_email'
+    | 'oidc'
+    | 'team';
+
 /** The AI requests checked through `ai.prompt.validate`. */
 export type AiPromptKind = 'chat' | 'realtime';
 
@@ -403,6 +412,11 @@ export type EventMap = {
         /** The account row without credentials or single-use tokens. */
         user: Record<string, unknown>;
         method: SignInMethod;
+        /**
+         * The identity provider that vouched for this sign-in, for `oidc` and
+         * for the second factor that completes one.
+         */
+        oidc_provider: string | null;
         ip: string | null;
         user_agent: string | null;
         tls_fingerprint: string | null;
@@ -433,6 +447,21 @@ export type EventMap = {
         requires_phone_verification: boolean;
         requires_card_verification: boolean;
         /** Shown to a refused user as the Request Code. */
+        trail_id: string | undefined;
+    };
+    /**
+     * A request from a client that sends its password every time, between its
+     * sign-ins, via `emitAndWait` once the password is verified. A listener
+     * refuses with `allow = false`; keep it to checks that need no I/O for most
+     * accounts. One that throws counts as no opinion.
+     */
+    'puter.signin.continue': {
+        /** The account row without credentials or single-use tokens. */
+        user: Record<string, unknown>;
+        method: 'webdav';
+        allow: boolean;
+        message: string | null;
+        code: string | null;
         trail_id: string | undefined;
     };
     /** After a sign-in's session exists, signups included. */
@@ -474,8 +503,36 @@ export type EventMap = {
         ip: string | null;
         tls_fingerprint: string | null;
     };
+    /**
+     * An identity a provider vouched for, via `emitAndWait`, before it is
+     * matched to an account by email or given a new one. A listener refuses
+     * with `allow = false`; one that throws counts as no opinion, and what it
+     * set is undone.
+     */
+    'oidc.account.validate': {
+        provider: string;
+        sub: string;
+        email: string | null;
+        email_verified: boolean;
+        /** Every claim the caller has for the identity. */
+        claims: Record<string, unknown>;
+        /** The account already linked to the identity, without credentials. */
+        user: Record<string, unknown> | null;
+        allow: boolean;
+        message: string | null;
+        /** Shown to the user if it is one the OIDC redirects know. */
+        code: string | null;
+        /** Set by a listener that created or changed the matching account. */
+        accounts_changed: boolean;
+    };
     'email.validate': {
         email: string;
+        /** Null when the caller only wants the address checked. */
+        source: EmailValidateSource | null;
+        /** The account that will hold the address, once there is one. */
+        user_id: number | null;
+        /** That account's present address. */
+        current_email: string | null;
         allow: boolean;
         message: string | null;
         [key: string]: unknown;

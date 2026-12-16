@@ -940,7 +940,12 @@ describe('WebDAVController', () => {
             }
         };
 
-        const watch = <K extends 'puter.signin' | 'puter.signin.validate'>(
+        const watch = <
+            K extends
+                | 'puter.signin'
+                | 'puter.signin.validate'
+                | 'puter.signin.continue',
+        >(
             key: K,
             userUuid: string,
             onEvent: (event: EventMap[K]) => void = () => undefined,
@@ -1035,6 +1040,31 @@ describe('WebDAVController', () => {
                 expect(captured.statusCode).toBe(403);
             } finally {
                 validations.stop();
+            }
+        });
+
+        it('asks about a client between its sign-ins, and refuses it', async () => {
+            const { uuid, username } = await makeSignInUser();
+            const ip = '198.51.100.41';
+            let allow = true;
+            const continued = watch('puter.signin.continue', uuid, (event) => {
+                event.allow = allow;
+            });
+            try {
+                const statuses: number[] = [];
+                for (let i = 0; i < 3; i++) {
+                    if (i === 2) allow = false;
+                    statuses.push(
+                        (await propfindFrom(username, 'correct-horse', ip))
+                            .statusCode,
+                    );
+                }
+                expect(statuses).toEqual([207, 207, 403]);
+                // The first request was the sign-in itself.
+                expect(continued.seen).toHaveLength(2);
+                expect(continued.seen[0].user).not.toHaveProperty('password');
+            } finally {
+                continued.stop();
             }
         });
 

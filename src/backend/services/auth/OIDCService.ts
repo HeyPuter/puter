@@ -19,10 +19,12 @@
 
 import type { LayerInstances } from '../../types';
 import type { puterServices } from '../index';
+import type { EventMap } from '../../clients/event/types';
 import type { UserRow } from '../../stores/user/UserStore';
 import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
 import { PuterService, type IExtensionServiceInstances } from '../types';
 import { cleanEmail, isStorableEmail } from '../../util/email.js';
+import { withoutSecrets } from '../../util/userDetails.js';
 import { generateUsername } from '../../util/username.js';
 import { requestIp } from '../../util/requestIp.js';
 import { provisionUser } from '../../util/userProvisioning.js';
@@ -354,6 +356,7 @@ export class OIDCService extends PuterService {
                 email_verified:
                     claims.tid === MICROSOFT_CONSUMER_TENANT ||
                     claims.xms_edov === true,
+                tid: claims.tid,
             };
         }
 
@@ -384,7 +387,8 @@ export class OIDCService extends PuterService {
     /**
      * Resolve an identity a provider vouched for to a Puter user. In order:
      *
-     * 1. Existing link on (provider, sub) → that user.
+     * 1. Existing link on (provider, sub) → that user, unless an
+     *    `oidc.account.validate` listener refuses the identity.
      * 2. Email matches an existing account whose email is CONFIRMED → link
      *    (provider, sub) to that user.
      * 3. Email matches an account whose email is UNCONFIRMED → refuse. We don't
@@ -415,16 +419,28 @@ export class OIDCService extends PuterService {
     > {
         // 1. Existing provider/sub link.
         const linked = await this.findUserByProviderSub(provider, userinfo.sub);
+        const decision = await this.#validateAccount(
+            provider,
+            userinfo,
+            linked,
+        );
+        if (!decision.allow) {
+            return {
+                error: decision.message ?? 'This sign-in is not allowed.',
+                code: decision.code ?? undefined,
+            };
+        }
         if (linked) return { user: linked };
 
         // 2/3. Email match branch.
         const claimedEmail =
             typeof userinfo.email === 'string' ? userinfo.email : null;
         if (claimedEmail) {
-            // On the retry after a lost race, read the primary — the winning
-            // row may be younger than the replica snapshot.
+            // On the retry after a lost race, or after a listener changed the
+            // account, read the primary: the row may be younger than the
+            // replica snapshot.
             const byEmail = await this.findUserByEmail(claimedEmail, {
-                force: attempt > 0,
+                force: attempt > 0 || decision.accounts_changed,
             });
             // A seat's unconfirmed address was typed by its team; an inbox the
             // provider verified takes it back and signs up fresh.
@@ -482,6 +498,44 @@ export class OIDCService extends PuterService {
             };
         }
         return { user: outcome.user, created: true };
+    }
+
+    /** Asks `oidc.account.validate` listeners about an identity. */
+    async #validateAccount(
+        provider: string,
+        userinfo: { sub: string; email?: unknown; [k: string]: unknown },
+        linked: UserRow | null,
+    ): Promise<EventMap['oidc.account.validate']> {
+        const event: EventMap['oidc.account.validate'] = {
+            provider,
+            sub: userinfo.sub,
+            email: typeof userinfo.email === 'string' ? userinfo.email : null,
+            email_verified: userinfo.email_verified === true,
+            claims: { ...userinfo },
+            user: linked ? withoutSecrets(linked) : null,
+            allow: true,
+            message: null,
+            code: null,
+            accounts_changed: false,
+        };
+        try {
+            await this.clients.event.emitAndWait(
+                'oidc.account.validate',
+                event,
+                {},
+                {
+                    revertOnFailure: [
+                        'allow',
+                        'message',
+                        'code',
+                        'accounts_changed',
+                    ],
+                },
+            );
+        } catch (e) {
+            console.warn('[oidc] account hook failed:', e);
+        }
+        return event;
     }
 
     async findUserByProviderSub(
@@ -633,7 +687,7 @@ export class OIDCService extends PuterService {
         // Before the signup gate: the abuse harness reads the verdict the
         // `email.validate` hook caches for this address.
         try {
-            await this.services.signup.validateEmail(email);
+            await this.services.signup.validateEmail(email, { source: 'oidc' });
         } catch (e) {
             if (!(e instanceof HttpError)) throw e;
             return { success: false, error: e.message };

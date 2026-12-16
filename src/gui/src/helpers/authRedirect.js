@@ -78,6 +78,9 @@ export const authErrorDisplayMessage = (params) => {
     if ( code === 'bonus_code_invalid' ) {
         return i18n('signup_bonus_code_invalid_retry', [], false);
     }
+    if ( code === 'organization_provider_required' || code === 'organization_account_required' ) {
+        return i18n(`${code}_message`, [], false);
+    }
     return i18n('auth_error_generic', [], false);
 };
 

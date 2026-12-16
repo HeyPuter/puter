@@ -278,6 +278,26 @@ describe('OIDC account second-factor login', () => {
         expect(rejected.headers.get('set-cookie')).toBeNull();
     });
 
+    it('tells sign-in listeners the second factor completes an OIDC sign-in', async () => {
+        const { otp } = await account();
+        const seen: unknown[] = [];
+        const listener = (_key: string, event: unknown) => {
+            const { method, oidc_provider } = event as Record<string, unknown>;
+            seen.push({ method, oidc_provider });
+        };
+        env.server.clients.event.on('puter.signin.validate', listener);
+        try {
+            const done = await verify(
+                challenge(await callback()),
+                otp.generate(),
+            );
+            expect(done.status).toBe(200);
+        } finally {
+            env.server.clients.event.off('puter.signin.validate', listener);
+        }
+        expect(seen).toEqual([{ method: 'otp', oidc_provider: 'custom' }]);
+    });
+
     it('validates continuation account binding before creating any session', async () => {
         const { otp } = await account();
         const issued = challenge(await callback());
