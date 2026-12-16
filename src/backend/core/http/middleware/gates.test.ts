@@ -18,7 +18,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetCardVerificationStatusCache } from '../../../util/cardFallback';
 import { isReservedUsername } from '../../../util/reservedUsernames';
 import { makeActor, type Actor } from '../../actor';
@@ -888,33 +888,24 @@ describe('requireVerifiedAccount', () => {
         );
     });
 
-    it('returns 403 two_factor_required for a seat whose team requires 2FA', async () => {
-        const teams = { getOrgSeat: async () => ({ require_2fa: 1 }) };
+    it('returns 403 two_factor_required for an account its team holds to 2FA', async () => {
+        const teams = { requiresTwoFactor: async () => true };
         const got = await runGateAsync(requireTeam2fa(teams), {
             actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 0 } },
         });
         expectHttpError(got, 403, 'two_factor_required');
     });
 
-    it('lets the same seat through once it holds 2FA', async () => {
-        const teams = { getOrgSeat: async () => ({ require_2fa: 1 }) };
+    it('lets the same account through once it holds 2FA', async () => {
+        const teams = { requiresTwoFactor: async () => true };
         const got = await runGateAsync(requireTeam2fa(teams), {
             actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 1 } },
         });
         expect(got).toBeUndefined();
     });
 
-    it('does not gate an account that is not a seat', async () => {
-        // No seat row: an ordinary account, whatever any team requires.
-        const teams = { getOrgSeat: async () => null };
-        const got = await runGateAsync(requireTeam2fa(teams), {
-            actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 0 } },
-        });
-        expect(got).toBeUndefined();
-    });
-
-    it('does not gate a seat whose team does not require 2FA', async () => {
-        const teams = { getOrgSeat: async () => ({ require_2fa: 0 }) };
+    it('does not gate an account no team holds to 2FA', async () => {
+        const teams = { requiresTwoFactor: async () => false };
         const got = await runGateAsync(requireTeam2fa(teams), {
             actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 0 } },
         });
@@ -1247,6 +1238,49 @@ describe('requireAnyVerifiedGate', () => {
             actor: { user: { uuid: 'u-1' } },
         });
         expect(asked).toBe(1);
+    });
+
+    describe('for an account a team created', () => {
+        const ownedBy = (owner: Record<string, unknown>): AnyVerifiedDeps => ({
+            ...deps(true, true),
+            hasPaidPlan: async (actor) =>
+                actor.user.uuid === 'owner' && owner.paid === true,
+            teamOwnerOf: async () =>
+                makeActor({ user: { uuid: 'owner', ...owner } } as Actor),
+        });
+        const seat = { actor: { user: { uuid: 'u-1' } } };
+
+        it.each([
+            ['phone', { phone: '+15550000000' }],
+            ['card', { card_fingerprint: 'fp_1' }],
+            ['paid plan', { paid: true }],
+        ])('passes on its owner’s %s', async (_label, owner) => {
+            const got = await runGateAsync(
+                requireAnyVerifiedGate(both, ownedBy(owner)),
+                seat,
+            );
+            expect(got).toBeUndefined();
+        });
+
+        it('says the owner has to verify, not the account', async () => {
+            const got = await runGateAsync(
+                requireAnyVerifiedGate(both, ownedBy({})),
+                seat,
+            );
+            expectHttpError(got, 403, 'team_owner_unverified');
+        });
+
+        it('does not look the owner up for an account that verified itself', async () => {
+            const teamOwnerOf = vi.fn(async () => null);
+            await runGateAsync(
+                requireAnyVerifiedGate(both, {
+                    ...deps(true, true),
+                    teamOwnerOf,
+                }),
+                { actor: { user: { uuid: 'u-1', phone: '+15550000000' } } },
+            );
+            expect(teamOwnerOf).not.toHaveBeenCalled();
+        });
     });
 
     it('leads with the phone flow and names both factors when both are verifiable', async () => {

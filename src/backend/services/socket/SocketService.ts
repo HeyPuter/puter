@@ -700,15 +700,18 @@ export class SocketService extends PuterService {
         return { allowAppActors: this.config.events?.enabled === true };
     }
 
-    /** Resolves the seat read here so `decideSocketAuth` stays pure. */
+    /** Resolves the team's 2FA rule here so `decideSocketAuth` stays pure. */
     async #authOptionsFor(actor?: Actor): Promise<SocketAuthOptions> {
         const base = this.#authOptions();
         const id = actor?.user?.id;
         if (typeof id !== 'number' || actor?.user?.otp_enabled) return base;
-        const seat = await this.stores.team
-            ?.getOrgSeat?.(id)
-            .catch((): null => null);
-        return { ...base, teamRequires2fa: Number(seat?.require_2fa) === 1 };
+        try {
+            const teamRequires2fa =
+                await this.stores.team?.requiresTwoFactor(id);
+            return { ...base, teamRequires2fa: teamRequires2fa === true };
+        } catch {
+            return base;
+        }
     }
 
     #installAuthMiddleware(): void {

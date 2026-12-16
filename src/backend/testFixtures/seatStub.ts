@@ -37,6 +37,7 @@ export interface SeatStubOptions {
     teamUid?: string;
     teamName?: string | null;
     role?: TeamRole;
+    ownerUserId?: number;
     /** What `releaseUnconfirmedSeatEmail` reports back. */
     released?: boolean;
     /** Called with the id the signup path asked to release. */
@@ -69,7 +70,7 @@ export const installSeatStub = (
                   username: `seat-${userId}`,
                   team_uid: opts.teamUid ?? 'team-stub',
                   team_name: opts.teamName ?? 'Acme',
-                  owner_user_id: 0,
+                  owner_user_id: opts.ownerUserId ?? 0,
                   require_2fa: opts.require2fa ? 1 : 0,
                   role: opts.role ?? null,
               } as OrgSeatRow)
@@ -77,6 +78,8 @@ export const installSeatStub = (
 
     const storeStub: TeamStoreContract = {
         getOrgSeat: async (userId: number) => seatFor(userId),
+        requiresTwoFactor: async (userId: number) =>
+            opts.require2fa === true && seats.has(userId),
         isMember: async () => false,
         getByUid: async () => null,
         getByHandle: async () => null,

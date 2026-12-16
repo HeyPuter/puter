@@ -2459,13 +2459,13 @@ export class OpenAIRealtimeRelayService extends PuterService {
         });
         if (result.blocked) return null;
         const user = result.actor?.user;
-        const seat =
+        const teamRequires2fa =
             user && !user.otp_enabled && typeof user.id === 'number'
-                ? await this.stores.team?.getOrgSeat(user.id)
-                : null;
+                ? await this.stores.team?.requiresTwoFactor(user.id)
+                : false;
         const decision = decideSocketAuth(result, {
             allowAppActors: true,
-            teamRequires2fa: Number(seat?.require_2fa) === 1,
+            teamRequires2fa: teamRequires2fa === true,
         });
         return 'accept' in decision ? decision.accept : null;
     }

@@ -47,6 +47,7 @@ import {
     assertActorMeetsReputation,
     type ReputationRequirement,
 } from '../../reputation.js';
+import type { TeamStoreContract } from '../../teams';
 import { HttpError } from '../HttpError';
 import type { AccountGateUser, VerificationFactor } from '../types';
 import { assertVerifiedEmail } from '../verifiedEmail';
@@ -276,15 +277,11 @@ export const adminOnlyGate = (
 export const requireVerifiedGate = (strictFlag: boolean): RequestHandler =>
     gate((req) => assertVerifiedEmail(strictFlag, req.actor?.user));
 
-/** Just the seat read the 2FA gate needs, so gates stay store-agnostic. */
-export interface Team2faLookup {
-    getOrgSeat(
-        userId: number,
-    ): Promise<{ require_2fa?: number | null } | null | undefined>;
-}
+/** Just the read the 2FA gate needs, so gates stay store-agnostic. */
+export type Team2faLookup = Pick<TeamStoreContract, 'requiresTwoFactor'>;
 
 /**
- * Reject a team-provisioned account whose team requires 2FA until it has some.
+ * Reject an account its team holds to 2FA until it has some.
  * Derived, not stamped: a flag left behind by a member leaving would lock them
  * out of their own account with no team left to clear it.
  */
@@ -293,9 +290,8 @@ export const assertTeam2fa = async (
     teams: Team2faLookup | undefined,
 ): Promise<void> => {
     if (!user || user.otp_enabled) return;
-    if (typeof user.id !== 'number' || !teams?.getOrgSeat) return;
-    const seat = await teams.getOrgSeat(user.id);
-    if (!seat || Number(seat.require_2fa) !== 1) return;
+    if (typeof user.id !== 'number' || !teams) return;
+    if (!(await teams.requiresTwoFactor(user.id))) return;
     throw new HttpError(
         403,
         'Your team requires two-factor authentication. Set it up to continue.',
@@ -401,6 +397,8 @@ export const requirePhoneVerifiedGate = (): RequestHandler =>
 export interface AnyVerifiedDeps extends CardFallbackDeps {
     /** A paid plan implies a card on file, so it counts as card-verified. */
     hasPaidPlan: (actor: Actor) => Promise<boolean>;
+    /** For an account a team created: the team's owner, who answers for it. */
+    teamOwnerOf?: (actor: Actor) => Promise<Actor | null>;
 }
 
 const hasCardEvidence = async (
@@ -442,27 +440,46 @@ const isFactorVerifiable = async (
         ? deps.smsConfigured()
         : (await isCardVerificationEnabled(deps)) === true;
 
+const isAnyVerified = async (
+    actor: Actor | undefined,
+    factors: readonly VerificationFactor[],
+    deps: Pick<AnyVerifiedDeps, 'hasPaidPlan'>,
+): Promise<boolean> => {
+    // In the route's order, so a verified phone never costs the plan lookup.
+    for (const factor of factors) {
+        if (await isFactorVerified(factor, actor, deps)) return true;
+    }
+    return false;
+};
+
 /**
  * Reject unless at least one of `factors` is verified. Only factors this
  * deployment can verify are asked for, so with none verifiable the gate is
  * inert. The 403 carries the first verifiable factor's code and lists every
- * verifiable one in `factors`.
+ * verifiable one in `factors`. A team's account passes on its owner's
+ * verification, since it has no phone or card of its own to verify.
  */
 export const assertAnyVerified = async (
     actor: Actor | undefined,
     factors: readonly VerificationFactor[],
     deps: AnyVerifiedDeps,
 ): Promise<void> => {
-    // In the route's order, so a verified phone never costs the plan lookup.
-    for (const factor of factors) {
-        if (await isFactorVerified(factor, actor, deps)) return;
-    }
+    if (await isAnyVerified(actor, factors, deps)) return;
     const verifiable: VerificationFactor[] = [];
     for (const factor of factors) {
         if (verifiable.includes(factor)) continue;
         if (await isFactorVerifiable(factor, deps)) verifiable.push(factor);
     }
     if (verifiable.length === 0) return;
+    const teamOwner = actor ? await deps.teamOwnerOf?.(actor) : null;
+    if (teamOwner) {
+        if (await isAnyVerified(teamOwner, factors, deps)) return;
+        throw new HttpError(
+            403,
+            'Your team’s owner needs to verify a phone number or card before you can do this.',
+            { legacyCode: 'team_owner_unverified' },
+        );
+    }
     const [lead] = verifiable;
     throw new HttpError(
         403,
