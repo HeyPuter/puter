@@ -1,4 +1,5 @@
 import { PuterJSError } from '../../../lib/PuterJSError.js';
+import { uuidv4 } from '../../../lib/utils.js';
 
 /** @typedef {import('../types.js').TeamActivityEvent} TeamActivityEvent */
 
@@ -51,7 +52,8 @@ const checkTarget = (target) => {
 
 /**
  * One event ready to send, with its size in the request. Checked here because
- * the server refuses the whole batch for one bad event.
+ * the server refuses the whole batch for one bad event. The id lets the server
+ * count an event that is sent twice once.
  *
  * @param {TeamActivityEvent} value
  * @returns {{ event: TeamActivityEvent, bytes: number }}
@@ -62,16 +64,17 @@ export function toActivityEvent (value) {
         refuse(`\`action\` must be lowercase words joined by dots or underscores, at most ${MAX_ACTION_LENGTH} characters`);
     }
     if ( target ) checkTarget(/** @type {Record<string, unknown>} */ (target));
-    if ( details ) {
-        if ( ! isObject(details) ) refuse('`details` must be an object');
-        if ( snapshot(details, 'details').bytes > MAX_DETAILS_BYTES ) {
-            refuse(`\`details\` must be at most ${MAX_DETAILS_BYTES} bytes of JSON`);
-        }
+    // Checked as it will be sent: `toJSON` may answer with anything.
+    const sent = details ? snapshot(details, 'details') : null;
+    if ( sent && ! isObject(sent.copy) ) refuse('`details` must be an object');
+    if ( sent && sent.bytes > MAX_DETAILS_BYTES ) {
+        refuse(`\`details\` must be at most ${MAX_DETAILS_BYTES} bytes of JSON`);
     }
     const { copy, bytes } = snapshot({
+        id: uuidv4(),
         action,
         ...(target ? { target: { type: target.type, id: target.id, name: target.name } } : {}),
-        ...(details ? { details } : {}),
+        ...(sent ? { details: sent.copy } : {}),
     }, 'event');
     return { event: /** @type {TeamActivityEvent} */ (copy), bytes };
 }

@@ -27,8 +27,8 @@ const SEND_TIMEOUT_MS = 30_000;
 const ROUTE = '/teams/audit/events';
 
 /**
- * Takes the next request's events off the front of `waiting`: they share one
- * token, and fit in one request.
+ * Takes the next request's events off the front of `waiting`, at least one:
+ * they share one token, and fit in one request.
  *
  * @param {WaitingEvent[]} waiting
  * @returns {WaitingEvent[]}
@@ -39,7 +39,7 @@ const takeBatch = (waiting) => {
     let count = 0;
     for ( const next of waiting.slice(0, MAX_BATCH_EVENTS) ) {
         bytes += next.bytes + 1;
-        if ( next.authToken !== authToken || bytes > MAX_BATCH_BYTES ) break;
+        if ( next.authToken !== authToken || (count > 0 && bytes > MAX_BATCH_BYTES) ) break;
         count++;
     }
     return waiting.splice(0, count);
@@ -92,6 +92,15 @@ const isTransient = ({ status }) => status === 0 || status === 429 || status >= 
 /** @param {Outcome} outcome */
 const isUnrecorded = ({ payload }) =>
     /** @type {{ recorded?: boolean } | null | undefined} */ (payload)?.recorded === false;
+
+/**
+ * Whether the app itself may not report. Other refusals are about the account.
+ *
+ * @param {Outcome} outcome
+ */
+const isAppRefused = ({ status, payload }) =>
+    status === 403 &&
+    /** @type {{ code?: string } | null | undefined} */ (payload)?.code === 'audit_app_not_allowed';
 
 /**
  * Sends events at once, for runtimes without a page to batch for. The retry is
@@ -229,7 +238,7 @@ export class ActivityQueue {
             }
             return false;
         }
-        if ( outcome.status === 403 ) {
+        if ( isAppRefused(outcome) ) {
             this.#refused = true;
             this.#waiting = [];
         } else if ( isUnrecorded(outcome) ) {

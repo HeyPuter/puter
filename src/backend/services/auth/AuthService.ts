@@ -2695,18 +2695,29 @@ export class AuthService extends PuterService {
             }
         }
 
-        await this.#revokeAccessTokenTail(
+        const revoked = await this.#revokeAccessTokenTail(
             tokenUid,
             sessionUidFromJwt,
             sessionRow,
             { mayBeFullAccess },
         );
-        if (sessionRow ? isAccountAccessToken(sessionRow) : !issuedByApp) {
-            this.#announceToken('user.access-token-revoked', {
-                userId: actor.user.id as number,
-                label: sessionRow?.label ?? null,
-            });
-        }
+        this.#announceRevoked(actor, revoked, issuedByApp);
+    }
+
+    /** `revoked` is what `#revokeAccessTokenTail` answered. */
+    #announceRevoked(
+        actor: Actor,
+        revoked: SessionRow | null | undefined,
+        issuedByApp: boolean,
+    ): void {
+        // The session doesn't say that an app issued it, and an older token
+        // may have none.
+        if (issuedByApp || revoked === null) return;
+        if (revoked && !isAccountAccessToken(revoked)) return;
+        this.#announceToken('user.access-token-revoked', {
+            userId: actor.user.id as number,
+            label: revoked?.label ?? null,
+        });
     }
 
     #announceToken<
@@ -2785,18 +2796,14 @@ export class AuthService extends PuterService {
         }
 
         // Full access is refused above.
-        await this.#revokeAccessTokenTail(
+        const revoked = await this.#revokeAccessTokenTail(
             decoded.token_uid,
             decoded.session_uid,
             null,
             { mayBeFullAccess: false },
         );
-        if (!decoded.app_uid && !actor.accessToken) {
-            this.#announceToken('user.access-token-revoked', {
-                userId: actor.user.id as number,
-                label: null,
-            });
-        }
+        if (!actor.accessToken)
+            this.#announceRevoked(actor, revoked, !!decoded.app_uid);
     }
 
     /**
@@ -2819,14 +2826,15 @@ export class AuthService extends PuterService {
      * Shared tail of `revokeAccessToken` and `revokeOwnAccessToken`: drop the
      * grant manifest and remove the session row backing the token. Only a
      * full-access token can hold a socket or have minted tokens of its own, so
-     * only that kind evicts and cascades.
+     * only that kind evicts and cascades. Returns the session this call ended,
+     * null when it had ended before, undefined when there is none.
      */
     async #revokeAccessTokenTail(
         tokenUid: string,
         sessionUidFromJwt: string | undefined,
         sessionRow: SessionRow | null,
         opts: { mayBeFullAccess?: boolean } = {},
-    ): Promise<void> {
+    ): Promise<SessionRow | null | undefined> {
         await this.#dropAccessTokenGrants([tokenUid]);
 
         // A v1 JWT carries no `session_uid`, so the row still has to be found
@@ -2838,8 +2846,9 @@ export class AuthService extends PuterService {
                 (await this.stores.session.findActiveByAccessTokenUid(tokenUid))
             )?.uuid;
         const mayBeFullAccess = opts.mayBeFullAccess !== false;
+        let ended: SessionRow | null | undefined;
         if (rowUuid) {
-            await this.stores.session.removeByUuid(rowUuid);
+            ended = await this.stores.session.removeByUuid(rowUuid);
             if (mayBeFullAccess) {
                 const revoked = (await this.stores.session.revokeCascade(
                     rowUuid,
@@ -2858,6 +2867,7 @@ export class AuthService extends PuterService {
                 {},
             );
         }
+        return ended;
     }
 
     // -- Internals ---------------------------------------------------

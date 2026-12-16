@@ -18,8 +18,10 @@ const reply = ({ status, body }) => ({ status, json: async () => body });
 const numbered = (count, from = 0) =>
     Array.from({ length: count }, (_, i) => ({ action: 'board.opened', target: { type: 'board', id: `${from + i}` } }));
 
-/** Parsed bodies of the requests a mock received. */
-const eventsOf = (mock) => mock.mock.calls.map(([, options]) => JSON.parse(options.body).events);
+/** The events of each request a mock received, as sent. */
+const sentBy = (mock) => mock.mock.calls.map(([, options]) => JSON.parse(options.body).events);
+/** The same without the ids they were given. */
+const eventsOf = (mock) => sentBy(mock).map(events => events.map(({ id: _id, ...event }) => event));
 
 const makePuter = (env) => {
     const listeners = new Set();
@@ -167,6 +169,16 @@ describe('reportActivity in a page', () => {
         expect(mockFetchUrl).toHaveBeenCalledTimes(1);
     });
 
+    it('gives each event an id that its retry repeats', async () => {
+        fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await teams.reportActivity(numbered(2));
+        await vi.advanceTimersByTimeAsync(FLUSH_DELAY_MS + RETRY_DELAY_MS);
+        const [[first, second]] = sentBy(fetch);
+        expect(first.id).toMatch(/^[0-9a-f-]{36}$/);
+        expect(second.id).not.toBe(first.id);
+        expect(sentBy(mockFetchUrl)).toEqual([[first, second]]);
+    });
+
     it('sends a batch waiting for its retry when the page closes', async () => {
         fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
         await teams.reportActivity({ action: 'board.opened' });
@@ -210,6 +222,23 @@ describe('reportActivity in a page', () => {
         await teams.reportActivity({ action: 'board.opened' });
         await vi.advanceTimersByTimeAsync(FLUSH_DELAY_MS * 3);
         expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps reporting after a refusal that is about the account', async () => {
+        fetch.mockImplementationOnce(async () => reply({ status: 403, body: { code: 'account_is_not_verified' } }));
+        await teams.reportActivity({ action: 'board.opened' });
+        puter.signInAs('token-b');
+        await teams.reportActivity({ action: 'board.closed' });
+        await vi.advanceTimersByTimeAsync(FLUSH_DELAY_MS);
+        expect(eventsOf(fetch)).toEqual([[{ action: 'board.opened' }], [{ action: 'board.closed' }]]);
+    });
+
+    it('checks details as they are sent', async () => {
+        let calls = 0;
+        const details = { toJSON: () => ({ text: 'x'.repeat(calls++ === 0 ? 10 : 70_000) }) };
+        await teams.reportActivity({ action: 'board.opened', details });
+        hide();
+        expect(eventsOf(fetch)[0][0].details).toEqual({ text: 'x'.repeat(10) });
     });
 
     it('stops for an account in no team, until another signs in', async () => {
@@ -266,6 +295,7 @@ describe('reportActivity in a page', () => {
         ['a numeric target id', { action: 'a', target: { type: 'board', id: 1 } }],
         ['a long target name', { action: 'a', target: { type: 'board', name: 'n'.repeat(513) } }],
         ['a list of details', { action: 'a', details: [1] }],
+        ['details that are sent as text', { action: 'a', details: new Date() }],
         ['details over 4096 bytes', { action: 'a', details: { text: 'é'.repeat(2048) } }],
         ['details that are not JSON', { action: 'a', details: { big: 1n } }],
     ])('refuses %s without queueing the rest', async (_what, event) => {

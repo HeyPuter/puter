@@ -177,8 +177,40 @@ describe('Events for changes to how an account signs in', () => {
                 'user.access-token-created',
                 { userId, label: 'laptop', fullAccess: true },
             ],
-            ['user.access-token-revoked', { userId, label: null }],
+            ['user.access-token-revoked', { userId, label: 'laptop' }],
         ]);
+
+        // Still signed correctly, but there is nothing left to revoke.
+        await env.server.services.auth.revokeAccessToken(actor, token);
+        expect(seen).toHaveLength(2);
+    });
+
+    it('stays silent for a token that another token made', async () => {
+        const { user, actor, bearer } = await signedIn();
+        const created = await post(
+            env.apiOrigin,
+            '/auth/create-access-token',
+            { permissions: [FULL_API_ACCESS] },
+            bearer,
+        );
+        const { token } = (await created.json()) as { token: string };
+        const file = await env.server.services.fs.touch(user.id, {
+            path: `/${user.username}/Documents/child.txt`,
+            createMissingParents: true,
+        });
+        const child = await post(
+            env.apiOrigin,
+            '/auth/create-access-token',
+            { permissions: [[`fs:${file.uuid}:read`]] },
+            { authorization: `Bearer ${token}` },
+        );
+        expect(child.status).toBe(200);
+        seen.length = 0;
+        const { token: childToken } = (await child.json()) as {
+            token: string;
+        };
+        await env.server.services.auth.revokeAccessToken(actor, childToken);
+        expect(seen).toEqual([]);
     });
 
     it('announces a token revoked from the session list', async () => {
