@@ -184,6 +184,21 @@ describe('list forms', () => {
         expect(mockReq).toHaveBeenCalledTimes(1);
     });
 
+    it('searches by username, on every kind of call', async () => {
+        paged();
+        await teams.listMembers('t-1', { search: 'an' });
+        await teams.listMembers('t-1', { search: 'an', cursor: null });
+        expect(mockReq.mock.calls.every(([, , , { query }]) => query.search === 'an')).toBe(true);
+    });
+
+    it('says which accounts are suspended, where the server does', async () => {
+        routes({ 'GET /teams/t-1/members': { items: [
+            { username: 'ann', org_owned: true, created_at: 'x', disabled: true },
+        ] } });
+        const [member] = await teams.listMembers('t-1');
+        expect(member.disabled).toBe(true);
+    });
+
     it('resumes from a cursor', async () => {
         paged();
         const result = await teams.listMembers('t-1', { cursor: 'c-2' });

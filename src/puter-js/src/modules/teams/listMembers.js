@@ -4,12 +4,12 @@ import { mapListResult, toMember } from './lib/shapes.js';
 
 /** @typedef {import('./types.js').TeamMember} TeamMember */
 /** @typedef {import('../../lib/types.js').ListPage<TeamMember>} TeamMemberPage */
-/** @typedef {Omit<import('../../lib/types.js').ListPaginationOptions, 'offset'>} TeamListOptions */
+/** @typedef {Omit<import('../../lib/types.js').ListPaginationOptions, 'offset'> & { search?: string }} TeamListOptions */
 
 /**
  * @overload
  * @param {string} uid
- * @param {import('../../lib/types.js').ListStreamOptions} options
+ * @param {import('../../lib/types.js').ListStreamOptions & { search?: string }} options
  * @returns {AsyncIterableIterator<TeamMemberPage>}
  */
 /**
@@ -21,18 +21,19 @@ import { mapListResult, toMember } from './lib/shapes.js';
 /**
  * @overload
  * @param {string} uid
- * @param {{ limit?: number }} [options]
+ * @param {{ limit?: number, search?: string }} [options]
  * @returns {Promise<TeamMember[]>}
  */
 /**
  * Returns the accounts belonging to a team. Any member may call it. From an
  * app it needs the team's directory open (else `team_not_found`), lists
  * active accounts only, and never carries `uuid`. The response carries no
- * email or usage, and only the team owner gets `passwordPending`.
+ * email or usage, and only the team's owner and admins get `disabled` and
+ * `passwordPending`. `search` keeps the usernames that contain it.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
- * @param {TeamListOptions | import('../../lib/types.js').ListStreamOptions} [options]
+ * @param {TeamListOptions | (import('../../lib/types.js').ListStreamOptions & { search?: string })} [options]
  * @returns {Promise<TeamMember[]> | Promise<TeamMemberPage> | AsyncIterableIterator<TeamMemberPage>}
  */
 export function listMembers (uid, options) {

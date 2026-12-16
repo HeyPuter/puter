@@ -19,9 +19,19 @@
  * @property {boolean} isOwner Whether the caller is the owner account of this team.
  * @property {TeamMemberRole} role What the caller is in this team.
  * @property {boolean} directoryEnabled Whether apps acting for a member may read the member list
- * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA
- * through `Teams.listDirectory()`. Off unless the owner account turns it on.
+ * through `Teams.listDirectory()`. Off unless the owner or an admin turns it on.
+ * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
  * @property {string} createdAt When the team was created, in `YYYY-MM-DDTHH:MM:SSZ` format.
+ * @property {TeamSeats} [seats] From `Teams.get()`, for the team's owner and admins only.
+ */
+
+/**
+ * The accounts a team created.
+ *
+ * @typedef {Object} TeamSeats
+ * @property {number} used How many there are, suspended ones included.
+ * @property {number} disabled How many of them are suspended.
+ * @property {number | null} limit The most the team may have. `null` when it couldn't be read.
  */
 
 /**
@@ -60,6 +70,7 @@
  * @property {string} [createdAt] When the account joined the team. Absent when an app calls.
  * @property {string} [uuid] Present only when the team's owner or an admin calls with their own session or
  * API token; billing keys a seat's plan on it.
+ * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins only.
  * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins only.
  */
 

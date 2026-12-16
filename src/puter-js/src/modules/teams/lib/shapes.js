@@ -20,6 +20,8 @@ export function toTeam (row) {
         directoryEnabled: row.directory_enabled === true,
         require2fa: row.require_2fa === true,
         createdAt: /** @type {string} */ (row.created_at),
+        // From `get()`, for the team's owner and admins.
+        ...(row.seats ? { seats: /** @type {import('../types.js').TeamSeats} */ (row.seats) } : {}),
     };
 }
 
@@ -47,6 +49,7 @@ export function toMember (row) {
         ...(typeof row.created_at === 'string' ? { createdAt: row.created_at } : {}),
         // Managers only, and what billing keys a seat's plan on.
         ...(typeof row.uuid === 'string' ? { uuid: row.uuid } : {}),
+        ...(typeof row.disabled === 'boolean' ? { disabled: row.disabled } : {}),
         // Managers only; true until the account sets its own password.
         ...(typeof row.password_pending === 'boolean' ? { passwordPending: row.password_pending } : {}),
     };

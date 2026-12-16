@@ -342,6 +342,7 @@ export type {
     TeamAuditEntry,
     TeamMember,
     TeamMemberRole,
+    TeamSeats,
     TemporaryCredential,
     UpdateTeamAttributes,
 } from './types/modules/teams/types.js';

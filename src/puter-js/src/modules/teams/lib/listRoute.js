@@ -21,7 +21,7 @@ import { req } from './req.js';
  */
 export function listRoute (puter, route, options, operation) {
     const opts = typeof options === 'object' && options !== null ? options : {};
-    const { limit, offset, cursor, includeTotal, stream } = opts;
+    const { limit, offset, cursor, includeTotal, stream, search } = opts;
     const hasCursor = Object.prototype.hasOwnProperty.call(opts, 'cursor');
 
     if ( offset !== undefined ) {
@@ -33,7 +33,7 @@ export function listRoute (puter, route, options, operation) {
 
     const toPage = result => (Array.isArray(result) ? { items: result } : (result ?? { items: [] }));
     const fetchPage = pageParams => req(puter, 'GET', route, {
-        query: { limit, ...pageParams },
+        query: { limit, search, ...pageParams },
         operation,
     });
 
@@ -45,6 +45,7 @@ export function listRoute (puter, route, options, operation) {
         return (async () => toPage(await req(puter, 'GET', route, {
             query: {
                 limit,
+                search,
                 ...(hasCursor ? { cursor } : {}),
                 ...(includeTotal !== undefined ? { includeTotal } : {}),
             },
