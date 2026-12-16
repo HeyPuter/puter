@@ -792,7 +792,7 @@ describe('the deploy a dispatcher asks for', () => {
     );
 
     it(
-        'refuses with a retriable 502 once this app has deployed past the hourly cap',
+        'answers 429 once this app has deployed past the hourly cap',
         { timeout: TEST_TIMEOUT_MS },
         async () => {
             const script = await scriptName();
@@ -804,7 +804,7 @@ describe('the deploy a dispatcher asks for', () => {
 
             try {
                 const throttled = await rehydrate({ script, appUid });
-                expect(throttled.status).toBe(502);
+                expect(throttled.status).toBe(429);
                 expect(throttled.body).toEqual({
                     deployed: false,
                     reason: 'throttled',
