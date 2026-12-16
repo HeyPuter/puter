@@ -494,9 +494,14 @@ export class SessionStore extends PuterStore {
      * Invalidates the uuid cache and every composite cache key that pointed at
      * this row (app / legacy-token), so a subsequent re-auth doesn't get a
      * stale "already authorized" mapping.
+     *
+     * @returns {Promise<
+     *     import('../../services/auth/types').SessionRow | null
+     * >}
+     *   The row, or null when this call revoked nothing.
      */
     async removeByUuid(uuid) {
-        if (!uuid) return;
+        if (!uuid) return null;
 
         // SELECT first so we know which composite cache keys point at
         // this row. A single UPDATE ... RETURNING would be cleaner but
@@ -513,10 +518,10 @@ export class SessionStore extends PuterStore {
         // replica miss here would return early and silently skip the
         // revoke. Revokes are rare, so the primary read is cheap.
         const rows = await this.clients.db.pread(
-            'SELECT `uuid`, `user_id`, `kind`, `app_uid`, `parent_session_id`, `legacy_token_uid`, `meta`, `created_via`, `last_ip`, `last_user_agent` FROM `sessions` WHERE `uuid` = ? AND `revoked_at` IS NULL LIMIT 1',
+            'SELECT `uuid`, `user_id`, `kind`, `app_uid`, `parent_session_id`, `legacy_token_uid`, `meta`, `label`, `created_via`, `last_ip`, `last_user_agent` FROM `sessions` WHERE `uuid` = ? AND `revoked_at` IS NULL LIMIT 1',
             [uuid],
         );
-        if (rows.length === 0) return;
+        if (rows.length === 0) return null;
 
         // Double-delete pattern: invalidate the cache BEFORE the SQL
         // UPDATE, then again after. The pre-DEL drops any cached
@@ -530,11 +535,12 @@ export class SessionStore extends PuterStore {
         await this.publishCacheKeys({ keys, broadcast: true });
 
         const now = nowSeconds();
-        await this.clients.db.write(
+        const { anyRowsAffected } = await this.clients.db.write(
             'UPDATE `sessions` SET `revoked_at` = ? WHERE `uuid` = ? AND `revoked_at` IS NULL',
             [now, uuid],
         );
         await this.#publishRevoked(rows);
+        return anyRowsAffected ? rows[0] : null;
     }
 
     /**

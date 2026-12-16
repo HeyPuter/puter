@@ -224,6 +224,34 @@ describe('ShareService: sharing with a team', () => {
         expect(again.uid).toBe(first.uid);
     });
 
+    it('announces a team share once, its mode change, and its withdrawal', async () => {
+        const { owner, team, file } = await scene();
+        const seen: Array<[string, unknown, unknown]> = [];
+        const note = (
+            key: string,
+            data: { recipient: unknown; mode: unknown },
+        ) => {
+            seen.push([key, data.recipient, data.mode]);
+        };
+        server.clients.event.on('share.granted', note);
+        server.clients.event.on('share.withdrawn', note);
+        try {
+            const recipient = { team: team.uid };
+            for (const mode of ['read', 'read', 'manage'])
+                await share(owner.actor, { uid: file.uuid, recipient, mode });
+            await unshare(owner.actor, { uid: file.uuid, recipient });
+        } finally {
+            server.clients.event.off('share.granted', note);
+            server.clients.event.off('share.withdrawn', note);
+        }
+        const named = { kind: 'team', teamUid: team.uid, name: 'Design' };
+        expect(seen).toEqual([
+            ['share.granted', named, 'read'],
+            ['share.granted', named, 'manage'],
+            ['share.withdrawn', named, 'manage'],
+        ]);
+    });
+
     it('refuses a team the sharer is not in, an unknown team, and a doubly named one', async () => {
         const { owner, outsider, team, file } = await scene();
         const theirs = await makeFile(outsider.user);
