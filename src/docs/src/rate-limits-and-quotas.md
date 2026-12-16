@@ -403,6 +403,7 @@ Per minute unless stated:
 | Entries in one `readdir` response | 10,000 (1,000 per page by default when paginated or `recursive`) | Per request |
 | Levels a `recursive` `readdir` descends | 10 | Per request |
 | Files and folders in one `startBatchWrite`, `completeBatchWrite` or `batchWrite` | 500 | Per request |
+| Files of one multipart `batchWrite` request uploading to storage at once | 32. The others wait until an upload finishes | Per request |
 | Paths in one `delete()` | 500 | Per request |
 | Directory copies with `overwrite: true` in progress | 1. A second copy waits up to 5 s, then gets `409 conflict` | Per destination path |
 | Entries in one `/sign` request | 500 | Per request |
