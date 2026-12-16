@@ -1566,6 +1566,7 @@ export class FSController extends PuterController {
 
         const download = await this.services.fs.readContent(entry, {
             range: resolveReadRange(req.headers.range, query),
+            announce: true,
         });
 
         // Stored type is uploader-controlled and served inline on the api

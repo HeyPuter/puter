@@ -1,23 +1,9 @@
 import { fetchUrl } from '../../../lib/networkUtils.js';
 import { PuterJSError } from '../../../lib/PuterJSError.js';
+import { sendKeepalive } from '../../../lib/sendKeepalive.js';
 
 const UNAVAILABLE_MESSAGE =
     "Push notifications aren't available on this deployment";
-
-/** A request the browser still sends after the page unloads; no sign-in. */
-const sendKeepalive = (puter, method, route, body, authToken) => {
-    const token = authToken ?? puter.authToken;
-    return fetch(`${puter.APIOrigin}${route}`, {
-        method,
-        keepalive: true,
-        credentials: 'include',
-        headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-};
 
 /**
  * One `/push` call; the server's `{ message, code }` passes through. A 404 the
@@ -46,7 +32,9 @@ export async function request(
         });
     // Some browsers refuse a keepalive request that needs a CORS preflight.
     const response = keepalive
-        ? await sendKeepalive(puter, method, route, body, authToken).catch(send)
+        ? await sendKeepalive(puter, method, route, { body, authToken }).catch(
+              send,
+          )
         : await send();
 
     const isJson = response.headers

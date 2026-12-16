@@ -21,6 +21,7 @@ import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
     afterAll,
+    afterEach,
     beforeAll,
     beforeEach,
     describe,
@@ -192,6 +193,155 @@ describe('ShareService', () => {
         runWithContext({ actor }, () =>
             server.services.share.unshare(actor, input as never),
         );
+
+    describe('events', () => {
+        const seen: Array<[string, Record<string, unknown>]> = [];
+        const note = (key: string, data: unknown) => {
+            const { entry, ...rest } = data as { entry: FSEntry };
+            seen.push([key, { entryUid: entry.uuid, ...rest }]);
+        };
+
+        beforeEach(() => {
+            seen.length = 0;
+            server.clients.event.on('share.granted', note);
+            server.clients.event.on('share.withdrawn', note);
+        });
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+            server.clients.event.off('share.granted', note);
+            server.clients.event.off('share.withdrawn', note);
+        });
+
+        it('announces a grant, a change of mode and a withdrawal, once each', async () => {
+            const owner = await makeUser();
+            const holder = await makeUser();
+            const { dir } = await makeDirWithFile(owner.user);
+            const recipient = { email: holder.email };
+            const set = (mode: string) =>
+                share(owner.actor, { uid: dir.uuid, recipient, mode });
+            await set('read');
+            await set('read');
+            await set('write');
+            await unshare(owner.actor, { uid: dir.uuid, recipient });
+            await unshare(owner.actor, { uid: dir.uuid, recipient });
+
+            const named = {
+                kind: 'user',
+                userId: holder.user.id,
+                username: holder.user.username,
+            };
+            const granted = {
+                entryUid: dir.uuid,
+                issuerUserId: owner.user.id,
+                recipient: named,
+            };
+            expect(seen).toEqual([
+                ['share.granted', { ...granted, mode: 'read', isNew: true }],
+                ['share.granted', { ...granted, mode: 'write', isNew: false }],
+                [
+                    'share.withdrawn',
+                    {
+                        entryUid: dir.uuid,
+                        actorUserId: owner.user.id,
+                        recipient: named,
+                        mode: 'write',
+                    },
+                ],
+            ]);
+        });
+
+        it('names the holder who leaves as the one withdrawing', async () => {
+            const owner = await makeUser();
+            const holder = await makeUser();
+            const file = await makeFile(owner.user);
+            const recipient = { username: holder.user.username };
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient,
+                mode: 'read',
+            });
+            await unshare(holder.actor, { uid: file.uuid, recipient });
+            expect(seen.at(-1)).toMatchObject([
+                'share.withdrawn',
+                { actorUserId: holder.user.id, mode: 'read' },
+            ]);
+        });
+
+        it('announces an invite, its cancellation, and the grant a claim makes', async () => {
+            const owner = await makeUser();
+            const file = await makeFile(owner.user);
+            const email = `${uuidv4()}@test.local`;
+            const invite = () =>
+                share(owner.actor, {
+                    uid: file.uuid,
+                    recipient: { email },
+                    mode: 'read',
+                });
+            const { uid } = await invite();
+            await server.services.share.revokeSharedByMe(owner.actor, uid);
+            await invite();
+            const holder = await makeUser();
+            await server.services.share.claimPendingShares(
+                holder.user.id,
+                email,
+            );
+            expect(seen.map(([key, d]) => [key, d.recipient])).toMatchObject([
+                ['share.granted', { kind: 'email', email }],
+                ['share.withdrawn', { kind: 'email', email }],
+                ['share.granted', { kind: 'email', email }],
+                ['share.granted', { kind: 'user', userId: holder.user.id }],
+            ]);
+        });
+
+        it('announces anyone-with-the-link access', async () => {
+            const owner = await makeUser();
+            const file = await makeFile(owner.user);
+            vi.spyOn(
+                server.services.metering,
+                'getActorSubscription',
+            ).mockResolvedValue({ id: 'paid-plan' } as never);
+            const recipient = { anyone: true };
+            const { uid } = await share(owner.actor, {
+                uid: file.uuid,
+                recipient,
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient,
+                mode: 'write',
+            });
+            await server.services.share.revokeSharedByMe(owner.actor, uid);
+            expect(
+                seen.map(([key, d]) => [key, d.recipient, d.mode, d.isNew]),
+            ).toEqual([
+                ['share.granted', { kind: 'anyone' }, 'read', true],
+                ['share.granted', { kind: 'anyone' }, 'write', false],
+                ['share.withdrawn', { kind: 'anyone' }, 'write', undefined],
+            ]);
+        });
+
+        it('shares even when a listener fails', async () => {
+            const broken = () => {
+                throw new Error('listener');
+            };
+            server.clients.event.on('share.granted', broken);
+            try {
+                const owner = await makeUser();
+                const holder = await makeUser();
+                const file = await makeFile(owner.user);
+                await share(owner.actor, {
+                    uid: file.uuid,
+                    recipient: { email: holder.email },
+                    mode: 'read',
+                });
+                expect(await canRead(holder.actor, file.path)).toBe(true);
+            } finally {
+                server.clients.event.off('share.granted', broken);
+            }
+        });
+    });
 
     it('grants access and indexes the share', async () => {
         const owner = await makeUser();

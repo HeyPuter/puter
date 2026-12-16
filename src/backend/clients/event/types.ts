@@ -37,6 +37,15 @@ type GuiEvent<R = Record<string, unknown>> = {
 // The entry arrives under several aliases, for handlers of any vintage.
 type FsCreateEvent = { node: FSEntry; entry: FSEntry; uid: string };
 
+/** Who a file or folder was shared with, in whichever way they were named. */
+export type ShareEventRecipient =
+    | { kind: 'user'; userId: number; username: string }
+    | { kind: 'team'; teamUid: string; name: string | null }
+    /** An invite to an address with no confirmed account. */
+    | { kind: 'email'; email: string }
+    /** Anyone with the link. */
+    | { kind: 'anyone' };
+
 /** Accounts by id, and session or access token ids. */
 export type AuthForget = { userIds?: number[]; credentialIds?: string[] };
 
@@ -656,6 +665,19 @@ export type EventMap = {
         old_email: string | null;
         new_email: string;
     };
+    /** `viaRecovery`: set from a recovery link, by someone not signed in. */
+    'user.password-changed': { userId: number; viaRecovery: boolean };
+    'user.2fa-changed': { userId: number; enabled: boolean };
+    /**
+     * An access token the account made for itself. Those an app or another
+     * token makes are not announced.
+     */
+    'user.access-token-created': {
+        userId: number;
+        label: string | null;
+        fullAccess: boolean;
+    };
+    'user.access-token-revoked': { userId: number; label: string | null };
     /** An account was suspended, or its suspension lifted. Local events. */
     'user.suspended': { userId: number };
     'user.unsuspended': { userId: number };
@@ -753,6 +775,25 @@ export type EventMap = {
         fromUserId?: number;
     };
     'fs.remove.node': { node: FSEntry; entry: FSEntry; target: FSEntry };
+    /**
+     * What a delete was asked for, once per call; `fs.remove.node` names each
+     * entry that went with it. `contentsOnly`: the folder was emptied and is
+     * still there. Not emitted for a removal nobody asked for.
+     */
+    'fs.remove.root': {
+        node: FSEntry;
+        entry: FSEntry;
+        uid: string;
+        contentsOnly: boolean;
+    };
+    /** What a copy was asked for, once per call, as `fs.remove.root` is. */
+    'fs.copy.root': { source: FSEntry; copy: FSEntry };
+    /**
+     * A file's contents are about to be served to whoever asked for them. A
+     * ranged read emits one per request. Reads the server makes for itself, and
+     * hosted sites, emit none.
+     */
+    'fs.read.file': { node: FSEntry; entry: FSEntry; uid: string };
     'fs.write.file': { node: FSEntry; entry: FSEntry; target: FSEntry };
     /** A new entry, one key per flavor; `fs.write.file` is the overwrite. */
     'fs.create.file': FsCreateEvent;
@@ -782,6 +823,32 @@ export type EventMap = {
      * add to `extra` after your own awaits, never `extra += await x`.
      */
     'storage.quota.bonus': { userId: number; userUuid?: string; extra: number };
+
+    // ---- Sharing ----
+    /**
+     * Access was given or its mode changed, once per call. With `isNew` false,
+     * the recipient already had some access from this issuer. An invite emits
+     * again for the account that claims it.
+     */
+    'share.granted': {
+        entry: FSEntry;
+        issuerUserId: number;
+        recipient: ShareEventRecipient;
+        mode: string;
+        isNew: boolean;
+    };
+    /**
+     * Access was taken back, once per call, whatever else was withdrawn with
+     * it. Deleting or handing over the item emits none.
+     */
+    'share.withdrawn': {
+        entry: FSEntry;
+        /** Who took it back: not always who gave it. */
+        actorUserId: number;
+        recipient: ShareEventRecipient;
+        /** Null when unknown, or when several modes were withdrawn. */
+        mode: string | null;
+    };
 
     // ---- Key-value ----
     /**
