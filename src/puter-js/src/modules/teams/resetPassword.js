@@ -2,7 +2,7 @@ import { req, requireSegment } from './lib/req.js';
 
 /**
  * Issues a new temporary password for an account the team owns, ending its
- * sessions. Owner account only. 2FA is left alone — a reset does not clear it.
+ * sessions. The team's owner or an admin only. 2FA is left alone — a reset does not clear it.
  *
  * Unlike `resendActivation()`, this works on a live account, which is what makes
  * it the one route from a team to a member's data. What bounds it is the

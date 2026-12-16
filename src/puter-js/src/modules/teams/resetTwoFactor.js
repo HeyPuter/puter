@@ -2,7 +2,7 @@ import { req, requireSegment } from './lib/req.js';
 
 /**
  * Clears two-factor authentication on an account the team owns, so the member
- * can enrol again from a device they still have. Owner account only.
+ * can enrol again from a device they still have. The team's owner or an admin only.
  *
  * Deliberately separate from `resetPassword()`, which leaves 2FA alone so that
  * a password reset by itself is not a takeover. Together they are — which is

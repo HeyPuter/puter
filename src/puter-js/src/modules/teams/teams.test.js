@@ -15,6 +15,7 @@ const TEAM_ROW = {
     name: 'Acme',
     handle: 'acme',
     is_owner: true,
+    role: 'owner',
     created_at: '2026-01-01T00:00:00Z',
 };
 
@@ -23,6 +24,7 @@ const TEAM = {
     name: 'Acme',
     handle: 'acme',
     isOwner: true,
+    role: 'owner',
     directoryEnabled: false,
     require2fa: false,
     createdAt: '2026-01-01T00:00:00Z',
@@ -294,6 +296,19 @@ describe('members', () => {
         });
         await expect(teams.disableMember('t-1', 'bob')).resolves.toBeUndefined();
         await expect(teams.enableMember('t-1', 'bob')).resolves.toBeUndefined();
+    });
+
+    it('gives and takes the admin role', async () => {
+        const bodies = [];
+        routes({
+            'PUT /teams/t-1/members/bob/role': ({ body }) => {
+                bodies.push(body);
+                return { username: 'bob', role: body.role ?? 'member' };
+            },
+        });
+        await expect(teams.setMemberRole('t-1', 'bob', 'admin')).resolves.toBeUndefined();
+        await expect(teams.setMemberRole('t-1', 'bob', null)).resolves.toBeUndefined();
+        expect(bodies).toEqual([{ role: 'admin' }, { role: null }]);
     });
 
     it('refuses a blank username without making a request', async () => {

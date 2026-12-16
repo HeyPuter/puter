@@ -16,6 +16,7 @@ import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
+import { setMemberRole } from './setMemberRole.js';
 import { update } from './update.js';
 
 /** @typedef {import('../../index.js').Puter} Puter */
@@ -26,7 +27,7 @@ import { update } from './update.js';
 const METHODS = [
     'create', 'list', 'get', 'update', 'delete',
     'listMembers', 'createMember', 'resendActivation',
-    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount',
+    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount', 'setMemberRole',
     'listAudit', 'listOwnAudit', 'listDirectory', 'reportActivity',
 ];
 
@@ -64,6 +65,7 @@ export class TeamsModule extends PuterModule {
     resetPassword = resetPassword;
     resetTwoFactor = resetTwoFactor;
     deleteMemberAccount = deleteMemberAccount;
+    setMemberRole = setMemberRole;
 
     listAudit = listAudit;
     listOwnAudit = listOwnAudit;
@@ -96,7 +98,7 @@ export class TeamsModule extends PuterModule {
  *     | 'create' | 'get' | 'update' | 'delete'
  *     | 'createMember' | 'resendActivation'
  *     | 'disableMember' | 'enableMember' | 'resetPassword' | 'resetTwoFactor'
- *     | 'deleteMemberAccount'
+ *     | 'deleteMemberAccount' | 'setMemberRole'
  *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
  * >} TeamsConstructor
  */

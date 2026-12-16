@@ -221,7 +221,11 @@ describe('buildUserDetails lookups', () => {
         expect(details.oidc_revalidate_url).toContain(
             '/auth/oidc/google/start?flow=revalidate',
         );
-        expect(details.team).toEqual({ uid: 'team-1', name: 'Team One' });
+        expect(details.team).toEqual({
+            uid: 'team-1',
+            name: 'Team One',
+            role: 'member',
+        });
     });
 
     it('keeps each failure to its own part, warning in payload order', async () => {
@@ -318,11 +322,16 @@ describe('the team a seat belongs to', () => {
         installSeatStub(server as never, [user.id], {
             teamUid: 'team-xyz',
             teamName: 'Acme Corp',
+            role: 'admin',
         });
         (deps().config as { teams_enabled?: boolean }).teams_enabled = true;
 
         const details = await buildUserDetails(user, deps(), { isUser: true });
-        expect(details.team).toEqual({ uid: 'team-xyz', name: 'Acme Corp' });
+        expect(details.team).toEqual({
+            uid: 'team-xyz',
+            name: 'Acme Corp',
+            role: 'admin',
+        });
     });
 
     it('withholds it from an app actor', async () => {

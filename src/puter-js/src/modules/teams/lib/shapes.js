@@ -16,6 +16,7 @@ export function toTeam (row) {
         name: /** @type {string | null} */ (row.name ?? null),
         handle: /** @type {string | null} */ (row.handle ?? null),
         isOwner: row.is_owner === true,
+        role: /** @type {import('../types.js').TeamMemberRole} */ (row.role),
         directoryEnabled: row.directory_enabled === true,
         require2fa: row.require_2fa === true,
         createdAt: /** @type {string} */ (row.created_at),
@@ -40,12 +41,13 @@ export function toDirectoryEntry (row) {
 export function toMember (row) {
     return {
         username: /** @type {string} */ (row.username),
-        // Account context only; an app's row carries neither field.
+        // Account context only; an app's row carries none of these.
         ...(typeof row.org_owned === 'boolean' ? { orgOwned: row.org_owned } : {}),
+        ...(typeof row.role === 'string' ? { role: /** @type {import('../types.js').TeamMemberRole} */ (row.role) } : {}),
         ...(typeof row.created_at === 'string' ? { createdAt: row.created_at } : {}),
-        // Owners only, and what billing keys a seat's plan on.
+        // Managers only, and what billing keys a seat's plan on.
         ...(typeof row.uuid === 'string' ? { uuid: row.uuid } : {}),
-        // Owners only; true until the account sets its own password.
+        // Managers only; true until the account sets its own password.
         ...(typeof row.password_pending === 'boolean' ? { passwordPending: row.password_pending } : {}),
     };
 }

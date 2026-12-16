@@ -33,7 +33,7 @@ const needsTeams = (
  */
 const tag = () => Math.random().toString(36).slice(2, 8);
 
-type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean };
+type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean; role: string };
 
 const makeTeam = async (t: TestContext, label: string): Promise<Team> =>
     (await t.puter.teams.create({ name: `Teams Suite ${label}`, handle: `ts-${label}-${tag()}` })) as Team;
@@ -44,6 +44,7 @@ export default suite('teams', needsTeams({
         t.assert.ok(typeof team.uid === 'string' && team.uid.length > 0, 'uid should be set');
         t.assert.equal(team.name, 'Teams Suite create');
         t.assert.equal(team.isOwner, true);
+        t.assert.equal(team.role, 'owner');
     },
 
     'create without a handle leaves it null': async (t) => {
@@ -268,6 +269,22 @@ export default suite('teams', needsTeams({
 
         await t.puter.teams.disableMember(team.uid, username);
         await t.puter.teams.enableMember(team.uid, username);
+    },
+
+    'the owner gives and takes the admin role': async (t) => {
+        const team = await makeTeam(t, 'role');
+        const username = `tsr${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const roleOf = async () => {
+            const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; role: string }>;
+            return members.find((m) => m.username === username)?.role;
+        };
+
+        t.assert.equal(await roleOf(), 'member');
+        await t.puter.teams.setMemberRole(team.uid, username, 'admin');
+        t.assert.equal(await roleOf(), 'admin');
+        await t.puter.teams.setMemberRole(team.uid, username, null);
+        t.assert.equal(await roleOf(), 'member');
     },
 
     'deleting a member is refused until it is disabled': async (t) => {

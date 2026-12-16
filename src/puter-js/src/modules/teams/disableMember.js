@@ -1,8 +1,8 @@
 import { req, requireSegment } from './lib/req.js';
 
 /**
- * Suspends an account the team owns, ending its sessions. Owner account
- * only, and reversible with `enableMember()`.
+ * Suspends an account the team owns, ending its sessions. The team's owner
+ * or an admin only, and reversible with `enableMember()`.
  *
  * A disabled account no longer costs a per-account charge, but the team is
  * still billed for the bytes it holds.

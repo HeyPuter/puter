@@ -2,7 +2,7 @@ import { PuterJSError } from '../../lib/PuterJSError.js';
 import { req, requireSegment } from './lib/req.js';
 
 /**
- * Provisions a new account owned by the team. Owner account only.
+ * Provisions a new account owned by the team. The team's owner or an admin only.
  *
  * There is no role: the owner account is the sole administrator and every
  * provisioned account is an ordinary member.

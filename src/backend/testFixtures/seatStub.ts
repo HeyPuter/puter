@@ -21,6 +21,7 @@ import { onTestFinished } from 'vitest';
 
 import type {
     OrgSeatRow,
+    TeamRole,
     TeamServiceContract,
     TeamStoreContract,
 } from '../core/teams.js';
@@ -35,6 +36,7 @@ export interface SeatStubOptions {
     require2fa?: boolean;
     teamUid?: string;
     teamName?: string | null;
+    role?: TeamRole;
     /** What `releaseUnconfirmedSeatEmail` reports back. */
     released?: boolean;
     /** Called with the id the signup path asked to release. */
@@ -69,7 +71,7 @@ export const installSeatStub = (
                   team_name: opts.teamName ?? 'Acme',
                   owner_user_id: 0,
                   require_2fa: opts.require2fa ? 1 : 0,
-                  role: null,
+                  role: opts.role ?? null,
               } as OrgSeatRow)
             : null;
 
