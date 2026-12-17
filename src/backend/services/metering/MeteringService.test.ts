@@ -542,6 +542,76 @@ describe('MeteringService', () => {
             expect(policy.id).toBe('custom-default');
         });
 
+        describe('a default plan with minimums', () => {
+            const atLeast = {
+                monthUsageAllowance: toMicroCents(100),
+                storageBytes: 1024 ** 4,
+            };
+            const policyOf = async (
+                plan: Parameters<typeof target.registerPolicy>[0],
+                { bought = false } = {},
+            ) => {
+                target.registerPolicy(plan);
+                target.registerDefaultSubscriptionResolver(async () => ({
+                    id: bought ? DEFAULT_FREE_SUBSCRIPTION : plan.id,
+                    atLeast,
+                }));
+                if (bought)
+                    target.registerSubscriptionResolver(async () => plan.id);
+                return target.getActorSubscription(actor);
+            };
+            const plan = (id: string, dollars: number, rest = {}) =>
+                ({
+                    id,
+                    monthUsageAllowance: toMicroCents(dollars),
+                    monthlyStorageAllowance: 1024,
+                    ...rest,
+                }) as Parameters<typeof target.registerPolicy>[0];
+
+            it('raises its own allowance, which the budget is counted from', async () => {
+                expect(await policyOf(plan('least-default', 5))).toMatchObject({
+                    id: 'least-default',
+                    monthUsageAllowance: atLeast.monthUsageAllowance,
+                    atLeast,
+                });
+                expect(
+                    (await target.getAllowedUsage(actor)).monthUsageAllowance,
+                ).toBe(toMicroCents(100));
+            });
+
+            it('raises a bought plan that gives less, and keeps it bought', async () => {
+                expect(
+                    await policyOf(plan('least-small', 9), { bought: true }),
+                ).toMatchObject({
+                    id: 'least-small',
+                    monthUsageAllowance: toMicroCents(100),
+                });
+                expect(
+                    (await target.getActorSubscriptionStatus(actor)).paid,
+                ).toBe(true);
+            });
+
+            it('leaves a bought plan that gives more', async () => {
+                const policy = await policyOf(plan('least-big', 200), {
+                    bought: true,
+                });
+                expect(policy.monthUsageAllowance).toBe(toMicroCents(200));
+            });
+
+            it('gives nothing to a plan without allowance, and no limit to an unmetered one', async () => {
+                const none = await policyOf(
+                    plan('least-none', 0, { noAllowance: true }),
+                );
+                expect(none.monthUsageAllowance).toBe(0);
+                expect(none.atLeast).toBeUndefined();
+                target.invalidateActorSubscription(actor.user.uuid!);
+                const unmetered = await policyOf(plan('least-unmetered', 0), {
+                    bought: true,
+                });
+                expect(unmetered.monthUsageAllowance).toBe(0);
+            });
+        });
+
         // A resolver can name a policy nobody registered — an extension that
         // failed to load, or a plan renamed on one side only. Every caller
         // reads fields straight off the result, so handing back a policy is
@@ -907,7 +977,7 @@ describe('MeteringService', () => {
                 }),
             ],
         ] as const) {
-            it(`keeps an explicit plan resolved when a default ${label}`, async () => {
+            it(`keeps an explicit plan, but asks again soon, when a default ${label}`, async () => {
                 target.registerPolicy({
                     id: 'status-default',
                     monthUsageAllowance: toMicroCents(1),
@@ -932,10 +1002,11 @@ describe('MeteringService', () => {
                     paid: true,
                     provisional: false,
                 });
+                // The default may have guaranteed more than the plan gives.
                 await pastFallbackWindow(async () => {
                     await target.getActorSubscription(actor);
                 });
-                expect(explicit).toHaveBeenCalledTimes(1);
+                expect(explicit).toHaveBeenCalledTimes(2);
             });
         }
 

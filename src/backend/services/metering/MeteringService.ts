@@ -78,7 +78,17 @@ type SubscriptionPolicy = (typeof SUB_POLICIES)[number] & {
     free?: boolean;
     /** Grants no allowance; without it, an allowance of 0 means unmetered. */
     noAllowance?: boolean;
+    /** What a default plan's resolver guaranteed this actor. */
+    atLeast?: SubscriptionMinimums;
 };
+
+/** What an actor gets even if the plan that applies to them gives less. */
+export interface SubscriptionMinimums {
+    /** In microcents. */
+    monthUsageAllowance?: number;
+    /** In bytes, the base quota included. */
+    storageBytes?: number;
+}
 
 /** What `getActorSubscriptionStatus` answers. */
 export interface ActorSubscriptionStatus {
@@ -89,10 +99,18 @@ export interface ActorSubscriptionStatus {
     provisional: boolean;
 }
 
-/** A `provisional` answer wins but is cached only for the fallback window. */
+/**
+ * A `provisional` answer wins but is cached only for the fallback window.
+ * `atLeast` counts only from a default resolver, and then also applies to a
+ * plan the actor bought.
+ */
 export type SubscriptionAnswer =
     | string
-    | { id: string | null; provisional: boolean }
+    | {
+          id: string | null;
+          provisional?: boolean;
+          atLeast?: SubscriptionMinimums;
+      }
     | null
     | undefined;
 
@@ -101,7 +119,11 @@ export type SubscriptionResolver = (
 ) => Promise<SubscriptionAnswer> | SubscriptionAnswer;
 
 type ResolverOutcome =
-    | { id: string | null | undefined; provisional?: boolean }
+    | {
+          id: string | null | undefined;
+          provisional?: boolean;
+          atLeast?: SubscriptionMinimums;
+      }
     | { error: unknown };
 
 /** One usage type's amount, pre-aggregated across one call. */
@@ -2736,8 +2758,10 @@ export class MeteringService extends PuterService {
 
         // A concurrent miss may have cached a clean answer meanwhile; keep it.
         const stillFresh = this.subscriptionCache.get(uuid);
+        const readAgainSoon =
+            resolved.lookupFailed || resolved.minimumsUnknown === true;
         if (
-            resolved.lookupFailed &&
+            readAgainSoon &&
             stillFresh &&
             stillFresh.expiresAt > now &&
             !stillFresh.lookupFailed
@@ -2750,7 +2774,7 @@ export class MeteringService extends PuterService {
 
         const expiresAt =
             now +
-            (resolved.lookupFailed
+            (readAgainSoon
                 ? MeteringService.SUBSCRIPTION_FALLBACK_CACHE_MS
                 : MeteringService.SUBSCRIPTION_CACHE_MS);
         // A lookup that overlapped an invalidation may have read the old plan.
@@ -2769,10 +2793,15 @@ export class MeteringService extends PuterService {
         };
     }
 
-    /** `lookupFailed`: the applied side failed, or the allowance read did. */
+    /**
+     * `lookupFailed`: the applied side failed, or the allowance read did.
+     * `minimumsUnknown`: the plan is right, but a failed default may have
+     * raised its amounts.
+     */
     async #resolveActorSubscription(actor: Actor): Promise<{
         policy: SubscriptionPolicy;
         lookupFailed: boolean;
+        minimumsUnknown?: boolean;
         fromDefault: boolean;
     }> {
         const fallbackDefault = this.config.unlimitedMetering
@@ -2823,8 +2852,12 @@ export class MeteringService extends PuterService {
                 policy,
             );
             return {
-                policy: withAllowance.policy,
+                policy: MeteringService.#withMinimums(
+                    withAllowance.policy,
+                    defaults.atLeast,
+                ),
                 lookupFailed: resolverFailed || withAllowance.failed,
+                minimumsUnknown: defaults.failed,
                 fromDefault,
             };
         }
@@ -2838,6 +2871,26 @@ export class MeteringService extends PuterService {
             lookupFailed: resolverFailed,
             fromDefault,
         };
+    }
+
+    /** A plan that grants nothing or never runs out is left as it is. */
+    static #withMinimums(
+        policy: SubscriptionPolicy,
+        atLeast: SubscriptionMinimums | undefined,
+    ): SubscriptionPolicy {
+        if (!atLeast || policy.noAllowance) return policy;
+        return {
+            ...policy,
+            atLeast,
+            ...(MeteringService.isUnmetered(policy)
+                ? {}
+                : {
+                      monthUsageAllowance: Math.max(
+                          policy.monthUsageAllowance,
+                          atLeast.monthUsageAllowance ?? 0,
+                      ),
+                  }),
+        } as SubscriptionPolicy;
     }
 
     /**
@@ -3342,7 +3395,7 @@ export class MeteringService extends PuterService {
                 const answer = await resolver(actor);
                 if (typeof answer === 'string') return { id: answer };
                 if (!answer) return { id: null };
-                return { id: answer.id, provisional: answer.provisional };
+                return answer;
             } catch (error) {
                 return { error };
             }
@@ -3350,9 +3403,11 @@ export class MeteringService extends PuterService {
     }
 
     /** First answer; `failed` if one up to it threw or was provisional. */
-    private async firstResolver(
-        pending: Promise<ResolverOutcome>[],
-    ): Promise<{ id: string | null; failed: boolean }> {
+    private async firstResolver(pending: Promise<ResolverOutcome>[]): Promise<{
+        id: string | null;
+        failed: boolean;
+        atLeast?: SubscriptionMinimums;
+    }> {
         let failed = false;
         for (const next of pending) {
             const outcome = await next;
@@ -3363,7 +3418,8 @@ export class MeteringService extends PuterService {
                     '[metering] subscription resolver failed',
                     outcome.error,
                 );
-            } else if (outcome.id) return { id: outcome.id, failed };
+            } else if (outcome.id)
+                return { id: outcome.id, failed, atLeast: outcome.atLeast };
         }
         return { id: null, failed };
     }
