@@ -361,6 +361,7 @@ describe('reusablePopupUser', () => {
             'requires_phone_verification',
             'requires_card_verification',
             'requires_password_change',
+            'requires2faSetup',
         ] ) {
             const gated = { ...early, user: { ...early.user, [flag]: true } };
             expect(reusablePopupUser(gated, session)).toBe(false);

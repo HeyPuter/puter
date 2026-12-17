@@ -105,9 +105,10 @@ export const savedAccountSession = async ({ hostUser, savedUsers, hostOrigin, ap
         ]);
         if ( !user || !appCheck.ok ) return null;
         const relationship = await appCheck.json();
-        // Its boot would ask for a password change, which authenticates with
-        // the session cookie, and that cookie is the active account's.
-        if ( user.requires_password_change ) return null;
+        // Its boot would ask for a password change or 2FA setup, which
+        // authenticate with the session cookie, and that cookie is the active
+        // account's.
+        if ( user.requires_password_change || user.requires2faSetup ) return null;
         if ( relationship?.authenticated !== true ) return null;
         return { token, user, relationship };
     } catch {

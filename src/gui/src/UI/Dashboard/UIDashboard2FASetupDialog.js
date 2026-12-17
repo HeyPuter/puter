@@ -57,9 +57,10 @@ const extractSecret = (url) => {
  * @param {object} [opts]
  * @param {jQuery} [opts.$container] Where the overlay mounts; defaults to body.
  * @param {HTMLElement} [opts.returnFocusTo] Where focus goes on close.
+ * @param {boolean} [opts.aboveWindows] Stack over every window.
  * @returns {Promise<boolean>} Whether 2FA was enabled before the dialog closed.
  */
-export default function UIDashboard2FASetupDialog ({ $container, returnFocusTo } = {}) {
+export default function UIDashboard2FASetupDialog ({ $container, returnFocusTo, aboveWindows } = {}) {
     const id = `dashboard-tfa-${window.uuidv4?.() ?? Date.now()}`;
     const oidc_only = !! window.user?.oidc_only;
 
@@ -160,7 +161,7 @@ export default function UIDashboard2FASetupDialog ({ $container, returnFocusTo }
         // outside the card doesn't close them; while a request is out, only
         // the ✕ does. Closed while a code is being checked, the result waits
         // for the server's answer.
-        const { $dialog, close, isClosed } = mountDashboardOverlay({
+        const { $overlay, $dialog, close, isClosed } = mountDashboardOverlay({
             html: h,
             $container,
             returnFocusTo,
@@ -172,6 +173,7 @@ export default function UIDashboard2FASetupDialog ({ $container, returnFocusTo }
                 if ( ! is_verifying ) resolve(setup_succeeded);
             },
         });
+        if ( aboveWindows ) $overlay.addClass('dashboard-dialog-above-windows');
         const el_dialog = $dialog.get(0);
         const $password = $dialog.find('.dashboard-form-input[name="password"]');
         const $identity_status = $dialog.find('.tfa-identity-status');

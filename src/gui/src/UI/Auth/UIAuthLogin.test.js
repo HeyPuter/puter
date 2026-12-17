@@ -25,6 +25,7 @@ const gates = vi.hoisted(() => ({ email: vi.fn(), phone: vi.fn(), card: vi.fn() 
 vi.mock('../UIWindowEmailConfirmationRequired.js', () => ({ default: gates.email }));
 vi.mock('../UIWindowPhoneVerificationRequired.js', () => ({ default: gates.phone }));
 vi.mock('../UIWindowCardVerificationRequired.js', () => ({ default: gates.card }));
+vi.mock('../Dashboard/UITwoFactorRequired.js', () => ({ default: vi.fn() }));
 
 const { activeAuthFlow } = await import('./authFlow.js');
 const { default: UIAuthLogin, loginErrorMessage, loginRequestBody } = await import('./UIAuthLogin.js');

@@ -24,6 +24,7 @@ import { reply, resetAuthGlobals, screen } from './authTestSetup.js';
 vi.mock('../UIWindowEmailConfirmationRequired.js', () => ({ default: vi.fn() }));
 vi.mock('../UIWindowPhoneVerificationRequired.js', () => ({ default: vi.fn() }));
 vi.mock('../UIWindowCardVerificationRequired.js', () => ({ default: vi.fn() }));
+vi.mock('../Dashboard/UITwoFactorRequired.js', () => ({ default: vi.fn() }));
 
 const { activeAuthFlow } = await import('./authFlow.js');
 const { default: UIAuthAccountPicker } = await import('./UIAuthAccountPicker.js');
