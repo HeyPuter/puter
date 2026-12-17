@@ -35,6 +35,7 @@ import {
     type SystemKVStore,
 } from '../systemKv/SystemKVStore.ts';
 import {
+    BASE_TTL_MS,
     bucketTag,
     chunkAmounts,
     flattenAmounts,
@@ -861,7 +862,7 @@ describe('MeteringBufferStore', () => {
                     // Nothing read mid-write is kept as the base.
                     expect(
                         await server.clients.redis.exists(
-                            `meter:b:{${bucketTag(key)}}:${key}`,
+                            `meter:base:{${bucketTag(key)}}:${key}`,
                         ),
                     ).toBe(0);
                 } finally {
@@ -1757,6 +1758,31 @@ describe('MeteringBufferStore', () => {
             ).toBe(0);
         });
 
+        it('keeps a base only briefly, so writes from another region reach reads here', async () => {
+            const tag = bucketTag(key);
+            const base = `meter:base:{${tag}}:${key}`;
+            const baseSeq = `meter:baseq:{${tag}}:${key}`;
+
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            await target.incr({ key, pathAndAmountMap: { total: 5 } });
+            const seeded = await server.clients.redis.pttl(base);
+            expect(seeded).toBeGreaterThan(0);
+            expect(seeded).toBeLessThanOrEqual(BASE_TTL_MS);
+
+            await target.flushCycle();
+            for (const slot of [base, baseSeq]) {
+                const ttl = await server.clients.redis.pttl(slot);
+                expect(ttl).toBeGreaterThan(0);
+                expect(ttl).toBeLessThanOrEqual(BASE_TTL_MS);
+            }
+
+            // Another region's settle, replicated into this region's store.
+            await kv.incr({ key, pathAndAmountMap: { total: 100 } });
+            await server.clients.redis.del(base, baseSeq);
+            const { res } = await target.get({ key });
+            expect((res as { total: number }).total).toBe(115);
+        });
+
         it('maintains the base from what the store returned', async () => {
             await target.incr({ key, pathAndAmountMap: { total: 10 } });
             await target.flushCycle();
@@ -1764,7 +1790,7 @@ describe('MeteringBufferStore', () => {
             const tag = bucketTag(key);
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${tag}}:${key}`,
+                    `meter:base:{${tag}}:${key}`,
                     'total',
                 ),
             ).toBe('10');
@@ -1775,7 +1801,7 @@ describe('MeteringBufferStore', () => {
             await target.flushCycle();
 
             const tag = bucketTag(key);
-            const base = `meter:b:{${tag}}:${key}`;
+            const base = `meter:base:{${tag}}:${key}`;
             // A claim another deployment left behind, re-driven here: its
             // amounts reach the store, so the base takes what came back.
             await server.clients.redis.hset(
@@ -1800,11 +1826,11 @@ describe('MeteringBufferStore', () => {
             await target.flushCycle();
 
             const tag = bucketTag(key);
-            const base = `meter:b:{${tag}}:${key}`;
+            const base = `meter:base:{${tag}}:${key}`;
             // Stand in for a settle that finished later: this one's view of the
             // store is the older of the two however large its total is.
             await server.clients.redis.set(
-                `meter:bq:{${tag}}:${key}`,
+                `meter:baseq:{${tag}}:${key}`,
                 '1000000000',
             );
 
@@ -1829,7 +1855,7 @@ describe('MeteringBufferStore', () => {
             const tag = bucketTag(key);
             // Stand in for a cached view that no longer matches the record.
             await server.clients.redis.hset(
-                `meter:b:{${tag}}:${key}`,
+                `meter:base:{${tag}}:${key}`,
                 'total',
                 '999',
             );
@@ -2092,7 +2118,7 @@ describe('MeteringBufferStore', () => {
             ).toEqual({});
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${tag}}:${key}`,
+                    `meter:base:{${tag}}:${key}`,
                     'total',
                 ),
             ).toBe('40');
@@ -2859,13 +2885,13 @@ describe('MeteringBufferStore', () => {
 
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${bucketTag(august)}}:${august}`,
+                    `meter:base:{${bucketTag(august)}}:${august}`,
                     'total',
                 ),
             ).toBe('10');
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${bucketTag(september)}}:${september}`,
+                    `meter:base:{${bucketTag(september)}}:${september}`,
                     'total',
                 ),
             ).toBe('1');
