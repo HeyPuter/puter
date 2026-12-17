@@ -56,6 +56,27 @@ describe('UIDashboardDialog', () => {
         expect(overlay().map((_, el) => $(el).hasClass('dashboard-dialog-above-windows')).get()).toEqual([false, true]);
     });
 
+    it('leaves only its buttons as ways out when not dismissible', async () => {
+        let answer = 'none';
+        UIDashboardDialog({
+            title: 'T',
+            message: 'm',
+            dismissible: false,
+            buttons: [{ label: 'Out', value: 'out' }, { label: 'Go', value: 'go', type: 'primary' }],
+        }).then((value) => { answer = value; });
+        await tick();
+        expect($('.dashboard-dialog-close')).toHaveLength(0);
+        expect(document.activeElement.textContent).toBe('Go');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        overlay().trigger($.Event('mousedown', { target: overlay().get(0), detail: 1 }));
+        overlay().trigger($.Event('click', { target: overlay().get(0) }));
+        await tick();
+        expect(answer).toBe('none');
+        $('.dashboard-dialog-btn').first().trigger('click');
+        await tick();
+        expect(answer).toBe('out');
+    });
+
     it('resolves with the pressed button value', async () => {
         const p = UIDashboardDialog({
             message: 'm',

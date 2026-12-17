@@ -10,11 +10,13 @@
 import UIWindowEmailConfirmationRequired from '../UI/UIWindowEmailConfirmationRequired.js';
 import UIWindowPhoneVerificationRequired from '../UI/UIWindowPhoneVerificationRequired.js';
 import UIWindowCardVerificationRequired from '../UI/UIWindowCardVerificationRequired.js';
+import UITwoFactorRequired from '../UI/Dashboard/UITwoFactorRequired.js';
 
 const gate_windows = {
     phone_verification_required: UIWindowPhoneVerificationRequired,
     email_confirmation_required: UIWindowEmailConfirmationRequired,
     card_verification_required: UIWindowCardVerificationRequired,
+    two_factor_required: UITwoFactorRequired,
 };
 
 // Single-flight: while a gate window is open, every caller awaits the same
@@ -84,6 +86,9 @@ export async function openVerificationGateWindow (code, { factors } = {}) {
                 const is_verified = await UIWindowVerificationGate(window_options);
                 if ( is_verified ) {
                     await window.refresh_user_data(window.auth_token);
+                    // The server refuses the socket too, and socket.io doesn't
+                    // retry a refusal by itself.
+                    if ( window.socket && ! window.socket.connected ) window.socket.connect();
                 }
                 return Boolean(is_verified);
             } catch (e) {

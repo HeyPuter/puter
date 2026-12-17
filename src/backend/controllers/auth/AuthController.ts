@@ -5462,7 +5462,7 @@ if (window.opener) {
         const {
             guiToken: gui_token,
             user,
-            orgSeat,
+            standing,
         } = await startWebSession(
             req,
             res,
@@ -5494,7 +5494,7 @@ if (window.opener) {
                 stores: this.stores,
                 services: this.services,
             },
-            { isUser: true, orgSeat },
+            { isUser: true, standing },
         );
         scrubSensitive(details);
 

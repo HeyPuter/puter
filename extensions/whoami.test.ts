@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express';
-import { installSeatStub } from '@heyputer/backend/testFixtures/seatStub';
+import {
+    installSeatStub,
+    type SeatStubOptions,
+} from '@heyputer/backend/testFixtures/seatStub';
 import type { TeamStanding } from '@heyputer/backend/src/core/teams.js';
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -141,13 +144,14 @@ describe('whoami extension — handleWhoami', () => {
     describe('the address mail is sent as', () => {
         // The handler reads stores through extension.import, which resolves
         // against the containers rather than the server's copy.
-        const stubSeats = (ids: unknown[]) =>
+        const stubSeats = (ids: unknown[], opts?: SeatStubOptions) =>
             installSeatStub(
                 {
                     stores: storesContainers,
                     services: servicesContainers,
                 } as never,
                 ids as number[],
+                opts,
             );
         const teamStore = () =>
             storesContainers.team as NonNullable<typeof storesContainers.team>;
@@ -343,6 +347,16 @@ describe('whoami extension — handleWhoami', () => {
             } finally {
                 check.mockRestore();
             }
+        });
+
+        it('comes from the same read as whether to set up 2FA', async () => {
+            const seat = await seed();
+            stubSeats([seat.id], { require2fa: true });
+            const lookup = vi.spyOn(teamStore(), 'standingOf');
+            const body = await withTeams(() => whoamiAs(userActor(seat)));
+            expect(body).toHaveProperty('senderEmail');
+            expect(body.requires2faSetup).toBe(true);
+            expect(lookup).toHaveBeenCalledTimes(1);
         });
 
         it('is left out when the seat cannot be read', async () => {

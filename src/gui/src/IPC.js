@@ -241,6 +241,7 @@ const ipc_listener = async (event, handled) => {
             email_confirmation_required: (user) => user?.requires_email_confirmation && !user?.email_confirmed,
             phone_verification_required: (user) => user?.requires_phone_verification,
             card_verification_required: (user) => user?.requires_card_verification,
+            two_factor_required: (user) => user?.requires2faSetup,
         };
         const gate_is_on = gate_flags[event.data.code];
         let response = true;

@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import type { OIDCService } from '../services/auth/OIDCService.js';
 import type { SystemKVStore } from '../stores/systemKv/SystemKVStore.js';
-import type { OrgSeatRow, TeamStoreContract } from '../core/teams.js';
+import type { TeamStanding, TeamStoreContract } from '../core/teams.js';
 import type { UserRow } from '../stores/user/UserStore.js';
 import type { IConfig } from '../types.js';
 import {
@@ -37,7 +37,7 @@ export interface UserDetailsDeps {
     clients: CardFallbackClients;
     stores: {
         kv: Pick<SystemKVStore, 'get'>;
-        team?: Pick<TeamStoreContract, 'getOrgSeat'>;
+        team?: Pick<TeamStoreContract, 'standingOf'>;
     };
     services: { oidc: Pick<OIDCService, 'getLinkedProviderForUser'> };
 }
@@ -177,8 +177,8 @@ export async function buildUserDetails(
     deps: UserDetailsDeps,
     opts: {
         isUser: boolean;
-        /** The account's team seat when the caller already started the lookup. */
-        orgSeat?: OrgSeatRow | null | Promise<OrgSeatRow | null | undefined>;
+        /** The account's team standing when the caller already started on it. */
+        standing?: TeamStanding | Promise<TeamStanding | null | undefined>;
     },
 ): Promise<Record<string, unknown>> {
     const { config, clients, stores, services } = deps;
@@ -255,12 +255,10 @@ export async function buildUserDetails(
                   oidc: services.oidc,
               })
             : null;
-    // The team that pays for the account; every seat restriction keys on it.
-    const orgSeat = async () => {
+    const teamStanding = async () => {
         if (!isUser || config.teams_enabled !== true) return null;
         try {
-            if (opts.orgSeat !== undefined) return { seat: await opts.orgSeat };
-            return { seat: await stores.team?.getOrgSeat(user.id) };
+            return await (opts.standing ?? stores.team?.standingOf(user.id));
         } catch (error) {
             return { error };
         }
@@ -269,7 +267,7 @@ export async function buildUserDetails(
     // below in the order the payload has always listed them.
     const [oidcRevalidateUrl, team] = await Promise.all([
         revalidateUrl(),
-        orgSeat(),
+        teamStanding(),
     ]);
 
     if (oidcRevalidateUrl) {
@@ -296,6 +294,7 @@ export async function buildUserDetails(
         if ('error' in team) {
             console.warn('[user-details] team lookup failed:', team.error);
         } else if (team.seat) {
+            // The team that pays for the account; every seat restriction keys on it.
             details.team = {
                 uid: team.seat.team_uid,
                 name: team.seat.team_name ?? null,
@@ -303,6 +302,11 @@ export async function buildUserDetails(
             };
         }
     }
+
+    // A team holds the account to 2FA and it has none: until it does, the
+    // server refuses most of what the client asks for.
+    if (team && 'requires2fa' in team && team.requires2fa && !user.otp_enabled)
+        details.requires2faSetup = true;
 
     const lastActivityTs = toUnixSeconds(user.last_activity_ts);
     if (lastActivityTs !== undefined) {

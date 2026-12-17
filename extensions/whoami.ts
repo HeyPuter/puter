@@ -1,4 +1,5 @@
 import { Context } from '@heyputer/backend/src/core';
+import { isPlainUserActor } from '@heyputer/backend/src/core/actor.js';
 import {
     readTeamLimits,
     readTeamStanding,
@@ -6,6 +7,7 @@ import {
 import type {
     OrgSeatRow,
     TeamPolicy,
+    TeamStanding,
 } from '@heyputer/backend/src/core/teams.js';
 import { storesContainers } from '@heyputer/backend/src/exports.js';
 import { extension } from '@heyputer/backend/src/extensions';
@@ -36,16 +38,16 @@ const APP_VISIBLE_LISTENER_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The account's team seat; null when teams is off, undefined when the read
- * failed.
+ * What the account is to its teams; null when teams is off, undefined when the
+ * read failed.
  */
-const readOrgSeat = async (
+const readStanding = async (
     userId: number,
-): Promise<OrgSeatRow | null | undefined> => {
+): Promise<TeamStanding | null | undefined> => {
     if (extension.config.teams_enabled !== true) return null;
     try {
         if (!stores.team) return undefined;
-        return (await readTeamStanding(userId, stores.team)).seat;
+        return await readTeamStanding(userId, stores.team);
     } catch (error) {
         console.warn('[whoami] team lookup failed:', error);
         return undefined;
@@ -110,7 +112,7 @@ export const handleWhoami = async (
     const emailCheck = isUser
         ? Promise.resolve(true)
         : canReadEmail(actor.user.uuid);
-    const userSeat = isUser ? readOrgSeat(actor.user.id) : null;
+    const userStanding = isUser ? readStanding(actor.user.id) : null;
     // Token auth loaded this request's row already; `hasPassword` marks an
     // actor built from it.
     const user =
@@ -126,21 +128,21 @@ export const handleWhoami = async (
         isUser || user.uuid === actor.user.uuid
             ? emailCheck
             : canReadEmail(user.uuid);
-    const seatRead =
-        userSeat ??
+    const standingRead =
+        userStanding ??
         emailReadable.then((readable) =>
-            readable ? readOrgSeat(user.id) : undefined,
+            readable ? readStanding(user.id) : undefined,
         );
-    const [details, seat] = await Promise.all([
+    const [details, standing] = await Promise.all([
         buildUserDetails(
             user,
             { config: extension.config, clients, stores, services },
-            { isUser, orgSeat: userSeat ?? undefined },
+            { isUser, standing: userStanding ?? undefined },
         ),
-        seatRead,
+        standingRead,
     ]);
-    if (seat !== undefined) {
-        const senderEmail = senderEmailOf(user, seat);
+    if (standing !== undefined) {
+        const senderEmail = senderEmailOf(user, standing?.seat ?? null);
         if (senderEmail) details.senderEmail = senderEmail;
     }
     const teamPolicy = await readOwnPolicy(user.id, isUser);
@@ -162,6 +164,9 @@ export const handleWhoami = async (
         // An app has no business reading the code its user earns credit with.
         delete details.referral_code;
     }
+
+    // Only a session can act on it.
+    if (!isPlainUserActor(actor)) delete details.requires2faSetup;
 
     const app = actor.effectiveApp;
     if (app) {
