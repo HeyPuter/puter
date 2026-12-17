@@ -59,6 +59,7 @@
  * @typedef {Object} TeamDirectoryEntry
  * @property {string} username The colleague's Puter username.
  * @property {string} uuid Their account identifier, stable across a username change.
+ * @property {TeamMemberRole} role What they are in the team.
  */
 
 /**

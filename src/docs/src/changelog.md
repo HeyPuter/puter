@@ -4,6 +4,8 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 16, 2026
 
+- Added [`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/) to get one member of a team, and the `role` field to [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/).
+- Added [`puter.teams.getAppData()`](/Teams/getAppData/), [`puter.teams.setAppData()`](/Teams/setAppData/), and [`puter.teams.deleteAppData()`](/Teams/deleteAppData/). An app can keep one small object for a team, which the app can read for every member.
 - Changed [`puter.auth.signIn()`](/Auth/signIn/) with `attempt_temp_user_creation: true` to show the account picker when the browser is already signed in to Puter. A temporary user is created only when nobody is signed in.
 - Added the `teamPolicy` field to the [`User`](/Objects/user/) object from [`puter.auth.getUser()`](/Auth/getUser/). It says what a team lets an account it created do. Calls that use something the team turned off reject with `team_feature_disabled`, and calls from an app the team doesn't allow reject with `team_app_not_allowed`.
 

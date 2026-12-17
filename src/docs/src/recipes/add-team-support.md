@@ -50,7 +50,7 @@ the same team.
 ## List the users in a team
 
 To get the active users in a team, call
-[`listDirectory()`](/Teams/listDirectory/) with the team's `uid`. Each entry has a `username` and a `uuid`. The `uuid`
+[`listDirectory()`](/Teams/listDirectory/) with the team's `uid`. Each entry has a `username`, a `uuid`, and a `role`. The `uuid`
 stays the same when the user changes their username, so store the `uuid` if
 you save a reference to someone:
 

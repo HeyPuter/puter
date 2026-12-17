@@ -409,13 +409,31 @@ describe('directory', () => {
     it('lists colleagues, mapping the row to the public shape', async () => {
         routes({
             'GET /teams/t-1/directory': {
-                items: [{ username: 'ana', uuid: 'u-1' }, { username: 'bo', uuid: 'u-2' }],
+                items: [
+                    { username: 'ana', uuid: 'u-1', role: 'owner' },
+                    { username: 'bo', uuid: 'u-2', role: 'member', extra: 'dropped' },
+                ],
             },
         });
         await expect(teams.listDirectory('t-1')).resolves.toEqual([
-            { username: 'ana', uuid: 'u-1' },
-            { username: 'bo', uuid: 'u-2' },
+            { username: 'ana', uuid: 'u-1', role: 'owner' },
+            { username: 'bo', uuid: 'u-2', role: 'member' },
         ]);
+    });
+
+    it('gets one colleague by uuid', async () => {
+        const ana = { username: 'ana', uuid: 'u-1', role: 'admin' };
+        routes({
+            'GET /teams/t-1/directory/u-1': ana,
+            'GET /teams/t-1/directory/a%2Fb': () => {
+                throw Object.assign(new Error('Not a member of this team'), { code: 'not_a_team_member' });
+            },
+        });
+        await expect(teams.getDirectoryEntry('t-1', 'u-1')).resolves.toEqual(ana);
+        await expect(teams.getDirectoryEntry('t-1', 'a/b')).rejects.toMatchObject({ code: 'not_a_team_member' });
+        // A blank one would be the list's route.
+        await expect(teams.getDirectoryEntry('t-1', '')).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).toHaveBeenCalledTimes(2);
     });
 
     it('surfaces the closed directory as the same not-found the API gives', async () => {
@@ -451,6 +469,38 @@ describe('directory', () => {
         routes({ 'POST /teams/t-1/members/a%2Fb/2fa-reset': { success: true } });
         await teams.resetTwoFactor('t-1', 'a/b');
         expect(call().route).toBe('/teams/t-1/members/a%2Fb/2fa-reset');
+    });
+});
+
+describe('app data', () => {
+    it('reads, replaces and deletes the record of a team', async () => {
+        const data = { orgId: 'o-1' };
+        routes({
+            'GET /teams/t-1/app-data': { data },
+            'PUT /teams/t-1/app-data': { data },
+            'DELETE /teams/t-1/app-data': { data: null },
+        });
+        await expect(teams.getAppData('t-1')).resolves.toEqual(data);
+        await expect(teams.setAppData('t-1', data)).resolves.toBeUndefined();
+        await expect(teams.deleteAppData('t-1')).resolves.toBeUndefined();
+        expect(call(1).body).toEqual({ data });
+        expect(call(2).body).toBeUndefined();
+    });
+
+    it('is null where the app keeps nothing', async () => {
+        routes({ 'GET /teams/t-1/app-data': { data: null } });
+        await expect(teams.getAppData('t-1')).resolves.toBeNull();
+    });
+
+    it.each([undefined, null, 'text', 3, ['a']])('refuses to set %j without making a request', async (data) => {
+        await expect(teams.setAppData('t-1', data)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('needs a team', async () => {
+        for ( const run of [() => teams.getAppData(''), () => teams.setAppData('', {}), () => teams.deleteAppData('')] )
+            await expect(run()).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
     });
 });
 
