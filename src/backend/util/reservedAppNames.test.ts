@@ -29,6 +29,8 @@ describe('isReservedAppName', () => {
             'APP-CENTER',
             'dev-center',
             'Dev-Center',
+            'scim',
+            'SCIM',
         ]) {
             expect(isReservedAppName(name)).toBe(true);
         }

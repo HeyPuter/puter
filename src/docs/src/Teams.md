@@ -10,7 +10,7 @@ The Teams API lets your app interact with the Puter Teams feature.
 
 Puter Teams lets an organization bring its members together. Any user can create a team and invite members. Each member keeps their own Puter account, but belongs to the team, so the owner can manage them and cover their paid plan in one place.
 
-With this API, your app can get the team the user currently belongs to and list the members of that team. To use the Teams API, the team owner must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
+With this API, your app can get the team the user currently belongs to, list the members of that team and their roles, and keep a small object of its own for the team. To use the Teams API, the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
 
 ## Features
 
@@ -102,6 +102,10 @@ With this API, your app can get the team the user currently belongs to and list 
 
 - **[`puter.teams.list()`](/Teams/list/)** - Get the current user's team information
 - **[`puter.teams.listDirectory()`](/Teams/listDirectory/)** - List the members of a team
+- **[`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/)** - Get one member of a team
+- **[`puter.teams.getAppData()`](/Teams/getAppData/)** - Get the data your app keeps for a team
+- **[`puter.teams.setAppData()`](/Teams/setAppData/)** - Save the data your app keeps for a team
+- **[`puter.teams.deleteAppData()`](/Teams/deleteAppData/)** - Delete the data your app keeps for a team
 
 ## Examples
 

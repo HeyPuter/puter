@@ -38,6 +38,51 @@ type Team = { uid: string; name: string | null; handle: string | null; isOwner: 
 const makeTeam = async (t: TestContext, label: string): Promise<Team> =>
     (await t.puter.teams.create({ name: `Teams Suite ${label}`, handle: `ts-${label}-${tag()}` })) as Team;
 
+/**
+ * Run as the second user, whose mutation budget the other tests leave alone.
+ * `runAsApp` runs its argument as an app of theirs.
+ */
+const asOther = async (
+    t: TestContext,
+    run: (runAsApp: (inApp: () => Promise<void>) => Promise<void>) => Promise<void>,
+): Promise<void> => {
+    const session = t.env.users.other.token;
+    // setAuthToken keeps an app's identity, so it is put back afterwards.
+    const sdk = t.puter as unknown as { appID?: string; appDataPath?: string };
+    const { appID, appDataPath } = sdk;
+    const restore = (token: string) => {
+        t.puter.setAuthToken(token);
+        sdk.appID = appID;
+        sdk.appDataPath = appDataPath;
+    };
+    restore(session);
+    try {
+        await run(async (inApp) => {
+            const name = `teams-suite-${tag()}${tag()}`;
+            const app = (await t.puter.apps.create(name, `https://example.com/${name}`)) as { uid: string };
+            const response = await fetch(`${t.env.apiOrigin}/auth/get-user-app-token`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${session}` },
+                body: JSON.stringify({ app_uid: app.uid }),
+            });
+            t.puter.setAuthToken(((await response.json()) as { token: string }).token);
+            await inApp();
+            restore(session);
+        });
+    } finally {
+        restore(t.env.users.user.token);
+    }
+};
+
+const codeOf = async (run: () => Promise<unknown>): Promise<string | undefined> => {
+    try {
+        await run();
+        return undefined;
+    } catch (e) {
+        return (e as { code?: string }).code;
+    }
+};
+
 export default suite('teams', needsTeams({
     'create returns the team with the caller as owner': async (t) => {
         const team = await makeTeam(t, 'create');
@@ -397,6 +442,31 @@ export default suite('teams', needsTeams({
             'an unknown setting should reject',
         );
     },
+
+    'an app reads roles from the directory and keeps data for the team': async (t) =>
+        asOther(t, async (runAsApp) => {
+            const { teams } = t.puter;
+            const team = await makeTeam(t, 'app');
+            await teams.update(team.uid, { directoryEnabled: true });
+            t.assert.equal(await codeOf(() => teams.getAppData(team.uid)), 'forbidden');
+
+            await runAsApp(async () => {
+                const [entry] = await teams.listDirectory(team.uid);
+                t.assert.equal(entry.username, t.env.users.other.username);
+                t.assert.equal(entry.role, 'owner');
+                t.assert.deepEqual(await teams.getDirectoryEntry(team.uid, entry.uuid), entry);
+                t.assert.equal(
+                    await codeOf(() => teams.getDirectoryEntry(team.uid, `missing-${tag()}`)),
+                    'not_a_team_member',
+                );
+
+                t.assert.equal(await teams.getAppData(team.uid), null);
+                await teams.setAppData(team.uid, { workspaceId: 'ws-1' });
+                t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-1' });
+                await teams.deleteAppData(team.uid);
+                t.assert.equal(await teams.getAppData(team.uid), null);
+            });
+        }),
 
     'another user cannot read a team they do not belong to': async (t) => {
         const team = await makeTeam(t, 'isolation');

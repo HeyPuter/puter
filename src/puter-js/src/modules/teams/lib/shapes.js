@@ -33,6 +33,7 @@ export function toDirectoryEntry (row) {
     return {
         username: /** @type {string} */ (row.username),
         uuid: /** @type {string} */ (row.uuid),
+        role: /** @type {import('../types.js').TeamMemberRole} */ (row.role),
     };
 }
 

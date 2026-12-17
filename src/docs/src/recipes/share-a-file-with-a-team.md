@@ -66,9 +66,8 @@ change their username, but their `uuid` stays the same.
 Some users have no team list to pick from. [`puter.teams.list()`](/Teams/list/)
 returns an empty array when the user is not on a team, and
 [`puter.teams.listDirectory()`](/Teams/listDirectory/) rejects with
-`team_not_found` when the team owner has not turned on the directory. In both
-cases, show a field where the user types a username, and share with what they
-type:
+`team_not_found` when the team's directory is off. In both cases, show a field
+where the user types a username, and share with what they type:
 
 ```js
 async function getShareOptions() {

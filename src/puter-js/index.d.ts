@@ -343,6 +343,7 @@ export type {
     Team,
     TeamAppAccess,
     TeamAuditEntry,
+    TeamDirectoryEntry,
     TeamMember,
     TeamPolicy,
     TeamPolicyApp,

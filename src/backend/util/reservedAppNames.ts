@@ -17,11 +17,15 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** Builtin app names the platform launches by name, compared lowercase. */
+/**
+ * Builtin app names the platform launches by name, and ones that would read as
+ * part of the platform. Compared lowercase.
+ */
 const RESERVED_APP_NAMES: ReadonlySet<string> = new Set([
     'app-center',
     'dev-center',
     'explorer',
+    'scim',
     'trash',
 ]);
 

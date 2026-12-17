@@ -741,6 +741,7 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | Seats per team, free owner                 | 3 |
 | Seats per team, paid owner                 | Set by the owner's plan; 40 if the plan sets none |
 | Member password resets                     | 20/day |
+| Data one app keeps for a team              | 8 KB |
 
 The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget.
 
