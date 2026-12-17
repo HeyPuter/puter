@@ -89,8 +89,9 @@ const TabSecurity = {
         h += `<button class="button manage-blocked-senders">${i18n('manage')}</button>`;
         h += '</div>';
 
-        // A seat has no address by design, and its team may require 2FA.
-        if ( !user.is_temp && (user.email_confirmed || isOrgSeat(user)) ) {
+        // A seat has no address by design, and a team's admin may not have
+        // confirmed theirs; either may have to turn 2FA on.
+        if ( !user.is_temp && (user.email_confirmed || isOrgSeat(user) || user.requires2faSetup || user.otp) ) {
             const twoFaStatusClass = user.otp ? 'dashboard-settings-card-success' : 'dashboard-settings-card-warning';
             h += `<div class="dashboard-card dashboard-settings-card dashboard-settings-card-2fa ${twoFaStatusClass}">`;
             h += '<div class="dashboard-settings-card-content">';
