@@ -100,9 +100,9 @@ describe('savedAccountSession', () => {
         expect(await lookUp(fakeApi(), { hostOrigin: 'https://sheets.puter.test' })).toBeNull();
     });
 
-    // The password change authenticates with the session cookie, which is the active account's.
-    it('returns null for an account that has to change its password', async () => {
-        expect(await lookUp(fakeApi({ whoami: { requires_password_change: true } }))).toBeNull();
+    // Both authenticate with the session cookie, which is the active account's.
+    it.each(['requires_password_change', 'requires2faSetup'])('returns null for an account with %s', async (check) => {
+        expect(await lookUp(fakeApi({ whoami: { [check]: true } }))).toBeNull();
     });
 
     it('returns null without a host user or origin', async () => {

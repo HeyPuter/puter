@@ -142,6 +142,7 @@ const AVAILABLE_MIGRATIONS: [number, string[]][] = [
     [99, ['0104_signup-tls-fingerprint.sql']],
     [100, ['0105_sessions_kind_debug_app.sql']],
     [101, ['0106_background_tasks.sql']],
+    [102, ['0107_team-roles-and-seat-cap.sql']],
 ];
 
 export class SqliteDatabaseClient extends AbstractDatabaseClient {

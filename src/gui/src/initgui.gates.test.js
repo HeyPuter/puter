@@ -31,6 +31,16 @@ describe('the verification gates in initgui', () => {
         expect(countGates('requires_password_change')).toBe(2);
     });
 
+    it('asks for 2FA setup once, after the account is stored and before the desktop', () => {
+        // The token-in-URL path runs into the session-restore one, and the
+        // setup reads the stored account.
+        expect(countGates('requires2faSetup')).toBe(1);
+        const gate = src.indexOf('whoami.requires2faSetup');
+        const restored = src.slice(0, gate).lastIndexOf('await window.update_auth_data(');
+        expect(src.slice(restored, gate)).toContain('whoami.token || window.auth_token');
+        expect(src.indexOf('await postAuthActions(action, { switchedAccount });')).toBeGreaterThan(gate);
+    });
+
     it('loops each gate until it is cleared, so none can be dismissed', () => {
         // Every gate is a `do { ... } while (!x)`; a plain `if` would let the
         // window close and the account through.

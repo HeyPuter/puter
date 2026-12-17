@@ -140,10 +140,14 @@ export const createAuthProbe = (opts: AuthProbeOptions): RequestHandler => {
             }
 
             if (result.blocked) {
-                // App is on the origin blocklist: leave `actor` unset so gates
-                // reject. `appBlocked` lets the gate emit a clear 403 instead
-                // of the generic "token failed" 401.
-                req.appBlocked = { reason: result.blocked.reason };
+                // The app may not act for this account: leave `actor` unset so
+                // gates reject. `appBlocked` lets the gate emit a clear 403
+                // instead of the generic "token failed" 401.
+                req.appBlocked = result.blocked;
+            }
+            if (result.teamLimits) {
+                const { userId, ...limits } = result.teamLimits;
+                req.teamLimits = new Map([[userId, limits]]);
             }
 
             if (result.actor) {

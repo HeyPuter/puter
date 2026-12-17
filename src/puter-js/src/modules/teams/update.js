@@ -2,7 +2,7 @@ import { req, requireSegment } from './lib/req.js';
 import { toTeam } from './lib/shapes.js';
 
 /**
- * Renames a team or changes its handle. Owner account only. A released
+ * Renames a team or changes its handle. The team's owner or an admin only. A released
  * handle becomes available to other teams, so anything holding one should
  * hold the `uid` instead.
  *

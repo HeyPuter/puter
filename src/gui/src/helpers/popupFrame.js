@@ -251,7 +251,8 @@ const hasNoAccountCheck = (session) =>
     !session.requires_email_confirmation &&
     !session.requires_phone_verification &&
     !session.requires_card_verification &&
-    !session.requires_password_change;
+    !session.requires_password_change &&
+    !session.requires2faSetup;
 
 /**
  * Whether a framed upgrade can show for the GUI session `session` (its
@@ -300,7 +301,8 @@ export const canShowEmailConfirmationFrame = (session) =>
     !!session &&
     !session.requires_phone_verification &&
     !session.requires_card_verification &&
-    !session.requires_password_change;
+    !session.requires_password_change &&
+    !session.requires2faSetup;
 
 /**
  * Confirms the email of the framed user with `confirm`, which shows the GUI's

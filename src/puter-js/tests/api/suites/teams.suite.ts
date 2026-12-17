@@ -33,7 +33,7 @@ const needsTeams = (
  */
 const tag = () => Math.random().toString(36).slice(2, 8);
 
-type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean };
+type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean; role: string };
 
 const makeTeam = async (t: TestContext, label: string): Promise<Team> =>
     (await t.puter.teams.create({ name: `Teams Suite ${label}`, handle: `ts-${label}-${tag()}` })) as Team;
@@ -44,6 +44,7 @@ export default suite('teams', needsTeams({
         t.assert.ok(typeof team.uid === 'string' && team.uid.length > 0, 'uid should be set');
         t.assert.equal(team.name, 'Teams Suite create');
         t.assert.equal(team.isOwner, true);
+        t.assert.equal(team.role, 'owner');
     },
 
     'create without a handle leaves it null': async (t) => {
@@ -270,6 +271,22 @@ export default suite('teams', needsTeams({
         await t.puter.teams.enableMember(team.uid, username);
     },
 
+    'the owner gives and takes the admin role': async (t) => {
+        const team = await makeTeam(t, 'role');
+        const username = `tsr${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const roleOf = async () => {
+            const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; role: string }>;
+            return members.find((m) => m.username === username)?.role;
+        };
+
+        t.assert.equal(await roleOf(), 'member');
+        await t.puter.teams.setMemberRole(team.uid, username, 'admin');
+        t.assert.equal(await roleOf(), 'admin');
+        await t.puter.teams.setMemberRole(team.uid, username, null);
+        t.assert.equal(await roleOf(), 'member');
+    },
+
     'deleting a member is refused until it is disabled': async (t) => {
         const team = await makeTeam(t, 'harddelete');
         const username = `tsx${tag()}`;
@@ -324,6 +341,60 @@ export default suite('teams', needsTeams({
         t.assert.ok(
             mine.every((e) => e.username !== username),
             "another account's entries should not be in the caller's own audit",
+        );
+    },
+
+    'policies are set, resolved for a member, listed and cleared': async (t) => {
+        const team = await makeTeam(t, 'policies');
+        const username = `tsq${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; uuid: string }>;
+        const { uuid } = members.find((m) => m.username === username)!;
+
+        await t.puter.teams.setPolicy(team.uid, 'team', { ai: false, sharing: 'team' });
+        await t.puter.teams.setPolicy(team.uid, { userUuid: uuid }, { ai: true });
+
+        const resolved = (await t.puter.teams.getMemberPolicy(team.uid, uuid)) as {
+            policy: Record<string, unknown>; sources: Record<string, string>;
+        };
+        t.assert.equal(resolved.policy.ai, true);
+        t.assert.equal(resolved.sources.ai, 'user');
+        t.assert.equal(resolved.policy.sharing, 'team');
+        t.assert.equal(resolved.sources.email, 'default');
+
+        await t.puter.teams.clearPolicy(team.uid, { userUuid: uuid });
+        const layers = (await t.puter.teams.listPolicies(team.uid)) as Array<{ scope: string }>;
+        t.assert.equal(layers.map((l) => l.scope).join(), 'team');
+    },
+
+    'a policy someone else changed since is not replaced or cleared': async (t) => {
+        const team = await makeTeam(t, 'conflict');
+        const { teams } = t.puter;
+        const seen = (await teams.setPolicy(team.uid, 'team', { ai: false }, { ifUpdatedAt: null })) as { updatedAt: number };
+        await teams.setPolicy(team.uid, 'team', { email: false }, { ifUpdatedAt: seen.updatedAt });
+        for ( const change of [
+            () => teams.setPolicy(team.uid, 'team', {}, { ifUpdatedAt: seen.updatedAt }),
+            () => teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: seen.updatedAt }),
+        ] ) {
+            let code;
+            try {
+                await change();
+            } catch (e) {
+                code = (e as { code?: string }).code;
+            }
+            t.assert.equal(code, 'team_policy_conflict');
+        }
+        const [layer] = (await teams.listPolicies(team.uid)) as Array<{ policy: object; updatedAt: number }>;
+        t.assert.deepEqual(layer.policy, { email: false });
+        await teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: layer.updatedAt });
+        t.assert.equal(((await teams.listPolicies(team.uid)) as unknown[]).length, 0);
+    },
+
+    'a policy with an unknown setting rejects': async (t) => {
+        const team = await makeTeam(t, 'badpolicy');
+        await t.assert.rejects(
+            () => t.puter.teams.setPolicy(team.uid, 'team', { telepathy: false } as never),
+            'an unknown setting should reject',
         );
     },
 

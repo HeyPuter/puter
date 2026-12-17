@@ -54,6 +54,7 @@ import {
     type Actor,
 } from '../../core/actor.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
+import { assertTeamApp, isTeamRefusal } from '../../core/teamPolicy.js';
 import type {
     SqlGuard,
     ScheduleEndReason,
@@ -6967,6 +6968,7 @@ export class EventsService extends PuterService {
         // settle that ends a revoked row is best-effort, and what is minted is
         // the app's whole standing for this holder. The permission cache
         // answers it, so only a grant change costs a lookup.
+        const allowed = awaitLater(assertTeamApp(actor, appUid, this.stores));
         const consent = await this.hasBackgroundConsent(actor);
         if (consent !== true) {
             // A no may be a withdrawal whose settle never ran or failed.
@@ -6976,6 +6978,7 @@ export class EventsService extends PuterService {
         }
 
         try {
+            await allowed;
             return {
                 token: await this.services.auth.createWorkerAppToken(
                     actor,
@@ -6988,6 +6991,8 @@ export class EventsService extends PuterService {
                 ),
             };
         } catch (err) {
+            // Deferred without a word, until its team allows the app again.
+            if (isTeamRefusal(err)) return { refused: 'no-consent' };
             console.warn(
                 '[events] could not mint a delivery token',
                 invocation.subId,

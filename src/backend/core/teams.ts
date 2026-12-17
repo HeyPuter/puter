@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { TeamFeature } from './teamFeatures';
+
 /**
  * What core asks of Teams. Nothing here is an implementation: the pair is
  * registered by whatever provides the feature, and a deployment that does not
@@ -35,9 +37,14 @@ export interface TeamRow {
     created_at: string;
     /** Whether an app acting for a member may read the member list. */
     directory_enabled: number;
-    /** Whether the accounts this team provisioned must hold 2FA. */
+    /** Whether its seats, its admins and its owner must hold 2FA. */
     require_2fa: number;
+    /** The most accounts it may hold; null for what its owner's plan gives. */
+    seat_cap: number | null;
 }
+
+/** `null` is an ordinary member. The owner is `TeamRow.owner_user_id`. */
+export type TeamRole = 'admin' | null;
 
 /** The seat a user holds, for the gates that ask whether they hold one. */
 export interface OrgSeatRow {
@@ -48,15 +55,53 @@ export interface OrgSeatRow {
     team_uid: string;
     team_name: string | null;
     owner_user_id: number;
-    /** Carried here so the per-request 2FA gate costs no extra read. */
     require_2fa: number;
+    role: TeamRole;
+}
+
+/** What an account is to the teams it is in, read once for every gate. */
+export interface TeamStanding {
+    /** The seat it is, if a team created it. */
+    seat: OrgSeatRow | null;
+    /** Whether a team holds it to 2FA, which an owner or admin can be too. */
+    requires2fa: boolean;
 }
 
 /** Most members one notification fans out to. */
 export const NOTIFY_FANOUT_CAP = 500;
 
+/** Who an account may share with: anyone, its own team, or nobody. */
+export type TeamSharing = 'on' | 'team' | 'off';
+
+/** `uids` are the only apps allowed, or the ones blocked; unused with `all`. */
+export interface TeamAppAccess {
+    mode: 'all' | 'allow' | 'block';
+    uids: string[];
+}
+
+/** What an account of a team may do, with nothing left unset. */
+export type TeamPolicy = Record<TeamFeature, boolean> & {
+    sharing: TeamSharing;
+    /** Sharing with anyone who has the link. */
+    publicLinks: boolean;
+    apps: TeamAppAccess;
+};
+
+/** What limits a team's accounts; not registered where nothing does. */
+export interface TeamPolicyStoreContract {
+    /** While false, no stored policy applies and none is read. */
+    readonly enabled: boolean;
+    /** The policy a seat is held to. Throws when it can't be read. */
+    effectiveFor(
+        seat: Pick<OrgSeatRow, 'team_uid' | 'user_id' | 'role'>,
+    ): Promise<TeamPolicy>;
+}
+
 /** The reads core makes of teams it did not create. */
 export interface TeamStoreContract {
+    /** Cached: it runs per request. */
+    standingOf(userId: number): Promise<TeamStanding>;
+    /** The `seat` of {@link standingOf}. */
     getOrgSeat(userId: number): Promise<OrgSeatRow | null>;
     isMember(teamUid: string, userId: number): Promise<boolean>;
     getByUid(uid: string): Promise<TeamRow | null>;

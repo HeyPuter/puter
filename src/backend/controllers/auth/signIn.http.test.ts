@@ -940,10 +940,10 @@ describe('sign-in pipeline', () => {
             });
             const team = (
                 env.server.stores as unknown as {
-                    team: { getOrgSeat: (id: number) => Promise<unknown> };
+                    team: { standingOf: (id: number) => Promise<unknown> };
                 }
             ).team;
-            const getOrgSeat = vi.spyOn(team, 'getOrgSeat');
+            const standingOf = vi.spyOn(team, 'standingOf');
             // A listener makes the sign-in read the seat.
             listen('puter.signin.validate', () => {});
 
@@ -951,7 +951,7 @@ describe('sign-in pipeline', () => {
             expect(status).toBe(200);
             expect(body.user?.team).toBeTruthy();
             expect(
-                getOrgSeat.mock.calls.filter(([id]) => id === user.id),
+                standingOf.mock.calls.filter(([id]) => id === user.id),
             ).toHaveLength(1);
         });
 

@@ -33,7 +33,7 @@ import {
     listConfiguredRateLimitBackends,
     reserveRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
-import type { OrgSeatRow } from '../../core/teams.js';
+import type { TeamStanding } from '../../core/teams.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { generateEmailConfirmCode } from '../../util/credentials.js';
 import {
@@ -234,8 +234,8 @@ export interface SignInResult {
     guiToken?: string;
     /** The row with any verification gate this sign-in set. */
     user: UserRow;
-    /** The account's team seat, when this sign-in read it; saves a second read. */
-    orgSeat?: OrgSeatRow | null;
+    /** The account's team standing, when this sign-in read it. */
+    standing?: TeamStanding;
 }
 
 interface ExposureRecord {
@@ -330,8 +330,8 @@ const requestFacts = (req: Request) => ({
 
 interface AccountFacts {
     isOrgSeat: boolean;
-    /** Absent when the seat wasn't read, or couldn't be. */
-    seat?: OrgSeatRow | null;
+    /** Absent when it wasn't read, or couldn't be. */
+    standing?: TeamStanding;
     oidcLinked: boolean;
 }
 
@@ -534,7 +534,7 @@ export class SignInService extends PuterService {
                 this.#sendNewSignInNotice(req, signedIn, { ip, userAgent }),
             );
         }
-        return { guiToken: session?.guiToken, user, orgSeat: facts.seat };
+        return { guiToken: session?.guiToken, user, standing: facts.standing };
     }
 
     /**
@@ -1119,11 +1119,11 @@ export class SignInService extends PuterService {
     // seat counts as one, so a failing store never gates an account.
     async #orgSeat(
         user: UserRow,
-    ): Promise<{ isOrgSeat: boolean; seat?: OrgSeatRow | null }> {
+    ): Promise<{ isOrgSeat: boolean; standing?: TeamStanding }> {
         if (!this.stores.team) return { isOrgSeat: false };
         try {
-            const seat = await this.stores.team.getOrgSeat(user.id);
-            return { isOrgSeat: Boolean(seat), seat };
+            const standing = await this.stores.team.standingOf(user.id);
+            return { isOrgSeat: Boolean(standing.seat), standing };
         } catch (e) {
             console.warn('[auth] seat lookup failed at sign-in:', e);
             return { isOrgSeat: true };

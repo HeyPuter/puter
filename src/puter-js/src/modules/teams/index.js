@@ -1,4 +1,5 @@
 import { PuterModule } from '../../lib/PuterModule.js';
+import { clearPolicy } from './clearPolicy.js';
 import { create } from './create.js';
 import { createMember } from './createMember.js';
 import { del } from './delete.js';
@@ -6,16 +7,20 @@ import { deleteMemberAccount } from './deleteMemberAccount.js';
 import { disableMember } from './disableMember.js';
 import { enableMember } from './enableMember.js';
 import { get } from './get.js';
+import { getMemberPolicy } from './getMemberPolicy.js';
 import { ActivityQueue } from './lib/activityQueue.js';
 import { list } from './list.js';
 import { listAudit } from './listAudit.js';
 import { listDirectory } from './listDirectory.js';
 import { listMembers } from './listMembers.js';
 import { listOwnAudit } from './listOwnAudit.js';
+import { listPolicies } from './listPolicies.js';
 import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
+import { setMemberRole } from './setMemberRole.js';
+import { setPolicy } from './setPolicy.js';
 import { update } from './update.js';
 
 /** @typedef {import('../../index.js').Puter} Puter */
@@ -26,8 +31,9 @@ import { update } from './update.js';
 const METHODS = [
     'create', 'list', 'get', 'update', 'delete',
     'listMembers', 'createMember', 'resendActivation',
-    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount',
+    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount', 'setMemberRole',
     'listAudit', 'listOwnAudit', 'listDirectory', 'reportActivity',
+    'listPolicies', 'setPolicy', 'clearPolicy', 'getMemberPolicy',
 ];
 
 /**
@@ -64,11 +70,17 @@ export class TeamsModule extends PuterModule {
     resetPassword = resetPassword;
     resetTwoFactor = resetTwoFactor;
     deleteMemberAccount = deleteMemberAccount;
+    setMemberRole = setMemberRole;
 
     listAudit = listAudit;
     listOwnAudit = listOwnAudit;
     listDirectory = listDirectory;
     reportActivity = reportActivity;
+
+    listPolicies = listPolicies;
+    setPolicy = setPolicy;
+    clearPolicy = clearPolicy;
+    getMemberPolicy = getMemberPolicy;
 
     /** @param {Puter} puter */
     constructor (puter) {
@@ -96,8 +108,9 @@ export class TeamsModule extends PuterModule {
  *     | 'create' | 'get' | 'update' | 'delete'
  *     | 'createMember' | 'resendActivation'
  *     | 'disableMember' | 'enableMember' | 'resetPassword' | 'resetTwoFactor'
- *     | 'deleteMemberAccount'
+ *     | 'deleteMemberAccount' | 'setMemberRole'
  *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
+ *     | 'listPolicies' | 'setPolicy' | 'clearPolicy' | 'getMemberPolicy'
  * >} TeamsConstructor
  */
 

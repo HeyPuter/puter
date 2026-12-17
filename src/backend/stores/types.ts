@@ -17,7 +17,10 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { TeamStoreContract } from '../core/teams.js';
+import type {
+    TeamPolicyStoreContract,
+    TeamStoreContract,
+} from '../core/teams.js';
 
 import type { puterClients } from '../clients';
 import { sendAsUndo } from '../clients/redis/commandTimeout.js';
@@ -36,6 +39,7 @@ export interface IPuterStoreInstances {}
 export interface IExtensionStoreInstances {
     /** Teams ships separately; boot guarantees it when `teams_enabled` is on. */
     team?: TeamStoreContract;
+    teamPolicies?: TeamPolicyStoreContract;
     [key: string]: unknown;
 }
 

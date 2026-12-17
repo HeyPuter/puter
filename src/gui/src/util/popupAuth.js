@@ -152,6 +152,7 @@ const VERIFICATION_GATE_FLAGS = [
     'requires_phone_verification',
     'requires_card_verification',
     'requires_password_change',
+    'requires2faSetup',
 ];
 
 /**

@@ -25,6 +25,7 @@ import { appCopyLink } from './appLink.js';
 import { appIconAttrs } from '../../helpers/appIcon.js';
 import { user_facing_windows } from '../../helpers/windowVisibility.js';
 import { focusExistingAppWindow } from '../../helpers/focusAppWindow.js';
+import { teamAllowsApp } from '../../helpers/teamPolicy.js';
 import {
     APP_GROUPS_KV_KEY,
     MAX_GROUP_APPS,
@@ -3458,7 +3459,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                 // actually uses appears via installedApps (opening an app grants
                 // it a permission). Recents still power the Home tab.
                 const launchApps = (launchData?.recommended || [])
-                    .filter(app => ! removedNames.has(app?.name))
+                    .filter(app => ! removedNames.has(app?.name) && teamAllowsApp(app))
                     .map(app => ({
                         name: app.name,
                         title: app.title,
@@ -3481,7 +3482,7 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
 
                 // Append installed apps that aren't already in the list
                 for ( const app of installedApps ) {
-                    if ( seen.has(app.name) || this._pendingUninstalls.has(app.name) ) continue;
+                    if ( seen.has(app.name) || this._pendingUninstalls.has(app.name) || ! teamAllowsApp(app) ) continue;
                     seen.add(app.name);
                     merged.push(app);
                 }

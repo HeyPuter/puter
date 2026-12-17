@@ -197,10 +197,13 @@ describe('buildUserDetails lookups', () => {
                 },
                 stores: Object.assign(Object.create(d.stores), {
                     team: {
-                        getOrgSeat: () =>
+                        standingOf: () =>
                             timed(events, 'seat', 10, () => ({
-                                team_uid: 'team-1',
-                                team_name: 'Team One',
+                                seat: {
+                                    team_uid: 'team-1',
+                                    team_name: 'Team One',
+                                },
+                                requires2fa: false,
                             })),
                     },
                 }),
@@ -221,7 +224,11 @@ describe('buildUserDetails lookups', () => {
         expect(details.oidc_revalidate_url).toContain(
             '/auth/oidc/google/start?flow=revalidate',
         );
-        expect(details.team).toEqual({ uid: 'team-1', name: 'Team One' });
+        expect(details.team).toEqual({
+            uid: 'team-1',
+            name: 'Team One',
+            role: 'member',
+        });
     });
 
     it('keeps each failure to its own part, warning in payload order', async () => {
@@ -250,7 +257,7 @@ describe('buildUserDetails lookups', () => {
                     },
                     stores: Object.assign(Object.create(d.stores), {
                         team: {
-                            getOrgSeat: () =>
+                            standingOf: () =>
                                 timed(events, 'seat', 5, () => {
                                     throw new Error('seat down');
                                 }),
@@ -318,11 +325,16 @@ describe('the team a seat belongs to', () => {
         installSeatStub(server as never, [user.id], {
             teamUid: 'team-xyz',
             teamName: 'Acme Corp',
+            role: 'admin',
         });
         (deps().config as { teams_enabled?: boolean }).teams_enabled = true;
 
         const details = await buildUserDetails(user, deps(), { isUser: true });
-        expect(details.team).toEqual({ uid: 'team-xyz', name: 'Acme Corp' });
+        expect(details.team).toEqual({
+            uid: 'team-xyz',
+            name: 'Acme Corp',
+            role: 'admin',
+        });
     });
 
     it('withholds it from an app actor', async () => {
@@ -342,6 +354,58 @@ describe('the team a seat belongs to', () => {
 
         const details = await buildUserDetails(user, deps(), { isUser: true });
         expect(details).not.toHaveProperty('team');
+    });
+});
+
+describe('whether an account has to set up 2FA for its team', () => {
+    const detailsOf = async (
+        fields: Record<string, unknown>,
+        isUser = true,
+        requires2fa: () => Promise<boolean> = async () => true,
+    ) => {
+        const d = deps();
+        return buildUserDetails(
+            { ...(await makeUser()), ...fields },
+            {
+                ...d,
+                config: { ...d.config, teams_enabled: true },
+                stores: Object.assign(Object.create(d.stores), {
+                    team: {
+                        standingOf: async () => ({
+                            seat: null,
+                            requires2fa: await requires2fa(),
+                        }),
+                    },
+                }),
+            },
+            { isUser },
+        );
+    };
+
+    it('says so to the account, until it has 2FA', async () => {
+        expect(await detailsOf({})).toMatchObject({ requires2faSetup: true });
+        expect(await detailsOf({ otp_enabled: 1 })).not.toHaveProperty(
+            'requires2faSetup',
+        );
+    });
+
+    it('says nothing to an app, or where no team asks for it', async () => {
+        expect(await detailsOf({}, false)).not.toHaveProperty(
+            'requires2faSetup',
+        );
+        expect(await detailsOf({}, true, async () => false)).not.toHaveProperty(
+            'requires2faSetup',
+        );
+    });
+
+    it('still answers when the rule can’t be read', async () => {
+        const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined);
+        const details = await detailsOf({}, true, async () => {
+            throw new Error('down');
+        });
+        warn.mockRestore();
+        expect(details.username).toBeTruthy();
+        expect(details).not.toHaveProperty('requires2faSetup');
     });
 });
 

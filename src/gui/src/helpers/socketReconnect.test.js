@@ -54,4 +54,27 @@ describe('reconnectAfterServerDisconnect', () => {
         vi.advanceTimersByTime(1);
         expect(socket.connect).toHaveBeenCalledTimes(2);
     });
+
+    it('retries, backing off, when the server could not check the token', () => {
+        const socket = fakeSocket();
+        reconnectAfterServerDisconnect(socket, () => 'new');
+        const refuse = () => socket.fire('connect_error', { data: { code: 'socket_auth_unavailable' } });
+        refuse();
+        vi.advanceTimersByTime(1000);
+        expect(socket.connect).toHaveBeenCalledTimes(1);
+        refuse();
+        vi.advanceTimersByTime(1999);
+        expect(socket.connect).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(1);
+        expect(socket.connect).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not retry a token the server refused', () => {
+        const socket = fakeSocket();
+        reconnectAfterServerDisconnect(socket, () => 'new');
+        socket.fire('connect_error', new Error('socket auth failed'));
+        socket.fire('connect_error', { data: { code: 'reauth_required' } });
+        vi.advanceTimersByTime(MAX_WAIT);
+        expect(socket.connect).not.toHaveBeenCalled();
+    });
 });

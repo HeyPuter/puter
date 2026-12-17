@@ -24,6 +24,7 @@ import {
     type PuterTestEnv,
     type TestUserCredentials,
 } from '../../testUtil.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 import type { IConfig } from '../../types.js';
 import { resetCardVerificationStatusCache } from '../../util/cardFallback.js';
 
@@ -166,6 +167,28 @@ describe('share verification gate over HTTP', () => {
             );
             resetCardVerificationStatusCache();
         }
+    });
+
+    it('lets a team’s account share once the team’s owner is verified', async () => {
+        const owner = await makeUser();
+        const seat = await makeUser();
+        const idOf = async ({ username }: { username: string }) =>
+            (await env.server.stores.user.getByUsername(username))!.id;
+        installSeatStub(env.server as never, [await idOf(seat)], {
+            ownerUserId: await idOf(owner),
+        });
+        const file = await makeFile(seat);
+
+        const refused = await share(seat, file.uid);
+        expect(refused.status).toBe(403);
+        expect(await refused.json()).toMatchObject({
+            code: 'team_owner_unverified',
+        });
+
+        await env.server.stores.user.update(await idOf(owner), {
+            phone: '+14155550124',
+        });
+        expect((await share(seat, file.uid)).status).toBe(200);
     });
 
     it('never gates withdrawing or listing shares', async () => {

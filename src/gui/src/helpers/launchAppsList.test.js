@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /*
  * Copyright (C) 2024-present Puter Technologies Inc.
  *
@@ -17,12 +18,25 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { filterLaunchableApps } from './launchAppsList.js';
 
 const app = (name, extra = {}) => ({ name, ...extra });
 
+afterEach(() => { delete window.user; });
+
 describe('filterLaunchableApps', () => {
+    it.each([
+        [{ mode: 'all', uids: [] }, ['a', 'b', 'editor']],
+        [{ mode: 'allow', uids: ['app-a'] }, ['a', 'editor']],
+        [{ mode: 'block', uids: ['app-a', 'app-e'] }, ['b', 'editor']],
+        [undefined, ['a', 'b', 'editor']],
+    ])('keeps what a team with %j allows', (apps, kept) => {
+        window.user = { teamPolicy: { apps } };
+        const listed = [app('a', { uid: 'app-a' }), app('b', { uuid: 'app-b' }), app('editor', { uid: 'app-e' })];
+        expect(filterLaunchableApps(listed).map((a) => a.name)).toEqual(kept);
+    });
+
     it('tolerates a missing list', () => {
         expect(filterLaunchableApps(null)).toEqual([]);
         expect(filterLaunchableApps(undefined)).toEqual([]);

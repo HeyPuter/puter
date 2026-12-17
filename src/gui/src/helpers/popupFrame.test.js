@@ -132,6 +132,7 @@ describe('canShowUpgradeFrame', () => {
         'requires_phone_verification',
         'requires_card_verification',
         'requires_password_change',
+        'requires2faSetup',
     ])('leaves an account with %s to the tab', (check) => {
         expect(canShowUpgradeFrame(win, { ...session, [check]: true })).toBe(false);
     });
@@ -160,6 +161,7 @@ describe('canShowTopUpFrame', () => {
         'requires_phone_verification',
         'requires_card_verification',
         'requires_password_change',
+        'requires2faSetup',
     ])('leaves an account with %s to the tab', (check) => {
         expect(canShowTopUpFrame(win, { ...session, [check]: true })).toBe(false);
     });
@@ -181,6 +183,7 @@ describe('canShowCustomDomainFrame', () => {
         'requires_phone_verification',
         'requires_card_verification',
         'requires_password_change',
+        'requires2faSetup',
     ])('leaves an account with %s to the popup', (check) => {
         expect(canShowCustomDomainFrame({ ...session, [check]: true })).toBe(false);
     });
@@ -202,6 +205,7 @@ describe('canShowEmailConfirmationFrame', () => {
         'requires_phone_verification',
         'requires_card_verification',
         'requires_password_change',
+        'requires2faSetup',
     ])('leaves an account with %s unavailable', (check) => {
         expect(canShowEmailConfirmationFrame({ ...session, [check]: true })).toBe(false);
     });

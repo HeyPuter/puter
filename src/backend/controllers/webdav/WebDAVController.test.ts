@@ -740,7 +740,7 @@ describe('WebDAVController', () => {
             });
             // Teams is optional, so the gate's input is stood up directly.
             installSeatStub(server as never, [id], { require2fa: true });
-            const seat = vi.spyOn(server.stores.team as never, 'getOrgSeat');
+            const rule = vi.spyOn(server.stores.team as never, 'standingOf');
             try {
                 const code = new TOTP({
                     issuer: 'puter.com',
@@ -755,7 +755,7 @@ describe('WebDAVController', () => {
                 );
                 expect([401, 403]).not.toContain(status);
             } finally {
-                seat.mockRestore();
+                rule.mockRestore();
             }
         });
     });

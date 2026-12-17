@@ -5,6 +5,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 16, 2026
 
 - Changed [`puter.auth.signIn()`](/Auth/signIn/) with `attempt_temp_user_creation: true` to show the account picker when the browser is already signed in to Puter. A temporary user is created only when nobody is signed in.
+- Added the `teamPolicy` field to the [`User`](/Objects/user/) object from [`puter.auth.getUser()`](/Auth/getUser/). It says what a team lets an account it created do. Calls that use something the team turned off reject with `team_feature_disabled`, and calls from an app the team doesn't allow reject with `team_app_not_allowed`.
 
 ## December 15, 2026
 

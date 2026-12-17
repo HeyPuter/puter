@@ -20,28 +20,37 @@
 const FIRST_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60_000;
 
+/** The server couldn't check the token; it says nothing about the session. */
+const AUTH_UNAVAILABLE = 'socket_auth_unavailable';
+
 /**
- * Reopens `socket` after the server closed it, which socket.io never does on
- * its own. The handshake re-authenticates with the current token, so a revoked
- * session is refused there. Reconnects back off while the server keeps
- * closing fresh connections.
+ * Reopens `socket` after the server closed it or couldn't check its token,
+ * which socket.io never does on its own. The handshake re-authenticates with
+ * the current token, so a revoked session is refused there. Reconnects back
+ * off while the server keeps turning fresh connections away.
  * @param {import('socket.io-client').Socket} socket
  * @param {() => string} currentToken
  */
 export const reconnectAfterServerDisconnect = (socket, currentToken) => {
     let delay = FIRST_DELAY_MS;
     let connectedAt = 0;
-    socket.on('connect', () => {
-        connectedAt = Date.now();
-    });
-    socket.on('disconnect', (reason) => {
-        if ( reason !== 'io server disconnect' ) return;
-        if ( Date.now() - connectedAt > MAX_DELAY_MS ) delay = FIRST_DELAY_MS;
+    const reopenLater = () => {
         setTimeout(() => {
             if ( socket.connected ) return;
             socket.auth = { ...socket.auth, auth_token: currentToken() };
             socket.connect();
         }, delay);
         delay = Math.min(delay * 2, MAX_DELAY_MS);
+    };
+    socket.on('connect', () => {
+        connectedAt = Date.now();
+    });
+    socket.on('connect_error', (error) => {
+        if ( error?.data?.code === AUTH_UNAVAILABLE ) reopenLater();
+    });
+    socket.on('disconnect', (reason) => {
+        if ( reason !== 'io server disconnect' ) return;
+        if ( Date.now() - connectedAt > MAX_DELAY_MS ) delay = FIRST_DELAY_MS;
+        reopenLater();
     });
 };

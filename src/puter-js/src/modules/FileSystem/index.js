@@ -175,6 +175,22 @@ export class PuterJSFileSystemModule extends PuterModule {
         let connectedAt = 0;
         let reconnectDelay = SOCKET_RECONNECT_FIRST_DELAY_MS;
 
+        const reopenLater = () => {
+            const timer = setTimeout(() => {
+                if ( this.socket !== socket || socket.connected || !this.authToken ) return;
+                this.socketToken_ = this.authToken;
+                socket.auth = { ...socket.auth, auth_token: this.authToken };
+                socket.connect();
+            }, reconnectDelay);
+            if ( this.shouldUseSocketAutoUnref() ) timer.unref?.();
+            reconnectDelay = Math.min(reconnectDelay * 2, SOCKET_RECONNECT_MAX_DELAY_MS);
+        };
+
+        // The server couldn't check the token, which socket.io doesn't retry.
+        this.socket.on('connect_error', (error) => {
+            if ( error?.data?.code === 'socket_auth_unavailable' ) reopenLater();
+        });
+
         this.socket.on(RECEIPT_EVENT, (data, ack) => {
             this.puter.notifications?._answerReceipt(data, ack);
         });
@@ -228,14 +244,7 @@ export class PuterJSFileSystemModule extends PuterModule {
             if ( Date.now() - connectedAt > SOCKET_RECONNECT_MAX_DELAY_MS ) {
                 reconnectDelay = SOCKET_RECONNECT_FIRST_DELAY_MS;
             }
-            const timer = setTimeout(() => {
-                if ( this.socket !== socket || socket.connected || !this.authToken ) return;
-                this.socketToken_ = this.authToken;
-                socket.auth = { ...socket.auth, auth_token: this.authToken };
-                socket.connect();
-            }, reconnectDelay);
-            if ( this.shouldUseSocketAutoUnref() ) timer.unref?.();
-            reconnectDelay = Math.min(reconnectDelay * 2, SOCKET_RECONNECT_MAX_DELAY_MS);
+            reopenLater();
         });
 
         this.socket.on('reconnect', (attempt) => {

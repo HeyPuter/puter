@@ -2490,6 +2490,10 @@ window.initgui = async function (options) {
         // Single-flighted in the helper; unknown codes are a no-op.
         await openVerificationGateWindow(body?.code);
     });
+    // What the desktop asks for through puter.js. Only 2FA: the callers that
+    // can meet another gate open it themselves.
+    puter.openVerificationGate_ = async (code) =>
+        code === 'two_factor_required' && openVerificationGateWindow(code);
 
     // -------------------------------------------------------------------------------------
     // Authed
@@ -2649,6 +2653,11 @@ window.initgui = async function (options) {
                 whoami.token || window.auth_token,
                 whoami,
             );
+            // After the account is stored, which the setup reads.
+            if (whoami.requires2faSetup) {
+                // false = logging out, which leaves this page.
+                if (!(await openVerificationGateWindow('two_factor_required'))) return;
+            }
 
             await fs_cache_check;
             await postAuthActions(action, { switchedAccount });

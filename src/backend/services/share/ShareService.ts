@@ -45,6 +45,10 @@ import {
 import type { EventMap } from '../../clients/event/types';
 import type { FSEntry } from '../../stores/fs/FSEntry';
 import type { UserUserAuditFilter } from '../../stores/permission/PermissionStore';
+import {
+    assertTeamSharing,
+    type ShareAudience,
+} from '../../core/teamPolicy.js';
 import { type TeamRow } from '../../core/teams.js';
 import type { UserRow } from '../../stores/user/UserStore';
 import type { AclMode } from '../acl/ACLService';
@@ -92,6 +96,12 @@ export interface ShareRecipient {
     /** Anyone with the link: every signed-in account that can name the item. */
     anyone?: boolean;
 }
+
+type ResolvedRecipient =
+    | { kind: 'user'; user: UserRow }
+    | { kind: 'pending'; email: string }
+    | { kind: 'team'; team: TeamRow }
+    | { kind: 'anyone' };
 
 export interface ShareTarget {
     path?: string;
@@ -246,6 +256,20 @@ const invitedAddress = (row: {
 }): string | undefined =>
     (row.data as { invitedAddress?: string } | null)?.invitedAddress ??
     row.recipient_email;
+
+/** Who a share to this recipient reaches, as a team's rules see it. */
+const audienceOf = (recipient: ResolvedRecipient): ShareAudience => {
+    switch (recipient.kind) {
+        case 'user':
+            return { kind: 'user', userId: recipient.user.id };
+        case 'team':
+            return { kind: 'team', teamUid: recipient.team.uid };
+        case 'anyone':
+            return { kind: 'link' };
+        default:
+            return { kind: 'outside' };
+    }
+};
 
 /** What a link share may grant: access to the item, never authority over it. */
 const ANYONE_MODES: ReadonlySet<string> = new Set(['read', 'write']);
@@ -1023,6 +1047,7 @@ export class ShareService extends PuterService {
             );
         }
         const resolved = await this.#resolveRecipient(input.recipient);
+        await assertTeamSharing(actor, audienceOf(resolved), this.stores);
 
         if (resolved.kind === 'anyone') {
             return this.#shareWithAnyone(actor, issuerId, entry, mode);
@@ -3049,6 +3074,12 @@ export class ShareService extends PuterService {
                     await this.stores.share.deleteByUid(row.uid);
                     continue;
                 }
+                // Refused, the invite waits: the team may allow it later.
+                await assertTeamSharing(
+                    issuerActor,
+                    { kind: 'user', userId: holderUserId },
+                    this.stores,
+                );
 
                 // The row is claimed before the grant is written. In this
                 // order, losing the race to a concurrent cancel means no grant
@@ -3850,12 +3881,7 @@ export class ShareService extends PuterService {
 
     async #resolveRecipient(
         recipient: ShareRecipient,
-    ): Promise<
-        | { kind: 'user'; user: UserRow }
-        | { kind: 'pending'; email: string }
-        | { kind: 'team'; team: TeamRow }
-        | { kind: 'anyone' }
-    > {
+    ): Promise<ResolvedRecipient> {
         if (recipient?.anyone === true) return { kind: 'anyone' };
         // Before email and username, and never falling through to them.
         const team = await this.#resolveTeamRecipient(recipient);

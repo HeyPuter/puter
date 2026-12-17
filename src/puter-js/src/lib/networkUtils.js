@@ -619,6 +619,7 @@ const VERIFICATION_GATE_CODES = new Set([
     'email_confirmation_required',
     'phone_verification_required',
     'card_verification_required',
+    'two_factor_required',
 ]);
 
 /** Whether an error code names one of those gates. */
@@ -675,7 +676,8 @@ async function clearGateOnWebsite() {
 
 /**
  * Walk the user through a 403 `*_required` gate code. An app hosted by the
- * Puter GUI asks the desktop; a website opens the sign-in window for a phone
+ * Puter GUI asks the desktop, and so does the desktop's own code through
+ * `puter.openVerificationGate_`; a website opens the sign-in window for a phone
  * or card gate set on the account. Every other case resolves unverified and
  * the rejection reaches the caller unchanged.
  *
@@ -693,7 +695,9 @@ async function resolveVerificationGate(
     { interactive = true } = {},
 ) {
     const onWebsite = websiteCanClearGate(code, factors, interactive);
-    if (globalThis.puter?.env !== 'app' && !onWebsite) {
+    const openOnDesktop =
+        globalThis.puter?.env === 'gui' && globalThis.puter.openVerificationGate_;
+    if (globalThis.puter?.env !== 'app' && !onWebsite && !openOnDesktop) {
         return { verified: false };
     }
     // The gate alone, as `ctx.done` keys it; factors do not divide it. One
@@ -704,10 +708,12 @@ async function resolveVerificationGate(
         pending = (async () => {
             if (onWebsite) return clearGateOnWebsite();
             try {
-                const verified = await puter.ui.requestVerificationGate(
-                    code,
-                    Array.isArray(factors) ? { factors } : {},
-                );
+                const verified = openOnDesktop
+                    ? await openOnDesktop(code)
+                    : await puter.ui.requestVerificationGate(
+                          code,
+                          Array.isArray(factors) ? { factors } : {},
+                      );
                 return { verified: verified === true };
             } catch (e) {
                 return { verified: false };

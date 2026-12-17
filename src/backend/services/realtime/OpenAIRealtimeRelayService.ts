@@ -26,6 +26,11 @@ import type { EventMap } from '../../clients/event/types.js';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
 import type { Actor } from '../../core/actor.js';
 import {
+    assertTeamFeature,
+    isTeamRefusal,
+    teamAppNotAllowed,
+} from '../../core/teamPolicy.js';
+import {
     CONCURRENT_SLOT_TTL_MS,
     acquireConcurrent,
     checkRateLimit,
@@ -701,6 +706,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
         recheck: () => Promise<void>;
         revoke: (sessionUids?: ReadonlySet<string>, tokenUid?: string) => void;
         planChanged: (userUuid: string) => void;
+        limitsChanged: (userIds: number[]) => void;
         drain: () => Promise<void>;
         notify: (closeInMs: number | undefined) => void;
     }>();
@@ -890,6 +896,13 @@ export class OpenAIRealtimeRelayService extends PuterService {
             (_key, data) => {
                 for (const session of this.#sessions)
                     session.planChanged(data.userUuid);
+            },
+        );
+        this.clients.event.on(
+            'outer.pubsub.team.limitsChanged',
+            (_key, data) => {
+                for (const session of this.#sessions)
+                    session.limitsChanged(data.userIds);
             },
         );
         this.clients.event.on('serverRestartAnnounced', (_key, data) =>
@@ -1174,6 +1187,12 @@ export class OpenAIRealtimeRelayService extends PuterService {
             planChanged: (userUuid: string) => {
                 if (actor?.user?.uuid === userUuid) void session.recheck();
             },
+            limitsChanged: (userIds: number[]) => {
+                if (!token || !userIds.includes(Number(actor?.user?.id)))
+                    return;
+                kv.del(realtimeAuthKey(token));
+                void session.recheck();
+            },
             close: (code: number, reason: string) => {
                 if (closed) return;
                 closed = true;
@@ -1275,7 +1294,11 @@ export class OpenAIRealtimeRelayService extends PuterService {
                             }
                         }
                         verificationFailedAt = undefined;
-                    } catch {
+                    } catch (error) {
+                        if (isTeamRefusal(error)) {
+                            reject(error.legacyCode!, error.message);
+                            return;
+                        }
                         verificationFailedAt ??= Date.now();
                         if (
                             Date.now() - verificationFailedAt >=
@@ -2165,6 +2188,10 @@ export class OpenAIRealtimeRelayService extends PuterService {
                 ? await this.#authenticateCached(token, req, clientIp)
                 : null;
         } catch (err) {
+            if (isTeamRefusal(err)) {
+                reject(err.legacyCode!, err.message);
+                return;
+            }
             // A lookup that failed says nothing about the credential.
             console.warn('[realtime] credential lookup failed', err);
             reject('internal_error', 'Could not verify credentials', 1011);
@@ -2457,16 +2484,20 @@ export class OpenAIRealtimeRelayService extends PuterService {
             touch: false,
             userAgent: typeof ua === 'string' ? ua : undefined,
         });
+        if (result.blocked?.team) throw teamAppNotAllowed();
         if (result.blocked) return null;
         const user = result.actor?.user;
-        const seat =
-            user && !user.otp_enabled && typeof user.id === 'number'
-                ? await this.stores.team?.getOrgSeat(user.id)
-                : null;
+        const standing =
+            result.teamLimits ??
+            (typeof user?.id === 'number'
+                ? await this.stores.team?.standingOf(user.id)
+                : undefined);
         const decision = decideSocketAuth(result, {
             allowAppActors: true,
-            teamRequires2fa: Number(seat?.require_2fa) === 1,
+            teamRequires2fa: standing?.requires2fa === true,
         });
-        return 'accept' in decision ? decision.accept : null;
+        if (!('accept' in decision)) return null;
+        await assertTeamFeature(decision.accept, 'ai', this.stores, standing);
+        return decision.accept;
     }
 }

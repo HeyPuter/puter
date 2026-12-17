@@ -1,0 +1,25 @@
+import { policyRoute } from './lib/policyRoute.js';
+import { req } from './lib/req.js';
+
+/**
+ * Replaces what a team, a role or an account is set to. A key left out of
+ * `policy` falls back to the role's setting, then the team's, then allowed.
+ * The team's owner and admins only, and only the owner sets what admins may do.
+ * Pass `ifUpdatedAt` to keep a change someone else made since you read the
+ * settings: the call rejects with `team_policy_conflict` instead.
+ *
+ * @this {import('./index.js').TeamsModule}
+ * @param {string} uid
+ * @param {import('./types.js').TeamPolicyTarget} target
+ * @param {Partial<import('./types.js').TeamPolicy>} policy
+ * @param {import('./types.js').TeamPolicyChangeOptions} [options]
+ * @returns {Promise<import('./types.js').TeamPolicyLayer>}
+ */
+export async function setPolicy (uid, target, policy, { ifUpdatedAt } = {}) {
+    return /** @type {import('./types.js').TeamPolicyLayer} */ (
+        await req(this.puter, 'PUT', policyRoute(uid, target), {
+            body: { policy, ifUpdatedAt },
+            operation: 'setPolicy',
+        })
+    );
+}

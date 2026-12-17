@@ -10,6 +10,9 @@ vi.mock('../UI/UIWindowEmailConfirmationRequired.js', () => ({
 vi.mock('../UI/UIWindowCardVerificationRequired.js', () => ({
     default: vi.fn(),
 }));
+vi.mock('../UI/Dashboard/UITwoFactorRequired.js', () => ({
+    default: vi.fn(),
+}));
 
 const {
     is_verification_gate_error,

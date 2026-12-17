@@ -15,6 +15,7 @@ const TEAM_ROW = {
     name: 'Acme',
     handle: 'acme',
     is_owner: true,
+    role: 'owner',
     created_at: '2026-01-01T00:00:00Z',
 };
 
@@ -23,6 +24,7 @@ const TEAM = {
     name: 'Acme',
     handle: 'acme',
     isOwner: true,
+    role: 'owner',
     directoryEnabled: false,
     require2fa: false,
     createdAt: '2026-01-01T00:00:00Z',
@@ -81,6 +83,48 @@ describe('teams', () => {
         await expect(teams.update('t-1', { name: 'Acme Inc' })).resolves.toEqual({ ...TEAM, name: 'Acme Inc' });
         await expect(teams.delete('t-1')).resolves.toBeUndefined();
         expect(call(1).body).toEqual({ name: 'Acme Inc' });
+    });
+
+    it('sets, clears and reads policies by who they are for', async () => {
+        const layer = { scope: 'role', scopeId: 'admin', username: null, policy: { ai: false }, updatedAt: 1 };
+        const resolved = { policy: { ai: false }, sources: { ai: 'role' } };
+        routes({
+            'PUT /teams/t-1/policies/team': { ...layer, scope: 'team', scopeId: null },
+            'PUT /teams/t-1/policies/role/admin': layer,
+            'DELETE /teams/t-1/policies/user/u-1': { ...layer, policy: {} },
+            'GET /teams/t-1/members/u-1/policy': resolved,
+        });
+        await expect(teams.setPolicy('t-1', 'team', { ai: false })).resolves.toMatchObject({ scope: 'team' });
+        await expect(teams.setPolicy('t-1', { role: 'admin' }, { ai: false })).resolves.toEqual(layer);
+        await expect(teams.clearPolicy('t-1', { userUuid: 'u-1' })).resolves.toBeUndefined();
+        await expect(teams.getMemberPolicy('t-1', 'u-1')).resolves.toEqual(resolved);
+        expect(call().body).toEqual({ policy: { ai: false } });
+    });
+
+    it.each([7, null])('changes policies only while `updatedAt` is %j', async (ifUpdatedAt) => {
+        routes({
+            'PUT /teams/t-1/policies/team': { scope: 'team', updatedAt: 8 },
+            'DELETE /teams/t-1/policies/team': { scope: 'team', updatedAt: null },
+        });
+        await teams.setPolicy('t-1', 'team', { ai: false }, { ifUpdatedAt });
+        await teams.clearPolicy('t-1', 'team', { ifUpdatedAt });
+        expect(call(0).body).toEqual({ policy: { ai: false }, ifUpdatedAt });
+        expect(call(1).body).toEqual({ ifUpdatedAt });
+    });
+
+    it.each([undefined, 'member', {}, { role: '' }, { userUuid: '' }])(
+        'refuses the policy target %j without making a request',
+        async (target) => {
+            await expect(teams.setPolicy('t-1', target, {})).rejects.toMatchObject({ code: 'invalid_request' });
+            expect(mockReq).not.toHaveBeenCalled();
+        },
+    );
+
+    it('lists policies with the apps they name', async () => {
+        const page = { items: [{ scope: 'team' }], apps: [{ uid: 'app-1' }] };
+        routes({ 'GET /teams/t-1/policies': page });
+        await expect(teams.listPolicies('t-1', { cursor: null })).resolves.toEqual(page);
+        await expect(teams.listPolicies('t-1', { limit: 5 })).resolves.toEqual(page.items);
     });
 
     it('sends `handle: null` on update, which releases the handle', async () => {
@@ -145,6 +189,17 @@ describe('list forms', () => {
         expect('passwordPending' in cat).toBe(false);
     });
 
+    it('carries twoFactor when the row has it, true or false', async () => {
+        routes({ 'GET /teams/t-1/members': { items: [
+            { username: 'ann', twoFactor: true },
+            { username: 'bob', twoFactor: false },
+            { username: 'cat' },
+        ] } });
+        const [ann, bob, cat] = await teams.listMembers('t-1');
+        expect([ann.twoFactor, bob.twoFactor]).toEqual([true, false]);
+        expect('twoFactor' in cat).toBe(false);
+    });
+
     it('drops a non-boolean password_pending rather than coercing it', async () => {
         routes({ 'GET /teams/t-1/members': { items: [1, 'true', null].map((value, i) => (
             { username: `u${i}`, org_owned: true, created_at: 'x', password_pending: value }
@@ -180,6 +235,21 @@ describe('list forms', () => {
             ],
         });
         expect(mockReq).toHaveBeenCalledTimes(1);
+    });
+
+    it('searches by username, on every kind of call', async () => {
+        paged();
+        await teams.listMembers('t-1', { search: 'an' });
+        await teams.listMembers('t-1', { search: 'an', cursor: null });
+        expect(mockReq.mock.calls.every(([, , , { query }]) => query.search === 'an')).toBe(true);
+    });
+
+    it('says which accounts are suspended, where the server does', async () => {
+        routes({ 'GET /teams/t-1/members': { items: [
+            { username: 'ann', org_owned: true, created_at: 'x', disabled: true },
+        ] } });
+        const [member] = await teams.listMembers('t-1');
+        expect(member.disabled).toBe(true);
     });
 
     it('resumes from a cursor', async () => {
@@ -294,6 +364,19 @@ describe('members', () => {
         });
         await expect(teams.disableMember('t-1', 'bob')).resolves.toBeUndefined();
         await expect(teams.enableMember('t-1', 'bob')).resolves.toBeUndefined();
+    });
+
+    it('gives and takes the admin role', async () => {
+        const bodies = [];
+        routes({
+            'PUT /teams/t-1/members/bob/role': ({ body }) => {
+                bodies.push(body);
+                return { username: 'bob', role: body.role ?? 'member' };
+            },
+        });
+        await expect(teams.setMemberRole('t-1', 'bob', 'admin')).resolves.toBeUndefined();
+        await expect(teams.setMemberRole('t-1', 'bob', null)).resolves.toBeUndefined();
+        expect(bodies).toEqual([{ role: 'admin' }, { role: null }]);
     });
 
     it('refuses a blank username without making a request', async () => {

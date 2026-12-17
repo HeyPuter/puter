@@ -23,6 +23,10 @@ The team's short handle, or `null` if it has none. The handle can change, so sto
 
 Whether the current user is the team owner.
 
+#### `role` (String)
+
+What the current user is in the team: `owner`, `admin` or `member`. An admin manages the team's accounts and settings. Billing, admins and deleting the team belong to the owner.
+
 #### `directoryEnabled` (Boolean)
 
 Whether the team owner has enabled the directory setting, which lets apps use the Teams API for this team.
