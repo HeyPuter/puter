@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { installSeatStub } from '@heyputer/backend/testFixtures/seatStub';
+import type { TeamStanding } from '@heyputer/backend/src/core/teams.js';
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeActor, type Actor } from '../src/backend/core/actor.ts';
@@ -263,8 +264,8 @@ describe('whoami extension — handleWhoami', () => {
         it('reads the linked provider while the seat lookup is pending', async () => {
             const user = await seed({ password: null });
             stubSeats([]);
-            const pending = Promise.withResolvers<null>();
-            vi.spyOn(teamStore(), 'getOrgSeat').mockReturnValue(
+            const pending = Promise.withResolvers<TeamStanding>();
+            vi.spyOn(teamStore(), 'standingOf').mockReturnValue(
                 pending.promise,
             );
             const provider = vi.spyOn(
@@ -277,7 +278,7 @@ describe('whoami extension — handleWhoami', () => {
                     expect(provider).toHaveBeenCalledWith(user.id),
                 );
             } finally {
-                pending.resolve(null);
+                pending.resolve({ seat: null, requires2fa: false });
                 await response;
                 provider.mockRestore();
             }
@@ -294,7 +295,7 @@ describe('whoami extension — handleWhoami', () => {
         it('reaches an app with the email grant, and only then reads the seat', async () => {
             const seat = await seed();
             stubSeats([seat.id]);
-            const lookup = vi.spyOn(teamStore(), 'getOrgSeat');
+            const lookup = vi.spyOn(teamStore(), 'standingOf');
             const { actor, grant } = await appActorWithEmail(seat);
 
             const before = await withTeams(() => whoamiAs(actor));
@@ -314,7 +315,7 @@ describe('whoami extension — handleWhoami', () => {
             const seat = await seed({ email_confirmed: true });
             const other = await seed();
             stubSeats([seat.id]);
-            const lookup = vi.spyOn(teamStore(), 'getOrgSeat');
+            const lookup = vi.spyOn(teamStore(), 'standingOf');
             const { actor } = await appActorWithEmail(seat);
             const check = vi
                 .spyOn(servicesContainers.permission, 'check')
@@ -348,7 +349,7 @@ describe('whoami extension — handleWhoami', () => {
             const user = await seed({ email_confirmed: true });
             stubSeats([]);
             const lookup = vi
-                .spyOn(teamStore(), 'getOrgSeat')
+                .spyOn(teamStore(), 'standingOf')
                 .mockRejectedValue(new Error('cache down'));
             const body = await withTeams(() => whoamiAs(userActor(user)));
             expect(body).not.toHaveProperty('senderEmail');

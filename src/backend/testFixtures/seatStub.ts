@@ -83,9 +83,11 @@ export const installSeatStub = (
             : null;
 
     const storeStub: TeamStoreContract = {
+        standingOf: async (userId: number) => ({
+            seat: seatFor(userId),
+            requires2fa: opts.require2fa === true && seats.has(userId),
+        }),
         getOrgSeat: async (userId: number) => seatFor(userId),
-        requiresTwoFactor: async (userId: number) =>
-            opts.require2fa === true && seats.has(userId),
         isMember: async (_teamUid, userId) =>
             (opts.members ?? []).includes(userId),
         getByUid: async () => null,

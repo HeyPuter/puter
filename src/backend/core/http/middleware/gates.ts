@@ -49,6 +49,7 @@ import {
 } from '../../reputation.js';
 import {
     assertTeamFeature,
+    readTeamStanding,
     teamAppNotAllowed,
     type TeamPolicyStores,
 } from '../../teamPolicy';
@@ -285,7 +286,7 @@ export const requireVerifiedGate = (strictFlag: boolean): RequestHandler =>
     gate((req) => assertVerifiedEmail(strictFlag, req.actor?.user));
 
 /** Just the read the 2FA gate needs, so gates stay store-agnostic. */
-export type Team2faLookup = Pick<TeamStoreContract, 'requiresTwoFactor'>;
+export type Team2faLookup = Pick<TeamStoreContract, 'standingOf'>;
 
 /**
  * Reject an account its team holds to 2FA until it has some.
@@ -298,7 +299,8 @@ export const assertTeam2fa = async (
 ): Promise<void> => {
     if (!user || user.otp_enabled) return;
     if (typeof user.id !== 'number' || !teams) return;
-    if (!(await teams.requiresTwoFactor(user.id))) return;
+    const { requires2fa } = await readTeamStanding(user.id, teams);
+    if (!requires2fa) return;
     throw new HttpError(
         403,
         'Your team requires two-factor authentication. Set it up to continue.',

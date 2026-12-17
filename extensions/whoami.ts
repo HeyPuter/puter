@@ -1,7 +1,7 @@
 import { Context } from '@heyputer/backend/src/core';
 import {
     readTeamLimits,
-    readTeamSeat,
+    readTeamStanding,
 } from '@heyputer/backend/src/core/teamPolicy.js';
 import type {
     OrgSeatRow,
@@ -44,7 +44,8 @@ const readOrgSeat = async (
 ): Promise<OrgSeatRow | null | undefined> => {
     if (extension.config.teams_enabled !== true) return null;
     try {
-        return stores.team && (await readTeamSeat(userId, stores.team));
+        if (!stores.team) return undefined;
+        return (await readTeamStanding(userId, stores.team)).seat;
     } catch (error) {
         console.warn('[whoami] team lookup failed:', error);
         return undefined;
@@ -57,12 +58,11 @@ const readOrgSeat = async (
  */
 const readOwnPolicy = async (
     userId: number,
-    seat: OrgSeatRow | null | undefined,
     isUser: boolean,
 ): Promise<Partial<TeamPolicy> | undefined> => {
     try {
         // Not the imported `stores`, where an absent store looks present.
-        const { policy } = await readTeamLimits(userId, storesContainers, seat);
+        const { policy } = await readTeamLimits(userId, storesContainers);
         if (!policy || isUser) return policy ?? undefined;
         const { apps: _, ...features } = policy;
         return features;
@@ -143,7 +143,7 @@ export const handleWhoami = async (
         const senderEmail = senderEmailOf(user, seat);
         if (senderEmail) details.senderEmail = senderEmail;
     }
-    const teamPolicy = await readOwnPolicy(user.id, seat, isUser);
+    const teamPolicy = await readOwnPolicy(user.id, isUser);
     if (teamPolicy) details.teamPolicy = teamPolicy;
     details.human_readable_age = user.timestamp
         ? timeago.format(new Date(user.timestamp as string))

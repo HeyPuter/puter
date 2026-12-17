@@ -889,7 +889,9 @@ describe('requireVerifiedAccount', () => {
     });
 
     it('returns 403 two_factor_required for an account its team holds to 2FA', async () => {
-        const teams = { requiresTwoFactor: async () => true };
+        const teams = {
+            standingOf: async () => ({ seat: null, requires2fa: true }),
+        };
         const got = await runGateAsync(requireTeam2fa(teams), {
             actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 0 } },
         });
@@ -897,7 +899,9 @@ describe('requireVerifiedAccount', () => {
     });
 
     it('lets the same account through once it holds 2FA', async () => {
-        const teams = { requiresTwoFactor: async () => true };
+        const teams = {
+            standingOf: async () => ({ seat: null, requires2fa: true }),
+        };
         const got = await runGateAsync(requireTeam2fa(teams), {
             actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 1 } },
         });
@@ -905,7 +909,9 @@ describe('requireVerifiedAccount', () => {
     });
 
     it('does not gate an account no team holds to 2FA', async () => {
-        const teams = { requiresTwoFactor: async () => false };
+        const teams = {
+            standingOf: async () => ({ seat: null, requires2fa: false }),
+        };
         const got = await runGateAsync(requireTeam2fa(teams), {
             actor: { user: { uuid: 'u-1', id: 7, otp_enabled: 0 } },
         });

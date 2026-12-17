@@ -146,9 +146,8 @@ export const createAuthProbe = (opts: AuthProbeOptions): RequestHandler => {
                 req.appBlocked = result.blocked;
             }
             if (result.teamLimits) {
-                const { userId, seat, policy } = result.teamLimits;
-                req.teamSeat = { userId, seat };
-                if (policy) req.teamPolicy = { userId, policy };
+                const { userId, ...limits } = result.teamLimits;
+                req.teamLimits = new Map([[userId, limits]]);
             }
 
             if (result.actor) {

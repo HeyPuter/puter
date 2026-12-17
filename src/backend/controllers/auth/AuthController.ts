@@ -4843,10 +4843,13 @@ if (window.opener) {
         if (action === 'enable') {
             // A seat has no email by design, and an account held to 2FA can
             // reach nothing else until it has some.
+            const standing = user.email_confirmed
+                ? null
+                : await this.stores.team?.standingOf(user.id);
             if (
                 !user.email_confirmed &&
-                !(await this.stores.team?.getOrgSeat(user.id)) &&
-                !(await this.stores.team?.requiresTwoFactor(user.id))
+                !standing?.seat &&
+                !standing?.requires2fa
             ) {
                 throw new HttpError(
                     403,
@@ -4927,7 +4930,7 @@ if (window.opener) {
                 legacyCode: 'not_found',
             });
 
-        if (await this.stores.team?.requiresTwoFactor(user.id)) {
+        if ((await this.stores.team?.standingOf(user.id))?.requires2fa) {
             throw new HttpError(
                 409,
                 'Your team requires two-factor authentication, so it cannot be turned off.',

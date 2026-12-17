@@ -68,6 +68,12 @@ export const buildSocketReauthError = (reauth: {
     return err;
 };
 
+/** The client opens the socket again later; nothing is wrong with its token. */
+const buildSocketAuthUnavailableError = (): Error =>
+    Object.assign(new Error('socket auth temporarily unavailable'), {
+        data: { code: 'socket_auth_unavailable' },
+    });
+
 /** Pure decision from an `AuthResult` to a socket-side accept/reject. */
 export type SocketAuthDecision = { accept: Actor } | { reject: Error };
 
@@ -704,17 +710,15 @@ export class SocketService extends PuterService {
     }
 
     /** Resolves the team's 2FA rule here so `decideSocketAuth` stays pure. */
-    async #authOptionsFor(actor?: Actor): Promise<SocketAuthOptions> {
+    async #authOptionsFor({
+        actor,
+        teamLimits,
+    }: AuthResult): Promise<SocketAuthOptions> {
         const base = this.#authOptions();
         const id = actor?.user?.id;
         if (typeof id !== 'number' || actor?.user?.otp_enabled) return base;
-        try {
-            const teamRequires2fa =
-                await this.stores.team?.requiresTwoFactor(id);
-            return { ...base, teamRequires2fa: teamRequires2fa === true };
-        } catch {
-            return base;
-        }
+        const standing = teamLimits ?? (await this.stores.team?.standingOf(id));
+        return { ...base, teamRequires2fa: standing?.requires2fa === true };
     }
 
     #installAuthMiddleware(): void {
@@ -774,7 +778,7 @@ export class SocketService extends PuterService {
 
                 const decision = decideSocketAuth(
                     result,
-                    await this.#authOptionsFor(result.actor),
+                    await this.#authOptionsFor(result),
                 );
                 if ('reject' in decision) {
                     next(decision.reject);
@@ -795,12 +799,9 @@ export class SocketService extends PuterService {
                 ]);
                 next();
             } catch (err) {
+                // Refusals are decisions; a throw is a lookup that failed.
                 console.warn('[socket] auth error', err);
-                next(
-                    err instanceof Error
-                        ? err
-                        : new Error('socket auth failed'),
-                );
+                next(buildSocketAuthUnavailableError());
             }
         });
     }
@@ -1014,7 +1015,7 @@ export class SocketService extends PuterService {
                 });
                 return decideSocketAuth(
                     result,
-                    await this.#authOptionsFor(result.actor),
+                    await this.#authOptionsFor(result),
                 );
             },
         );

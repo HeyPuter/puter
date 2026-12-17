@@ -23,9 +23,9 @@ import { HttpError, isHttpError } from './http/HttpError';
 import './http/expressAugmentation';
 import { TEAM_FEATURES, type TeamFeature } from './teamFeatures';
 import type {
-    OrgSeatRow,
     TeamPolicy,
     TeamPolicyStoreContract,
+    TeamStanding,
     TeamStoreContract,
 } from './teams';
 
@@ -42,23 +42,30 @@ export const ALWAYS_ALLOWED_APPS: ReadonlySet<string> = new Set([
 
 /** The stores the checks read; each is absent where teams are. */
 export interface TeamPolicyStores {
-    team?: Pick<TeamStoreContract, 'getOrgSeat'>;
+    team?: Pick<TeamStoreContract, 'standingOf'>;
     teamPolicies?: TeamPolicyStoreContract;
     app?: { getByUid(uid: string): Promise<{ name?: unknown } | null> };
 }
 
 type PolicyActor = Pick<Actor, 'system'> & { user?: { id?: number } };
 
-/** The account's seat, read once per request however many checks ask. */
-export const readTeamSeat = async <T>(
-    userId: number,
-    team: { getOrgSeat(userId: number): Promise<T> },
-): Promise<T> => {
+/** What this request already read, by user id; undefined outside of one. */
+const alreadyRead = () => {
     const req = Context.get('req');
-    if (req?.teamSeat?.userId === userId) return req.teamSeat.seat as T;
-    const seat = await team.getOrgSeat(userId);
-    if (req) req.teamSeat = { userId, seat: seat as OrgSeatRow | null };
-    return seat;
+    return req && (req.teamLimits ??= new Map());
+};
+
+/** The account's standing, read once per request however many checks ask. */
+export const readTeamStanding = async (
+    userId: number,
+    team: Pick<TeamStoreContract, 'standingOf'>,
+): Promise<TeamStanding> => {
+    const known = alreadyRead();
+    const found = known?.get(userId);
+    if (found) return found;
+    const standing = await team.standingOf(userId);
+    known?.set(userId, standing);
+    return standing;
 };
 
 const unavailable = (cause: unknown) =>
@@ -68,38 +75,36 @@ const unavailable = (cause: unknown) =>
         { legacyCode: 'team_policy_unavailable', cause },
     );
 
-/** An account's seat and the policy it is held to; both null for no seat. */
-export interface TeamLimits {
-    seat: OrgSeatRow | null;
+/** An account's standing and the policy it is held to, null for no seat. */
+export interface TeamLimits extends TeamStanding {
     policy: TeamPolicy | null;
 }
 
-const NO_LIMITS: TeamLimits = { seat: null, policy: null };
+const NO_LIMITS: TeamLimits = { seat: null, requires2fa: false, policy: null };
 
 /**
  * What a team lets this account do, nothing for an account that isn't a seat. A
- * policy that can't be read is a 503, never an unlimited account. `knownSeat`
- * is the seat, where the caller already read it.
+ * policy that can't be read is a 503, never an unlimited account. `known` is
+ * the standing, where the caller already read it.
  */
 export const readTeamLimits = async (
     userId: number | undefined,
     stores: TeamPolicyStores,
-    knownSeat?: OrgSeatRow | null,
+    known?: TeamStanding,
 ): Promise<TeamLimits> => {
     if (!stores.teamPolicies || !stores.team) return NO_LIMITS;
     if (typeof userId !== 'number') return NO_LIMITS;
     try {
-        const seat =
-            knownSeat === undefined
-                ? await readTeamSeat(userId, stores.team)
-                : knownSeat;
-        if (!seat) return NO_LIMITS;
-        const req = Context.get('req');
-        if (req?.teamPolicy?.userId === userId)
-            return { seat, policy: req.teamPolicy.policy };
-        const policy = await stores.teamPolicies.effectiveFor(seat);
-        if (req) req.teamPolicy = { userId, policy };
-        return { seat, policy };
+        const { seat, requires2fa } =
+            known ?? (await readTeamStanding(userId, stores.team));
+        if (!seat) return { seat, requires2fa, policy: null };
+        const read = alreadyRead();
+        const policy =
+            read?.get(userId)?.policy ??
+            (await stores.teamPolicies.effectiveFor(seat));
+        const limits = { seat, requires2fa, policy };
+        read?.set(userId, limits);
+        return limits;
     } catch (err) {
         throw unavailable(err);
     }
@@ -108,13 +113,9 @@ export const readTeamLimits = async (
 const limitsOf = (
     actor: PolicyActor | undefined | null,
     stores: TeamPolicyStores,
-    knownSeat?: OrgSeatRow | null,
+    known?: TeamStanding,
 ): Promise<TeamLimits> =>
-    readTeamLimits(
-        actor?.system ? undefined : actor?.user?.id,
-        stores,
-        knownSeat,
-    );
+    readTeamLimits(actor?.system ? undefined : actor?.user?.id, stores, known);
 
 const featureDisabled = (feature: string, message: string) =>
     new HttpError(403, message, {
@@ -127,9 +128,9 @@ export const assertTeamFeature = async (
     actor: PolicyActor | undefined | null,
     feature: TeamFeature,
     stores: TeamPolicyStores,
-    knownSeat?: OrgSeatRow | null,
+    known?: TeamStanding,
 ): Promise<void> => {
-    const { policy } = await limitsOf(actor, stores, knownSeat);
+    const { policy } = await limitsOf(actor, stores, known);
     if (policy && !policy[feature])
         throw featureDisabled(feature, TEAM_FEATURES[feature].refusal);
 };
@@ -169,6 +170,23 @@ export const assertTeamSharing = async (
         'sharing',
         'Your team only allows sharing with people in the team.',
     );
+};
+
+/**
+ * Whether an account's public folder is open to everyone: its team must let it
+ * share with anyone, by link too. A policy that can't be read closes it.
+ */
+export const teamAllowsPublicFolder = async (
+    ownerId: number,
+    stores: TeamPolicyStores,
+): Promise<boolean> => {
+    try {
+        const { policy } = await readTeamLimits(ownerId, stores);
+        return !policy || (policy.sharing === 'on' && policy.publicLinks);
+    } catch (err) {
+        console.warn('[acl] public folder closed, team policy unread:', err);
+        return false;
+    }
 };
 
 /**

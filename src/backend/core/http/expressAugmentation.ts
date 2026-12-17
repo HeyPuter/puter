@@ -19,7 +19,7 @@
 
 import type { Actor } from '../actor';
 import type { StorageOpCounts } from '../storageOps';
-import type { OrgSeatRow, TeamPolicy } from '../teams';
+import type { TeamPolicy, TeamStanding } from '../teams';
 import type { ErrorRenderer, TokenSource } from './types';
 
 /**
@@ -66,11 +66,14 @@ declare global {
              */
             appBlocked?: { reason?: string; team?: boolean };
 
-            /** The account's team seat, once something on this request read it. */
-            teamSeat?: { userId: number; seat: OrgSeatRow | null };
-
-            /** What that seat's team lets it do, likewise. */
-            teamPolicy?: { userId: number; policy: TeamPolicy };
+            /**
+             * What this request has read of accounts' teams, by user id; no
+             * `policy` until something asked for it.
+             */
+            teamLimits?: Map<
+                number,
+                TeamStanding & { policy?: TeamPolicy | null }
+            >;
 
             requiresReauth?: {
                 reason: 'session_revoked' | 'session_expired';

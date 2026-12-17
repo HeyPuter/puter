@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { Request } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import { runWithContext } from './context.js';
 import type { HttpError } from './http/HttpError.js';
@@ -26,6 +27,8 @@ import {
     assertTeamSharing,
     isTeamRefusal,
     readTeamLimits,
+    readTeamStanding,
+    teamAllowsPublicFolder,
 } from './teamPolicy.js';
 import type { OrgSeatRow, TeamPolicy } from './teams.js';
 
@@ -34,11 +37,17 @@ const TEAM = 'team-1';
 
 const stores = (policy: Partial<TeamPolicy> = {}) => ({
     team: {
-        getOrgSeat: vi.fn(async (id: number) =>
-            id === SEAT_ID
-                ? ({ user_id: id, team_uid: TEAM, role: null } as OrgSeatRow)
-                : null,
-        ),
+        standingOf: vi.fn(async (id: number) => ({
+            seat:
+                id === SEAT_ID
+                    ? ({
+                          user_id: id,
+                          team_uid: TEAM,
+                          role: null,
+                      } as OrgSeatRow)
+                    : null,
+            requires2fa: false,
+        })),
         isMember: vi.fn(async (_uid: string, id: number) => id === 8),
     },
     teamPolicies: {
@@ -80,7 +89,7 @@ describe('team features', () => {
     it('reads nothing where nothing limits accounts', async () => {
         const { team } = stores();
         await assertTeamFeature(as(SEAT_ID), 'ai', { team });
-        expect(team.getOrgSeat).not.toHaveBeenCalled();
+        expect(team.standingOf).not.toHaveBeenCalled();
     });
 
     it('reads the seat and its policy once per request', async () => {
@@ -91,7 +100,7 @@ describe('team features', () => {
             // Another account on the same request is not the first one.
             expect((await readTeamLimits(1, all)).policy).toBeNull();
         });
-        expect(all.team.getOrgSeat).toHaveBeenCalledTimes(2);
+        expect(all.team.standingOf).toHaveBeenCalledTimes(2);
         expect(all.teamPolicies.effectiveFor).toHaveBeenCalledTimes(1);
     });
 
@@ -106,6 +115,37 @@ describe('team features', () => {
                 err.legacyCode === 'team_policy_unavailable' &&
                 !isTeamRefusal(err),
         );
+    });
+});
+
+describe('reads within one request', () => {
+    const inRequest = <T>(run: () => Promise<T>) =>
+        runWithContext({ req: {} as Request }, run);
+
+    it('reads each account once, whichever check asks and in any order', async () => {
+        const all = stores();
+        await inRequest(async () => {
+            expect(
+                (await readTeamStanding(SEAT_ID, all.team)).seat,
+            ).toBeTruthy();
+            await teamAllowsPublicFolder(8, all);
+            await assertTeamFeature(as(SEAT_ID), 'ai', all);
+            await teamAllowsPublicFolder(SEAT_ID, all);
+            await readTeamStanding(8, all.team);
+        });
+        expect(all.team.standingOf.mock.calls).toEqual([[SEAT_ID], [8]]);
+        expect(all.teamPolicies.effectiveFor).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not remember a read that failed', async () => {
+        const all = stores();
+        all.team.standingOf.mockRejectedValueOnce(new Error('down'));
+        await inRequest(async () => {
+            await expect(
+                assertTeamFeature(as(SEAT_ID), 'ai', all),
+            ).rejects.toMatchObject({ statusCode: 503 });
+            await assertTeamFeature(as(SEAT_ID), 'ai', all);
+        });
     });
 });
 

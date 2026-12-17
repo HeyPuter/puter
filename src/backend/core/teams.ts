@@ -59,6 +59,14 @@ export interface OrgSeatRow {
     role: TeamRole;
 }
 
+/** What an account is to the teams it is in, read once for every gate. */
+export interface TeamStanding {
+    /** The seat it is, if a team created it. */
+    seat: OrgSeatRow | null;
+    /** Whether a team holds it to 2FA, which an owner or admin can be too. */
+    requires2fa: boolean;
+}
+
 /** Most members one notification fans out to. */
 export const NOTIFY_FANOUT_CAP = 500;
 
@@ -89,9 +97,10 @@ export interface TeamPolicyStoreContract {
 
 /** The reads core makes of teams it did not create. */
 export interface TeamStoreContract {
+    /** Cached: it runs per request. */
+    standingOf(userId: number): Promise<TeamStanding>;
+    /** The `seat` of {@link standingOf}. */
     getOrgSeat(userId: number): Promise<OrgSeatRow | null>;
-    /** Whether a team holds this account to 2FA. Cached: it runs per request. */
-    requiresTwoFactor(userId: number): Promise<boolean>;
     isMember(teamUid: string, userId: number): Promise<boolean>;
     getByUid(uid: string): Promise<TeamRow | null>;
     getByHandle(handle: string): Promise<TeamRow | null>;
