@@ -466,10 +466,10 @@ export type EventMap = {
         trail_id: string | undefined;
     };
     /**
-     * Which sign-in the addresses of an email domain have to use, asked before
-     * a login or signup form shows its password fields, via `emitAndWait`. A
-     * listener names an identity provider in `sso`; one that throws counts as
-     * no opinion.
+     * Which sign-in an email domain's addresses use, asked before a form shows
+     * its password fields, via `emitAndWait` with a short deadline. A listener
+     * sees only the domain, so the answer can't depend on whether an account
+     * exists. One that throws or leaves `sso` malformed counts as no answer.
      */
     'puter.signin.options': {
         /** The part of the address after its last `@`, lower-cased. */

@@ -17,53 +17,50 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/**
- * Which sign-in an email address has to use, asked before a form shows its
- * password fields. Core holds no such rules: an extension answers, and with
- * none installed every address may use a password.
- */
 import type { EventClient } from '../clients/event/EventClient';
 import type { EventMap, EventMetadata } from '../clients/event/types';
+import { withTimeout } from './concurrency.js';
 import { isWellFormedEmail } from './email.js';
 
 export type SignInOptions = Pick<EventMap['puter.signin.options'], 'sso'>;
 
 const NO_OPTIONS: SignInOptions = { sso: null };
+// Shorter than the form waits, so a slow listener still gets it an answer.
+const HOOK_TIMEOUT_MS = 2000;
+
+const isName = (value: unknown): value is string =>
+    typeof value === 'string' && value.trim() !== '';
 
 /**
- * Asks listeners about the address's domain. Only the domain reaches them, so
- * the answer can't tell whether an account exists. A listener that throws
- * counts as no opinion.
+ * Asks `puter.signin.options` about an address's domain. No listener, one that
+ * throws or is slow, and an answer of the wrong shape all mean no options.
  */
 export async function lookUpSignInOptions(
     events: EventClient | undefined,
     email: unknown,
 ): Promise<SignInOptions> {
-    if (!isWellFormedEmail(email)) return NO_OPTIONS;
+    if (!events || !isWellFormedEmail(email)) return NO_OPTIONS;
     const event: EventMap['puter.signin.options'] = {
         domain: email.slice(email.lastIndexOf('@') + 1).toLowerCase(),
         sso: null,
     };
     const meta: EventMetadata = {};
     try {
-        await events?.emitAndWait('puter.signin.options', event, meta);
+        await withTimeout(
+            events.emitAndWait('puter.signin.options', event, meta),
+            HOOK_TIMEOUT_MS,
+        );
     } catch (e) {
         console.warn('[signin] options hook failed:', e);
         return NO_OPTIONS;
     }
-    const sso = event.sso;
-    if (
-        meta.listener_failed ||
-        !sso ||
-        typeof sso.provider !== 'string' ||
-        !sso.provider
-    )
+    // Copied now: a listener still running must not change the answer.
+    const sso: unknown = event.sso;
+    if (meta.listener_failed || sso === null) return NO_OPTIONS;
+    const { provider, label, required } = sso as Record<string, unknown>;
+    if (!isName(provider) || !isName(label) || typeof required !== 'boolean') {
+        console.warn('[signin] options hook gave a malformed answer');
         return NO_OPTIONS;
-    return {
-        sso: {
-            provider: sso.provider,
-            label: typeof sso.label === 'string' ? sso.label : sso.provider,
-            required: sso.required === true,
-        },
-    };
+    }
+    return { sso: { provider, label, required } };
 }

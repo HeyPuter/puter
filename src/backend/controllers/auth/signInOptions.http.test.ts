@@ -47,12 +47,12 @@ describe('POST /auth/sign-in-options', () => {
         heard.length = 0;
     });
 
-    const ask = async (body: unknown) => {
+    const ask = async (body: unknown, headers: Record<string, string> = {}) => {
         const response = await fetch(
             new URL('/auth/sign-in-options', env.origin),
             {
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers: { 'content-type': 'application/json', ...headers },
                 body: JSON.stringify(body),
             },
         );
@@ -120,10 +120,42 @@ describe('POST /auth/sign-in-options', () => {
         expect((await ask({})).status).toBe(400);
     });
 
-    it('is rate limited', async () => {
+    it('answers nothing for an answer of the wrong shape', async () => {
+        for (const sso of [
+            { ...okta, provider: '  ' },
+            { ...okta, label: '' },
+            { ...okta, required: 'yes' },
+            { provider: 'okta', label: 'Okta' },
+            'okta',
+        ]) {
+            answer = (event) => {
+                event.sso = sso as never;
+            };
+            expect((await ask({ email: 'a@corp.example' })).body).toEqual({
+                sso: null,
+            });
+        }
+    });
+
+    it('limits an address whatever headers and fingerprint it sends', async () => {
+        let asked = 0;
         let status = 200;
-        for (let i = 0; i < 31 && status === 200; i++)
-            status = (await ask({ email: 'a@corp.example' })).status;
+        while (status === 200 && asked < 301) {
+            asked++;
+            ({ status } = await ask(
+                {
+                    email: 'a@corp.example',
+                    fingerprint: `device-fingerprint-${asked}`.padEnd(32, '0'),
+                },
+                {
+                    'user-agent': `agent-${asked}`,
+                    'accept-language': `l${asked}`,
+                    'x-puter-device-fingerprint': `header-fingerprint-${asked}`,
+                },
+            ));
+        }
         expect(status).toBe(429);
+        // One budget of 300, shared with the tests above.
+        expect(asked).toBeGreaterThan(250);
     });
 });

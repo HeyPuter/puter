@@ -565,21 +565,15 @@ export class AuthController extends PuterController {
 
     // -- Sign-in options ---------------------------------------------
 
-    /**
-     * What an email address has to sign in with, so the login and signup forms
-     * can say so before asking for a password. Answers for the address's domain
-     * only, the same whether or not an account exists.
-     */
+    /** What an address's domain signs in with (`puter.signin.options`). */
     @Post('/auth/sign-in-options', {
-        rateLimit: [
-            { scope: 'sign-in-options', limit: 30, window: 15 * 60_000 },
-            {
-                scope: 'sign-in-options-ip',
-                limit: 300,
-                window: 15 * 60_000,
-                key: 'ip',
-            },
-        ],
+        // By IP alone, so nothing the client sends picks the bucket.
+        rateLimit: {
+            scope: 'sign-in-options',
+            limit: 300,
+            window: 15 * 60_000,
+            key: 'ip',
+        },
     })
     async handleSignInOptions(req: Request, res: Response): Promise<void> {
         const email = req.body?.email;
