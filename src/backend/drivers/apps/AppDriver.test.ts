@@ -1945,6 +1945,36 @@ describe('AppDriver.select additional branches', () => {
     });
 });
 
+// -- null params --
+
+describe('AppDriver null params', () => {
+    it('reads and lists as if `params` were absent', async () => {
+        const { actor } = await makeUser();
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('null-params'),
+                    title: 't',
+                    index_url: uniqueIndexUrl(),
+                },
+            }),
+        );
+
+        const [read, readNull, list, listNull] = await withActor(actor, () =>
+            Promise.all([
+                driver.read({ uid: created.uid }),
+                driver.read({ uid: created.uid, params: null }),
+                driver.select({}),
+                driver.select({ params: null }),
+            ]),
+        );
+
+        expect(readNull).toEqual(read);
+        expect(listNull).toHaveLength(1);
+        expect(listNull).toEqual(list);
+    });
+});
+
 // -- select pagination --
 
 describe('AppDriver.select pagination', () => {

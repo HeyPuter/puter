@@ -305,7 +305,9 @@ export class AppDriver extends PuterDriver {
         return this.#toClient(app, actor);
     }
 
-    async read({ uid, id, params = {}, ...rest } = {}) {
+    async read({ uid, id, params: rawParams, ...rest } = {}) {
+        // Clients may send a null `params`, which a default wouldn't cover.
+        const params = rawParams ?? {};
         const actor = requireContextActor();
         const app =
             !uid && id?.url !== undefined
@@ -350,7 +352,7 @@ export class AppDriver extends PuterDriver {
      * reachable only by name or uid, through `read` and `/query/app`.
      */
     async select(args = {}) {
-        const { params = {} } = args;
+        const params = args.params ?? {};
         const actor = requireContextActor();
         this.#requireUserOrAppActor(actor);
 
