@@ -1,4 +1,5 @@
 import { Context } from '@heyputer/backend/src/core';
+import { isPlainUserActor } from '@heyputer/backend/src/core/actor.js';
 import type { OrgSeatRow } from '@heyputer/backend/src/core/teams.js';
 import { extension } from '@heyputer/backend/src/extensions';
 import { puterEmailAddressesOf } from '@heyputer/backend/src/services/email/mailbox.js';
@@ -131,6 +132,9 @@ export const handleWhoami = async (
         // An app has no business reading the code its user earns credit with.
         delete details.referral_code;
     }
+
+    // Only a session can act on it.
+    if (!isPlainUserActor(actor)) delete details.requires2faSetup;
 
     const app = actor.effectiveApp;
     if (app) {

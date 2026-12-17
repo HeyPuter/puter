@@ -37,7 +37,7 @@ export interface UserDetailsDeps {
     clients: CardFallbackClients;
     stores: {
         kv: Pick<SystemKVStore, 'get'>;
-        team?: Pick<TeamStoreContract, 'getOrgSeat'>;
+        team?: Pick<TeamStoreContract, 'getOrgSeat' | 'requiresTwoFactor'>;
     };
     services: { oidc: Pick<OIDCService, 'getLinkedProviderForUser'> };
 }
@@ -265,11 +265,24 @@ export async function buildUserDetails(
             return { error };
         }
     };
+    // A team holds the account to 2FA and it has none: until it does, the
+    // server refuses most of what the client asks for.
+    const requires2faSetup = async () => {
+        if (!isUser || config.teams_enabled !== true || user.otp_enabled)
+            return false;
+        try {
+            return (await stores.team?.requiresTwoFactor(user.id)) === true;
+        } catch (error) {
+            console.warn('[user-details] 2FA rule lookup failed:', error);
+            return false;
+        }
+    };
     // Independent and each best-effort, so read together; the results land
     // below in the order the payload has always listed them.
-    const [oidcRevalidateUrl, team] = await Promise.all([
+    const [oidcRevalidateUrl, team, mustSetUp2fa] = await Promise.all([
         revalidateUrl(),
         orgSeat(),
+        requires2faSetup(),
     ]);
 
     if (oidcRevalidateUrl) {
@@ -303,6 +316,8 @@ export async function buildUserDetails(
             };
         }
     }
+
+    if (mustSetUp2fa) details.requires2faSetup = true;
 
     const lastActivityTs = toUnixSeconds(user.last_activity_ts);
     if (lastActivityTs !== undefined) {
