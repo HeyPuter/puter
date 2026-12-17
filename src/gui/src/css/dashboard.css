@@ -11875,6 +11875,16 @@ body.dashboard-mode .notifications-close-all {
     gap: 14px;
 }
 
+/* In the form for a password manager to fill, but not shown yet. */
+.auth-field-parked {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+
 .dashboard-dialog-btn.auth-submit {
     width: 100%;
     height: 40px;
@@ -11993,6 +12003,25 @@ body.dashboard-mode .notifications-close-all {
     .dashboard-dialog-btn.auth-provider-btn:hover {
         background: var(--dashboard-hover);
     }
+}
+
+/* The provider the typed address's organization signs in with. */
+.dashboard-dialog-btn.auth-provider-btn-suggested {
+    border-color: var(--dashboard-button-primary);
+    box-shadow: inset 0 0 0 1px var(--dashboard-button-primary);
+}
+
+.auth-sso-notice {
+    margin-bottom: 20px;
+    text-align: center;
+}
+
+.auth-sso-notice strong {
+    color: var(--dashboard-text-primary);
+}
+
+.auth-sso-provider {
+    margin-top: 0;
 }
 
 .auth-provider-icon {

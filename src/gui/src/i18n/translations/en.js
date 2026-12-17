@@ -912,6 +912,11 @@ const en = {
         sign_in_with_provider: 'Sign in with %%',
         sign_up_with_provider: 'Sign up with %%',
         sign_up_with_email: 'Sign up using email',
+        continue_with_provider: 'Continue with %%',
+        sso_required_title: 'Single sign-on required',
+        sso_required_notice: 'Your organization requires single sign-on for %strong%.',
+        sso_offered_notice: 'Your organization offers single sign-on with %%.',
+        sso_use_different_email: 'Use a different email',
         popup_opener_uses_puter: '%strong% is powered by Puter',
         popup_opener_origin_unsupported: 'Puter cannot sign you in to this page because the browser gives it no identifiable address. Pages opened straight from a file (file://) and iframes sandboxed without allow-same-origin are not supported — serve the page over http://localhost or a real domain and try again.',
 

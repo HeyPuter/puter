@@ -17,8 +17,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// The login screen: email or username and password, the identity provider
-// buttons, and the ways to the signup and password recovery screens.
+// The login screen: email or username first, then the password or the
+// address's identity provider, with the provider buttons and the ways to the
+// signup and password recovery screens.
 
 import { runVerificationGates } from '../../helpers/verification_gates.js';
 import { bindPasswordReveal, formFieldHtml } from '../Dashboard/UIDashboardFormDialog.js';
@@ -39,6 +40,7 @@ import { mountTurnstile, turnstileHtml } from './authTurnstile.js';
 import { pushTwoFactorScreen } from './UIAuth2FA.js';
 import { pushRecoverPasswordScreen } from './UIAuthRecoverPassword.js';
 import { pushSignupScreen } from './UIAuthSignup.js';
+import { ssoCheck } from './UIAuthSso.js';
 
 /**
  * @typedef {object} LoginScreenOptions
@@ -159,9 +161,9 @@ export function pushLoginScreen (flow, options = {}) {
         label: i18n('password'),
         attrs: { autocomplete: 'current-password' },
     }, id);
-    h += `<div class="auth-forgot-row"><button type="button" class="auth-link forgot-password-link">${i18n('forgot_pass_c2a')}</button></div>`;
+    h += `<div class="auth-forgot-row" hidden><button type="button" class="auth-link forgot-password-link">${i18n('forgot_pass_c2a')}</button></div>`;
     if ( turnstile_key ) h += turnstileHtml(turnstile_key);
-    h += submitButtonHtml(i18n('log_in', [], false), 'login-btn');
+    h += submitButtonHtml(i18n('continue', [], false), 'login-btn');
     h += '</form>';
     h += '<div class="auth-providers" hidden>';
     h += `<div class="auth-divider"><span>${i18n('or')}</span></div>`;
@@ -186,6 +188,24 @@ export function pushLoginScreen (flow, options = {}) {
     // Started now, so the submit rarely has to wait for it.
     const fingerprint = deviceFingerprint();
 
+    // Until the account is named the password stays in the form, unseen and
+    // out of the tab order, so a password manager can fill both at once.
+    const $password_field = $form.find('[data-field="password"]');
+    const $password_controls = $password_field.find('input, button');
+    let asks_password = false;
+    const askPassword = () => {
+        if ( asks_password ) return;
+        asks_password = true;
+        $password_field.removeClass('auth-field-parked').removeAttr('aria-hidden');
+        $password_controls.removeAttr('tabindex');
+        $form.find('.auth-forgot-row').prop('hidden', false);
+        $form.find('.dashboard-form-submit-label').text(i18n('log_in', [], false));
+    };
+    $password_field.addClass('auth-field-parked').attr('aria-hidden', 'true');
+    $password_controls.attr('tabindex', '-1');
+    // A username has nothing to look up.
+    if ( options.email_or_username && ! options.email_or_username.includes('@') ) askPassword();
+
     wireAuthHead($screen);
     bindPasswordReveal($form);
     if ( options.authError ) setAuthStatus($screen, options.authError);
@@ -194,13 +214,15 @@ export function pushLoginScreen (flow, options = {}) {
         $(this).removeAttr('aria-invalid');
     });
 
-    renderProviderButtons($screen.find('.auth-provider-list'), {
+    const providers = renderProviderButtons($screen.find('.auth-provider-list'), {
         kind: 'login',
         flow,
         referrer: () => flow.options.referrer ?? window.referrerStr ?? window.openerOrigin,
-    }).then((offered) => {
+    });
+    providers.then((offered) => {
         if ( offered ) $screen.find('.auth-providers').prop('hidden', false);
     });
+    const usesSso = ssoCheck({ flow, $screen, $form, kind: 'login', providers });
 
     const toRecoverPassword = () => {
         if ( flow.isBusy() ) return;
@@ -234,8 +256,14 @@ export function pushLoginScreen (flow, options = {}) {
             setAuthStatus($screen, i18n('login_email_username_required', [], false), { field: '[name="email_or_username"]' });
             return;
         }
+        if ( await usesSso(email_username) ) return;
+        // The first Continue only names the account, unless a password
+        // manager filled the password in with it.
+        const asked_password = asks_password;
+        askPassword();
         if ( ! password ) {
-            setAuthStatus($screen, i18n('login_password_required', [], false), { field: '[name="password"]' });
+            if ( asked_password ) setAuthStatus($screen, i18n('login_password_required', [], false), { field: '[name="password"]' });
+            else $password.get(0)?.focus({ preventScroll: true });
             return;
         }
 

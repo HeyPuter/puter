@@ -145,10 +145,12 @@ const lookUpProviders = (flow) => {
  * @param {'login'|'signup'} opts.kind
  * @param {() => string | undefined} opts.referrer Read when a button is pressed.
  * @param {import('./authFlow.js').AuthFlow} opts.flow The flow showing `$list`.
+ * @param {{ provider: string, label: string }} [opts.only] Draws this provider
+ *   alone, as the way to continue.
  * @returns {Promise<{ providers: string[], signupOidcOnly: boolean } | null>}
  *   Null when none are offered here or the lookup failed.
  */
-export async function renderProviderButtons ($list, { kind, referrer, flow }) {
+export async function renderProviderButtons ($list, { kind, referrer, flow, only }) {
     if ( ! mayOfferProviders() ) return null;
     const data = await lookUpProviders(flow);
     if ( ! Array.isArray(data?.providers) || ! data.providers.length ) return null;
@@ -156,7 +158,8 @@ export async function renderProviderButtons ($list, { kind, referrer, flow }) {
     const ordered = [
         ...KNOWN_ORDER.filter((provider) => data.providers.includes(provider)),
         ...data.providers.filter((provider) => ! KNOWN_OIDC_PROVIDERS.includes(provider)),
-    ];
+    ].filter((provider) => ! only || provider === only.provider);
+    if ( ! ordered.length ) return null;
     const details = Array.isArray(data.details) ? data.details : [];
     const detailFor = (provider) => details.find((d) => d?.id === provider);
     const startRoutes = new Map(ordered.map((provider) => [provider, startRouteFor(provider, detailFor(provider))]));
@@ -165,10 +168,11 @@ export async function renderProviderButtons ($list, { kind, referrer, flow }) {
     for ( const provider of ordered ) {
         const known = KNOWN[provider];
         const listedLabel = detailFor(provider)?.label;
-        const name = typeof listedLabel === 'string' && listedLabel ? listedLabel : humanizeOidcProviderId(provider);
-        const label = known
-            ? i18n(known[kind])
-            : i18n(kind === 'login' ? 'sign_in_with_provider' : 'sign_up_with_provider', [name]);
+        const name = (typeof listedLabel === 'string' && listedLabel) || only?.label || humanizeOidcProviderId(provider);
+        let label;
+        if ( only ) label = i18n('continue_with_provider', [name]);
+        else if ( known ) label = i18n(known[kind]);
+        else label = i18n(kind === 'login' ? 'sign_in_with_provider' : 'sign_up_with_provider', [name]);
         const icon = known ? known.icon : OIDC_GENERIC_PROVIDER_ICON;
         h += `<button type="button" class="dashboard-dialog-btn auth-provider-btn oidc-${known ? provider : 'custom'}-btn" data-provider="${html_encode(provider)}">`;
         h += `<span class="auth-provider-icon" aria-hidden="true">${icon}</span><span>${label}</span>`;
@@ -190,3 +194,18 @@ export async function renderProviderButtons ($list, { kind, referrer, flow }) {
     });
     return { providers: ordered, signupOidcOnly: data.signupOidcOnly === true };
 }
+
+/**
+ * Puts a provider's button first in `$list` and marks it as the one to use;
+ * with no provider, or one that isn't listed, no button is marked.
+ *
+ * @param {jQuery} $list
+ * @param {string} [provider]
+ * @returns {boolean} Whether the provider has a button.
+ */
+export const suggestProviderButton = ($list, provider) => {
+    const $buttons = $list.find('.auth-provider-btn').removeClass('auth-provider-btn-suggested');
+    const $button = $buttons.filter((_, el) => el.getAttribute('data-provider') === provider);
+    $button.addClass('auth-provider-btn-suggested').prependTo($list);
+    return $button.length > 0;
+};
