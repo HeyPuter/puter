@@ -33,27 +33,27 @@ describe('lookUpSso', () => {
         expect(JSON.parse(init.body)).toEqual({ email: 'someone@corp.example' });
     });
 
-    it('names a provider that has no label by its id, and requires only on true', async () => {
-        const fetchImpl = async () => json(200, { sso: { provider: 'okta', required: 'yes' } });
-        expect(await ask(fetchImpl)).toEqual({ provider: 'okta', label: 'okta', required: false });
+    it('answers null when the address has no provider', async () => {
+        expect(await ask(async () => json(200, { sso: null }))).toBeNull();
     });
 
     it.each([
-        ['no provider', async () => json(200, { sso: null })],
-        ['a malformed answer', async () => json(200, { sso: { provider: '' } })],
-        ['a refusal', async () => json(429, { sso: { provider: 'okta' } })],
+        ['a malformed answer', async () => json(200, { sso: { provider: '', label: 'Okta', required: true } })],
+        ['an answer that does not say whether it is required', async () => json(200, { sso: { provider: 'okta', label: 'Okta', required: 'yes' } })],
+        ['no answer', async () => json(200, {})],
+        ['a refusal', async () => json(429, { sso: null })],
         ['a body that is not JSON', async () => new Response('<html>', { status: 200 })],
         ['a failed request', async () => {
             throw new Error('offline');
         }],
-    ])('answers null for %s', async (_name, fetchImpl) => {
-        expect(await ask(fetchImpl)).toBeNull();
+    ])('does not know after %s', async (_name, fetchImpl) => {
+        expect(await ask(fetchImpl)).toBeUndefined();
     });
 
     it('gives up on a slow answer', async () => {
         const fetchImpl = (_url, init) => new Promise((_resolve, reject) => {
             init.signal.addEventListener('abort', () => reject(new Error('aborted')));
         });
-        expect(await ask(fetchImpl, { timeoutMs: 5 })).toBeNull();
+        expect(await ask(fetchImpl, { timeoutMs: 5 })).toBeUndefined();
     });
 });

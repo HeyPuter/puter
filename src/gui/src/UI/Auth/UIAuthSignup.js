@@ -36,14 +36,12 @@ import openAuthFlow, {
     submitButtonHtml,
     wireAuthHead,
 } from './authFlow.js';
-import { mayOfferProviders, renderProviderButtons } from './authProviders.js';
+import { PROVIDERS_WAIT_MS, mayOfferProviders, renderProviderButtons } from './authProviders.js';
 import { mountTurnstile, turnstileHtml } from './authTurnstile.js';
 import { pushLoginScreen } from './UIAuthLogin.js';
 import { ssoCheck } from './UIAuthSso.js';
 
 const SIGNUP_TIMEOUT_MS = 30000;
-// How long the email form waits for the provider lookup before showing anyway.
-const PROVIDERS_WAIT_MS = 1500;
 
 /**
  * @typedef {object} SignupScreenOptions
@@ -244,7 +242,8 @@ export function pushSignupScreen (flow, options = {}) {
         flow,
         referrer: () => flow.options.referrer ?? window.referrerStr,
     });
-    const usesSso = ssoCheck({ flow, $screen, $form, kind: 'signup', providers });
+    const sso = ssoCheck({ flow, $screen, kind: 'signup', providers });
+    field('email').on('input', () => sso.clear());
     providers.then((offered) => {
         if ( ! offered ) {
             revealForm();
@@ -296,31 +295,43 @@ export function pushSignupScreen (flow, options = {}) {
 
         if ( ! email ) return fail(i18n('email_required', [], false), 'email');
         if ( ! window.is_email(email) ) return fail(i18n('email_invalid', [], false), 'email');
-        if ( await usesSso(email) ) return;
+        // Held from here, before the first wait, so a second submit can't run beside this one.
+        flow.setBusy(true);
+        setFormBusy($form, true);
+        const release = () => {
+            setFormBusy($form, false);
+            flow.setBusy(false);
+        };
+        const refuse = (text, field_name) => {
+            release();
+            fail(text, field_name);
+        };
+
+        if ( await sso.run(email) !== 'form' ) {
+            release();
+            flow.focus();
+            return;
+        }
         if ( ! asks_details ) {
             asks_details = true;
             $form.find('.dashboard-form-field').prop('hidden', false);
             $form.find('.dashboard-form-submit-label').text(i18n('create_free_account', [], false));
+            release();
             field('username').get(0)?.focus({ preventScroll: true });
             return;
         }
-        if ( ! username ) return fail(i18n('username_required', [], false), 'username');
-        if ( ! password ) return fail(i18n('password_required', [], false), 'password');
-        if ( ! check_password_strength(password).overallPass ) return fail(i18n('password_strength_error', [], false), 'password');
-        if ( ! confirm_password ) return fail(i18n('confirm_password_required', [], false), 'confirm_password');
-        if ( password !== confirm_password ) return fail(i18n('passwords_do_not_match', [], false), 'confirm_password');
-
-        flow.setBusy(true);
-        setFormBusy($form, true);
+        if ( ! username ) return refuse(i18n('username_required', [], false), 'username');
+        if ( ! password ) return refuse(i18n('password_required', [], false), 'password');
+        if ( ! check_password_strength(password).overallPass ) return refuse(i18n('password_strength_error', [], false), 'password');
+        if ( ! confirm_password ) return refuse(i18n('confirm_password_required', [], false), 'confirm_password');
+        if ( password !== confirm_password ) return refuse(i18n('passwords_do_not_match', [], false), 'confirm_password');
 
         let turnstile_token = null;
         if ( turnstile ) {
             try {
                 turnstile_token = await turnstile.waitForToken((key) => setAuthStatus($screen, i18n(key, [], false)));
             } catch ( reason ) {
-                setFormBusy($form, false);
-                flow.setBusy(false);
-                return fail(i18n(reason, [], false));
+                return refuse(i18n(reason, [], false));
             }
         }
         setAuthStatus($screen, '');

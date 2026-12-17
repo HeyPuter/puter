@@ -42,6 +42,9 @@ import { pushRecoverPasswordScreen } from './UIAuthRecoverPassword.js';
 import { pushSignupScreen } from './UIAuthSignup.js';
 import { ssoCheck } from './UIAuthSso.js';
 
+// A password manager fills the account and its password within this long.
+const SAME_FILL_MS = 500;
+
 /**
  * @typedef {object} LoginScreenOptions
  * @property {string} [email_or_username] Prefills the first field.
@@ -188,8 +191,8 @@ export function pushLoginScreen (flow, options = {}) {
     // Started now, so the submit rarely has to wait for it.
     const fingerprint = deviceFingerprint();
 
-    // Until the account is named the password stays in the form, unseen and
-    // out of the tab order, so a password manager can fill both at once.
+    // Until the account is named the password stays in the form, unseen, so
+    // a password manager can fill both at once.
     const $password_field = $form.find('[data-field="password"]');
     const $password_controls = $password_field.find('input, button');
     let asks_password = false;
@@ -222,7 +225,28 @@ export function pushLoginScreen (flow, options = {}) {
     providers.then((offered) => {
         if ( offered ) $screen.find('.auth-providers').prop('hidden', false);
     });
-    const usesSso = ssoCheck({ flow, $screen, $form, kind: 'login', providers });
+    const sso = ssoCheck({
+        flow,
+        $screen,
+        kind: 'login',
+        providers,
+        // The server decides whether the address may use one.
+        onPassword: () => {
+            askPassword();
+            $password.get(0)?.focus({ preventScroll: true });
+        },
+    });
+
+    // A password filled in with the account arrives in the same moment. One
+    // still unseen when the account is edited later was meant for the old one.
+    let password_filled_at = -Infinity;
+    $password.on('input', () => {
+        password_filled_at = performance.now();
+    });
+    $user.on('input', () => {
+        sso.clear();
+        if ( ! asks_password && performance.now() - password_filled_at > SAME_FILL_MS ) $password.val('');
+    });
 
     const toRecoverPassword = () => {
         if ( flow.isBusy() ) return;
@@ -239,9 +263,12 @@ export function pushLoginScreen (flow, options = {}) {
 
     // The form first, so the end of busy can hand focus back to a field.
     // A captcha token is spent by the attempt; the next one gets a fresh one.
-    const unlock = () => {
+    const release = () => {
         setFormBusy($form, false);
         flow.setBusy(false);
+    };
+    const unlock = () => {
+        release();
         turnstile?.reset();
     };
 
@@ -256,27 +283,32 @@ export function pushLoginScreen (flow, options = {}) {
             setAuthStatus($screen, i18n('login_email_username_required', [], false), { field: '[name="email_or_username"]' });
             return;
         }
-        if ( await usesSso(email_username) ) return;
+        // Held from here, before the first wait, so a second submit can't run beside this one.
+        flow.setBusy(true);
+        setFormBusy($form, true);
+
+        if ( await sso.run(email_username) !== 'form' ) {
+            release();
+            flow.focus();
+            return;
+        }
         // The first Continue only names the account, unless a password
         // manager filled the password in with it.
         const asked_password = asks_password;
         askPassword();
         if ( ! password ) {
+            release();
             if ( asked_password ) setAuthStatus($screen, i18n('login_password_required', [], false), { field: '[name="password"]' });
             else $password.get(0)?.focus({ preventScroll: true });
             return;
         }
-
-        flow.setBusy(true);
-        setFormBusy($form, true);
 
         let captcha_token;
         if ( turnstile ) {
             try {
                 captcha_token = await turnstile.waitForToken((key) => setAuthStatus($screen, i18n(key, [], false)));
             } catch ( reason ) {
-                setFormBusy($form, false);
-                flow.setBusy(false);
+                release();
                 if ( ! flow.isClosed() ) setAuthStatus($screen, i18n(reason, [], false));
                 return;
             }

@@ -30,13 +30,13 @@ const LOOKUP_TIMEOUT_MS = 3000;
  */
 
 /**
- * The identity provider an address's organization signs in with, or null:
- * none, or the answer is unknown (offline, rate limited, too slow). Callers
- * go on to the password then and let the sign-in decide.
+ * The identity provider an address's organization signs in with, or null for
+ * none. Undefined when the answer is unknown (offline, rate limited, too
+ * slow); callers go on to the password then and let the sign-in decide.
  *
  * @param {string} email
  * @param {{ origin?: string, fetchImpl?: typeof fetch, timeoutMs?: number }} [opts]
- * @returns {Promise<SsoOption | null>}
+ * @returns {Promise<SsoOption | null | undefined>}
  */
 export async function lookUpSso (email, { origin = window.gui_origin, fetchImpl = fetch, timeoutMs = LOOKUP_TIMEOUT_MS } = {}) {
     const abort = new AbortController();
@@ -48,16 +48,13 @@ export async function lookUpSso (email, { origin = window.gui_origin, fetchImpl 
             body: JSON.stringify({ email }),
             signal: abort.signal,
         });
-        if ( ! res.ok ) return null;
+        if ( ! res.ok ) return undefined;
         const sso = (await res.json())?.sso;
-        if ( typeof sso?.provider !== 'string' || ! sso.provider ) return null;
-        return {
-            provider: sso.provider,
-            label: typeof sso.label === 'string' && sso.label ? sso.label : sso.provider,
-            required: sso.required === true,
-        };
+        if ( sso === null ) return null;
+        if ( typeof sso?.provider !== 'string' || ! sso.provider || typeof sso.label !== 'string' || typeof sso.required !== 'boolean' ) return undefined;
+        return { provider: sso.provider, label: sso.label || sso.provider, required: sso.required };
     } catch {
-        return null;
+        return undefined;
     } finally {
         clearTimeout(timer);
     }

@@ -21,7 +21,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { reply, resetAuthGlobals, screen } from './authTestSetup.js';
+import { reply, resetAuthGlobals, screen, tick } from './authTestSetup.js';
 
 // The account checks' windows, which neither screen reaches here.
 vi.mock('../UIWindowEmailConfirmationRequired.js', () => ({ default: vi.fn() }));
@@ -177,17 +177,176 @@ describe('login, email first', () => {
         continueWith('.login-form', 'email_or_username', 'someone@corp.example');
         await vi.waitFor(() => expect(passwordParked()).toBe(false));
         expect(screen().attr('data-screen')).toBe('login');
-        const $first = screen().find('.auth-provider-btn').first();
-        expect($first.attr('data-provider')).toBe('okta');
-        expect($first.hasClass('auth-provider-btn-suggested')).toBe(true);
+        const order = () => screen().find('.auth-provider-btn').map((_, el) => el.getAttribute('data-provider')).get();
+        expect(order()).toEqual(['google', 'okta']);
+        expect(screen().find('.auth-provider-btn-suggested').attr('data-provider')).toBe('okta');
         expect(screen().find('.dashboard-form-status').text()).toBe('sso_offered_notice:Okta');
 
-        // Another address takes the suggestion away.
+        // Typing another address takes the suggestion away at once.
+        $('[name="email_or_username"]').val('someone@example.com').trigger('input');
+        expect(screen().find('.auth-provider-btn-suggested')).toHaveLength(0);
+        expect(screen().find('.dashboard-form-status').text()).toBe('');
+        expect(order()).toEqual(['google', 'okta']);
+    });
+
+    it('lets an address that has to use a provider try its password instead', async () => {
+        serve(okta);
+        const calls = captureAjax();
+        void UIAuthLogin();
+        continueWith('.login-form', 'email_or_username', 'owner@corp.example');
+        await vi.waitFor(() => expect(screen().attr('data-screen')).toBe('sso'));
+        screen().find('.auth-sso-use-password').trigger('click');
+        expect(screen().attr('data-screen')).toBe('login');
+        expect($('.auth-screen')).toHaveLength(1);
+        expect(passwordParked()).toBe(false);
+        expect($('.auth-forgot-row').prop('hidden')).toBe(false);
+        expect(document.activeElement).toBe($('[name="password"]').get(0));
+
+        $('[name="password"]').val('the-password');
+        $('.login-form').trigger('submit');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        expect(JSON.parse(calls[0].data)).toEqual({ email: 'owner@corp.example', password: 'the-password' });
+        expect($('.auth-screen')).toHaveLength(1);
+        // The server's refusal, for an address that may not, shows on the form.
+        calls[0].error({ status: 403, responseText: JSON.stringify({ code: 'sso_required', message: 'Sign in with Okta instead.' }) });
+        await vi.waitFor(() => expect(screen().find('.dashboard-form-status').text()).toBe('Sign in with Okta instead.'));
+
+        // Another address on the domain is sent to the provider again.
+        continueWith('.login-form', 'email_or_username', 'other@corp.example');
+        await vi.waitFor(() => expect(screen().attr('data-screen')).toBe('sso'));
+    });
+
+    it('drops an unseen password when the account it was filled in for is changed', async () => {
         serve(null);
+        const calls = captureAjax();
+        void UIAuthLogin();
+        $('[name="email_or_username"]').val('alice@example.com');
+        $('[name="password"]').val('alices-password');
+        $('[name="email_or_username"]').val('bob@example.com').trigger('input');
+        $('.login-form').trigger('submit');
+        await vi.waitFor(() => expect(passwordParked()).toBe(false));
+        expect($('[name="password"]').val()).toBe('');
+        expect(calls).toHaveLength(0);
+    });
+
+    it('drops it too when the address is changed after coming back from the provider screen', async () => {
+        serve(okta);
+        const calls = captureAjax();
+        void UIAuthLogin();
+        $('[name="password"]').val('filled-in');
+        continueWith('.login-form', 'email_or_username', 'someone@corp.example');
+        await vi.waitFor(() => expect(screen().attr('data-screen')).toBe('sso'));
+        screen().find('.auth-sso-change-email').trigger('click');
+        serve(null);
+        $('[name="email_or_username"]').val('bob@example.com').trigger('input');
+        $('.login-form').trigger('submit');
+        await vi.waitFor(() => expect(passwordParked()).toBe(false));
+        expect(calls).toHaveLength(0);
+    });
+
+    it('keeps a password filled in just before its account, and one the user can see', async () => {
+        serve(null);
+        const calls = captureAjax();
+        void UIAuthLogin();
+        $('[name="password"]').val('filled-in').trigger('input');
+        $('[name="email_or_username"]').val('someone@example.com').trigger('input');
+        expect($('[name="password"]').val()).toBe('filled-in');
+        $('.login-form').trigger('submit');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        calls[0].error({ status: 400, responseText: '{"message":"Wrong"}' });
+        await vi.waitFor(() => expect($('[name="email_or_username"]').prop('disabled')).toBe(false));
+        // On the password step the field is in plain sight.
+        $('[name="password"]').val('typed');
+        $('[name="email_or_username"]').val('other@example.com').trigger('input');
+        expect($('[name="password"]').val()).toBe('typed');
+    });
+
+    it('sends one login for two submits in a row', async () => {
+        serve(null);
+        const calls = captureAjax();
+        void UIAuthLogin({ email_or_username: 'someone' });
+        $('[name="password"]').val('the-password');
+        $('.login-form').trigger('submit').trigger('submit');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        calls[0].error({ status: 400, responseText: '{"message":"Wrong"}' });
+        await vi.waitFor(() => expect($('[name="email_or_username"]').prop('disabled')).toBe(false));
+        // And with the answer for an address already known.
+        $('[name="email_or_username"]').val('someone@example.com');
+        $('.login-form').trigger('submit');
+        await vi.waitFor(() => expect(calls).toHaveLength(2));
+        calls[1].error({ status: 400, responseText: '{"message":"Wrong"}' });
+        await vi.waitFor(() => expect($('[name="email_or_username"]').prop('disabled')).toBe(false));
+        $('.login-form').trigger('submit').trigger('submit');
+        await vi.waitFor(() => expect(calls).toHaveLength(3));
+        await tick();
+        expect(calls).toHaveLength(3);
+        expect(asked()).toHaveLength(1);
+    });
+
+    it('does not start a provider while the form is busy', async () => {
+        let answer;
+        serve(() => new Promise((resolve) => {
+            answer = resolve;
+        }));
+        void UIAuthLogin();
+        await vi.waitFor(() => expect($('.auth-provider-btn')).toHaveLength(2));
         continueWith('.login-form', 'email_or_username', 'someone@example.com');
-        await vi.waitFor(() => expect(asked()).toHaveLength(1));
-        await vi.waitFor(() => expect(screen().find('.auth-provider-btn-suggested')).toHaveLength(0));
-        expect(screen().find('.dashboard-form-status').text()).toBe('login_password_required');
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+        expect(startedAt($('.oidc-google-btn'))).toBeUndefined();
+        answer(reply(200, { sso: null }));
+        await vi.waitFor(() => expect(passwordParked()).toBe(false));
+        expect(startedAt($('.oidc-google-btn'))).toBe('https://puter.test/auth/oidc/google/start?flow=login');
+    });
+
+    it('leaves out a provider listed with an unusable route and keeps the form working', async () => {
+        serve(okta, { providers: ['google', 'okta'], details: [{ id: 'okta', label: 'Okta', startUrl: 'https://[' }] });
+        void UIAuthLogin();
+        await vi.waitFor(() => expect($('.auth-provider-btn')).toHaveLength(1));
+        expect($('.auth-providers').prop('hidden')).toBe(false);
+        continueWith('.login-form', 'email_or_username', 'someone@corp.example');
+        await vi.waitFor(() => expect(passwordParked()).toBe(false));
+        expect(screen().attr('data-screen')).toBe('login');
+        expect($('[name="email_or_username"]').prop('disabled')).toBe(false);
+        expect(activeAuthFlow().isBusy()).toBe(false);
+    });
+
+    it('sends the address to its provider once a slow provider listing arrives', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            let list;
+            globalThis.fetch = vi.fn((url) => (url === OPTIONS_URL
+                ? Promise.resolve(reply(200, { sso: okta }))
+                : new Promise((resolve) => {
+                    list = resolve;
+                })));
+            void UIAuthLogin();
+            continueWith('.login-form', 'email_or_username', 'someone@corp.example');
+            await vi.advanceTimersByTimeAsync(1500);
+            expect(passwordParked()).toBe(false);
+            expect(activeAuthFlow().isBusy()).toBe(false);
+
+            list(reply(200, { providers: ['google', 'okta'] }));
+            await vi.advanceTimersByTimeAsync(0);
+            // Marked as soon as it is drawn, and used by the next submit.
+            expect(screen().find('.auth-provider-btn-suggested').attr('data-provider')).toBe('okta');
+            $('.login-form').trigger('submit');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(screen().attr('data-screen')).toBe('sso');
+            expect(asked()).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('asks again after a failed check, twice at most', async () => {
+        serve(() => reply(500, {}));
+        void UIAuthLogin();
+        for ( let attempt = 1; attempt <= 3; attempt++ ) {
+            continueWith('.login-form', 'email_or_username', 'someone@corp.example');
+            await vi.waitFor(() => expect(passwordParked()).toBe(false));
+            await vi.waitFor(() => expect($('[name="email_or_username"]').prop('disabled')).toBe(false));
+            expect(asked()).toHaveLength(Math.min(attempt, 2));
+        }
     });
 
     it.each([
@@ -274,6 +433,28 @@ describe('signup, email first', () => {
         expect($('[name="email"]').val()).toBe('someone@corp.example');
         expect(detailsHidden()).toEqual([true, true, true]);
         expect(calls).toHaveLength(0);
+    });
+
+    it('offers no password in place of a provider it has to use', async () => {
+        serve(okta);
+        await open();
+        continueWith('.signup-form', 'email', 'someone@corp.example');
+        await vi.waitFor(() => expect(screen().attr('data-screen')).toBe('sso'));
+        expect(screen().find('.auth-sso-use-password')).toHaveLength(0);
+    });
+
+    it('sends one signup for two submits in a row', async () => {
+        serve(null);
+        const calls = captureAjax();
+        await open();
+        continueWith('.signup-form', 'email', 'someone@example.com');
+        await vi.waitFor(() => expect(detailsHidden()).toEqual([false, false, false]));
+        $('[name="username"]').val('someone');
+        $('[name="password"], [name="confirm_password"]').val('a-Strong-pass-1');
+        $('.signup-form').trigger('submit').trigger('submit');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        await tick();
+        expect(calls).toHaveLength(1);
     });
 
     it('checks an address changed after the rest of the form showed', async () => {

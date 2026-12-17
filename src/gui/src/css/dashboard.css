@@ -12024,6 +12024,10 @@ body.dashboard-mode .notifications-close-all {
     margin-top: 0;
 }
 
+.auth-sso-password-row {
+    margin-top: 14px;
+}
+
 .auth-provider-icon {
     display: flex;
     flex-shrink: 0;
