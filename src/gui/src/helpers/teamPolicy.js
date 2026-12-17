@@ -17,8 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** Apps the desktop needs, which no team blocks. The server keeps the same list. */
-const ALWAYS_ALLOWED = new Set(['explorer', 'trash', 'editor', 'code', 'viewer', 'pdf', 'player']);
+/** Apps the desktop needs, which no team blocks: `ALWAYS_ALLOWED_APPS` on the server. */
+export const ALWAYS_ALLOWED = new Set(['explorer', 'trash', 'editor', 'code', 'viewer', 'pdf', 'player']);
 
 /**
  * Whether the user's team lets this account open an app. The server decides;

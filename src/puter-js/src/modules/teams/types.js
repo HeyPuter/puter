@@ -149,10 +149,16 @@
  * @property {number | null} updatedAt When it last changed, in milliseconds. `null` once cleared.
  */
 
+/**
+ * @typedef {Object} TeamPolicyChangeOptions
+ * @property {number | null} [ifUpdatedAt] The `updatedAt` of the settings you read, or `null` if there were none. Leave it out to replace whatever is set.
+ */
+
 /** @typedef {{ uid: string, name: string, title: string }} TeamPolicyApp */
 
 /**
- * A page of settings, with the apps those settings name.
+ * A page of settings, with the apps those settings name. An app that no longer
+ * exists is in a setting's `uids` but not in `apps`.
  *
  * @typedef {import('../../lib/types.js').ListPage<TeamPolicyLayer> & { apps: TeamPolicyApp[] }} TeamPolicyPage
  */
@@ -161,6 +167,8 @@
  * @typedef {Object} ResolvedTeamPolicy
  * @property {TeamPolicy} policy What the account may do.
  * @property {Record<keyof TeamPolicy, 'user' | 'role' | 'team' | 'default'>} sources Where each value comes from.
+ * @property {number | null} updatedAt When the account's own settings last changed, in milliseconds. `null` if it has none.
+ * @property {TeamPolicyApp[]} apps The apps `policy` names.
  */
 
 /**

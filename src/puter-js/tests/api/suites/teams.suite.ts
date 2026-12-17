@@ -367,6 +367,29 @@ export default suite('teams', needsTeams({
         t.assert.equal(layers.map((l) => l.scope).join(), 'team');
     },
 
+    'a policy someone else changed since is not replaced or cleared': async (t) => {
+        const team = await makeTeam(t, 'conflict');
+        const { teams } = t.puter;
+        const seen = (await teams.setPolicy(team.uid, 'team', { ai: false }, { ifUpdatedAt: null })) as { updatedAt: number };
+        await teams.setPolicy(team.uid, 'team', { email: false }, { ifUpdatedAt: seen.updatedAt });
+        for ( const change of [
+            () => teams.setPolicy(team.uid, 'team', {}, { ifUpdatedAt: seen.updatedAt }),
+            () => teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: seen.updatedAt }),
+        ] ) {
+            let code;
+            try {
+                await change();
+            } catch (e) {
+                code = (e as { code?: string }).code;
+            }
+            t.assert.equal(code, 'team_policy_conflict');
+        }
+        const [layer] = (await teams.listPolicies(team.uid)) as Array<{ policy: object; updatedAt: number }>;
+        t.assert.deepEqual(layer.policy, { email: false });
+        await teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: layer.updatedAt });
+        t.assert.equal(((await teams.listPolicies(team.uid)) as unknown[]).length, 0);
+    },
+
     'a policy with an unknown setting rejects': async (t) => {
         const team = await makeTeam(t, 'badpolicy');
         await t.assert.rejects(

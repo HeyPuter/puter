@@ -1116,6 +1116,42 @@ describe('SocketService (live socket.io)', () => {
         }
     });
 
+    it("checks an account's connections again when its team's limits change", async () => {
+        const [held, other] = await Promise.all(
+            ['sock-held', 'sock-not-held'].map((username) =>
+                createTestUser(server, {
+                    username,
+                    password: `${username}-password`,
+                }),
+            ),
+        );
+        const row = await server.stores.user.getByUsername(held.username);
+        const [heldSocket, otherSocket] = await Promise.all(
+            [held, other].map((user) =>
+                connect({ auth_token: `Bearer ${user.token}` }),
+            ),
+        );
+        installSeatStub(server as never, [row!.id], { require2fa: true });
+        const authenticate = vi.spyOn(server.services.auth, 'authenticate');
+        try {
+            server.clients.event.emit(
+                'outer.pubsub.team.limitsChanged',
+                { userIds: [row!.id] },
+                {},
+            );
+            await vi.waitFor(() => expect(heldSocket.connected).toBe(false), {
+                timeout: 5_000,
+            });
+            expect(otherSocket.connected).toBe(true);
+            expect(authenticate.mock.calls.map(([token]) => token)).toEqual([
+                held.token,
+            ]);
+        } finally {
+            authenticate.mockRestore();
+            otherSocket.disconnect();
+        }
+    });
+
     it('re-checks without recording session activity', async () => {
         const idle = await createTestUser(server, {
             username: 'sock-idle',

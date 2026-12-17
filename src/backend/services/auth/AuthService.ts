@@ -3079,7 +3079,7 @@ export class AuthService extends PuterService {
 
     /** Undefined where no team can limit an account. */
     async #teamLimitsOf(user: UserRow): Promise<AuthResult['teamLimits']> {
-        if (!this.stores.teamPolicies) return undefined;
+        if (!this.stores.teamPolicies?.enabled) return undefined;
         const userId = user.id as number;
         return { userId, ...(await readTeamLimits(userId, this.stores)) };
     }

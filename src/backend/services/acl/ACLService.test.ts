@@ -515,7 +515,7 @@ describe('ACLService.check — public folders', () => {
         }));
         Object.assign(stores, {
             team: { standingOf },
-            teamPolicies: { effectiveFor: policy },
+            teamPolicies: { enabled: true, effectiveFor: policy },
         });
         return standingOf;
     };

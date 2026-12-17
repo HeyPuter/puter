@@ -133,7 +133,7 @@ export const installSeatStub = (
             apps: { mode: 'all', uids: [] as string[] },
             ...opts.policy,
         });
-        server.stores.teamPolicies = { effectiveFor };
+        server.stores.teamPolicies = { enabled: true, effectiveFor };
     }
 
     // Deleted rather than set undefined: shutdown walks the registry values.

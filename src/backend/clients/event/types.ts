@@ -1306,8 +1306,11 @@ export type EventMap = {
     'pubsub.auth.forget': AuthForget;
     'outer.pubsub.auth.forget': AuthForget;
 
-    /** These accounts' team changed what they may do. */
-    'outer.pubsub.team.policyChanged': { userIds: number[] };
+    /**
+     * What these accounts' team holds them to changed: its policy, their role
+     * in it, or its 2FA rule. Whatever they have open is checked again.
+     */
+    'outer.pubsub.team.limitsChanged': { userIds: number[] };
 
     /**
      * A grant was withdrawn, so whatever was standing on it has to be settled

@@ -706,7 +706,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
         recheck: () => Promise<void>;
         revoke: (sessionUids?: ReadonlySet<string>, tokenUid?: string) => void;
         planChanged: (userUuid: string) => void;
-        policyChanged: (userIds: number[]) => void;
+        limitsChanged: (userIds: number[]) => void;
         drain: () => Promise<void>;
         notify: (closeInMs: number | undefined) => void;
     }>();
@@ -899,10 +899,10 @@ export class OpenAIRealtimeRelayService extends PuterService {
             },
         );
         this.clients.event.on(
-            'outer.pubsub.team.policyChanged',
+            'outer.pubsub.team.limitsChanged',
             (_key, data) => {
                 for (const session of this.#sessions)
-                    session.policyChanged(data.userIds);
+                    session.limitsChanged(data.userIds);
             },
         );
         this.clients.event.on('serverRestartAnnounced', (_key, data) =>
@@ -1187,7 +1187,7 @@ export class OpenAIRealtimeRelayService extends PuterService {
             planChanged: (userUuid: string) => {
                 if (actor?.user?.uuid === userUuid) void session.recheck();
             },
-            policyChanged: (userIds: number[]) => {
+            limitsChanged: (userIds: number[]) => {
                 if (!token || !userIds.includes(Number(actor?.user?.id)))
                     return;
                 kv.del(realtimeAuthKey(token));

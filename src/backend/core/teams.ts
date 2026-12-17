@@ -89,6 +89,8 @@ export type TeamPolicy = Record<TeamFeature, boolean> & {
 
 /** What limits a team's accounts; not registered where nothing does. */
 export interface TeamPolicyStoreContract {
+    /** While false, no stored policy applies and none is read. */
+    readonly enabled: boolean;
     /** The policy a seat is held to. Throws when it can't be read. */
     effectiveFor(
         seat: Pick<OrgSeatRow, 'team_uid' | 'user_id' | 'role'>,

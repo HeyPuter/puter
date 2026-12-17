@@ -92,7 +92,7 @@ export const readTeamLimits = async (
     stores: TeamPolicyStores,
     known?: TeamStanding,
 ): Promise<TeamLimits> => {
-    if (!stores.teamPolicies || !stores.team) return NO_LIMITS;
+    if (!stores.teamPolicies?.enabled || !stores.team) return NO_LIMITS;
     if (typeof userId !== 'number') return NO_LIMITS;
     try {
         const { seat, requires2fa } =

@@ -3148,7 +3148,6 @@ describe('OpenAIRealtimeRelayService relay', () => {
     });
 
     it('refuses a seat whose team requires 2FA the account lacks', async () => {
-        const relay = server.services.openaiRealtime;
         const live = open(
             `${relayUrl}?model=gpt-realtime-mini&auth_token=${user.token}`,
         );
@@ -3165,8 +3164,12 @@ describe('OpenAIRealtimeRelayService relay', () => {
         });
         expect((await fresh.closed).code).toBe(1008);
 
-        kv.del(realtimeAuthKey(user.token));
-        await relay.recheckSessions();
+        // Past the cached answer, as soon as the rule changes.
+        server.clients.event.emit(
+            'outer.pubsub.team.limitsChanged',
+            { userIds: [row!.id] },
+            {},
+        );
         expect(await live.waitFor('error')).toMatchObject({
             error: { code: 'invalid_api_key' },
         });
@@ -3190,7 +3193,7 @@ describe('OpenAIRealtimeRelayService relay', () => {
             },
         };
         server.clients.event.emit(
-            'outer.pubsub.team.policyChanged',
+            'outer.pubsub.team.limitsChanged',
             { userIds: [row!.id] },
             {},
         );

@@ -19,9 +19,11 @@
 
 import type { Request } from 'express';
 import { describe, expect, it, vi } from 'vitest';
+import { ALWAYS_ALLOWED as DESKTOP_ALLOWS } from '../../gui/src/helpers/teamPolicy.js';
 import { runWithContext } from './context.js';
 import type { HttpError } from './http/HttpError.js';
 import {
+    ALWAYS_ALLOWED_APPS,
     assertTeamApp,
     assertTeamFeature,
     assertTeamSharing,
@@ -51,6 +53,7 @@ const stores = (policy: Partial<TeamPolicy> = {}) => ({
         isMember: vi.fn(async (_uid: string, id: number) => id === 8),
     },
     teamPolicies: {
+        enabled: true,
         effectiveFor: vi.fn(
             async () =>
                 ({
@@ -90,6 +93,16 @@ describe('team features', () => {
         const { team } = stores();
         await assertTeamFeature(as(SEAT_ID), 'ai', { team });
         expect(team.standingOf).not.toHaveBeenCalled();
+    });
+
+    it('applies and reads nothing while policies are turned off', async () => {
+        const off = stores({ ai: false, sharing: 'off', publicLinks: false });
+        off.teamPolicies.enabled = false;
+        await assertTeamFeature(as(SEAT_ID), 'ai', off);
+        await assertTeamSharing(as(SEAT_ID), { kind: 'link' }, off);
+        expect(await teamAllowsPublicFolder(SEAT_ID, off)).toBe(true);
+        expect(off.team.standingOf).not.toHaveBeenCalled();
+        expect(off.teamPolicies.effectiveFor).not.toHaveBeenCalled();
     });
 
     it('reads the seat and its policy once per request', async () => {
@@ -217,4 +230,8 @@ describe('team apps', () => {
                 ),
             ).toBe(true);
     });
+});
+
+it('always allows the same apps on the server and on the desktop', () => {
+    expect([...DESKTOP_ALLOWS].sort()).toEqual([...ALWAYS_ALLOWED_APPS].sort());
 });

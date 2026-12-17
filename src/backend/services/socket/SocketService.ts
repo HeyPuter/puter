@@ -1242,12 +1242,12 @@ export class SocketService extends PuterService {
         );
 
         this.clients.event.on(
-            'outer.pubsub.team.policyChanged',
+            'outer.pubsub.team.limitsChanged',
             async (_key: string, data: { userIds: number[] }) => {
                 try {
                     await this.#sweepSockets(new Set(data.userIds));
                 } catch (err) {
-                    console.error('[socket] team policy recheck failed', err);
+                    console.error('[socket] team limits recheck failed', err);
                 }
             },
         );

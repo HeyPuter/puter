@@ -101,6 +101,17 @@ describe('teams', () => {
         expect(call().body).toEqual({ policy: { ai: false } });
     });
 
+    it.each([7, null])('changes policies only while `updatedAt` is %j', async (ifUpdatedAt) => {
+        routes({
+            'PUT /teams/t-1/policies/team': { scope: 'team', updatedAt: 8 },
+            'DELETE /teams/t-1/policies/team': { scope: 'team', updatedAt: null },
+        });
+        await teams.setPolicy('t-1', 'team', { ai: false }, { ifUpdatedAt });
+        await teams.clearPolicy('t-1', 'team', { ifUpdatedAt });
+        expect(call(0).body).toEqual({ policy: { ai: false }, ifUpdatedAt });
+        expect(call(1).body).toEqual({ ifUpdatedAt });
+    });
+
     it.each([undefined, 'member', {}, { role: '' }, { userUuid: '' }])(
         'refuses the policy target %j without making a request',
         async (target) => {
