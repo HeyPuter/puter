@@ -3933,6 +3933,34 @@ describe('FSEntryStore storage allowance', () => {
         expect(seen).toEqual([uuid, uuid, uuid, uuid]);
     });
 
+    it('raises the whole allowance to what a listener guarantees, never lowers it', async () => {
+        const user = await makeUser();
+        let atLeast = 1024 ** 4;
+        const listener = (
+            _key: string,
+            event: { userId: number; extra: number; atLeast?: number },
+        ) => {
+            if (event.userId !== user.userId) return;
+            event.extra += 100;
+            event.atLeast = atLeast;
+        };
+        server.clients.event.on('storage.quota.bonus', listener);
+        const limited = new FSEntryStore(
+            { port: 0, extensions: [], is_storage_limited: true },
+            server.clients as ConstructorParameters<typeof FSEntryStore>[1],
+            server.stores as ConstructorParameters<typeof FSEntryStore>[2],
+        );
+        const max = async () =>
+            (await limited.getUserStorageAllowance(user.userId)).max;
+        try {
+            expect(await max()).toBe(1024 ** 4);
+            atLeast = 1;
+            expect(await max()).toBe(100 * 1024 * 1024 + 100);
+        } finally {
+            server.clients.event.off('storage.quota.bonus', listener);
+        }
+    });
+
     it('surfaces a failed allowance read and never asks the listeners without the user row', async () => {
         const user = await makeUser();
         const db = server.clients.db;

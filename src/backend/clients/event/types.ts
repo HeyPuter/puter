@@ -877,9 +877,16 @@ export type EventMap = {
     };
     /**
      * Bytes to add to a user's storage allowance. Listeners run concurrently:
-     * add to `extra` after your own awaits, never `extra += await x`.
+     * add to `extra` after your own awaits, never `extra += await x`. `atLeast`
+     * is what the whole allowance, base included, must come to; raise it, never
+     * lower it.
      */
-    'storage.quota.bonus': { userId: number; userUuid?: string; extra: number };
+    'storage.quota.bonus': {
+        userId: number;
+        userUuid?: string;
+        extra: number;
+        atLeast?: number;
+    };
 
     // ---- Sharing ----
     /**

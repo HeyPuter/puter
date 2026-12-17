@@ -28,6 +28,7 @@ import type {
     BatchEntry,
     WriteResult,
 } from '../../clients/database/DatabaseClient.js';
+import type { EventMap } from '../../clients/event/types.js';
 import {
     execTogether,
     type RedisStep,
@@ -4609,10 +4610,11 @@ export class FSEntryStore extends PuterStore {
             user?.free_storage ?? this.config.storage_capacity ?? 0,
         );
 
-        const extra = await bonusPromise;
+        const { extra, atLeast = 0 } = await bonusPromise;
         if (Number.isFinite(extra) && extra > 0) {
             max += extra;
         }
+        if (Number.isFinite(atLeast)) max = Math.max(max, atLeast);
 
         if (!this.config.is_storage_limited) {
             const availableDeviceStorage = Number(
@@ -4633,21 +4635,25 @@ export class FSEntryStore extends PuterStore {
     }
 
     /**
-     * What `storage.quota.bonus` listeners add, or 0. They start once the user
-     * row names the uuid to pass them, alongside the usage read, and never
-     * reject: a failed user read is the caller's to surface.
+     * What `storage.quota.bonus` listeners grant. They start once the user row
+     * names the uuid to pass them, alongside the usage read, and never reject:
+     * a failed user read is the caller's to surface.
      */
     async #storageQuotaBonus(
         userId: number,
         user: Promise<{ uuid: string } | null>,
-    ): Promise<number> {
+    ): Promise<{ extra: number; atLeast?: number }> {
         let userUuid: string | undefined;
         try {
             userUuid = (await user)?.uuid;
         } catch {
-            return 0;
+            return { extra: 0 };
         }
-        const event = { userId, ...(userUuid ? { userUuid } : {}), extra: 0 };
+        const event: EventMap['storage.quota.bonus'] = {
+            userId,
+            ...(userUuid ? { userUuid } : {}),
+            extra: 0,
+        };
         try {
             await this.clients.event.emitAndWaitConcurrently(
                 'storage.quota.bonus',
@@ -4657,7 +4663,7 @@ export class FSEntryStore extends PuterStore {
         } catch {
             /* best-effort */
         }
-        return event.extra;
+        return event;
     }
 
     async #getFreeDeviceBytes(): Promise<number | null> {
