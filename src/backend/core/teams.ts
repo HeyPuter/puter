@@ -41,6 +41,10 @@ export interface TeamRow {
     require_2fa: number;
     /** The most accounts it may hold; null for what its owner's plan gives. */
     seat_cap: number | null;
+    /** Grows whenever what its directory lists may have changed. */
+    directory_version: number;
+    /** Whether apps it allows may manage its people. */
+    apps_manage_enabled: number;
 }
 
 /** `null` is an ordinary member. The owner is `TeamRow.owner_user_id`. */

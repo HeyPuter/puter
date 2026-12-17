@@ -161,6 +161,9 @@ describe('ShareService: sharing with a team', () => {
             created_at: '2026-01-01 00:00:00',
             directory_enabled: 0,
             require_2fa: 0,
+            seat_cap: null,
+            directory_version: 0,
+            apps_manage_enabled: 0,
         };
         teams.set(team.id, team);
         members.set(team.id, new Set(people.map((person) => person.id)));
