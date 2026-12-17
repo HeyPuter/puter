@@ -72,6 +72,7 @@
  * API token; billing keys a seat's plan on it.
  * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins only.
  * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins only.
+ * @property {boolean} [twoFactor] Whether the account has two-factor authentication; sent to the team's owner and admins only.
  */
 
 /**

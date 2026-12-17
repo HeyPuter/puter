@@ -189,6 +189,17 @@ describe('list forms', () => {
         expect('passwordPending' in cat).toBe(false);
     });
 
+    it('carries twoFactor when the row has it, true or false', async () => {
+        routes({ 'GET /teams/t-1/members': { items: [
+            { username: 'ann', twoFactor: true },
+            { username: 'bob', twoFactor: false },
+            { username: 'cat' },
+        ] } });
+        const [ann, bob, cat] = await teams.listMembers('t-1');
+        expect([ann.twoFactor, bob.twoFactor]).toEqual([true, false]);
+        expect('twoFactor' in cat).toBe(false);
+    });
+
     it('drops a non-boolean password_pending rather than coercing it', async () => {
         routes({ 'GET /teams/t-1/members': { items: [1, 'true', null].map((value, i) => (
             { username: `u${i}`, org_owned: true, created_at: 'x', password_pending: value }

@@ -52,6 +52,7 @@ export function toMember (row) {
         ...(typeof row.disabled === 'boolean' ? { disabled: row.disabled } : {}),
         // Managers only; true until the account sets its own password.
         ...(typeof row.password_pending === 'boolean' ? { passwordPending: row.password_pending } : {}),
+        ...(typeof row.twoFactor === 'boolean' ? { twoFactor: row.twoFactor } : {}),
     };
 }
 
