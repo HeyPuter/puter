@@ -2758,8 +2758,10 @@ export class MeteringService extends PuterService {
 
         // A concurrent miss may have cached a clean answer meanwhile; keep it.
         const stillFresh = this.subscriptionCache.get(uuid);
+        const readAgainSoon =
+            resolved.lookupFailed || resolved.minimumsUnknown === true;
         if (
-            resolved.lookupFailed &&
+            readAgainSoon &&
             stillFresh &&
             stillFresh.expiresAt > now &&
             !stillFresh.lookupFailed
@@ -2772,7 +2774,7 @@ export class MeteringService extends PuterService {
 
         const expiresAt =
             now +
-            (resolved.lookupFailed
+            (readAgainSoon
                 ? MeteringService.SUBSCRIPTION_FALLBACK_CACHE_MS
                 : MeteringService.SUBSCRIPTION_CACHE_MS);
         // A lookup that overlapped an invalidation may have read the old plan.
@@ -2791,10 +2793,15 @@ export class MeteringService extends PuterService {
         };
     }
 
-    /** `lookupFailed`: the applied side failed, or the allowance read did. */
+    /**
+     * `lookupFailed`: the applied side failed, or the allowance read did.
+     * `minimumsUnknown`: the plan is right, but a failed default may have
+     * raised its amounts.
+     */
     async #resolveActorSubscription(actor: Actor): Promise<{
         policy: SubscriptionPolicy;
         lookupFailed: boolean;
+        minimumsUnknown?: boolean;
         fromDefault: boolean;
     }> {
         const fallbackDefault = this.config.unlimitedMetering
@@ -2850,6 +2857,7 @@ export class MeteringService extends PuterService {
                     defaults.atLeast,
                 ),
                 lookupFailed: resolverFailed || withAllowance.failed,
+                minimumsUnknown: defaults.failed,
                 fromDefault,
             };
         }

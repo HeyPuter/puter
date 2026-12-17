@@ -182,7 +182,7 @@ export const handleWhoami = async (
     try {
         await clients.event.emitAndWait(
             'whoami.details',
-            { user, details, isUser },
+            { user, details, isUser, standing },
             {},
         );
     } catch {

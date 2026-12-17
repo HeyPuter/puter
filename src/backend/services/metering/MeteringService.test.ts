@@ -977,7 +977,7 @@ describe('MeteringService', () => {
                 }),
             ],
         ] as const) {
-            it(`keeps an explicit plan resolved when a default ${label}`, async () => {
+            it(`keeps an explicit plan, but asks again soon, when a default ${label}`, async () => {
                 target.registerPolicy({
                     id: 'status-default',
                     monthUsageAllowance: toMicroCents(1),
@@ -1002,10 +1002,11 @@ describe('MeteringService', () => {
                     paid: true,
                     provisional: false,
                 });
+                // The default may have guaranteed more than the plan gives.
                 await pastFallbackWindow(async () => {
                     await target.getActorSubscription(actor);
                 });
-                expect(explicit).toHaveBeenCalledTimes(1);
+                expect(explicit).toHaveBeenCalledTimes(2);
             });
         }
 

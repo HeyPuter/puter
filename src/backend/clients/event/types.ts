@@ -20,6 +20,7 @@ import type {
     Response as ExpressResponse,
 } from 'express';
 import { Actor } from '../../core';
+import type { TeamStanding } from '../../core/teams';
 import type { EmailTemplateName } from '../email/templates';
 import type { SenderAuthOutcome } from '../../services/email/mailbox';
 import type { UsageInput } from '../../services/metering/types';
@@ -1351,6 +1352,8 @@ export type EventMap = {
         };
         /** False for an app actor: add only `subscribed` / `paid_storage` then. */
         isUser: boolean;
+        /** What the account is in its teams; undefined when not known. */
+        standing?: TeamStanding | null;
     };
     'wisp.get-policy': {
         app: unknown;
