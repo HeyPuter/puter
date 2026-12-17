@@ -31,7 +31,7 @@ Scopul Puter este să îți ofere tot ce ai nevoie pentru a lucra, a crea și a 
 
 ### Pentru dezvoltatori
 
-Puter îți oferă tot ce ai nevoie pentru a construi și publica aplicații web și jocuri. De la [AI](https://developer.puter.com/ai/) la [stocare în cloud](https://developer.puter.com/object-storage/) și [baze de date](https://developer.puter.com/key-value-database/), până la [workeri serverless](https://developer.puter.com/serverless-workers/), Puter te acoperă. Puter te ajută și să obții utilizatori! După ce ți-ai construit aplicația, o poți publica în [App Store](https://apps.puter.com/) pentru a ajunge la utilizatori și a câștiga bani de la ei.
+Puter îți oferă tot ce ai nevoie pentru a construi și publica aplicații web și jocuri. De la [AI](https://developer.puter.com/ai/) la [stocare în cloud](https://developer.puter.com/object-storage/) și [baze de date](https://developer.puter.com/key-value-database/), până la [workeri serverless](https://developer.puter.com/serverless-workers/), Puter te acoperă.
 
 <br/>
 

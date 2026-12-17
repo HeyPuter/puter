@@ -31,7 +31,7 @@ A Puter célja, hogy mindent megadjon, amire a munkához, az alkotáshoz és a j
 
 ### Fejlesztőknek
 
-A Puter mindent megad, ami webes alkalmazások és játékok készítéséhez és közzétételéhez kell. Az [MI-től](https://developer.puter.com/ai/) a [felhőtárhelyen](https://developer.puter.com/object-storage/) és az [adatbázison](https://developer.puter.com/key-value-database/) át a [szerver nélküli workerekig](https://developer.puter.com/serverless-workers/) mindent megtalálsz benne. A Puter abban is segít, hogy felhasználókat szerezz! Ha elkészült az alkalmazásod, közzéteheted az [App Store](https://apps.puter.com/) felületen, hogy elérd a felhasználókat, és pénzt keress velük.
+A Puter mindent megad, ami webes alkalmazások és játékok készítéséhez és közzétételéhez kell. Az [MI-től](https://developer.puter.com/ai/) a [felhőtárhelyen](https://developer.puter.com/object-storage/) és az [adatbázison](https://developer.puter.com/key-value-database/) át a [szerver nélküli workerekig](https://developer.puter.com/serverless-workers/) mindent megtalálsz benne.
 
 <br/>
 

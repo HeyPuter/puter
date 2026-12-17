@@ -33,7 +33,7 @@ Puter הוא מחשב אינטרנט מתקדם, בקוד פתוח וניתן ל
 
 ### למפתחים
 
-Puter מספק את כל מה שצריך כדי לבנות ולפרסם אפליקציות ומשחקי ווב. מ-[בינה מלאכותית](https://developer.puter.com/ai/) ו-[אחסון בענן](https://developer.puter.com/object-storage/) ועד [מסד נתונים](https://developer.puter.com/key-value-database/) ו-[Serverless Workers](https://developer.puter.com/serverless-workers/), Puter מכסה הכול. Puter גם עוזר לך להשיג משתמשים! אחרי שבנית את האפליקציה, אפשר לפרסם אותה ב-[App Store](https://apps.puter.com/) שלנו כדי להגיע למשתמשים ולמנף אותם כהכנסה.
+Puter מספק את כל מה שצריך כדי לבנות ולפרסם אפליקציות ומשחקי ווב. מ-[בינה מלאכותית](https://developer.puter.com/ai/) ו-[אחסון בענן](https://developer.puter.com/object-storage/) ועד [מסד נתונים](https://developer.puter.com/key-value-database/) ו-[Serverless Workers](https://developer.puter.com/serverless-workers/), Puter מכסה הכול.
 
 </div>
 

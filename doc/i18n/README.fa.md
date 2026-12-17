@@ -33,7 +33,7 @@ Puter یک رایانه اینترنتی پیشرفته، متن‌باز و ق�
 
 ### برای توسعه‌دهندگان
 
-Puter هر آنچه برای ساخت و انتشار برنامه‌های وب و بازی‌ها لازم دارید را فراهم می‌کند. از [هوش مصنوعی](https://developer.puter.com/ai/) تا [ذخیره‌سازی ابری](https://developer.puter.com/object-storage/) و [پایگاه داده](https://developer.puter.com/key-value-database/) و [Serverless Workers](https://developer.puter.com/serverless-workers/)، همه چیز در Puter هست. Puter به شما کمک می‌کند کاربر هم پیدا کنید! پس از ساخت برنامه، می‌توانید آن را در [App Store](https://apps.puter.com/) ما منتشر کنید تا به کاربران برسید و از آن درآمد کسب کنید.
+Puter هر آنچه برای ساخت و انتشار برنامه‌های وب و بازی‌ها لازم دارید را فراهم می‌کند. از [هوش مصنوعی](https://developer.puter.com/ai/) تا [ذخیره‌سازی ابری](https://developer.puter.com/object-storage/) و [پایگاه داده](https://developer.puter.com/key-value-database/) و [Serverless Workers](https://developer.puter.com/serverless-workers/)، همه چیز در Puter هست.
 
 <br/>
 
