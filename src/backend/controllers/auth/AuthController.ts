@@ -104,6 +104,7 @@ import {
     isAbsentBonusCode,
     normalizeBonusCode,
 } from '../../util/signupBonus.js';
+import { lookUpSignInOptions } from '../../util/signInOptions.js';
 import { activeSubdomain } from '../../util/subdomains.js';
 import { isTemporaryPasswordExpired } from '../../util/temporaryPassword.js';
 import {
@@ -560,6 +561,33 @@ export class AuthController extends PuterController {
         );
 
         res.json({ success: true });
+    }
+
+    // -- Sign-in options ---------------------------------------------
+
+    /**
+     * What an email address has to sign in with, so the login and signup forms
+     * can say so before asking for a password. Answers for the address's domain
+     * only, the same whether or not an account exists.
+     */
+    @Post('/auth/sign-in-options', {
+        rateLimit: [
+            { scope: 'sign-in-options', limit: 30, window: 15 * 60_000 },
+            {
+                scope: 'sign-in-options-ip',
+                limit: 300,
+                window: 15 * 60_000,
+                key: 'ip',
+            },
+        ],
+    })
+    async handleSignInOptions(req: Request, res: Response): Promise<void> {
+        const email = req.body?.email;
+        if (typeof email !== 'string')
+            throw new HttpError(400, 'email must be a string.', {
+                legacyCode: 'bad_request',
+            });
+        res.json(await lookUpSignInOptions(this.clients.event, email.trim()));
     }
 
     // -- Login -------------------------------------------------------
