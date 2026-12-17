@@ -421,6 +421,44 @@ describe('directory', () => {
         ]);
     });
 
+    it('keeps the version on a page', async () => {
+        routes({
+            'GET /teams/t-1/directory': {
+                items: [{ username: 'ana', uuid: 'u-1', role: 'owner' }],
+                cursor: 'next',
+                version: 7,
+            },
+        });
+        await expect(teams.listDirectory('t-1', { cursor: null })).resolves.toEqual({
+            items: [{ username: 'ana', uuid: 'u-1', role: 'owner' }],
+            cursor: 'next',
+            version: 7,
+        });
+    });
+
+    it('sends ifVersion and passes on an unchanged answer', async () => {
+        routes({
+            'GET /teams/t-1/directory': ({ query }) => (query.ifVersion === 7
+                ? { version: 7, unchanged: true }
+                : { items: [{ username: 'ana', uuid: 'u-1', role: 'owner', extra: 'dropped' }], version: 8 }),
+        });
+        await expect(teams.listDirectory('t-1', { ifVersion: 7 })).resolves.toEqual({ unchanged: true, version: 7 });
+        expect(call(0).query).toMatchObject({ ifVersion: 7 });
+        await expect(teams.listDirectory('t-1', { ifVersion: 6, limit: 10 })).resolves.toEqual({
+            items: [{ username: 'ana', uuid: 'u-1', role: 'owner' }],
+            version: 8,
+        });
+        expect(call(1).query).toMatchObject({ ifVersion: 6, limit: 10 });
+    });
+
+    it('refuses an ifVersion that is not a non-negative integer, or one with stream', () => {
+        for ( const ifVersion of [-1, 1.5, '3', NaN, Number.MAX_SAFE_INTEGER + 1] ) {
+            expect(() => teams.listDirectory('t-1', { ifVersion })).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        }
+        expect(() => teams.listDirectory('t-1', { ifVersion: 1, stream: true })).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
     it('gets one colleague by uuid', async () => {
         const ana = { username: 'ana', uuid: 'u-1', role: 'admin' };
         routes({
