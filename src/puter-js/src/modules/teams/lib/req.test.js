@@ -79,4 +79,15 @@ describe('requireSegment', () => {
             expect(() => requireSegment(value, 'uid')).toThrowError(/`uid` is required/);
         },
     );
+
+    it.each(['.', '..'])('rejects the dot segment %s', (value) => {
+        expect(() => requireSegment(value, 'uid')).toThrowError(expect.objectContaining({
+            code: 'invalid_request',
+            message: '`uid` is invalid',
+        }));
+    });
+
+    it('keeps dots inside a value', () => {
+        expect(requireSegment('a..b', 'username')).toBe('a..b');
+    });
 });

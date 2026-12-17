@@ -69,9 +69,9 @@ type a username from memory.
 
 ## Check that the team has turned on its directory
 
-Your app can see a team only after the team owner turns on its directory. It is
-off by default. Until the owner turns it on, [`list()`](/Teams/list/) leaves
-the team out of its result, and
+Your app can see a team only after the team owner or an admin turns on its
+directory. It is off by default. While it is off, [`list()`](/Teams/list/)
+leaves the team out of its result, and
 [`listDirectory()`](/Teams/listDirectory/) rejects with `team_not_found`. The
 same calls made from the user's own Puter session still return the team.
 
@@ -85,7 +85,7 @@ if (team.directoryEnabled) {
     const entries = await puter.teams.listDirectory(team.uid);
     console.log(entries);
 } else {
-    console.log('Ask the team owner to turn on the directory.');
+    console.log('Ask the team owner or an admin to turn on the directory.');
 }
 ```
 

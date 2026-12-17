@@ -8,7 +8,7 @@ Delete the data your app keeps for a team.
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-The current user must be the team's owner or an admin, and the team owner must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
+The current user must be the team's owner or an admin, and the directory setting must be on in the [Teams dashboard](https://puter.com/#teams).
 
 If your app keeps nothing for the team, the call resolves and nothing changes.
 
@@ -39,7 +39,7 @@ A rejection carries an `Error` with a `code`:
 | `token_auth_failed` | The user's session is invalid. |
 | `forbidden` | Called without an app, or with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the owner has not enabled the directory setting. |
+| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
 | `not_a_team_admin` | The user is a member of the team, but not its owner or an admin. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 

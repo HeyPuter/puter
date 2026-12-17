@@ -8,7 +8,7 @@ Get the data your app keeps for a team.
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-The current user must be a member of the team, and the team owner must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
+The current user must be a member of the team, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
 
 An app can keep one small object for each team, such as which workspace in your app belongs to the team. Every member's copy of your app can read it, and no other app can.
 
@@ -28,6 +28,8 @@ The team's `uid`, from [`puter.teams.list()`](/Teams/list/).
 
 A `Promise` that resolves to the object last saved with [`puter.teams.setAppData()`](/Teams/setAppData/), or `null` if there is none.
 
+The team's owner and admins can save anything in this object, so treat it as untrusted input.
+
 ## Errors
 
 A rejection carries an `Error` with a `code`:
@@ -39,7 +41,7 @@ A rejection carries an `Error` with a `code`:
 | `token_auth_failed` | The user's session is invalid. |
 | `forbidden` | Called without an app, or with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the owner has not enabled the directory setting. |
+| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
 ## Examples
@@ -60,9 +62,9 @@ A rejection carries an `Error` with a `code`:
 
             const data = await puter.teams.getAppData(team.uid);
             if (data) {
-                puter.print(`Your team uses workspace ${data.workspaceId}.`);
+                puter.print(`Your team uses workspace ${data.workspaceId}.`, { escapeHTML: true });
             } else {
-                puter.print('Ask your team owner to connect a workspace.');
+                puter.print('Ask your team owner or an admin to connect a workspace.');
             }
         })();
     </script>

@@ -29,7 +29,7 @@ What the current user is in the team: `owner`, `admin` or `member`. An admin man
 
 #### `directoryEnabled` (Boolean)
 
-Whether the team owner has enabled the directory setting, which lets apps use the Teams API for this team.
+Whether the directory setting is on, which lets apps use the Teams API for this team.
 
 #### `createdAt` (String)
 

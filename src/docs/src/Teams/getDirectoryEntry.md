@@ -8,7 +8,7 @@ Get one member of a team.
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-The current user must be a member of the team, and the team owner must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
+The current user must be a member of the team, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
 
 Use it to check that someone is still on a team, and what they are in it, without reading the whole list.
 
@@ -30,7 +30,7 @@ The person's `uuid`, from [`puter.teams.listDirectory()`](/Teams/listDirectory/)
 
 ## Return value
 
-A `Promise` that resolves to a [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) object. A change to the team usually shows within seconds, and can take up to a minute.
+A `Promise` that resolves to a [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) object. A change usually shows within seconds. A new role or a removed member can take up to a minute, and a suspended account up to 15 minutes.
 
 ## Errors
 
@@ -38,14 +38,20 @@ A rejection carries an `Error` with a `code`:
 
 | Code | Meaning |
 | -- | -- |
-| `invalid_request` | `uid` or `userUuid` is empty. |
+| `invalid_request` | `uid` or `userUuid` is empty or is not valid. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
 | `forbidden` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the owner has not enabled the directory setting. |
+| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
 | `not_a_team_member` | The person is not an active member of the team. The code is the same for a person who left, a suspended account, an account that still has to set its password, and a `userUuid` that belongs to nobody. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
+
+## Check many people regularly
+
+Each person is one call, and all team reads share a limit of 600 per minute for each user of your app. Spread the calls over the interval instead of sending them all at once. See [Rate Limits & Quotas](/rate-limits-and-quotas/).
+
+Remove a person from your app only on `not_a_team_member`. The code `team_not_found` is about the whole team, and means that its directory setting was turned off or that the current user left it. After `too_many_requests` or a server error, keep everyone and try again later.
 
 ## Examples
 
@@ -65,7 +71,7 @@ A rejection carries an `Error` with a `code`:
 
             const { uuid } = await puter.auth.getUser();
             const { username, role } = await puter.teams.getDirectoryEntry(team.uid, uuid);
-            puter.print(`${username} is the team's ${role}`);
+            puter.print(`${username} is the team's ${role}`, { escapeHTML: true });
         })();
     </script>
 </body>
