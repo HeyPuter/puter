@@ -23,6 +23,8 @@
  * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
  * @property {string} createdAt When the team was created, in `YYYY-MM-DDTHH:MM:SSZ` format.
  * @property {TeamSeats} [seats] From `Teams.get()`, for the team's owner and admins only.
+ * @property {boolean} [appsManageEnabled] Whether the team's owner lets apps Puter allows manage
+ * the team's members. For the team's owner and admins only.
  */
 
 /**
@@ -51,6 +53,9 @@
  * @property {string | null} [handle] A new handle, or `null` to release the current one.
  * @property {boolean} [directoryEnabled] Whether apps acting for a member may read the member list.
  * Off by default; turning it on is recorded in the team's audit log.
+ * @property {boolean} [require2fa] Whether the team's accounts, its admins and its owner must hold 2FA.
+ * @property {boolean} [appsManageEnabled] Whether apps Puter allows may manage the team's members
+ * for its owner and admins. The owner's own session only; recorded in the team's audit log.
  */
 
 /**

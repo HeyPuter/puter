@@ -22,6 +22,8 @@ export function toTeam (row) {
         createdAt: /** @type {string} */ (row.created_at),
         // From `get()`, for the team's owner and admins.
         ...(row.seats ? { seats: /** @type {import('../types.js').TeamSeats} */ (row.seats) } : {}),
+        // For the team's owner and admins.
+        ...(typeof row.appsManageEnabled === 'boolean' ? { appsManageEnabled: row.appsManageEnabled } : {}),
     };
 }
 

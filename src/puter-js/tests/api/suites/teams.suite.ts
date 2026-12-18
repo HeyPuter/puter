@@ -468,6 +468,28 @@ export default suite('teams', needsTeams({
             });
         }),
 
+    'the owner lets apps manage the team, and an app not allowed to is still refused': async (t) =>
+        asOther(t, async (runAsApp) => {
+            const { teams } = t.puter;
+            const team = await makeTeam(t, 'app-manage');
+            t.assert.equal((await teams.get(team.uid)).appsManageEnabled, false);
+            const on = await teams.update(team.uid, { appsManageEnabled: true });
+            t.assert.equal(on.appsManageEnabled, true);
+
+            await runAsApp(async () => {
+                t.assert.equal(await codeOf(() => teams.get(team.uid)), 'forbidden');
+                t.assert.equal(
+                    await codeOf(() => teams.disableMember(team.uid, t.env.users.other.username)),
+                    'forbidden',
+                );
+                t.assert.equal(
+                    await codeOf(() => teams.update(team.uid, { appsManageEnabled: false })),
+                    'forbidden',
+                );
+            });
+            t.assert.equal((await teams.get(team.uid)).appsManageEnabled, true);
+        }),
+
     'another user cannot read a team they do not belong to': async (t) => {
         const team = await makeTeam(t, 'isolation');
         const resp = await fetch(`${t.env.apiOrigin}/teams/${team.uid}`, {

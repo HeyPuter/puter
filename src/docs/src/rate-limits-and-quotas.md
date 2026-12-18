@@ -737,6 +737,7 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | Limit                                      | Value |
 | ------------------------------------------ | ----- |
 | Team mutations                             | 60/min, 500/day |
+| Team changes made by apps                  | 30/min, 300/day |
 | Team reads                                 | 600/min |
 | Teams one account may own                  | 1 |
 | Seats per team, free owner                 | 3 |
@@ -744,7 +745,7 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | Member password resets                     | 20/day |
 | Data one app keeps for a team              | 8 KB |
 
-The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. Changes an app makes for a user, as described in [Manage members from an app](/Teams/appManagement/), also count against the budget for team changes made by apps, which is per user and shared by every app.
 
 - **Seats.** A seat is a Puter account the team creates and its owner pays for. Over the seat limit, provisioning fails with `seat_limit_reached`; over the team limit, creation fails with `team_limit_reached`. Both errors include the limit in `fields.limit`.
 - **Seat plan.** A seat on a team with no paid tier is on the `org_seat_free` plan, which gets **half** the free allowance and the free rate limits. A seat on a paid team tier gets that tier. A seat beyond the owner's current seat limit is on `org_seat_over_cap`, which has no allowance: only purchased credit can be spent.

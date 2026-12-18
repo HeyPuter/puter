@@ -12,6 +12,8 @@ Puter Teams lets an organization bring its members together. Any user can create
 
 With this API, your app can get the team the user currently belongs to, list the members of that team and their roles, and keep a small object of its own for the team. To use the Teams API, the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
 
+An app that Puter allows to manage teams can also disable, enable and remove members, and change their roles, for the team owner or an admin, once the owner lets apps manage the team. See [Manage members from an app](/Teams/appManagement/).
+
 ## Features
 
 <div style="overflow:hidden; margin-bottom: 30px;">
@@ -101,8 +103,14 @@ With this API, your app can get the team the user currently belongs to, list the
 ## Functions
 
 - **[`puter.teams.list()`](/Teams/list/)** - Get the current user's team information
+- **[`puter.teams.get()`](/Teams/get/)** - Get one team the user is on
 - **[`puter.teams.listDirectory()`](/Teams/listDirectory/)** - List the members of a team
 - **[`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/)** - Get one member of a team
+- **[`puter.teams.listMembers()`](/Teams/listMembers/)** - List the members of a team, with what the user may see about each
+- **[`puter.teams.disableMember()`](/Teams/disableMember/)** - Disable an account the team created
+- **[`puter.teams.enableMember()`](/Teams/enableMember/)** - Enable an account the team disabled
+- **[`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/)** - Permanently delete an account the team created
+- **[`puter.teams.setMemberRole()`](/Teams/setMemberRole/)** - Make a member an admin, or an ordinary member again
 - **[`puter.teams.getAppData()`](/Teams/getAppData/)** - Get the data your app keeps for a team
 - **[`puter.teams.setAppData()`](/Teams/setAppData/)** - Save the data your app keeps for a team
 - **[`puter.teams.deleteAppData()`](/Teams/deleteAppData/)** - Delete the data your app keeps for a team

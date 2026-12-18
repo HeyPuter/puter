@@ -6,6 +6,10 @@ import { req, requireSegment } from './lib/req.js';
  * An admin manages the team's accounts and settings, but not its billing, its
  * other admins or the team's deletion. Disabling an account takes its role.
  *
+ * From an app, works only for an app Puter allows to manage teams, once the
+ * team's owner turns `appsManageEnabled` on; a manager otherwise gets
+ * `app_management_disabled`.
+ *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
  * @param {string} username
