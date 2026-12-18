@@ -3,11 +3,13 @@ import { clearPolicy } from './clearPolicy.js';
 import { create } from './create.js';
 import { createMember } from './createMember.js';
 import { del } from './delete.js';
+import { deleteAppConfig } from './deleteAppConfig.js';
 import { deleteAppData } from './deleteAppData.js';
 import { deleteMemberAccount } from './deleteMemberAccount.js';
 import { disableMember } from './disableMember.js';
 import { enableMember } from './enableMember.js';
 import { get } from './get.js';
+import { getAppConfig } from './getAppConfig.js';
 import { getAppData } from './getAppData.js';
 import { getDirectoryEntry } from './getDirectoryEntry.js';
 import { getMemberPolicy } from './getMemberPolicy.js';
@@ -22,6 +24,7 @@ import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
+import { setAppConfig } from './setAppConfig.js';
 import { setAppData } from './setAppData.js';
 import { setMemberRole } from './setMemberRole.js';
 import { setPolicy } from './setPolicy.js';
@@ -37,13 +40,14 @@ const METHODS = [
     'listMembers', 'createMember', 'resendActivation',
     'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount', 'setMemberRole',
     'listAudit', 'listOwnAudit', 'listDirectory', 'getDirectoryEntry', 'reportActivity',
+    'getAppConfig', 'setAppConfig', 'deleteAppConfig',
     'getAppData', 'setAppData', 'deleteAppData',
     'listPolicies', 'setPolicy', 'clearPolicy', 'getMemberPolicy',
 ];
 
 /**
  * The `puter.teams` module. The public surface reads teams and keeps the app's
- * own data for one; team administration — creating teams,
+ * own config for one; team administration — creating teams,
  * provisioning and suspending accounts — only an account's own session can
  * call, and `reportActivity` is limited to apps the deployment allows, so those
  * methods are omitted from the public types below.
@@ -83,6 +87,10 @@ export class TeamsModule extends PuterModule {
     getDirectoryEntry = getDirectoryEntry;
     reportActivity = reportActivity;
 
+    getAppConfig = getAppConfig;
+    setAppConfig = setAppConfig;
+    deleteAppConfig = deleteAppConfig;
+
     getAppData = getAppData;
     setAppData = setAppData;
     deleteAppData = deleteAppData;
@@ -110,7 +118,8 @@ export class TeamsModule extends PuterModule {
  * The public face of the module: derived from the class, with the internal
  * `puter` handle and queue, the legacy `authToken` accessor, and every method
  * most callers can't use omitted. `list`, `listMembers`, `listDirectory`,
- * `getDirectoryEntry`, and the `AppData` methods are what remains.
+ * `getDirectoryEntry`, and the `AppConfig` and deprecated `AppData` methods are
+ * what remains.
  *
  * @typedef {import('../../lib/types.js').OmitMembers<
  *     typeof TeamsModule,

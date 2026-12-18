@@ -443,12 +443,13 @@ export default suite('teams', needsTeams({
         );
     },
 
-    'an app reads roles from the directory and keeps data for the team': async (t) =>
+    'an app reads roles from the directory and keeps config for the team': async (t) =>
         asOther(t, async (runAsApp) => {
             const { teams } = t.puter;
             const team = await makeTeam(t, 'app');
             await teams.update(team.uid, { directoryEnabled: true });
             t.assert.equal(await codeOf(() => teams.getAppData(team.uid)), 'forbidden');
+            t.assert.equal(await codeOf(() => teams.getAppConfig(team.uid)), 'forbidden');
 
             await runAsApp(async () => {
                 const [entry] = await teams.listDirectory(team.uid);
@@ -465,6 +466,17 @@ export default suite('teams', needsTeams({
                 t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-1' });
                 await teams.deleteAppData(team.uid);
                 t.assert.equal(await teams.getAppData(team.uid), null);
+
+                const none = { config: null, setByOwner: false };
+                t.assert.deepEqual(await teams.getAppConfig(team.uid), none);
+                const saved = { config: { workspaceId: 'ws-2' }, setByOwner: true };
+                t.assert.deepEqual(await teams.setAppConfig(team.uid, { workspaceId: 'ws-2' }), saved);
+                t.assert.deepEqual(await teams.getAppConfig(team.uid), saved);
+                // One record under both names.
+                t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-2' });
+                t.assert.equal(await codeOf(() => teams.setAppConfig(team.uid, ['a'] as never)), 'invalid_request');
+                await teams.deleteAppConfig(team.uid);
+                t.assert.deepEqual(await teams.getAppConfig(team.uid), none);
             });
         }),
 

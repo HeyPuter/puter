@@ -342,6 +342,7 @@ export type {
     ResolvedTeamPolicy,
     Team,
     TeamAppAccess,
+    TeamAppConfig,
     TeamAuditEntry,
     TeamDirectoryEntry,
     TeamDirectoryPage,

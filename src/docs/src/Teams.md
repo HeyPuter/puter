@@ -103,9 +103,12 @@ With this API, your app can get the team the user currently belongs to, list the
 - **[`puter.teams.list()`](/Teams/list/)** - Get the current user's team information
 - **[`puter.teams.listDirectory()`](/Teams/listDirectory/)** - List the members of a team
 - **[`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/)** - Get one member of a team
-- **[`puter.teams.getAppData()`](/Teams/getAppData/)** - Get the data your app keeps for a team
-- **[`puter.teams.setAppData()`](/Teams/setAppData/)** - Save the data your app keeps for a team
-- **[`puter.teams.deleteAppData()`](/Teams/deleteAppData/)** - Delete the data your app keeps for a team
+- **[`puter.teams.getAppConfig()`](/Teams/getAppConfig/)** - Get your app's config for a team, and whether the owner saved it
+- **[`puter.teams.setAppConfig()`](/Teams/setAppConfig/)** - Save your app's config for a team
+- **[`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/)** - Delete your app's config for a team
+- **[`puter.teams.getAppData()`](/Teams/getAppData/)** - Deprecated, use `getAppConfig()`
+- **[`puter.teams.setAppData()`](/Teams/setAppData/)** - Deprecated, use `setAppConfig()`
+- **[`puter.teams.deleteAppData()`](/Teams/deleteAppData/)** - Deprecated, use `deleteAppConfig()`
 
 ## Examples
 
