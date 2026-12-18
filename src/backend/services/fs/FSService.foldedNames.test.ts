@@ -1270,6 +1270,48 @@ describe.each(engines.filter((engine) => !engine.skip))(
             );
         });
 
+        it.each(['move', 'copy'] as const)(
+            'keeps an entry renamed away from the name an overwriting %s takes, while the replica still shows it there',
+            async (op) => {
+                const dest = await freshDir();
+                const src = await freshDir();
+                const renamed = await write(`${dest}/report.txt`, 'kept');
+                const [staleRow] = (await server.clients.db.pread(
+                    'SELECT * FROM fsentries WHERE uuid = ?',
+                    [renamed.uuid],
+                )) as Array<Record<string, unknown>>;
+                await runWithContext({ actor }, () =>
+                    fs.rename(userId, renamed, 'archive.txt'),
+                );
+                const occupant = await write(`${dest}/report.txt`, 'occupant');
+                const incoming = await write(`${src}/report.txt`, 'incoming');
+                const destination = (await at(dest))!;
+                await server.clients.redis.flushall();
+
+                await withStaleReplica(
+                    new Map([[occupant.uuid, staleRow!]]),
+                    () =>
+                        runWithContext({ actor }, () =>
+                            fs[op](userId, {
+                                source: incoming,
+                                destinationParent: destination,
+                                overwrite: true,
+                            }),
+                        ),
+                );
+                expect(await names(dest)).toEqual([
+                    'archive.txt',
+                    'report.txt',
+                ]);
+                expect(
+                    await readBack((await at(`${dest}/archive.txt`))!),
+                ).toBe('kept');
+                expect(
+                    await readBack((await at(`${dest}/report.txt`))!),
+                ).toBe('incoming');
+            },
+        );
+
         it('treats a folder only the collation matches as missing, not as holding the name', async () => {
             const dir = await freshDir();
             const file = await write(`${dir}/😀dir/file.txt`, 'original', {

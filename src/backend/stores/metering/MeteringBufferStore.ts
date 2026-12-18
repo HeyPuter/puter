@@ -216,6 +216,15 @@ const baseKey = (tag: string, key: string): string =>
 const baseSeqKey = (tag: string, key: string): string =>
     `meter:baseq:{${tag}}:${key}`;
 /**
+ * Where a node on the earlier key names keeps its base and sequence. A settle
+ * drops them, so that node seeds from the store instead of reading a base this
+ * settle didn't update.
+ */
+const legacyBaseKey = (tag: string, key: string): string =>
+    `meter:b:{${tag}}:${key}`;
+const legacyBaseSeqKey = (tag: string, key: string): string =>
+    `meter:bq:{${tag}}:${key}`;
+/**
  * Hands out the ordering token a settle carries, one sequence per bucket.
  *
  * A settle replaces the base with what the store returned, so of two settles
@@ -708,7 +717,7 @@ if replace then
     redis.call('PEXPIRE', KEYS[1], ARGV[2])
     redis.call('SET', KEYS[6], ARGV[3], 'PX', ARGV[2])
 end
-redis.call('DEL', KEYS[2])
+redis.call('DEL', KEYS[2], KEYS[8], KEYS[9])
 redis.call('HDEL', KEYS[3], ARGV[1])
 if redis.call('HGET', KEYS[7], ARGV[4]) == ARGV[1] then
     redis.call('HDEL', KEYS[7], ARGV[4])
@@ -938,10 +947,13 @@ export class MeteringBufferStore extends PuterStore {
         try {
             const snapshot = await this.#buffer(input);
             buffered = true;
-            const total =
-                Object.keys(snapshot.base).length > 0
-                    ? addAmounts(snapshot.base, snapshot.delta)
-                    : await this.#seedBase(input.key, snapshot);
+            let total: FlatAmounts;
+            if (Object.keys(snapshot.base).length > 0) {
+                total = addAmounts(snapshot.base, snapshot.delta);
+            } else {
+                const seeded = await this.#seedBase(input.key, snapshot);
+                total = addAmounts(seeded.persisted, seeded.buffered);
+            }
             return { res: unflattenAmounts(total), exact: false };
         } catch (e) {
             // A counter that decides whether someone may spend is never worth
@@ -1348,7 +1360,7 @@ export class MeteringBufferStore extends PuterStore {
             lua: INTENT_SCRIPT,
         });
         client.defineCommand('meterSettle', {
-            numberOfKeys: 7,
+            numberOfKeys: 9,
             lua: SETTLE_SCRIPT,
         });
         client.defineCommand('meterRetire', {
@@ -1424,11 +1436,14 @@ export class MeteringBufferStore extends PuterStore {
      * first cycle; reads are the cheap direction and it is over within
      * seconds.
      *
-     * Returns the counter's total as of `snapshot`, the increment's own view of
-     * the buffer: the store is read in order with it, or a flush landing in
-     * between would be counted from both.
+     * Returns what the store holds and what is still buffered as of `snapshot`,
+     * the caller's own view of the buffer: the store is read in order with it,
+     * or a flush landing in between would be counted from both.
      */
-    async #seedBase(key: string, snapshot: BufferedRead): Promise<FlatAmounts> {
+    async #seedBase(
+        key: string,
+        snapshot: BufferedRead,
+    ): Promise<{ persisted: FlatAmounts; buffered: FlatAmounts }> {
         const [{ stored, buffered, seedToken }] =
             await this.#readStoreAndBuffer(key, [snapshot]);
         const persisted = flattenAmounts(stored);
@@ -1442,7 +1457,7 @@ export class MeteringBufferStore extends PuterStore {
                 ...toScriptArgs(persisted),
             );
         }
-        return addAmounts(persisted, buffered);
+        return { persisted, buffered };
     }
 
     // -- Internals: reads ---------------------------------------------
@@ -1469,10 +1484,10 @@ export class MeteringBufferStore extends PuterStore {
         const snapshot = await this.#readBuffered(key);
         const { delta, base } = snapshot;
         if (Object.keys(base).length > 0) return mergedOrNull(base, delta);
-        const [{ stored, buffered }] = await this.#readStoreAndBuffer(key, [
-            snapshot,
-        ]);
-        return mergedOrNull(flattenAmounts(stored), buffered);
+        // Seeded, or every read of a counter this node never increments would
+        // reach the store.
+        const { persisted, buffered } = await this.#seedBase(key, snapshot);
+        return mergedOrNull(persisted, buffered);
     }
 
     /**
@@ -1569,8 +1584,10 @@ export class MeteringBufferStore extends PuterStore {
 
     #scheduleFlush(): void {
         if (this.#stopped) return;
+        const configured = this.config.meteringBufferFlushMs;
         const delay =
-            FLUSH_INTERVAL_MS + (Math.random() * 2 - 1) * FLUSH_JITTER_MS;
+            (configured && configured > 0 ? configured : FLUSH_INTERVAL_MS) +
+            (Math.random() * 2 - 1) * FLUSH_JITTER_MS;
         this.#flushTimer = setTimeout(() => {
             this.flushCycle()
                 .catch((e) => {
@@ -1987,6 +2004,8 @@ export class MeteringBufferStore extends PuterStore {
             trackedKey(tag),
             baseSeqKey(tag, key),
             claimedKey(tag),
+            legacyBaseKey(tag, key),
+            legacyBaseSeqKey(tag, key),
             nonce,
             String(BASE_TTL_MS),
             String(seq),

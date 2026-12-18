@@ -4770,7 +4770,11 @@ export class FSService extends PuterService {
         const parent = await parentLookup;
 
         let name = pathPosix.basename(targetPath);
-        const existing = await existingLookup;
+        const existing = await this.#overwriteOccupant(
+            targetPath,
+            await existingLookup,
+            input.overwrite,
+        );
         if (
             existing &&
             holdsFoldedName(existing, childPath(parent.path, name))
@@ -6117,9 +6121,13 @@ export class FSService extends PuterService {
             input.newMetadata,
         );
 
-        const collision = await this.stores.fsEntry.getEntryByPath(targetPath, {
-            foldedNames: true,
-        });
+        const collision = await this.#overwriteOccupant(
+            targetPath,
+            await this.stores.fsEntry.getEntryByPath(targetPath, {
+                foldedNames: true,
+            }),
+            input.overwrite,
+        );
         let replaced: FSEntry | null = null;
         if (collision && collision.uuid !== source.uuid) {
             const plan = await this.#planMoveCollision(
@@ -6259,6 +6267,23 @@ export class FSService extends PuterService {
             await this.services.share.onEntryTrashed(updated);
         }
         return updated;
+    }
+
+    /**
+     * The entry an overwrite would remove at `path`, as the primary has it.
+     * Removal takes an entry by uuid, and a replica can still show one here
+     * that has since been renamed away or replaced.
+     */
+    async #overwriteOccupant(
+        path: string,
+        seen: FSEntry | null,
+        overwrite: boolean | undefined,
+    ): Promise<FSEntry | null> {
+        if (!seen || !overwrite) return seen;
+        return this.stores.fsEntry.getEntryByPath(path, {
+            primary: true,
+            foldedNames: true,
+        });
     }
 
     /**
@@ -6412,9 +6437,13 @@ export class FSService extends PuterService {
         let name = requestedName;
         const targetPath = childPath(destinationParent.path, name);
 
-        const collision = await this.stores.fsEntry.getEntryByPath(targetPath, {
-            foldedNames: true,
-        });
+        const collision = await this.#overwriteOccupant(
+            targetPath,
+            await this.stores.fsEntry.getEntryByPath(targetPath, {
+                foldedNames: true,
+            }),
+            input.overwrite,
+        );
         // Overwriting the source would delete it before it is read.
         const replacesSource = collision?.uuid === source.uuid;
         const replacesCollision =

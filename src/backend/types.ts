@@ -1271,6 +1271,12 @@ interface IConfigOptional {
      */
     meteringUsageBufferFlushMs?: number;
     /**
+     * How often buffered usage counters are settled into the KV store, in
+     * milliseconds. Unset uses the store default of five seconds; a
+     * non-positive value is ignored.
+     */
+    meteringBufferFlushMs?: number;
+    /**
      * How many full months past its own a monthly metering record is kept
      * before it expires, on top of the month it belongs to. Unset defaults to
      * 3; `0` keeps records forever.

@@ -80,12 +80,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * The config a bench server boots with. `settle` flushes buffered usage between
- * iterations, so the flush timer is set past any run: it would otherwise fire
- * inside an iteration that runs longer than its interval.
+ * iterations, so both flush timers are set past any run: one would otherwise
+ * fire inside an iteration that runs longer than its interval.
  */
 export const benchServerConfig = (config?: IConfig): IConfig =>
     ({
         meteringUsageBufferFlushMs: 24 * 60 * 60 * 1000,
+        meteringBufferFlushMs: 24 * 60 * 60 * 1000,
         ...config,
     }) as IConfig;
 

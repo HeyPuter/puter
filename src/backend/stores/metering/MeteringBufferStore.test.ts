@@ -32,6 +32,7 @@ import {
 } from '../../clients/redis/commandTimeout.ts';
 import { PuterServer } from '../../server.ts';
 import { setupTestServer } from '../../testUtil.ts';
+import type { IConfig } from '../../types.ts';
 import {
     INCR_EXPRESSION_BUDGET_BYTES,
     incrExpressionBytes,
@@ -1873,6 +1874,35 @@ describe('MeteringBufferStore', () => {
             expect((res as { total: number }).total).toBe(115);
         });
 
+        it('seeds the base on a read, so the next one stays off the store', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const read = vi.spyOn(kv, 'get');
+            try {
+                for (let i = 0; i < 3; i++) {
+                    const { res } = await target.get({ key });
+                    expect((res as { total: number }).total).toBe(10);
+                }
+                expect(read).toHaveBeenCalledTimes(1);
+            } finally {
+                read.mockRestore();
+            }
+        });
+
+        it('drops the base a node on the earlier key names holds when it settles', async () => {
+            const tag = bucketTag(key);
+            const legacy = [
+                `meter:b:{${tag}}:${key}`,
+                `meter:bq:{${tag}}:${key}`,
+            ];
+            await server.clients.redis.hset(legacy[0]!, 'total', '80');
+            await server.clients.redis.set(legacy[1]!, '7');
+
+            await target.incr({ key, pathAndAmountMap: { total: 15 } });
+            await target.flushCycle();
+
+            expect(await server.clients.redis.exists(...legacy)).toBe(0);
+        });
+
         it('maintains the base from what the store returned', async () => {
             await target.incr({ key, pathAndAmountMap: { total: 10 } });
             await target.flushCycle();
@@ -2012,6 +2042,19 @@ describe('MeteringBufferStore', () => {
     describe('flush timer', () => {
         // Its own backend, because this is the one test that needs the flush
         // loop the server installs at boot to be left running.
+        it('runs at the configured interval', async () => {
+            const own = await setupTestServer({
+                meteringBufferFlushMs: 24 * 60 * 60 * 1000,
+            } as IConfig);
+            try {
+                const flush = vi.spyOn(own.stores.meteringBuffer, 'flushCycle');
+                await new Promise((resolve) => setTimeout(resolve, 6_500));
+                expect(flush).not.toHaveBeenCalled();
+            } finally {
+                await own.shutdown();
+            }
+        }, 25_000);
+
         it('writes buffered counters onward on its own', async () => {
             const own = await setupTestServer();
             try {
