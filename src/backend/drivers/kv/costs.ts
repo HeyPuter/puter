@@ -22,8 +22,8 @@
 export const KV_COSTS = {
     'kv:read': 50,
     'kv:write': 250,
-    // 10% of `kv:read`: a cached read still costs a lookup, a metering write
+    // 20% of `kv:read`: a cached read still costs a lookup, a metering write
     // and cache memory, but not store capacity. The unit count is the one the
     // equivalent uncached read consumed.
-    'kv:read:cached': 5,
+    'kv:read:cached': 10,
 } as const;

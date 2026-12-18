@@ -32,6 +32,14 @@ export const EGRESS_COSTS = {
 } as const;
 
 /**
+ * Microcents per request served, whatever its size: the fixed cost of receiving
+ * and routing one, which per-byte pricing leaves out of a small response.
+ */
+export const REQUEST_COSTS = {
+    'request:count': 80,
+} as const;
+
+/**
  * Microcents per object-store request. Requests are billed by class regardless
  * of how much data moves, so a directory of tiny files costs far more per byte
  * than one large one — which is what these price in. Removals are free.
