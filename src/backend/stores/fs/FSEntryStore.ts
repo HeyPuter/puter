@@ -20,6 +20,7 @@
 import { statfs } from 'node:fs/promises';
 import { posix as pathPosix } from 'node:path';
 import {
+    assertNameLength,
     assertNormalized,
     assertPathLength,
 } from '../../services/fs/resolveNode.js';
@@ -218,10 +219,12 @@ const REBASED_INVALIDATION_MAX = 100_000;
  * path, which may be spelled differently (and be longer) than the path a
  * request used.
  */
-const storedChildPath = (parent: FSEntry, name: string): string =>
-    assertPathLength(
+const storedChildPath = (parent: FSEntry, name: string): string => {
+    assertNameLength(name);
+    return assertPathLength(
         parent.path === '/' ? `/${name}` : `${parent.path}/${name}`,
     );
+};
 
 /**
  * Store backing the `fsentries` table. Owns DB CRUD over filesystem entries,
@@ -1119,6 +1122,10 @@ export class FSEntryStore extends PuterStore {
                 ? null
                 : await this.#ensureDirectoryPath(parentPath, userId, true);
         const dirName = pathPosix.basename(normalizedPath);
+        // Outside the try below, which reads any failure as a lost race.
+        const storedPath = parentEntry
+            ? storedChildPath(parentEntry, dirName)
+            : normalizedPath;
         const now = Math.floor(Date.now() / 1000);
         const trueLiteral = this.clients.db.booleanLiteral(true);
         const falseLiteral = this.clients.db.booleanLiteral(false);
@@ -1146,9 +1153,7 @@ export class FSEntryStore extends PuterStore {
                     parentEntry ? parentEntry.id : null,
                     parentEntry ? parentEntry.uuid : null,
                     dirName,
-                    parentEntry
-                        ? storedChildPath(parentEntry, dirName)
-                        : normalizedPath,
+                    storedPath,
                     now,
                     now,
                     now,
@@ -2997,10 +3002,12 @@ export class FSEntryStore extends PuterStore {
         const uuid = uuidv4();
         const now = Math.floor(Date.now() / 1000);
         const parentPath = this.#normalizePath(input.parent.path);
-        const path =
+        assertNameLength(input.name);
+        const path = assertPathLength(
             parentPath === '/'
                 ? `/${input.name}`
-                : `${parentPath}/${input.name}`;
+                : `${parentPath}/${input.name}`,
+        );
 
         const isDir = this.clients.db.booleanValue(input.kind === 'directory');
         const isShortcut = this.clients.db.booleanValue(
@@ -3750,7 +3757,8 @@ export class FSEntryStore extends PuterStore {
             values.push(value);
         };
 
-        if (patch.name !== undefined) push('name', patch.name);
+        if (patch.name !== undefined)
+            push('name', assertNameLength(patch.name));
         if (patch.path !== undefined) push('path', patch.path);
         if (patch.userId !== undefined) push('user_id', patch.userId);
         if (patch.parentId !== undefined) push('parent_id', patch.parentId);
