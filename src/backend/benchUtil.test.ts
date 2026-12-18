@@ -15,7 +15,7 @@ const fakeClients = () => {
         // As in the SQLite client, a primary read is a read underneath.
         pread: async () => db.read(),
         write: async () => ({ affectedRows: 1 }),
-        batchWrite: async () => undefined,
+        batchWrite: async () => [],
         hasReadReplica: () => false,
     };
     const dynamo = {

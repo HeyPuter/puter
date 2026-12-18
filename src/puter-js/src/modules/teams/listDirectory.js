@@ -1,9 +1,11 @@
+import { PuterJSError } from '../../lib/PuterJSError.js';
 import { listRoute } from './lib/listRoute.js';
 import { requireSegment } from './lib/req.js';
 import { mapListResult, toDirectoryEntry } from './lib/shapes.js';
 
 /** @typedef {import('./types.js').TeamDirectoryEntry} TeamDirectoryEntry */
-/** @typedef {import('../../lib/types.js').ListPage<TeamDirectoryEntry>} TeamDirectoryPage */
+/** @typedef {import('./types.js').TeamDirectoryPage} TeamDirectoryPage */
+/** @typedef {import('./types.js').TeamDirectoryUnchanged} TeamDirectoryUnchanged */
 /** @typedef {Omit<import('../../lib/types.js').ListPaginationOptions, 'offset'>} TeamListOptions */
 
 /**
@@ -11,6 +13,12 @@ import { mapListResult, toDirectoryEntry } from './lib/shapes.js';
  * @param {string} uid
  * @param {import('../../lib/types.js').ListStreamOptions} options
  * @returns {AsyncIterableIterator<TeamDirectoryPage>}
+ */
+/**
+ * @overload
+ * @param {string} uid
+ * @param {TeamListOptions & { ifVersion: number }} options
+ * @returns {Promise<TeamDirectoryPage | TeamDirectoryUnchanged>}
  */
 /**
  * @overload
@@ -36,14 +44,39 @@ import { mapListResult, toDirectoryEntry } from './lib/shapes.js';
  * The membership tested is always the *person's*, so an app installed by a
  * member of one team can never read another's.
  *
+ * A page carries the directory's `version` (see `TeamDirectoryPage`). With
+ * `ifVersion`, the call resolves to `{ unchanged: true, version }` while the
+ * directory is still at that version, and to a page otherwise.
+ *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
- * @param {TeamListOptions | import('../../lib/types.js').ListStreamOptions} [options]
- * @returns {Promise<TeamDirectoryEntry[]> | Promise<TeamDirectoryPage> | AsyncIterableIterator<TeamDirectoryPage>}
+ * @param {(TeamListOptions & { ifVersion?: number }) | import('../../lib/types.js').ListStreamOptions} [options]
+ * @returns {Promise<TeamDirectoryEntry[]> | Promise<TeamDirectoryPage> | Promise<TeamDirectoryPage | TeamDirectoryUnchanged> | AsyncIterableIterator<TeamDirectoryPage>}
  */
 export function listDirectory (uid, options) {
     const segment = requireSegment(uid, 'uid');
-    return /** @type {Promise<TeamDirectoryEntry[]>} */ (
-        mapListResult(listRoute(this.puter, `/teams/${segment}/directory`, options, 'listDirectory'), toDirectoryEntry)
-    );
+    const route = `/teams/${segment}/directory`;
+    const ifVersion = /** @type {{ ifVersion?: unknown } | undefined} */ (options)?.ifVersion;
+    if ( ifVersion === undefined ) {
+        return /** @type {Promise<TeamDirectoryEntry[]>} */ (
+            mapListResult(listRoute(this.puter, route, options, 'listDirectory'), toDirectoryEntry)
+        );
+    }
+
+    if ( typeof ifVersion !== 'number' || ! Number.isSafeInteger(ifVersion) || ifVersion < 0 ) {
+        throw new PuterJSError('`ifVersion` must be a non-negative integer', 'invalid_request');
+    }
+    const opts = /** @type {TeamListOptions & { stream?: boolean }} */ (options);
+    if ( opts.stream !== undefined ) {
+        throw new PuterJSError('`ifVersion` can\'t be combined with `stream`', 'invalid_request');
+    }
+    // `cursor: null` asks for the page form; null is not sent.
+    const result = listRoute(this.puter, route, { ...opts, cursor: opts.cursor ?? null }, 'listDirectory', { ifVersion });
+    return (async () => {
+        const page = /** @type {Record<string, unknown>} */ (await result);
+        if ( page?.unchanged === true ) {
+            return { unchanged: /** @type {const} */ (true), version: /** @type {number} */ (page.version) };
+        }
+        return /** @type {Promise<TeamDirectoryPage>} */ (mapListResult(page, toDirectoryEntry));
+    })();
 }
