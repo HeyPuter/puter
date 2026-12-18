@@ -19,6 +19,9 @@
 
 import { onTestFinished } from 'vitest';
 
+import type { EventClient } from '../clients/event/EventClient.js';
+import type { EventMap } from '../clients/event/types.js';
+
 import { TEAM_FEATURE_NAMES } from '../core/teamFeatures.js';
 import type {
     OrgSeatRow,
@@ -44,11 +47,17 @@ export interface SeatStubOptions {
     members?: number[];
     role?: TeamRole;
     ownerUserId?: number;
+    /**
+     * What the stub answers `email.holder` with for its seats: `release` by
+     * default, as Teams does for a seat's unconfirmed address.
+     */
+    addressAnswer?: 'held' | 'release';
 }
 
 interface Registries {
     stores: Record<string, unknown>;
     services: Record<string, unknown>;
+    clients: { event: EventClient };
 }
 
 /** Installs the stub for `seatUserIds`; call the result to put it back. */
@@ -103,6 +112,11 @@ export const installSeatStub = (
         recordPasswordSelfChange: async () => undefined,
     };
     server.services.team = serviceStub;
+    const answerHolder = (_key: string, data: EventMap['email.holder']) => {
+        if (seats.has(data.userId) && data.answer !== 'held')
+            data.answer = opts.addressAnswer ?? 'release';
+    };
+    server.clients.event.on('email.holder', answerHolder);
     const previousPolicies = server.stores.teamPolicies;
     if (opts.policy) {
         // Read each time: a test may change the policy it passed.
@@ -126,6 +140,7 @@ export const installSeatStub = (
         else server.services.team = previousService;
         if (previousPolicies === undefined) delete server.stores.teamPolicies;
         else server.stores.teamPolicies = previousPolicies;
+        server.clients.event.off('email.holder', answerHolder);
     };
     // Put back when the test ends, so a caller need not unwind it.
     onTestFinished(restore);

@@ -12461,22 +12461,21 @@ describe('AuthController — a seat address nobody confirmed', () => {
     const emailOf = async (id: number) =>
         (await server.stores.user.getById(id, { force: true }))!.email ?? null;
 
-    it('signup refuses the address, and the seat keeps it', async () => {
+    it('signup takes the address, and the seat gives it up', async () => {
         const seat = await makeSeat();
         const username = `own_${uniq()}`;
-        await expect(
-            controller.handleSignup(
-                makeReq({
-                    username,
-                    email: seat.email!,
-                    password: 'correct-horse-battery',
-                }),
-                makeRes(),
-            ),
-        ).rejects.toMatchObject({ statusCode: 400 });
+        await controller.handleSignup(
+            makeReq({
+                username,
+                email: seat.email!,
+                password: 'correct-horse-battery',
+            }),
+            makeRes(),
+        );
 
-        expect(await server.stores.user.getByUsername(username)).toBeNull();
-        expect(await emailOf(seat.id)).toBe(seat.email);
+        const owner = await server.stores.user.getByUsername(username);
+        expect(owner?.email).toBe(seat.email);
+        expect(await emailOf(seat.id)).toBeNull();
     });
 
     it('signup still refuses an address the seat confirmed', async () => {
@@ -12518,7 +12517,7 @@ describe('AuthController — a seat address nobody confirmed', () => {
         expect(await emailOf(seat.id)).toBe(seat.email);
     });
 
-    it('saving a temp account refuses the address too', async () => {
+    it('saving a temp account takes the address too', async () => {
         const seat = await makeSeat();
         const tempRes = makeRes();
         await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
@@ -12534,6 +12533,68 @@ describe('AuthController — a seat address nobody confirmed', () => {
             },
         } as Actor;
 
+        await controller.handleSaveAccount(
+            makeReq(
+                {
+                    username: `save_${uniq()}`,
+                    email: seat.email!,
+                    password: 'another-strong-password',
+                },
+                { actor },
+            ),
+            makeRes(),
+        );
+        expect(await emailOf(tempRow!.id)).toBe(seat.email);
+        expect(await emailOf(seat.id)).toBeNull();
+    });
+
+    /** Stages `newEmail` on `user` and follows the confirmation link. */
+    const changeEmailTo = async (userId: number, newEmail: string) => {
+        const token = uuidv4();
+        await server.stores.user.update(userId, {
+            unconfirmed_change_email: newEmail,
+            change_email_confirm_token: token,
+        });
+        const req = makeReq({});
+        (req as unknown as { query: Record<string, string> }).query = {
+            token: server.services.token.sign(
+                'otp',
+                { token, user_id: userId, purpose: 'change-email' },
+                { expiresIn: '1h' },
+            ),
+        };
+        await controller.handleChangeEmailConfirm(req, makeRes());
+    };
+
+    it("a confirmed change of email takes a released seat's address", async () => {
+        const seat = await makeSeat();
+        const { user } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await changeEmailTo(user.id, seat.email!);
+        expect(await emailOf(user.id)).toBe(seat.email);
+        expect(await emailOf(seat.id)).toBeNull();
+    });
+
+    it('signup, saving a temp account and a change of email all refuse an address the seat holds', async () => {
+        const seat = await makeSeat();
+        installSeatStub(server as never, [seat.id], { addressAnswer: 'held' });
+        await expect(
+            controller.handleSignup(
+                makeReq({
+                    username: `own_${uniq()}`,
+                    email: seat.email!,
+                    password: 'correct-horse-battery',
+                }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+
+        const tempRes = makeRes();
+        await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
+        const tempUuid = (tempRes.body as { user: { uuid: string } }).user.uuid;
+        const tempRow = (await server.stores.user.getByUuid(tempUuid))!;
         await expect(
             controller.handleSaveAccount(
                 makeReq(
@@ -12542,40 +12603,36 @@ describe('AuthController — a seat address nobody confirmed', () => {
                         email: seat.email!,
                         password: 'another-strong-password',
                     },
-                    { actor },
+                    {
+                        actor: {
+                            user: {
+                                id: tempRow.id,
+                                uuid: tempRow.uuid,
+                                username: tempRow.username,
+                                email: null,
+                                email_confirmed: false,
+                            },
+                        } as Actor,
+                    },
                 ),
                 makeRes(),
             ),
         ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
-        expect(await emailOf(tempRow!.id)).toBeNull();
-        expect(await emailOf(seat.id)).toBe(seat.email);
-    });
 
-    it('change of email refuses an address a listener holds for a password-less account', async () => {
-        const seat = await makeSeat();
-        await server.stores.user.update(seat.id, { password: null });
         const { user, actor } = await makeUserAndActor({
             email_confirmed: 1,
             requires_email_confirmation: 0,
         });
-        const held = (_k: string, data: unknown) => {
-            Object.assign(data as object, { held: true });
-        };
-        server.clients.event.on('email.held', held);
-        try {
-            await expect(
-                controller.handleChangeEmail(
-                    makeReq({ new_email: seat.email! }, { actor }),
-                    makeRes(),
-                ),
-            ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
-        } finally {
-            server.clients.event.off('email.held', held);
-        }
-        expect(
-            (await server.stores.user.getById(user.id, { force: true }))
-                ?.unconfirmed_change_email ?? null,
-        ).toBeNull();
+        await expect(
+            controller.handleChangeEmail(
+                makeReq({ new_email: seat.email! }, { actor }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
+        await expect(changeEmailTo(user.id, seat.email!)).rejects.toMatchObject(
+            { legacyCode: 'email_already_in_use' },
+        );
+        expect(await emailOf(seat.id)).toBe(seat.email);
     });
 });
 

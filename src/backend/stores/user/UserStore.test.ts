@@ -268,11 +268,14 @@ describe('UserStore', () => {
             shared,
         );
 
-        await server.stores.user.unconfirmOthersByEmail(
+        const holders = await server.stores.user.listEmailHolders(
+            shared,
             winner.id,
-            shared,
-            shared,
         );
+        expect(holders.map((row) => row.id)).toEqual([loser.id]);
+        expect(
+            await server.stores.user.clearUnconfirmedEmail(loser.id, shared),
+        ).toBe(true);
         await server.stores.user.update(winner.id, { email_confirmed: true });
 
         const strippedLoser = await server.stores.user.getById(loser.id);
@@ -1150,6 +1153,75 @@ describe('UserStore batched and uncached lookups', () => {
         );
     });
 
+    it('clearUnconfirmedEmail with an address leaves one that changed meanwhile', async () => {
+        const user = await makeUser();
+        expect(
+            await server.stores.user.clearUnconfirmedEmail(
+                user.id,
+                'someone-else@test.local',
+            ),
+        ).toBe(false);
+        expect(
+            await server.stores.user.clearUnconfirmedEmail(
+                user.id,
+                user.email!,
+            ),
+        ).toBe(true);
+    });
+
+    it('confirmEmailIfCurrent confirms only the address it was given, with the patch', async () => {
+        const user = await makeUser({ password: 'hashed' });
+        expect(
+            await server.stores.user.confirmEmailIfCurrent(
+                user.id,
+                'moved@test.local',
+                { password: null },
+            ),
+        ).toBe(false);
+        expect(
+            await server.stores.user.getById(user.id, { force: true }),
+        ).toMatchObject({ email_confirmed: false, password: 'hashed' });
+
+        expect(
+            await server.stores.user.confirmEmailIfCurrent(
+                user.id,
+                user.email!,
+                { password: null },
+            ),
+        ).toBe(true);
+        expect(
+            await server.stores.user.getById(user.id, { force: true }),
+        ).toMatchObject({ email_confirmed: true, password: null });
+    });
+
+    it('markForDeletion suspends the account only while it is the one expected', async () => {
+        const user = await makeUser({ password: 'hashed' });
+        for (const expected of [
+            { uuid: uuidv4(), password: 'hashed' },
+            { uuid: user.uuid, password: 'other' },
+            { uuid: user.uuid, password: null },
+        ])
+            expect(
+                await server.stores.user.markForDeletion(user.id, expected),
+            ).toBe(false);
+        expect(
+            (await server.stores.user.getById(user.id, { force: true }))
+                ?.suspended,
+        ).toBeFalsy();
+        expect(
+            await server.stores.user.markForDeletion(user.id, {
+                uuid: user.uuid,
+                password: 'hashed',
+            }),
+        ).toBe(true);
+        expect(
+            await server.stores.user.getById(user.id, { force: true }),
+        ).toMatchObject({
+            suspended: true,
+            suspended_reason: 'pending_deletion',
+        });
+    });
+
     it('markDeletedById tombstones every key the cached copy names', async () => {
         const user = await makeUser();
         const redis = server.clients.redis;
@@ -1318,15 +1390,20 @@ describe('UserStore address lookups under a folding collation', () => {
         const fold = (params: unknown[] = []) =>
             params.map((p) => (p === typed ? stored : p));
         const realRead = db.read.bind(db);
+        const realPread = db.pread.bind(db);
         const realWrite = db.write.bind(db);
         const read = vi
             .spyOn(db, 'read')
             .mockImplementation((q, p) => realRead(q, fold(p)));
+        const pread = vi
+            .spyOn(db, 'pread')
+            .mockImplementation((q, p) => realPread(q, fold(p)));
         const write = vi
             .spyOn(db, 'write')
             .mockImplementation((q, p) => realWrite(q, fold(p)));
         return () => {
             read.mockRestore();
+            pread.mockRestore();
             write.mockRestore();
         };
     };
@@ -1390,11 +1467,12 @@ describe('UserStore address lookups under a folding collation', () => {
 
         const restore = foldOnto(typed, `${local}@exámple.org`);
         try {
-            await server.stores.user.unconfirmOthersByEmail(
-                taker.id,
-                typed,
-                typed,
-            );
+            expect(
+                await server.stores.user.listEmailHolders(typed, taker.id),
+            ).toEqual([]);
+            expect(
+                await server.stores.user.clearUnconfirmedEmail(twin.id, typed),
+            ).toBe(false);
         } finally {
             restore();
         }

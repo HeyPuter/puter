@@ -74,9 +74,9 @@ describe('core without a teams registration', () => {
     it('answers the address-claim question signup asks', async () => {
         const user = await makeUser();
         const row = (await server.stores.user.getById(user.id))!;
-        // Nothing answers `email.held`, so a password-less placeholder is claimable.
-        await expect(server.services.signup.holdsEmail(row)).resolves.toBe(
-            false,
+        // Nothing answers `email.holder`, so a password-less row is a placeholder.
+        await expect(server.services.signup.holderAnswer(row)).resolves.toBe(
+            'claimable',
         );
     });
 

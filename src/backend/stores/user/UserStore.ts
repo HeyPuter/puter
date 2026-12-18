@@ -725,10 +725,14 @@ export class UserStore extends PuterStore {
 
     /**
      * Remove an address the account never confirmed. Guarded so an address
-     * confirmed in between stays. Returns false when nothing was removed. The
-     * demand goes too: it names the address, and outlives it otherwise.
+     * confirmed in between stays, and with `email` so one changed in between
+     * stays too. Returns false when nothing was removed. The demand goes too:
+     * it names the address, and outlives it otherwise.
      */
-    async clearUnconfirmedEmail(userId: number): Promise<boolean> {
+    async clearUnconfirmedEmail(
+        userId: number,
+        email?: string,
+    ): Promise<boolean> {
         const unconfirmed =
             '`email` IS NOT NULL AND `email_confirmed` = ' +
             this.clients.db.booleanLiteral(false);
@@ -741,7 +745,58 @@ export class UserStore extends PuterStore {
                 email_confirm_code: null,
                 email_confirm_token: null,
             },
-            unconfirmed,
+            email === undefined
+                ? unconfirmed
+                : `${unconfirmed} AND (\`email\` = ? OR \`clean_email\` = ?)`,
+            email === undefined ? [] : [email, cleanEmail(email)],
+        );
+    }
+
+    /**
+     * Confirm `email` on the account while it is still the account's address;
+     * `patch` goes in the same write. False when the address changed.
+     */
+    async confirmEmailIfCurrent(
+        userId: number,
+        email: string,
+        patch: Record<string, unknown> = {},
+    ): Promise<boolean> {
+        return this.#write(
+            userId,
+            {
+                ...patch,
+                email_confirmed: true,
+                requires_email_confirmation: false,
+                email_confirm_code: null,
+                email_confirm_token: null,
+            },
+            '`email` = ?',
+            [email],
+        );
+    }
+
+    /**
+     * Suspend the account as being deleted, only while it still has `uuid` and
+     * `password`: whoever created it can then delete it knowing nobody else
+     * took it over. False when it changed.
+     */
+    async markForDeletion(
+        userId: number,
+        expected: { uuid: string; password: string | null },
+    ): Promise<boolean> {
+        return this.#write(
+            userId,
+            {
+                suspended: true,
+                suspended_at: Math.floor(Date.now() / 1000),
+                suspended_reason: PENDING_DELETION_REASON,
+            },
+            expected.password === null
+                ? '`uuid` = ? AND `password` IS NULL'
+                : '`uuid` = ? AND `password` = ?',
+            expected.password === null
+                ? [expected.uuid]
+                : [expected.uuid, expected.password],
         );
     }
 
@@ -1102,85 +1157,34 @@ export class UserStore extends PuterStore {
     }
 
     /**
-     * The account other than `userId` that has already confirmed this address,
-     * if there is one. Matches raw + canonical like `unconfirmOthersByEmail`
-     * (plus the accent variants it skips, which only refuses more), and is
-     * meant to run immediately before it: a confirmed row proved access to the
-     * inbox, so it is refused rather than demoted. Everything that lookup
-     * leaves behind is an unconfirmed row, which is what
-     * `unconfirmOthersByEmail` is for.
-     *
-     * Reads the primary — the confirmation it guards is about to write.
+     * Every account but `exceptUserId` holding `email` or another spelling of
+     * it, by raw and canonical address. From the primary: callers are about to
+     * take the address, and one row can hide another from `findEmailOwner`.
      */
-    async findConfirmedOtherByEmail(
-        userId: number,
+    async listEmailHolders(
         email: string,
-        cleanEmailValue: string,
-    ): Promise<UserRow | null> {
+        exceptUserId: number | null = null,
+    ): Promise<UserRow[]> {
+        if (!email || typeof email !== 'string') return [];
+        const canonical = cleanEmail(email);
         if (
-            !email ||
-            typeof email !== 'string' ||
-            typeof cleanEmailValue !== 'string'
+            !fitsUserColumn('email', email) ||
+            !fitsUserColumn('clean_email', canonical)
         )
-            return null;
+            return [];
         const rows = (await this.clients.db.pread(
             'SELECT * FROM `user` WHERE `id` != ? AND (`email` = ? OR `clean_email` = ?) ' +
-                `AND \`email_confirmed\` = ${this.clients.db.booleanLiteral(true)} ` +
-                'ORDER BY `id` ASC LIMIT 1',
-            [userId, email, cleanEmailValue],
-        )) as Array<Record<string, unknown>>;
-        const row = rows[0];
-        return row ? this.#normalizeRow(row) : null;
-    }
-
-    async unconfirmOthersByEmail(
-        userId: number,
-        email: string,
-        cleanEmailValue: string,
-    ): Promise<void> {
-        // Read the rows this strips before stripping them: the update goes
-        // straight to SQL, so without their pre-image we don't know which
-        // cache keys it retires — and a cached copy still carries the address
-        // that was just revoked, which would keep answering lookups for it.
-        if (typeof email !== 'string' || typeof cleanEmailValue !== 'string')
-            return;
-        const matched = (await this.clients.db.pread(
-            'SELECT * FROM `user` WHERE `id` != ? AND (`email` = ? OR `clean_email` = ?)',
-            [userId, email, cleanEmailValue],
+                'ORDER BY `id` ASC LIMIT 50',
+            [exceptUserId ?? 0, email, canonical],
         )) as Array<Record<string, unknown>>;
         // The collation also matches accent variants, which are other addresses.
-        const stripped = matched.filter(
-            (row) =>
-                isSameAddress(row.email as string | null, email) ||
-                isSameAddress(
-                    row.clean_email as string | null,
-                    cleanEmailValue,
-                ),
-        );
-        if (stripped.length === 0) return;
-
-        await this.clients.db.write(
-            `UPDATE \`user\`
-                SET \`email\` = NULL,
-                    \`clean_email\` = NULL,
-                    \`email_confirmed\` = ?,
-                    \`requires_email_confirmation\` = ?,
-                    \`email_confirm_code\` = NULL,
-                    \`email_confirm_token\` = NULL
-              WHERE \`id\` IN (${stripped.map(() => '?').join(', ')})
-                AND (\`email\` = ? OR \`clean_email\` = ?)`,
-            [
-                this.clients.db.booleanValue(false),
-                this.clients.db.booleanValue(false),
-                ...stripped.map((row) => row.id),
-                email,
-                cleanEmailValue,
-            ],
-        );
-
-        for (const row of stripped) {
-            await this.invalidate(this.#normalizeRow(row));
-        }
+        return rows
+            .filter(
+                (row) =>
+                    isSameAddress(row.email as string | null, email) ||
+                    isSameAddress(row.clean_email as string | null, canonical),
+            )
+            .map((row) => this.#normalizeRow(row));
     }
 
     async invalidate(user: UserRow): Promise<void> {

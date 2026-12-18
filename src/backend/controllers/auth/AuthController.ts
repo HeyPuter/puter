@@ -2912,7 +2912,7 @@ if (window.opener) {
             user,
         });
 
-        // Block if any OTHER account holds that email (`holdsEmail`). Match
+        // Block if any OTHER account holds that email (`holderAnswer`). Match
         // raw + canonical to collapse gmail aliases — which is also why the
         // caller has to be excluded: an alias of your own current address
         // resolves back to you, and "already in use" about yourself is
@@ -2921,7 +2921,7 @@ if (window.opener) {
         if (
             existing &&
             existing.id !== req.actor!.user.id &&
-            (await this.services.signup.holdsEmail(existing))
+            (await this.services.signup.holderAnswer(existing)) === 'held'
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -3208,30 +3208,21 @@ if (window.opener) {
             user,
         });
 
-        // Re-check nobody claimed the new email meanwhile. Match raw +
-        // canonical; block if another account holds it (`holdsEmail`). Read
-        // the primary — the request that took the address may have landed
-        // moments ago.
+        // Re-check nobody claimed the new email meanwhile, against every
+        // holder on the primary: the request that took the address may have
+        // landed moments ago. The others lose it first, so this row is the
+        // only owner.
         const canonical = cleanEmail(newEmail);
-        const owner = await this.stores.user.findEmailOwner(newEmail, {
-            force: true,
-        });
-        if (
-            owner &&
-            owner.id !== user.id &&
-            (await this.services.signup.holdsEmail(owner))
-        ) {
+        const { held, release, claimable } =
+            await this.services.signup.emailHolders(newEmail, user.id);
+        if (held.length > 0) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
             });
         }
-
-        // Strip the address off any unconfirmed placeholder still holding it
-        // before taking it, so this row is the only owner.
-        await this.stores.user.unconfirmOthersByEmail(
-            user.id,
+        await this.services.signup.releaseEmail(
+            [...release, ...claimable],
             newEmail,
-            canonical,
         );
 
         try {
@@ -3371,13 +3362,13 @@ if (window.opener) {
             });
         }
         // Match raw + canonical to catch gmail-alias collisions, and
-        // reject on any account that holds the address (`holdsEmail`).
+        // reject on any account that holds the address (`holderAnswer`).
         const canonical = cleanEmail(email);
         const existingEmail = await this.stores.user.findEmailOwner(email);
         if (
             existingEmail &&
             existingEmail.id !== user.id &&
-            (await this.services.signup.holdsEmail(existingEmail))
+            (await this.services.signup.holderAnswer(existingEmail)) === 'held'
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -3391,18 +3382,19 @@ if (window.opener) {
 
         // bcrypt above is slow enough for someone else to take the address in
         // the meantime, so re-check against the primary before the write.
-        const raced = await this.stores.user.findEmailOwner(email, {
-            force: true,
-        });
-        if (
-            raced &&
-            raced.id !== user.id &&
-            (await this.services.signup.holdsEmail(raced))
-        ) {
+        // Every holder, so one row can't hide another; those that release
+        // the address lose it now. A placeholder keeps its copy, as it always
+        // has: it owns nothing.
+        const { held, release } = await this.services.signup.emailHolders(
+            email,
+            user.id,
+        );
+        if (held.length > 0) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
             });
         }
+        await this.services.signup.releaseEmail(release, email);
 
         try {
             await this.stores.user.update(user.id, {
