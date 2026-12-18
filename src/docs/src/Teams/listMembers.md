@@ -8,7 +8,7 @@ List the members of a team, with what the user may see about each.
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-From an app that is allowed to manage teams, on a team whose owner lets apps manage it, you get what the user would see in the Teams dashboard. See [Manage members from an app](/Teams/appManagement/). From any other app, the team owner or an admin must enable the directory setting, and you get only the usernames of active accounts. To show a team's members in any app, use [`puter.teams.listDirectory()`](/Teams/listDirectory/).
+From an app that is allowed to manage teams, on a team whose owner lets apps manage it, the owner and admins get what they would see in the Teams dashboard. See [Manage members from an app](/Teams/appManagement/). From any other app, the team owner or an admin must enable the directory setting, and you get only the usernames of active accounts. To show a team's members in any app, use [`puter.teams.listDirectory()`](/Teams/listDirectory/).
 
 ## Syntax
 
