@@ -19,6 +19,7 @@
 
 import { metrics } from '@opentelemetry/api';
 import { createPool, ExecuteValues, type Pool } from 'mysql2';
+import type { PoolConnection } from 'mysql2/promise';
 import { Span } from '../../util/span.js';
 import { assertBindableParams } from './bindableParams.js';
 import {
@@ -30,6 +31,7 @@ import {
 import { SQLBatcher } from './SQLBatcher.js';
 import { isRetriableError } from './retriableErrors.js';
 import { splitMysqlStatements } from './splitMysqlStatements.js';
+import { fitsTextBatch } from './textBatch.js';
 import type { IConfig } from '../../types';
 
 const DEFAULT_SELECT_TIMEOUT_MS = 30_000;
@@ -68,6 +70,9 @@ const mapMysqlWriteResult = (header: unknown): WriteResult => {
     };
 };
 
+/** Modes that change how the driver's escaped text is read. */
+const TEXT_BATCH_UNSAFE_MODES = ['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES'];
+
 export class MySQLDatabaseClient extends AbstractDatabaseClient {
     override readonly engineName = 'mysql';
 
@@ -78,6 +83,9 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     /** Primary pool, SELECT-only: same rows as `db`, coalesced like the replica. */
     private dbPrimaryRead!: SQLBatcher;
     private configuration = Configuration.SINGLE;
+    /** Whether text batches are safe on this pool's sessions; see below. */
+    #textBatchSafe: boolean | undefined;
+    #textBatchProbe: Promise<boolean> | null = null;
 
     constructor(config: IConfig) {
         super(config);
@@ -90,6 +98,8 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     override async onServerStart(): Promise<void> {
         const dbConf = this.config.database!;
 
+        this.#textBatchSafe = undefined;
+        this.#textBatchProbe = null;
         this.primaryPool = this.createPool({
             host: dbConf.host ?? '127.0.0.1',
             port: dbConf.port ?? 3306,
@@ -192,10 +202,10 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     }
 
     /**
-     * With `singleRoundTrip`, the transaction goes out as one multi-statement
-     * query, values escaped by the driver as `write()`'s are; entries holding
-     * more than one statement are refused. Otherwise each entry is a prepared
-     * statement of its own.
+     * With `singleRoundTrip` and a batch that qualifies (see
+     * `BatchWriteOptions`), the transaction goes out as one multi-statement
+     * query, values escaped by the driver as `write()`'s are. Any other batch
+     * runs each entry as a prepared statement of its own.
      */
     @Span('db.batchWrite', (entries: unknown[]) => ({
         'db.batch_size': entries.length,
@@ -207,12 +217,15 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         if (entries.length === 0) return [];
         for (const { statement, values } of entries)
             assertBindableParams(statement, values);
-        if (singleRoundTrip) return this.#batchWriteAsOneQuery(entries);
+        const asText = singleRoundTrip && fitsTextBatch(entries);
         // Bypass the SQLBatcher: it coalesces queries from unrelated callers
         // into a single multi-statement string, which is incompatible with
         // wrapping a transaction around just *our* statements. Acquire a
         // dedicated connection so BEGIN/COMMIT/ROLLBACK only scope `entries`.
         const conn = await this.primaryPool.promise().getConnection();
+        if (asText && (await this.#escapesAsDriverAssumes(conn))) {
+            return this.#batchWriteAsText(conn, entries);
+        }
         try {
             await conn.beginTransaction();
             try {
@@ -235,38 +248,92 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         }
     }
 
-    async #batchWriteAsOneQuery(entries: BatchEntry[]): Promise<WriteResult[]> {
-        // One result per statement: a second statement in an entry would
-        // shift every result after it.
-        const statements = entries.map(({ statement }) => {
-            if (splitMysqlStatements(statement).length !== 1) {
+    /**
+     * Whether the session's sql_mode leaves backslash escapes and quoting as
+     * the driver's escaper assumes. Cached once known; unknown means no.
+     */
+    async #escapesAsDriverAssumes(conn: PoolConnection): Promise<boolean> {
+        if (this.#textBatchSafe !== undefined) return this.#textBatchSafe;
+        // Concurrent first batches share one probe.
+        this.#textBatchProbe ??= this.#probeSqlMode(conn);
+        return this.#textBatchProbe;
+    }
+
+    async #probeSqlMode(conn: PoolConnection): Promise<boolean> {
+        try {
+            const [rows] = await conn.query(
+                'SELECT @@SESSION.sql_mode AS mode',
+            );
+            const mode = (rows as { mode?: unknown }[])[0]?.mode;
+            if (typeof mode !== 'string') return false;
+            const modes = new Set(mode.toUpperCase().split(','));
+            this.#textBatchSafe = !TEXT_BATCH_UNSAFE_MODES.some((m) =>
+                modes.has(m),
+            );
+            return this.#textBatchSafe;
+        } catch {
+            return false;
+        } finally {
+            this.#textBatchProbe = null;
+        }
+    }
+
+    async #batchWriteAsText(
+        conn: PoolConnection,
+        entries: BatchEntry[],
+    ): Promise<WriteResult[]> {
+        // Newlines between statements, so nothing an entry ends with can
+        // swallow the next one.
+        const sql = [
+            'START TRANSACTION',
+            ...entries.map(({ statement }) =>
+                statement.trim().replace(/[;\s]+$/u, ''),
+            ),
+            'COMMIT',
+        ].join(';\n');
+        let destroyed = false;
+        const discard = () => {
+            conn.destroy();
+            destroyed = true;
+        };
+        try {
+            let results: unknown;
+            try {
+                [results] = await conn.query(
+                    sql,
+                    entries.flatMap(({ values }) => values),
+                );
+            } catch (err) {
+                // The server stops at the failing statement with the
+                // transaction open; a connection we can't roll back never goes
+                // back to the pool.
+                try {
+                    await conn.rollback();
+                } catch {
+                    discard();
+                }
+                throw err;
+            }
+            // One header per statement, COMMIT's last. Anything else means we
+            // can't tell what ran, so the connection doesn't go back either.
+            const headers = Array.isArray(results) ? results : [];
+            if (
+                headers.length !== entries.length + 2 ||
+                headers.some(
+                    (h) => !h || typeof h !== 'object' || Array.isArray(h),
+                )
+            ) {
+                try {
+                    await conn.rollback();
+                } catch {
+                    // Destroyed below either way.
+                }
+                discard();
                 throw new Error(
-                    'batchWrite with singleRoundTrip takes one statement per entry',
+                    'batchWrite: unexpected results from a single-round-trip batch; rolled back',
                 );
             }
-            return statement.trim().replace(/;+$/u, '');
-        });
-        const conn = await this.primaryPool.promise().getConnection();
-        let destroyed = false;
-        try {
-            const [results] = await conn.query(
-                `START TRANSACTION; ${statements.join('; ')}; COMMIT`,
-                entries.flatMap(({ values }) => values),
-            );
-            // results[0] is START TRANSACTION's.
-            return entries.map((_, i) =>
-                mapMysqlWriteResult((results as unknown[])[i + 1]),
-            );
-        } catch (err) {
-            // The server stops at the failing statement with the transaction
-            // open; a connection we can't roll back never goes back to the pool.
-            try {
-                await conn.rollback();
-            } catch {
-                conn.destroy();
-                destroyed = true;
-            }
-            throw err;
+            return entries.map((_, i) => mapMysqlWriteResult(headers[i + 1]));
         } finally {
             if (!destroyed) conn.release();
         }
