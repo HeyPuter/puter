@@ -30,6 +30,8 @@ Various object types and classes that represent different entities in the Puter 
 - **[Subdomain](/Objects/subdomain/)** - Represents a subdomain
 - **[Team](/Objects/team/)** - Represents a Puter team
 - **[TeamDirectoryEntry](/Objects/teamdirectoryentry/)** - Represents a member of a team
+- **[TeamSubteam](/Objects/teamsubteam/)** - Represents a subteam of a team
+- **[TeamSubteamMember](/Objects/teamsubteammember/)** - Represents a member of a subteam
 - **[TTSEngine](/Objects/ttsengine/)** - Represents an available text-to-speech engine/model
 - **[TTSVoice](/Objects/ttsvoice/)** - Represents an available text-to-speech voice
 - **[ToolCall](/Objects/toolcall/)** - Represents a tool invocation request
