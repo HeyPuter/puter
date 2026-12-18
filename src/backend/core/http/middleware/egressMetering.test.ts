@@ -24,6 +24,7 @@ import type { Actor } from '../../actor';
 import { SYSTEM_ACTOR } from '../../actor';
 import {
     EGRESS_COSTS,
+    REQUEST_COSTS,
     STORAGE_OP_COSTS,
 } from '../../../services/metering/costs';
 import type { UsageInput } from '../../../services/metering/types';
@@ -115,6 +116,23 @@ describe('createEgressMeteringMiddleware', () => {
         );
     });
 
+    it('bills one request per response, whatever its size', () => {
+        const small = run();
+        small.res.end();
+        finish(small.res);
+        const large = run();
+        large.res.end(Buffer.alloc(1_000_000));
+        finish(large.res);
+
+        for (const { buffered } of [small, large]) {
+            expect(usageOf(buffered[0]!.usages, 'request:count')).toEqual({
+                usageType: 'request:count',
+                usageAmount: 1,
+                costOverride: REQUEST_COSTS['request:count'],
+            });
+        }
+    });
+
     it('counts string chunks by their encoded length, not their character count', () => {
         const empty = run();
         finish(empty.res);
@@ -175,6 +193,7 @@ describe('createEgressMeteringMiddleware', () => {
         const { usages } = buffered[0]!;
         expect(usages.map((u) => u.usageType).sort()).toEqual([
             'egress:bytes',
+            'request:count',
             'storage:read:ops',
         ]);
         for (const usage of usages) {

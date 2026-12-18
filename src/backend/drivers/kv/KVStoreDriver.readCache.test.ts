@@ -48,9 +48,9 @@ describe('KVStoreDriver read-cache metering', () => {
     /** Cache fills are not awaited by the read that triggers them. */
     const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
-    it('prices a cached read at a tenth of the rate an uncached one pays', () => {
+    it('prices a cached read at a fifth of the rate an uncached one pays', () => {
         expect(KV_COSTS['kv:read:cached']).toBeCloseTo(
-            KV_COSTS['kv:read'] * 0.1,
+            KV_COSTS['kv:read'] * 0.2,
             10,
         );
     });
