@@ -4360,18 +4360,17 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map(
-            (update): PromiseSettledResult<FSEntry> =>
-                isValid(update)
-                    ? stored[next++]
-                    : {
-                          status: 'rejected',
-                          reason: new HttpError(
-                              400,
-                              'Invalid file entry identifier for thumbnail update',
-                              { legacyCode: 'bad_request' },
-                          ),
-                      },
+        return updates.map((update): PromiseSettledResult<FSEntry> =>
+            isValid(update)
+                ? stored[next++]
+                : {
+                      status: 'rejected',
+                      reason: new HttpError(
+                          400,
+                          'Invalid file entry identifier for thumbnail update',
+                          { legacyCode: 'bad_request' },
+                      ),
+                  },
         );
     }
 
@@ -4821,11 +4820,11 @@ export class FSService extends PuterService {
             if (!isUniqueViolation(err)) throw err;
             const insertedPath =
                 parent.path === '/' ? `/${name}` : `${parent.path}/${name}`;
-            // The dup violation proves a row exists, so a replica miss here
-            // would surface the raw ER_DUP_ENTRY as a 500. Read primary too.
+            // The dup violation proves the primary holds a row, which a
+            // lagging replica may not show or may show as a removed one.
             const raced = await this.stores.fsEntry.getEntryByPath(
                 insertedPath,
-                { useTryHardRead: true, foldedNames: true },
+                { primary: true, foldedNames: true },
             );
             if (raced && holdsFoldedName(raced, insertedPath)) {
                 throw foldedNameConflict(name);
@@ -6180,12 +6179,13 @@ export class FSService extends PuterService {
             updated = await applyMove(name);
         } catch (err) {
             // The name was taken after the probe above: a concurrent move, or
-            // an occupant the replica hadn't seen yet. Resolve it as if the
-            // probe had found it, then try once more.
+            // an occupant the replica hadn't seen yet, or one it still shows
+            // after the primary replaced it. Resolve it as if the probe had
+            // found it, then try once more.
             if (!isUniqueViolation(err)) throw err;
             const raced = await this.stores.fsEntry.getEntryByPath(
                 pathIn(name),
-                { useTryHardRead: true, foldedNames: true },
+                { primary: true, foldedNames: true },
             );
             if (raced && raced.uuid !== source.uuid) {
                 const plan = await this.#planMoveCollision(

@@ -771,8 +771,9 @@ export class FSEntryStore extends PuterStore {
         paths: string[],
         options: ReadEntriesByPathsOptions = {},
     ): Promise<Map<string, FSEntry>> {
+        const primary = Boolean(options.primary);
         const useTryHardRead = Boolean(options.useTryHardRead);
-        const skipCache = Boolean(options.skipCache);
+        const skipCache = Boolean(options.skipCache) || primary;
         const normalizedPaths = Array.from(
             new Set(
                 paths
@@ -810,12 +811,14 @@ export class FSEntryStore extends PuterStore {
 
                 const placeholders = chunk.map(() => '?').join(', ');
                 const selectSql = `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE path IN (${placeholders})`;
-                const rows = (useTryHardRead
-                    ? await this.clients.db.tryHardRead(selectSql, chunk)
-                    : await this.clients.db.read(
-                          selectSql,
-                          chunk,
-                      )) as unknown as FSEntryRow[];
+                const rows = (primary
+                    ? await this.clients.db.pread(selectSql, chunk)
+                    : useTryHardRead
+                      ? await this.clients.db.tryHardRead(selectSql, chunk)
+                      : await this.clients.db.read(
+                            selectSql,
+                            chunk,
+                        )) as unknown as FSEntryRow[];
 
                 const entries = rows.map((row) => this.#mapFSEntryRow(row));
                 await this.#writeEntriesToCache(entries);
@@ -863,7 +866,7 @@ export class FSEntryStore extends PuterStore {
                 path,
                 entry: await this.#resolveEntryByPathLineage(path, {
                     foldedNames: options.foldedNames,
-                    primary: useTryHardRead && otherSpelling,
+                    primary: primary || (useTryHardRead && otherSpelling),
                 }),
             }),
         );
@@ -1232,7 +1235,7 @@ export class FSEntryStore extends PuterStore {
         path: string,
         options: ReadEntriesByPathsOptions = {},
     ): Promise<FSEntry | null> {
-        if (options.useTryHardRead || options.skipCache) {
+        if (options.useTryHardRead || options.skipCache || options.primary) {
             const normalizedPath = this.#normalizePath(path);
             const entriesByPath = await this.#readEntriesByPathsForUser(
                 0,
