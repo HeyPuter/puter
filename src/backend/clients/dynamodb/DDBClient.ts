@@ -228,6 +228,7 @@ export class DDBClient extends PuterClient {
     // `recreateClient()` reuses this same key and so reuses the server.
     #localPathKey: string;
     #keyNamesByTable = new Map<string, string[]>();
+    #meteringHome: DDBClient | null = null;
 
     constructor(config: IConfig) {
         super(config);
@@ -246,6 +247,35 @@ export class DDBClient extends PuterClient {
         this.#localInitPromise.catch((error) => {
             console.error('Failed to initialize local DynamoDB client', error);
         });
+    }
+
+    /**
+     * The client for `dynamo.meteringHome`'s table, or this one when it's
+     * unset.
+     */
+    get meteringHome(): DDBClient {
+        const home = this.#ddbConfig.meteringHome;
+        if (!home) return this;
+        if (!this.#meteringHome) {
+            // Without AWS this region runs an emulator, and so does the home.
+            if (!this.#ddbConfig.aws && !home.endpoint) {
+                throw new Error(
+                    'dynamo.meteringHome needs an endpoint when dynamo.aws is unset',
+                );
+            }
+            const aws = this.#ddbConfig.aws ?? {
+                access_key: 'local',
+                secret_key: 'local',
+            };
+            this.#meteringHome = new DDBClient({
+                ...this.config,
+                dynamo: {
+                    aws: { ...aws, region: home.region ?? aws.region },
+                    endpoint: home.endpoint,
+                },
+            });
+        }
+        return this.#meteringHome;
     }
 
     async recreateClient() {

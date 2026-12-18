@@ -1394,6 +1394,29 @@ export class SystemKVStore extends PuterStore {
     #cache: KvCacheSettings = resolveKvCacheSettings(this.config);
     #pendingInvalidations = new Set<string>();
     #invalidationTimer: ReturnType<typeof setTimeout> | null = null;
+    #meteringHome: SystemKVStore | null = null;
+
+    /**
+     * This store over the table every region writes metering to, or itself when
+     * `dynamo.meteringHome` is unset. Only for the system namespace, whose
+     * reads are never cached and whose writes are never announced.
+     */
+    get meteringHome(): SystemKVStore {
+        const dynamo = this.clients.dynamo.meteringHome;
+        if (dynamo === this.clients.dynamo) return this;
+        if (!this.#meteringHome) {
+            dynamo.registerKeySchema(
+                this.tableName,
+                PUTER_KV_STORE_TABLE_DEFINITION.KeySchema!,
+            );
+            this.#meteringHome = new SystemKVStore(
+                this.config,
+                { ...this.clients, dynamo },
+                this.stores,
+            );
+        }
+        return this.#meteringHome;
+    }
 
     override async onServerStart(): Promise<void> {
         if (this.#cache.enabled) this.#subscribeRemoteInvalidations();
@@ -1401,6 +1424,8 @@ export class SystemKVStore extends PuterStore {
             this.tableName,
             PUTER_KV_STORE_TABLE_DEFINITION.KeySchema!,
         );
+        // A misconfigured home fails the boot, not the first settle.
+        void this.meteringHome;
 
         // For local/dynalite runs we need to create the table up front.
         // Real AWS deployments provision tables externally (Terraform), so

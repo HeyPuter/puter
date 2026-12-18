@@ -227,6 +227,10 @@
             "secret_key": "",
             "region": "us-west-2"
         }
+        // Several regions replicating one table: every region writes metering
+        // to the table in this region, so usage recorded in two regions at
+        // once adds up. Against emulators, give its `endpoint` instead.
+        // "meteringHome": { "region": "us-west-2" },
     },
 
     // ── Redis / Valkey (cache + cross-node rate limit) ──────────────────

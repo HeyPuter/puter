@@ -39,6 +39,20 @@ export interface IDynamoConfig {
     inMemory?: boolean;
     /** Create missing tables at startup. Off by default; for local emulators. */
     bootstrapTables?: boolean;
+    /**
+     * The table every region writes metering to, so increments from two regions
+     * add up on one copy instead of replication keeping only the last. Unset,
+     * this region's own table.
+     */
+    meteringHome?: IDynamoMeteringHome;
+}
+
+/** Fields left out are this region's, except `endpoint`. */
+export interface IDynamoMeteringHome {
+    /** The home table's AWS region. */
+    region?: string;
+    /** The home table's address, when it isn't AWS's for `region`. */
+    endpoint?: string;
 }
 
 export interface IRedisConfig {

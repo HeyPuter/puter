@@ -31,6 +31,8 @@ import {
     type MockInstance,
     vi,
 } from 'vitest';
+//@ts-expect-error - no types available for dynalite
+import dynalite from 'dynalite';
 import type { IConfig } from '../../types';
 import { DDBClient, type SortKeyCondition } from './DDBClient';
 
@@ -542,6 +544,67 @@ describe('DDBClient — expired item sweep', () => {
         expect(
             (await client.get(table, { pk: 'stringTtl' })).Item,
         ).toBeDefined();
+    });
+});
+
+describe('DDBClient — metering home', () => {
+    let home: Server;
+    let endpoint: string;
+
+    beforeAll(async () => {
+        home = dynalite({ createTableMs: 0 }).listen(0, '127.0.0.1');
+        await new Promise<void>((resolve) => home.once('listening', resolve));
+        endpoint = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+    });
+
+    afterAll(async () => {
+        await new Promise<void>((resolve) => home.close(() => resolve()));
+    });
+
+    it('is this client when unset', () => {
+        const client = new DDBClient(localConfig());
+        expect(client.meteringHome).toBe(client);
+    });
+
+    it('refuses a home without an endpoint when this region runs an emulator', () => {
+        const client = new DDBClient({
+            ...localConfig(),
+            dynamo: { inMemory: true, meteringHome: { region: 'us-east-1' } },
+        } as unknown as IConfig);
+        expect(() => client.meteringHome).toThrow('needs an endpoint');
+    });
+
+    it('reads and writes the home table, not this one', async () => {
+        const client = new DDBClient({
+            ...localConfig(),
+            dynamo: {
+                inMemory: true,
+                bootstrapTables: true,
+                meteringHome: { endpoint },
+            },
+        } as unknown as IConfig);
+        const direct = new DDBClient({
+            ...localConfig(),
+            dynamo: {
+                aws: { access_key: 'x', secret_key: 'x' },
+                endpoint,
+                bootstrapTables: true,
+            },
+        } as unknown as IConfig);
+        await Promise.all([
+            client.createTableIfNotExists(tableSchema),
+            direct.createTableIfNotExists(tableSchema),
+        ]);
+        await awaitTable(client, TABLE, { pk: 'ready', sk: 'ready' });
+        await awaitTable(direct, TABLE, { pk: 'ready', sk: 'ready' });
+
+        expect(client.meteringHome).toBe(client.meteringHome);
+        await client.meteringHome.put(TABLE, { pk: 'home', sk: 'a', v: 1 });
+
+        const key = { pk: 'home', sk: 'a' };
+        expect((await direct.get(TABLE, key)).Item?.v).toBe(1);
+        expect((await client.meteringHome.get(TABLE, key)).Item?.v).toBe(1);
+        expect((await client.get(TABLE, key)).Item).toBeUndefined();
     });
 });
 
