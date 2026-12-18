@@ -982,6 +982,46 @@ describe('MeteringBufferStore', () => {
             }
         });
 
+        it('caches what a read fetched, so a counter only read here reads the store once', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 3 } });
+            const get = vi.spyOn(kv, 'get');
+            try {
+                expect(await readTotal()).toBe(3);
+                expect(await readTotal()).toBe(3);
+                expect(get).toHaveBeenCalledTimes(1);
+            } finally {
+                get.mockRestore();
+            }
+        });
+
+        it('caches what an array read fetched for each counter', async () => {
+            const keys = [`${key}:a`, `${key}:b`];
+            await kv.incr({ key: keys[0]!, pathAndAmountMap: { total: 1 } });
+            await kv.incr({ key: keys[1]!, pathAndAmountMap: { total: 2 } });
+            const get = vi.spyOn(kv, 'get');
+            try {
+                await target.get({ key: keys });
+                const { res } = await target.get({ key: keys });
+                expect(res).toEqual([{ total: 1 }, { total: 2 }]);
+                expect(get).toHaveBeenCalledTimes(1);
+            } finally {
+                get.mockRestore();
+            }
+        });
+
+        it('reads the store again once a base cached by a read expires', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 3 } });
+            expect(await readTotal()).toBe(3);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(Date.now() + BASE_TTL_MS + 1_000);
+                await kv.incr({ key, pathAndAmountMap: { total: 4 } });
+                expect(await readTotal()).toBe(7);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
         for (const shape of ['single', 'array', 'exact'] as const) {
             it(`does not retry a ${shape} store read when only new increments arrive`, async () => {
                 await kv.incr({ key, pathAndAmountMap: { total: 100 } });
