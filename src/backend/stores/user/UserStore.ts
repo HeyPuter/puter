@@ -1021,14 +1021,15 @@ export class UserStore extends PuterStore {
                 {},
             );
         }
-        // Here, not in the routes: every rename passes through this write.
-        if (before && fresh && before.username !== fresh.username) {
+        // Every write naming a username announces it, unchanged or not:
+        // comparing reads would miss a concurrent rename.
+        if (Object.hasOwn(patch, 'username') && fresh) {
             this.clients.event.emit(
                 'user.username-changed',
                 {
                     user_id: userId,
-                    old_username: before.username,
-                    new_username: fresh.username,
+                    old_username: (before ?? fresh).username,
+                    new_username: String(patch.username),
                 },
                 {},
             );

@@ -782,7 +782,7 @@ describe('UserStore batched and uncached lookups', () => {
         });
     });
 
-    it('announces a username that actually changed, once', async () => {
+    it('announces every write that names a username, once each', async () => {
         const user = await makeUser();
         const renamed = `${user.username}-2`;
         const emit = vi.spyOn(server.clients.event, 'emit');
@@ -795,6 +795,15 @@ describe('UserStore batched and uncached lookups', () => {
             expect(
                 emit.mock.calls.filter(([e]) => e === 'user.username-changed'),
             ).toEqual([
+                [
+                    'user.username-changed',
+                    {
+                        user_id: user.id,
+                        old_username: user.username,
+                        new_username: user.username,
+                    },
+                    {},
+                ],
                 [
                     'user.username-changed',
                     {
