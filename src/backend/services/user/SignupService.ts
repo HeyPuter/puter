@@ -32,6 +32,7 @@ import {
     hashPassword,
 } from '../../util/credentials.js';
 import { cleanEmail, isBlockedEmail } from '../../util/email.js';
+import { fitsCharset } from '../../util/narrowCharset.js';
 import { isPuterEmailAddress } from '../email/mailbox.js';
 import {
     bonusCodeInvalidError,
@@ -169,6 +170,13 @@ export class SignupService extends PuterService {
             user?: Pick<UserRow, 'id' | 'email'>;
         } = {},
     ): Promise<void> {
+        // `user.email` is latin1: anything else can't be stored.
+        if (!fitsCharset(email, 'latin1')) {
+            throw new HttpError(400, 'Please enter a valid email address.', {
+                legacyCode: 'bad_request',
+                fields: { field: 'email' },
+            });
+        }
         // A Puter mailbox can't be an account's own email: it is reached
         // through an account in the first place.
         if (isPuterEmailAddress(email.trim())) {

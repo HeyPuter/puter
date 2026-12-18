@@ -184,6 +184,13 @@ const translateKnownClientError = (err: unknown): HttpError | null => {
         message?: string;
     };
 
+    // A `user` column narrower than the value; services refuse it first.
+    if (e.code === 'userFieldNotLatin1') {
+        return new HttpError(400, 'Request contains unsupported characters', {
+            legacyCode: 'client_bad_characters',
+        });
+    }
+
     if (e.type === 'request.aborted' || e.code === 'ECONNABORTED') {
         return new HttpError(400, 'Request aborted', {
             legacyCode: 'client_aborted',

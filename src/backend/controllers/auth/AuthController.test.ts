@@ -8159,6 +8159,45 @@ describe('AuthController user-protected mutations (validation paths)', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
+    it('signup and change-email: 400 for an address outside latin1, and nothing written', async () => {
+        const username = `nl_${uniq()}`;
+        await expect(
+            controller.handleSignup(
+                makeReq({
+                    username,
+                    email: '\u7528\u6237@example.com',
+                    password: 'correct-horse-battery',
+                }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            fields: { field: 'email' },
+        });
+        expect(await server.stores.user.getByUsername(username)).toBeNull();
+
+        const { user, actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await expect(
+            controller.handleChangeEmail(
+                makeReq({ new_email: `\u011f${uniq()}@example.com` }, { actor }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            fields: { field: 'email' },
+        });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after?.email).toBe(user.email);
+        expect(after?.unconfirmed_change_email ?? null).toBeNull();
+    });
+
     it('change-email: accepts an address that resolves back to the caller', async () => {
         // `foo+tag@gmail.com` canonicalizes to the caller's own row, so the
         // collision check has to exclude them — otherwise Puter reports your
