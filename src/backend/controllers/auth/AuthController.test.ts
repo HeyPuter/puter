@@ -68,6 +68,7 @@ import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { resetCardVerificationStatusCache } from '../../util/cardFallback.js';
 import { FS_READ_LIMIT } from '../fs/limits.js';
+import { credentialFingerprint } from '../../util/credentials.js';
 
 // ── Test harness ────────────────────────────────────────────────────
 
@@ -1608,7 +1609,7 @@ describe('AuthController.handleLoginOtp + handleLoginRecoveryCode', () => {
         });
         const otpJwt = server.services.token.sign(
             'otp',
-            { user_uid: seeded!.uuid, purpose: 'otp-login' },
+            passwordChallenge(seeded!),
             { expiresIn: '5m' },
         );
 
@@ -1642,7 +1643,7 @@ describe('AuthController.handleLoginOtp + handleLoginRecoveryCode', () => {
 
         const otpJwt = server.services.token.sign(
             'otp',
-            { user_uid: seeded!.uuid, purpose: 'otp-login' },
+            passwordChallenge(seeded!),
             { expiresIn: '5m' },
         );
 
@@ -4683,6 +4684,14 @@ describe('AuthController.handleCreateAccessToken + handleRevokeAccessToken', () 
 // ── Helpers shared by the rest of the test groups ───────────────────
 
 const uniq = () => Math.random().toString(36).slice(2, 10);
+
+/** The claims `/login` puts in the challenge of a 2FA account. */
+const passwordChallenge = (user: { uuid: string; password?: unknown }) => ({
+    user_uid: user.uuid,
+    purpose: 'otp-login',
+    origin: 'password',
+    pwf: credentialFingerprint(user.password as string | null),
+});
 
 const makeUserAndActor = async (overrides: Record<string, unknown> = {}) => {
     const username = `u_${uniq()}`;
@@ -9721,7 +9730,7 @@ describe('AuthController 2FA flows', () => {
 
         const otpJwt = server.services.token.sign(
             'otp',
-            { user_uid: user.uuid, purpose: 'otp-login' },
+            passwordChallenge(user),
             { expiresIn: '5m' },
         );
         const res = makeRes();
@@ -12896,6 +12905,150 @@ describe('AuthController password replaced during a sign-in', () => {
             statusCode: 401,
             legacyCode: 'password_mismatch',
         });
+    });
+
+    it('drops the new session when the password check after it fails to run', async () => {
+        const { user } = await makeUserAndActor();
+        const created: string[] = [];
+        const original = server.services.auth.createSessionToken.bind(
+            server.services.auth,
+        );
+        vi.spyOn(server.services.auth, 'createSessionToken').mockImplementation(
+            async (...args: Parameters<typeof original>) => {
+                const out = await original(...args);
+                created.push(String((out.session as { uuid: string }).uuid));
+                return out;
+            },
+        );
+        vi.spyOn(server.stores.user, 'passwordFromPrimary').mockRejectedValueOnce(
+            new Error('primary down'),
+        );
+        try {
+            await expect(
+                controller.handleLogin(
+                    makeReq({
+                        username: user.username,
+                        password: 'correct-horse-battery',
+                    }),
+                    makeRes(),
+                ),
+            ).rejects.toThrow('primary down');
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(created).toHaveLength(1);
+        expect(await server.stores.session.getByUuid(created[0])).toBeNull();
+    });
+
+    /** A 2FA account with one recovery code, and its challenge. */
+    const recoveryLogin = async () => {
+        const { user } = await makeUserAndActor();
+        const { hashRecoveryCode } =
+            await import('../../services/auth/OTPUtil.js');
+        const plain = `last-code-${uniq()}`;
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: otpCreateSecret(user.username).secret,
+            otp_recovery_codes: hashRecoveryCode(plain),
+        });
+        const token = server.services.token.sign(
+            'otp',
+            { ...passwordChallenge(user), jti: uuidv4() },
+            { expiresIn: '5m' },
+        );
+        const codesLeft = async () =>
+            (await server.stores.user.getById(user.id, { force: true }))!
+                .otp_recovery_codes;
+        return { user, plain, token, codesLeft };
+    };
+
+    it('keeps the last recovery code when the password changed after the first leg', async () => {
+        const { user, plain, token, codesLeft } = await recoveryLogin();
+        const before = await codesLeft();
+        await server.stores.user.update(user.id, {
+            password: await bcrypt.hash('another-password-9', 4),
+        });
+        await expect(
+            controller.handleLoginRecoveryCode(
+                makeReq({ token, code: plain }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 401 });
+        expect(await codesLeft()).toBe(before);
+    });
+
+    it('keeps the last recovery code when the password check fails to run', async () => {
+        const { plain, token, codesLeft } = await recoveryLogin();
+        const before = await codesLeft();
+        vi.spyOn(server.stores.user, 'passwordFromPrimary').mockRejectedValueOnce(
+            new Error('primary down'),
+        );
+        try {
+            await expect(
+                controller.handleLoginRecoveryCode(
+                    makeReq({ token, code: plain }),
+                    makeRes(),
+                ),
+            ).rejects.toThrow('primary down');
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(await codesLeft()).toBe(before);
+        // Still good for the sign-in that follows.
+        const res = makeRes();
+        await controller.handleLoginRecoveryCode(
+            makeReq({ token, code: plain }),
+            res,
+        );
+        expect(isCompleteLoginResponse(res.body)).toBe(true);
+    });
+
+    it.each([
+        ['a password challenge without its password', { origin: 'password' }],
+        ['an unmarked challenge without a password', {}],
+    ])('refuses %s', async (_name, claims) => {
+        const { user } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: otpCreateSecret(user.username).secret,
+        });
+        const token = server.services.token.sign(
+            'otp',
+            {
+                user_uid: user.uuid,
+                purpose: 'otp-login',
+                jti: uuidv4(),
+                ...claims,
+            },
+            { expiresIn: '5m' },
+        );
+        await expect(
+            controller.handleLoginOtp(
+                makeReq({ token, code: '000000' }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'token_expired' });
+    });
+
+    it('takes an identity provider challenge without a password', async () => {
+        const { user } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: otpCreateSecret(user.username).secret,
+        });
+        const token = server.services.token.sign(
+            'otp',
+            {
+                user_uid: user.uuid,
+                purpose: 'otp-login',
+                origin: 'oidc',
+                jti: uuidv4(),
+            },
+            { expiresIn: '5m' },
+        );
+        const res = makeRes();
+        await controller.handleLoginOtp(makeReq({ token, code: '000000' }), res);
+        expect(res.body).toEqual({ proceed: false });
     });
 
     it('change-password refuses with 409 when the password changed after the request was let in', async () => {

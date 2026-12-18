@@ -850,10 +850,25 @@ export class UserStore extends PuterStore {
             this.#prepareUpdate(userId, patch, guard, guardValues),
         ]);
         if (write === false) return false;
-        const results = await this.clients.db.batchWrite([
-            ...clears.map(({ entry }) => entry),
-            ...(write ? [write.entry] : []),
-        ]);
+        // Locks the acquiring row while it meets `guard` before any clear, so
+        // it stays eligible until commit and the clears' own guard sees what
+        // the acquiring write will. Matching nothing takes no lock, and the
+        // clears' guard then matches nothing either.
+        const lock: BatchEntry[] = guard
+            ? [
+                  {
+                      statement: `UPDATE \`user\` SET \`id\` = \`id\` WHERE \`id\` = ? AND (${guard})`,
+                      values: [userId, ...guardValues],
+                  },
+              ]
+            : [];
+        const results = (
+            await this.clients.db.batchWrite([
+                ...lock,
+                ...clears.map(({ entry }) => entry),
+                ...(write ? [write.entry] : []),
+            ])
+        ).slice(lock.length);
         await this.#finishClears(clears, results);
         if (!write) return true;
         const acquired = Boolean(results.at(-1)?.anyRowsAffected);

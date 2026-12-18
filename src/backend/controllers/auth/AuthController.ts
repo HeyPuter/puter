@@ -341,6 +341,9 @@ const PASS_RECOVERY_EMAIL_TARGET_LIMIT = {
 /** Session-management writes accept web-session actors only. */
 const WEB_SESSION_GATE = createWebSessionActorGate();
 
+/** What the first leg of an `otp-login` challenge was. */
+export type OtpChallengeOrigin = 'password' | 'oidc';
+
 /** Lifetime of the `otp-login` JWT `/login` hands back. */
 const OTP_LOGIN_TOKEN_TTL = '5m';
 // Covers the token's lifetime plus verify's clock tolerance.
@@ -750,6 +753,7 @@ export class AuthController extends PuterController {
             const otpClaims: Record<string, unknown> = {
                 user_uid: user.uuid,
                 purpose: 'otp-login',
+                origin: 'password' satisfies OtpChallengeOrigin,
                 // Keeps each token distinct for the single-use check.
                 jti: uuidv4(),
                 // The password this leg verified must still be the account's
@@ -935,6 +939,8 @@ if (window.opener) {
             user,
             async () => {
                 if (!codes.includes(hashed)) return false;
+                // Before the code is spent: a sign-in that can't finish keeps it.
+                await this.#assertPasswordUnchanged(user, decoded.pwf);
                 await this.#consumeOtpLoginToken(token);
                 // A code another request redeemed first counts as a wrong one.
                 return this.stores.user.consumeOtpRecoveryCode(user.id, hashed);
@@ -959,9 +965,23 @@ if (window.opener) {
         );
     }
 
+    /** 401 when the password a challenge's first leg verified has changed. */
+    async #assertPasswordUnchanged(
+        user: UserRow,
+        fingerprint: string | undefined,
+    ): Promise<void> {
+        if (fingerprint === undefined) return;
+        const password = await this.stores.user.passwordFromPrimary(user.id);
+        if (password && credentialFingerprint(password) === fingerprint) return;
+        throw new HttpError(401, 'Incorrect password.', {
+            legacyCode: 'password_mismatch',
+        });
+    }
+
     /**
      * The checks both second-factor legs open with: the `otp-login` token from
-     * `/login` is valid, and its account exists and isn't suspended.
+     * `/login` is valid, and its account exists and isn't suspended. A password
+     * challenge has to carry the password it verified.
      */
     async #beginSecondFactor(req: Request): Promise<{
         token: string;
@@ -971,6 +991,8 @@ if (window.opener) {
             purpose: string;
             auth_id?: string;
             oidcContinuation?: unknown;
+            /** What the first leg was. */
+            origin?: OtpChallengeOrigin;
             /** Set when the first leg was a password. */
             pwf?: string;
         };
@@ -993,6 +1015,7 @@ if (window.opener) {
                 purpose: string;
                 auth_id?: string;
                 oidcContinuation?: unknown;
+                origin?: OtpChallengeOrigin;
                 pwf?: string;
             }>('otp', token);
         } catch {
@@ -1014,6 +1037,12 @@ if (window.opener) {
         if (user.suspended) {
             throw new HttpError(401, 'This account is suspended.', {
                 legacyCode: 'account_suspended',
+            });
+        }
+        // An unmarked challenge is from an older build; it lasts minutes.
+        if (decoded.origin !== 'oidc' && typeof decoded.pwf !== 'string') {
+            throw new HttpError(400, 'Sign in again.', {
+                legacyCode: 'token_expired',
             });
         }
 

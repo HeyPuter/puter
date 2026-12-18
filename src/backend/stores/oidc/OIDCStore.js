@@ -96,34 +96,83 @@ export class OIDCStore extends PuterStore {
     }
 
     /**
+     * The account linked to `provider`/`providerSub` on the primary, and
+     * whether it still has `email` (raw or canonical) confirmed. Null when
+     * nothing is linked.
+     *
+     * @returns {Promise<{ userId: number; holdsAddress: boolean } | null>}
+     */
+    async getLinkHoldingAddress(provider, providerSub, email, canonical) {
+        if (typeof providerSub !== 'string' && typeof providerSub !== 'number')
+            return null;
+        const { db } = this.clients;
+        const [row] = await db.pread(
+            'SELECT o.`user_id`, CASE WHEN u.`email_confirmed` = ' +
+                db.booleanLiteral(true) +
+                ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?) THEN 1 ELSE 0 END AS `holds` ' +
+                'FROM `user_oidc_providers` o LEFT JOIN `user` u ON u.`id` = o.`user_id` ' +
+                'WHERE o.`provider` = ? AND o.`provider_sub` = ? ORDER BY o.`id` ASC LIMIT 1',
+            [
+                String(email ?? '').toLowerCase(),
+                canonical ?? '',
+                provider,
+                String(providerSub),
+            ],
+        );
+        if (!row) return null;
+        return {
+            userId: Number(row.user_id),
+            holdsAddress: Number(row.holds) === 1,
+        };
+    }
+
+    /**
      * `link`, only while the account has `email` (raw or canonical) confirmed,
      * in the insert itself: an address changed in between links nothing.
-     * Returns whether the link exists now.
+     * Returns whether the link exists now; throws 409 when the identity is
+     * another account's.
      */
     async linkWhileAddress(userId, provider, providerSub, email, canonical) {
-        let inserted;
-        try {
-            inserted = await this.clients.db.write(
-                'INSERT INTO `user_oidc_providers` (`user_id`, `provider`, `provider_sub`, `refresh_token`) ' +
-                    'SELECT ?, ?, ?, NULL FROM `user` u WHERE u.`id` = ? AND u.`email_confirmed` = ' +
-                    this.clients.db.booleanLiteral(true) +
-                    ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?)',
-                [
-                    userId,
-                    provider,
-                    String(providerSub),
-                    userId,
-                    String(email).toLowerCase(),
-                    canonical,
-                ],
+        const { db } = this.clients;
+        // A link that goes between the failed insert and the read is tried
+        // once more, guarded as before; nothing here inserts unguarded.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const inserted = await db.write(
+                    'INSERT INTO `user_oidc_providers` (`user_id`, `provider`, `provider_sub`, `refresh_token`) ' +
+                        'SELECT ?, ?, ?, NULL FROM `user` u WHERE u.`id` = ? AND u.`email_confirmed` = ' +
+                        db.booleanLiteral(true) +
+                        ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?)',
+                    [
+                        userId,
+                        provider,
+                        String(providerSub),
+                        userId,
+                        String(email).toLowerCase(),
+                        canonical,
+                    ],
+                );
+                return inserted.anyRowsAffected;
+            } catch (e) {
+                if (!isUniqueViolation(e)) throw e;
+            }
+            const existing = await this.getLinkHoldingAddress(
+                provider,
+                providerSub,
+                email,
+                canonical,
             );
-        } catch (e) {
-            if (!isUniqueViolation(e)) throw e;
-            // As `link`: idempotent for this account, a conflict for another.
-            await this.link(userId, provider, providerSub, null);
-            return true;
+            if (!existing) continue;
+            if (existing.userId !== Number(userId)) {
+                throw new HttpError(
+                    409,
+                    `This ${provider} identity is already linked to another account`,
+                    { legacyCode: 'conflict' },
+                );
+            }
+            return existing.holdsAddress;
         }
-        return inserted.anyRowsAffected;
+        return false;
     }
 
     async unlinkAllByUserId(userId) {

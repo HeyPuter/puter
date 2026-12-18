@@ -79,8 +79,9 @@ export async function startWebSession(
     method: SignInInput['method'],
     {
         oidcProvider = null,
+        standing,
         passwordFingerprint,
-    }: Pick<SignInInput, 'oidcProvider'> & {
+    }: Pick<SignInInput, 'oidcProvider' | 'standing'> & {
         /** The password hash the sign-in verified, by `credentialFingerprint`. */
         passwordFingerprint?: string;
     } = {},
@@ -102,6 +103,7 @@ export async function startWebSession(
         user,
         method,
         oidcProvider,
+        standing,
         device,
         openSession: async (sessionUser) => {
             const owesProof = owesProofOnFile(sessionUser);
@@ -136,12 +138,27 @@ export async function startWebSession(
             // finds the gate gone isn't kept, and gets no session cookie. A
             // password replaced or removed while it was checked counts the same.
             if (owesProof || passwordFingerprint !== undefined) {
-                const fresh = owesProof
-                    ? await deps.user.getById(user.id, { force: true })
-                    : null;
-                const password = owesProof
-                    ? (fresh?.password ?? null)
-                    : await deps.user.passwordFromPrimary(user.id);
+                let fresh: UserRow | null = null;
+                let password: string | null;
+                try {
+                    fresh = owesProof
+                        ? await deps.user.getById(user.id, { force: true })
+                        : null;
+                    password = owesProof
+                        ? (fresh?.password ?? null)
+                        : await deps.user.passwordFromPrimary(user.id);
+                } catch (e) {
+                    // Unchecked, so not kept.
+                    try {
+                        await deps.auth.revokeSession(String(session.uuid));
+                    } catch (revokeError) {
+                        console.warn(
+                            '[auth] unchecked session not revoked:',
+                            revokeError,
+                        );
+                    }
+                    throw e;
+                }
                 if (
                     passwordFingerprint !== undefined &&
                     (!password ||

@@ -18,6 +18,7 @@
  */
 
 import type { EventMap } from '../../clients/event/types';
+import type { TeamStanding } from '../../core/teams.js';
 import type { UserRow } from '../../stores/user/UserStore';
 import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
 import { PuterService } from '../types';
@@ -412,10 +413,16 @@ export class OIDCService extends PuterService {
               user: UserRow;
               /** Created by this callback, so its sign-in is the signup's. */
               created?: boolean;
+              /** The account's team standing, when this read it. */
+              standing?: TeamStanding;
           }
     > {
         // 1. Existing provider/sub link.
-        const linked = await this.findUserByProviderSub(provider, userinfo.sub);
+        const { linked, standing } = await this.#confirmedLink(
+            provider,
+            userinfo,
+            await this.findUserByProviderSub(provider, userinfo.sub),
+        );
         const decision = await this.#validateAccount(
             provider,
             userinfo,
@@ -427,7 +434,7 @@ export class OIDCService extends PuterService {
                 code: decision.code ?? undefined,
             };
         }
-        if (linked) return { user: linked };
+        if (linked) return { user: linked, standing };
 
         // 2/3. Email match branch.
         let release: UserRow[] = [];
@@ -507,6 +514,42 @@ export class OIDCService extends PuterService {
             };
         }
         return { user: outcome.user, created: true };
+    }
+
+    /**
+     * `found`, the account the replica links to the identity, unless it is a
+     * team's seat whose link the primary no longer has, or whose confirmed
+     * address is no longer the one claimed: a directory may have moved the
+     * seat. Such an identity counts as not linked. Other accounts keep the
+     * replica's answer.
+     */
+    async #confirmedLink(
+        provider: string,
+        userinfo: { sub: string; email?: unknown },
+        found: UserRow | null,
+    ): Promise<{ linked: UserRow | null; standing?: TeamStanding }> {
+        if (!found || !this.stores.team) return { linked: found };
+        let standing: TeamStanding | undefined;
+        try {
+            standing = await this.stores.team.standingOf(found.id);
+            if (!standing.seat) return { linked: found, standing };
+        } catch (e) {
+            // Unknown standing is checked as a seat would be.
+            console.warn('[oidc] seat lookup failed:', e);
+        }
+        const email = typeof userinfo.email === 'string' ? userinfo.email : '';
+        const link =
+            email === ''
+                ? null
+                : await this.stores.oidc.getLinkHoldingAddress(
+                      provider,
+                      userinfo.sub,
+                      email,
+                      cleanEmail(email),
+                  );
+        return link?.userId === found.id && link.holdsAddress
+            ? { linked: found, standing }
+            : { linked: null };
     }
 
     /** Asks `oidc.account.validate` listeners about an identity. */

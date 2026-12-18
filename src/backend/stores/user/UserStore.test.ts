@@ -613,6 +613,54 @@ describe('UserStore', () => {
             expect(await emailOf(rival.id)).toBe(email);
         });
 
+        it('takeEmail locks the taker on its guard before clearing anyone', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            // Password-less, so both can hold the unconfirmed address.
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email,
+                clean_email: cleanEmail(email),
+            });
+            const db = server.clients.db;
+            const original = db.batchWrite.bind(db);
+            // Runs the batch's first statement, then moves the taker off the
+            // address, then the rest: the clears must see the move.
+            const spy = vi
+                .spyOn(db, 'batchWrite')
+                .mockImplementationOnce(async (entries, opts) => {
+                    const first = await original(entries.slice(0, 1), opts);
+                    await db.write(
+                        'UPDATE `user` SET `email` = ?, `clean_email` = ? WHERE `id` = ?',
+                        [`moved-${email}`, `moved-${email}`, taker.id],
+                    );
+                    return [
+                        ...first,
+                        ...(await original(entries.slice(1), opts)),
+                    ];
+                });
+            try {
+                expect(
+                    await server.stores.user.confirmEmailIfCurrent(
+                        taker.id,
+                        email,
+                        {},
+                        [rival.id],
+                    ),
+                ).toBe(false);
+                const [entries] = spy.mock.calls[0]!;
+                expect(entries[0]!.statement).toMatch(
+                    /^UPDATE `user` SET `id` = `id` WHERE `id` = \? AND \(`email` = \?\)$/,
+                );
+                expect(entries[0]!.values).toEqual([taker.id, email]);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await emailOf(rival.id)).toBe(email);
+        });
+
         it('create leaves the rival its address when the insert is refused', async () => {
             const email = `take-${rand()}@test.local`;
             const rival = await unconfirmedHolder(email);
