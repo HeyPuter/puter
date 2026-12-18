@@ -1020,7 +1020,7 @@ export class MeteringBufferStore extends PuterStore {
                 async (i, idx) => {
                     const read = fetched[idx]!;
                     results[i] = mergedOrNull(
-                        await this.#seedFrom(keys[i]!, read),
+                        await this.#seedFromRead(keys[i]!, read),
                         read.buffered,
                     );
                 },
@@ -1408,8 +1408,7 @@ export class MeteringBufferStore extends PuterStore {
     /**
      * Caches what a store read returned as the counter's base, when no write
      * was out across it, and returns those amounts. Reads seed too, so a
-     * counter only read here costs one store read per base lifetime. A seed
-     * that fails only costs the next read another store read.
+     * counter only read here costs one store read per base lifetime.
      */
     async #seedFrom(
         key: string,
@@ -1418,21 +1417,30 @@ export class MeteringBufferStore extends PuterStore {
         const persisted = flattenAmounts(stored);
         if (seedToken !== null && Object.keys(persisted).length > 0) {
             const tag = bucketTag(key);
-            await this.#redis
-                .meterSeed(
-                    baseKey(tag, key),
-                    tokenKey(tag),
-                    String(BASE_TTL_MS),
-                    seedToken,
-                    ...toScriptArgs(persisted),
-                )
-                .catch((e: Error) => {
-                    console.warn(
-                        `[metering] could not cache the base of ${key}: ${e.message}`,
-                    );
-                });
+            await this.#redis.meterSeed(
+                baseKey(tag, key),
+                tokenKey(tag),
+                String(BASE_TTL_MS),
+                seedToken,
+                ...toScriptArgs(persisted),
+            );
         }
         return persisted;
+    }
+
+    /** A read's seed: one that fails only costs the next read a store read. */
+    async #seedFromRead(
+        key: string,
+        read: StoreAndBufferRead,
+    ): Promise<FlatAmounts> {
+        try {
+            return await this.#seedFrom(key, read);
+        } catch (e) {
+            console.warn(
+                `[metering] could not cache the base of ${key}: ${(e as Error).message}`,
+            );
+            return flattenAmounts(read.stored);
+        }
     }
 
     // -- Internals: reads ---------------------------------------------
@@ -1460,7 +1468,10 @@ export class MeteringBufferStore extends PuterStore {
         const { delta, base } = snapshot;
         if (Object.keys(base).length > 0) return mergedOrNull(base, delta);
         const [read] = await this.#readStoreAndBuffer(key, [snapshot]);
-        return mergedOrNull(await this.#seedFrom(key, read!), read!.buffered);
+        return mergedOrNull(
+            await this.#seedFromRead(key, read!),
+            read!.buffered,
+        );
     }
 
     /**

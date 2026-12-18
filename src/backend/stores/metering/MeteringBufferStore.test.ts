@@ -924,7 +924,7 @@ describe('MeteringBufferStore', () => {
             // read, before the base from that read is laid.
             const seed = vi
                 .spyOn(redis, 'meterSeed')
-                .mockImplementation(async (...args: string[]) => {
+                .mockImplementationOnce(async (...args: string[]) => {
                     flushing = target.flushCycle();
                     await vi.waitFor(() =>
                         expect(settle.spy).toHaveBeenCalled(),
@@ -948,6 +948,47 @@ describe('MeteringBufferStore', () => {
                 settle.spy.mockRestore();
             }
             expect(await readTotal()).toBe(15);
+        });
+
+        it('writes an increment through when its base cannot be cached', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const redis = server.clients.redis as unknown as {
+                meterSeed: (...args: string[]) => Promise<number>;
+            };
+            const seed = vi
+                .spyOn(redis, 'meterSeed')
+                .mockRejectedValueOnce(new Error('cache unavailable'));
+            try {
+                const { res, exact } = await target.incr({
+                    key,
+                    pathAndAmountMap: { total: 5 },
+                });
+                expect(exact).toBe(true);
+                expect((res as { total: number }).total).toBe(15);
+                expect(await storedTotal(key)).toBe(15);
+            } finally {
+                seed.mockRestore();
+            }
+            await target.flushCycle();
+            expect(await storedTotal(key)).toBe(15);
+        });
+
+        it('answers a read from the store when its base cannot be cached', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const redis = server.clients.redis as unknown as {
+                meterSeed: (...args: string[]) => Promise<number>;
+            };
+            const seed = vi
+                .spyOn(redis, 'meterSeed')
+                .mockRejectedValue(new Error('cache unavailable'));
+            try {
+                expect(await readTotal()).toBe(10);
+                const { res } = await target.get({ key: [key] });
+                expect(res).toEqual([{ total: 10 }]);
+                expect(seed).toHaveBeenCalledTimes(2);
+            } finally {
+                seed.mockRestore();
+            }
         });
 
         it('reads a written-through increment once the cache is back', async () => {
