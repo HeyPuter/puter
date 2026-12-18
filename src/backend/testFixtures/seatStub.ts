@@ -57,7 +57,11 @@ export interface SeatStubOptions {
 interface Registries {
     stores: Record<string, unknown>;
     services: Record<string, unknown>;
-    clients: { event: EventClient };
+    /**
+     * Absent in unit tests that pass bare stores; no address is asked about
+     * there.
+     */
+    clients?: { event: EventClient };
 }
 
 /** Installs the stub for `seatUserIds`; call the result to put it back. */
@@ -116,7 +120,7 @@ export const installSeatStub = (
         if (seats.has(data.userId) && data.answer !== 'held')
             data.answer = opts.addressAnswer ?? 'release';
     };
-    server.clients.event.on('email.holder', answerHolder);
+    server.clients?.event.on('email.holder', answerHolder);
     const previousPolicies = server.stores.teamPolicies;
     if (opts.policy) {
         // Read each time: a test may change the policy it passed.
@@ -140,7 +144,7 @@ export const installSeatStub = (
         else server.services.team = previousService;
         if (previousPolicies === undefined) delete server.stores.teamPolicies;
         else server.stores.teamPolicies = previousPolicies;
-        server.clients.event.off('email.holder', answerHolder);
+        server.clients?.event.off('email.holder', answerHolder);
     };
     // Put back when the test ends, so a caller need not unwind it.
     onTestFinished(restore);
