@@ -154,6 +154,13 @@ const ORPHAN_AGE_MS = 30_000;
 /** Long enough that a counter for the current month can never expire. */
 const BUFFER_TTL_MS = 40 * 24 * 60 * 60 * 1000;
 
+/**
+ * How long a cached base is trusted. Only this cache's own settles update it,
+ * and the cache is regional, so another region's writes reach a read here once
+ * the base expires and is seeded again from the store.
+ */
+export const BASE_TTL_MS = 60_000;
+
 /** Cache reads per call or counter writes per cycle in flight at once. */
 const BUFFER_IO_CONCURRENCY = 20;
 
@@ -199,14 +206,15 @@ export const bucketTag = (key: string): string =>
 
 const deltaKey = (tag: string, key: string): string =>
     `meter:d:{${tag}}:${key}`;
-const baseKey = (tag: string, key: string): string => `meter:b:{${tag}}:${key}`;
+const baseKey = (tag: string, key: string): string =>
+    `meter:base:{${tag}}:${key}`;
 /**
  * Which settle a counter's base came from — see `seqKey`. Kept beside the base
  * rather than in it, so the base holds amounts and nothing else: a bookkeeping
  * field inside it would read back as a counter path of its own.
  */
 const baseSeqKey = (tag: string, key: string): string =>
-    `meter:bq:{${tag}}:${key}`;
+    `meter:baseq:{${tag}}:${key}`;
 /**
  * Hands out the ordering token a settle carries, one sequence per bucket.
  *
@@ -1409,12 +1417,12 @@ export class MeteringBufferStore extends PuterStore {
 
     /**
      * The base mirrors what the KV store holds, so a counter the cache has not
-     * seen yet — a new month, or one whose entry has since gone — has to be
-     * fetched once. From the first flush onward the base is maintained from
-     * what the KV store returns, and increments are served from the cache
-     * alone. A counter with nothing stored against it yet seeds nothing, so it
-     * keeps reading for that first cycle; reads are the cheap direction and it
-     * is over within seconds.
+     * seen yet — a new month, or one whose base has expired — has to be fetched
+     * once. Until it expires the base is maintained from what the KV store
+     * returns, and increments are served from the cache alone. A counter with
+     * nothing stored against it yet seeds nothing, so it keeps reading for that
+     * first cycle; reads are the cheap direction and it is over within
+     * seconds.
      *
      * Returns the counter's total as of `snapshot`, the increment's own view of
      * the buffer: the store is read in order with it, or a flush landing in
@@ -1429,7 +1437,7 @@ export class MeteringBufferStore extends PuterStore {
             await this.#redis.meterSeed(
                 baseKey(tag, key),
                 tokenKey(tag),
-                String(BUFFER_TTL_MS),
+                String(BASE_TTL_MS),
                 seedToken,
                 ...toScriptArgs(persisted),
             );
@@ -1980,7 +1988,7 @@ export class MeteringBufferStore extends PuterStore {
             baseSeqKey(tag, key),
             claimedKey(tag),
             nonce,
-            String(BUFFER_TTL_MS),
+            String(BASE_TTL_MS),
             String(seq),
             key,
             ...toScriptArgs(flat),
