@@ -63,9 +63,11 @@
  */
 
 /**
- * A page of `Teams.listDirectory()`, with the directory's version.
+ * A page of `Teams.listDirectory()`. `version` is a non-negative integer within
+ * `Number.MAX_SAFE_INTEGER`, a hint that grows when the directory may have
+ * changed; it is absent from a server that doesn't keep one.
  *
- * @typedef {import('../../lib/types.js').ListPage<TeamDirectoryEntry> & { version: number }} TeamDirectoryPage
+ * @typedef {import('../../lib/types.js').ListPage<TeamDirectoryEntry> & { version?: number }} TeamDirectoryPage
  */
 
 /**

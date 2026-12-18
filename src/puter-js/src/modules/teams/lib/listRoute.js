@@ -17,9 +17,10 @@ import { req } from './req.js';
  * @param {string} route
  * @param {import('../../../lib/types.js').ListPaginationOptions | import('../../../lib/types.js').ListStreamOptions} [options]
  * @param {string} [operation]
+ * @param {Record<string, unknown>} [extraQuery] Sent with every page request.
  * @returns {Promise<unknown[]> | Promise<import('../../../lib/types.js').ListPage<unknown>> | AsyncIterableIterator<import('../../../lib/types.js').ListPage<unknown>>}
  */
-export function listRoute (puter, route, options, operation) {
+export function listRoute (puter, route, options, operation, extraQuery = {}) {
     const opts = typeof options === 'object' && options !== null ? options : {};
     const { limit, offset, cursor, includeTotal, stream, search } = opts;
     const hasCursor = Object.prototype.hasOwnProperty.call(opts, 'cursor');
@@ -33,7 +34,7 @@ export function listRoute (puter, route, options, operation) {
 
     const toPage = result => (Array.isArray(result) ? { items: result } : (result ?? { items: [] }));
     const fetchPage = pageParams => req(puter, 'GET', route, {
-        query: { limit, search, ...pageParams },
+        query: { limit, search, ...extraQuery, ...pageParams },
         operation,
     });
 
@@ -46,6 +47,7 @@ export function listRoute (puter, route, options, operation) {
             query: {
                 limit,
                 search,
+                ...extraQuery,
                 ...(hasCursor ? { cursor } : {}),
                 ...(includeTotal !== undefined ? { includeTotal } : {}),
             },

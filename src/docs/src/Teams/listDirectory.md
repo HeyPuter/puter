@@ -40,7 +40,7 @@ An object with the following optional properties:
 A `Promise` that resolves to either:
 
 - An array of [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) objects, or
-- A page object `{ items, cursor, total, version }` when using `cursor`, `includeTotal` or `ifVersion` in `options`. `items` is an array of [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) objects, `cursor` is present only when there are more pages, `total` is present only when `includeTotal` is `true`, and `version` is the directory's version when the page was read.
+- A page object `{ items, cursor, total, version }` when using `cursor`, `includeTotal` or `ifVersion` in `options`. `items` is an array of [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) objects, `cursor` is present only when there are more pages, `total` is present only when `includeTotal` is `true`, and `version` is the directory's version when the page was read: a non-negative integer no larger than `Number.MAX_SAFE_INTEGER`. A server that doesn't keep a version leaves `version` out and ignores `ifVersion`.
 - `{ unchanged: true, version }` when `ifVersion` equals the directory's current version.
 
 With `stream: true`, the method returns an async iterator of page objects instead. `ifVersion` can't be combined with `stream`.
@@ -61,9 +61,15 @@ A rejection carries an `Error` with a `code`:
 
 ## Watch for changes
 
-The directory has a `version`, a number that grows whenever the list changes. That happens when a member joins, leaves, is disabled, enabled or suspended, activates their account, changes their username, or gets or loses the admin role, and when the directory is switched off or on.
+The directory has a `version`, a number that grows when the list may have changed: when a member joins, leaves, is disabled, enabled or suspended, activates their account, changes their username, or gets or loses the admin role, and when the directory is switched off or on. It can also grow when nothing you can see changed.
 
-To keep a copy of the list up to date, poll with `ifVersion` set to the version you last read. The call is cheap while nothing changed. When the result is a page, read every page again and keep the smallest `version` among them, so a change made while you were reading shows up on the next poll. A `team_not_found` error means the directory was switched off, the team was deleted, or the user left the team. Read the whole list now and then anyway, in case a change was missed.
+The version is a hint for when to read again, not a guarantee. To keep a copy of the list:
+
+- Poll with `ifVersion` set to the version you last read, one poll at a time. The call is cheap while the version is the same.
+- When the result is a page, read the remaining pages and keep the smallest `version` among them, so a change made while you were reading shows up on the next poll.
+- If a page has no `version`, keep polling without `ifVersion` until every page of a full read has one.
+- Read the whole list now and then anyway, for example every few minutes. A change can occasionally be missed, and only a full read catches it.
+- A `team_not_found` error means the directory was switched off, the team was deleted, or the user left the team. Drop your copy and stop polling. Other errors, such as `too_many_requests` or a network failure, can be retried later with the same version.
 
 ## Examples
 
@@ -114,30 +120,59 @@ To keep a copy of the list up to date, poll with `ifVersion` set to the version 
 ### Keep a copy of the directory up to date
 
 ```js
-let known = null;
-let members = [];
+const POLL_MS = 30_000;
+const FULL_READ_MS = 10 * 60_000;
 
-async function readAll(teamUid) {
-    let items = [];
-    let version = Infinity;
-    let cursor = null;
-    do {
-        const page = await puter.teams.listDirectory(teamUid, { cursor });
+let members = [];
+let known = null; // the version `members` was read at, when every page had one
+let lastFullRead = 0;
+let stopped = false;
+
+// Reads every page, starting from `first` when a poll already returned it.
+async function readAll(teamUid, first) {
+    let page = first ?? await puter.teams.listDirectory(teamUid, { cursor: null });
+    let items = page.items;
+    let version = page.version;
+    while (page.cursor) {
+        page = await puter.teams.listDirectory(teamUid, { cursor: page.cursor });
         items = items.concat(page.items);
-        version = Math.min(version, page.version);
-        cursor = page.cursor ?? null;
-    } while (cursor);
+        version = version === undefined || page.version === undefined
+            ? undefined
+            : Math.min(version, page.version);
+    }
     members = items;
-    known = version;
+    known = version ?? null;
+    lastFullRead = Date.now();
 }
 
 async function poll(teamUid) {
-    if (known === null) return readAll(teamUid);
+    if (known === null || Date.now() - lastFullRead > FULL_READ_MS) {
+        return readAll(teamUid);
+    }
     const result = await puter.teams.listDirectory(teamUid, { ifVersion: known });
-    if (!result.unchanged) await readAll(teamUid);
+    if (!result.unchanged) await readAll(teamUid, result);
+}
+
+async function watch(teamUid) {
+    while (!stopped) {
+        try {
+            await poll(teamUid);
+        } catch (error) {
+            if (error.code === 'team_not_found') {
+                // Switched off, deleted, or no longer the user's team.
+                members = [];
+                known = null;
+                stopped = true;
+                return;
+            }
+            // Transient: keep the copy and try again on the next round.
+            console.warn('Directory poll failed:', error);
+        }
+        // The next poll starts only after this one finished.
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
 }
 
 const [team] = await puter.teams.list();
-await readAll(team.uid);
-setInterval(() => poll(team.uid), 30_000);
+watch(team.uid);
 ```

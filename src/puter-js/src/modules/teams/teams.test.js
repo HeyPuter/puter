@@ -451,11 +451,19 @@ describe('directory', () => {
         expect(call(1).query).toMatchObject({ ifVersion: 6, limit: 10 });
     });
 
+    it('resolves a page without a version, from a server that keeps none, as it came', async () => {
+        routes({ 'GET /teams/t-1/directory': { items: [{ username: 'ana', uuid: 'u-1', role: null }], cursor: 'c' } });
+        const page = await teams.listDirectory('t-1', { ifVersion: 3 });
+        expect(page).toEqual({ items: [{ username: 'ana', uuid: 'u-1', role: null }], cursor: 'c' });
+        expect('version' in page).toBe(false);
+    });
+
     it('refuses an ifVersion that is not a non-negative integer, or one with stream', () => {
         for ( const ifVersion of [-1, 1.5, '3', NaN, Number.MAX_SAFE_INTEGER + 1] ) {
             expect(() => teams.listDirectory('t-1', { ifVersion })).toThrow(expect.objectContaining({ code: 'invalid_request' }));
         }
         expect(() => teams.listDirectory('t-1', { ifVersion: 1, stream: true })).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(() => teams.listDirectory('t-1', { ifVersion: 1, offset: 5 })).toThrow(expect.objectContaining({ code: 'invalid_request' }));
         expect(mockReq).not.toHaveBeenCalled();
     });
 

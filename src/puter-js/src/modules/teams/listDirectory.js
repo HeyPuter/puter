@@ -1,6 +1,6 @@
 import { PuterJSError } from '../../lib/PuterJSError.js';
 import { listRoute } from './lib/listRoute.js';
-import { req, requireSegment } from './lib/req.js';
+import { requireSegment } from './lib/req.js';
 import { mapListResult, toDirectoryEntry } from './lib/shapes.js';
 
 /** @typedef {import('./types.js').TeamDirectoryEntry} TeamDirectoryEntry */
@@ -44,9 +44,9 @@ import { mapListResult, toDirectoryEntry } from './lib/shapes.js';
  * The membership tested is always the *person's*, so an app installed by a
  * member of one team can never read another's.
  *
- * Every page carries the directory's `version`. With `ifVersion`, the call
- * resolves to `{ unchanged: true, version }` while the directory is still at
- * that version, and to a page otherwise.
+ * A page carries the directory's `version` (see `TeamDirectoryPage`). With
+ * `ifVersion`, the call resolves to `{ unchanged: true, version }` while the
+ * directory is still at that version, and to a page otherwise.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
@@ -66,20 +66,17 @@ export function listDirectory (uid, options) {
     if ( typeof ifVersion !== 'number' || ! Number.isSafeInteger(ifVersion) || ifVersion < 0 ) {
         throw new PuterJSError('`ifVersion` must be a non-negative integer', 'invalid_request');
     }
-    const { limit, cursor, includeTotal, stream, offset } =
-        /** @type {TeamListOptions & { stream?: boolean, offset?: number }} */ (options);
-    if ( stream !== undefined || offset !== undefined ) {
-        throw new PuterJSError('`ifVersion` can\'t be combined with `stream` or `offset`', 'invalid_request');
+    const opts = /** @type {TeamListOptions & { stream?: boolean }} */ (options);
+    if ( opts.stream !== undefined ) {
+        throw new PuterJSError('`ifVersion` can\'t be combined with `stream`', 'invalid_request');
     }
+    // `cursor: null` asks for the page form; null is not sent.
+    const result = listRoute(this.puter, route, { ...opts, cursor: opts.cursor ?? null }, 'listDirectory', { ifVersion });
     return (async () => {
-        const page = /** @type {Record<string, unknown>} */ (await req(this.puter, 'GET', route, {
-            query: { limit, cursor, includeTotal, ifVersion },
-            operation: 'listDirectory',
-        }));
+        const page = /** @type {Record<string, unknown>} */ (await result);
         if ( page?.unchanged === true ) {
             return { unchanged: /** @type {const} */ (true), version: /** @type {number} */ (page.version) };
         }
-        const items = /** @type {Record<string, unknown>[]} */ (page?.items ?? []);
-        return /** @type {TeamDirectoryPage} */ ({ ...page, items: items.map(toDirectoryEntry) });
+        return /** @type {Promise<TeamDirectoryPage>} */ (mapListResult(page, toDirectoryEntry));
     })();
 }

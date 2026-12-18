@@ -162,7 +162,6 @@ describe('ShareService: sharing with a team', () => {
             directory_enabled: 0,
             require_2fa: 0,
             seat_cap: null,
-            directory_version: 0,
             apps_manage_enabled: 0,
         };
         teams.set(team.id, team);
