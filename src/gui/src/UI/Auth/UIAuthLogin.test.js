@@ -81,7 +81,7 @@ describe('login screen', () => {
         expect(screen().find('.auth-opener-notice')).toHaveLength(0);
     });
 
-    it('asks for each field before sending anything', () => {
+    it('asks for each field before sending anything', async () => {
         const calls = captureAjax();
         void UIAuthLogin({ reload_on_success: false });
         $('.login-form').trigger('submit');
@@ -89,7 +89,11 @@ describe('login screen', () => {
         expect($('[name="email_or_username"]').attr('aria-invalid')).toBe('true');
         $('[name="email_or_username"]').val('user');
         $('.login-form').trigger('submit');
-        expect(screen().find('.dashboard-form-status').text()).toBe('login_password_required');
+        // The first Continue names the account; the next one needs the password.
+        await vi.waitFor(() => expect($('.login-btn').text()).toBe('log_in'));
+        expect(screen().find('.dashboard-form-status').text()).toBe('');
+        $('.login-form').trigger('submit');
+        await vi.waitFor(() => expect(screen().find('.dashboard-form-status').text()).toBe('login_password_required'));
         expect(calls).toHaveLength(0);
     });
 

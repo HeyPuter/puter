@@ -576,6 +576,7 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 | ----- | ----- | ----- |
 | Password sign-in requests | 10 per 15 min | Per network |
 | Password sign-in requests | 50 per 15 min | Per IP address |
+| Checks of which sign-in an email address uses | 300 per 15 min | Per IP address |
 | Sign-in requests through a provider (Google, Apple, Microsoft) | 30/min | Per network |
 | Sign-in requests through a provider (Google, Apple, Microsoft) | 120/min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |

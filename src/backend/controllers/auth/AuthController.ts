@@ -104,6 +104,7 @@ import {
     isAbsentBonusCode,
     normalizeBonusCode,
 } from '../../util/signupBonus.js';
+import { lookUpSignInOptions } from '../../util/signInOptions.js';
 import { activeSubdomain } from '../../util/subdomains.js';
 import { isTemporaryPasswordExpired } from '../../util/temporaryPassword.js';
 import {
@@ -560,6 +561,27 @@ export class AuthController extends PuterController {
         );
 
         res.json({ success: true });
+    }
+
+    // -- Sign-in options ---------------------------------------------
+
+    /** What an address's domain signs in with (`puter.signin.options`). */
+    @Post('/auth/sign-in-options', {
+        // By IP alone, so nothing the client sends picks the bucket.
+        rateLimit: {
+            scope: 'sign-in-options',
+            limit: 300,
+            window: 15 * 60_000,
+            key: 'ip',
+        },
+    })
+    async handleSignInOptions(req: Request, res: Response): Promise<void> {
+        const email = req.body?.email;
+        if (typeof email !== 'string')
+            throw new HttpError(400, 'email must be a string.', {
+                legacyCode: 'bad_request',
+            });
+        res.json(await lookUpSignInOptions(this.clients.event, email.trim()));
     }
 
     // -- Login -------------------------------------------------------

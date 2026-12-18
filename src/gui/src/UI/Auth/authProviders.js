@@ -136,6 +136,62 @@ const lookUpProviders = (flow) => {
     return lookup;
 };
 
+// How long a form waits for the listing before going on without it.
+export const PROVIDERS_WAIT_MS = 1500;
+
+/**
+ * The providers this page may offer, in display order, each with the route
+ * its sign-in starts at; null when there are none or the listing failed.
+ *
+ * @param {import('./authFlow.js').AuthFlow} flow
+ */
+const offeredProviders = async (flow) => {
+    if ( ! mayOfferProviders() ) return null;
+    const data = await lookUpProviders(flow);
+    if ( ! Array.isArray(data?.providers) ) return null;
+    const details = Array.isArray(data.details) ? data.details : [];
+    const detailFor = (provider) => details.find((d) => d?.id === provider);
+    /** @type {Map<string, string>} */
+    const routes = new Map();
+    for ( const provider of [
+        ...KNOWN_ORDER.filter((known) => data.providers.includes(known)),
+        ...data.providers.filter((listed) => ! KNOWN_OIDC_PROVIDERS.includes(listed)),
+    ] ) {
+        try {
+            routes.set(provider, startRouteFor(provider, detailFor(provider)));
+        } catch {
+            // Listed with a route that is no URL: left out.
+        }
+    }
+    return routes.size ? { routes, detailFor, signupOidcOnly: data.signupOidcOnly === true } : null;
+};
+
+/**
+ * Whether this page can offer `provider`. False too when the listing isn't
+ * known within `waitMs`, so ask again later rather than keep the answer.
+ *
+ * @param {import('./authFlow.js').AuthFlow} flow
+ * @param {string} provider
+ * @param {number} [waitMs]
+ * @returns {Promise<boolean>}
+ */
+export const providerOffered = async (flow, provider, waitMs = PROVIDERS_WAIT_MS) => {
+    let timer;
+    try {
+        const offered = await Promise.race([
+            offeredProviders(flow),
+            new Promise((resolve) => {
+                timer = setTimeout(resolve, waitMs, null);
+            }),
+        ]);
+        return !! offered?.routes.has(provider);
+    } catch {
+        return false;
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
 /**
  * Fills `$list` with a button for each configured provider. A self-hosted
  * instance's own provider gets a generic button.
@@ -145,30 +201,30 @@ const lookUpProviders = (flow) => {
  * @param {'login'|'signup'} opts.kind
  * @param {() => string | undefined} opts.referrer Read when a button is pressed.
  * @param {import('./authFlow.js').AuthFlow} opts.flow The flow showing `$list`.
+ * @param {{ provider: string, label: string }} [opts.only] Draws this provider
+ *   alone, as the way to continue.
  * @returns {Promise<{ providers: string[], signupOidcOnly: boolean } | null>}
- *   Null when none are offered here or the lookup failed.
+ *   Null when none are offered here or the lookup failed. Never rejects.
  */
-export async function renderProviderButtons ($list, { kind, referrer, flow }) {
-    if ( ! mayOfferProviders() ) return null;
-    const data = await lookUpProviders(flow);
-    if ( ! Array.isArray(data?.providers) || ! data.providers.length ) return null;
-
-    const ordered = [
-        ...KNOWN_ORDER.filter((provider) => data.providers.includes(provider)),
-        ...data.providers.filter((provider) => ! KNOWN_OIDC_PROVIDERS.includes(provider)),
-    ];
-    const details = Array.isArray(data.details) ? data.details : [];
-    const detailFor = (provider) => details.find((d) => d?.id === provider);
-    const startRoutes = new Map(ordered.map((provider) => [provider, startRouteFor(provider, detailFor(provider))]));
+export async function renderProviderButtons ($list, { kind, referrer, flow, only }) {
+    let offered;
+    try {
+        offered = await offeredProviders(flow);
+    } catch {
+        return null;
+    }
+    const shown = [...(offered?.routes.keys() ?? [])].filter((provider) => ! only || provider === only.provider);
+    if ( ! shown.length ) return null;
 
     let h = '';
-    for ( const provider of ordered ) {
+    for ( const provider of shown ) {
         const known = KNOWN[provider];
-        const listedLabel = detailFor(provider)?.label;
-        const name = typeof listedLabel === 'string' && listedLabel ? listedLabel : humanizeOidcProviderId(provider);
-        const label = known
-            ? i18n(known[kind])
-            : i18n(kind === 'login' ? 'sign_in_with_provider' : 'sign_up_with_provider', [name]);
+        const listedLabel = offered.detailFor(provider)?.label;
+        const name = (typeof listedLabel === 'string' && listedLabel) || only?.label || humanizeOidcProviderId(provider);
+        let label;
+        if ( only ) label = i18n('continue_with_provider', [name]);
+        else if ( known ) label = i18n(known[kind]);
+        else label = i18n(kind === 'login' ? 'sign_in_with_provider' : 'sign_up_with_provider', [name]);
         const icon = known ? known.icon : OIDC_GENERIC_PROVIDER_ICON;
         h += `<button type="button" class="dashboard-dialog-btn auth-provider-btn oidc-${known ? provider : 'custom'}-btn" data-provider="${html_encode(provider)}">`;
         h += `<span class="auth-provider-icon" aria-hidden="true">${icon}</span><span>${label}</span>`;
@@ -176,7 +232,9 @@ export async function renderProviderButtons ($list, { kind, referrer, flow }) {
     }
     $list.html(h);
     $list.on('click', '.auth-provider-btn', function () {
-        const startRoute = startRoutes.get($(this).attr('data-provider'));
+        // The pointer is already kept off these while busy; the keyboard isn't.
+        if ( flow.isBusy() ) return;
+        const startRoute = offered.routes.get($(this).attr('data-provider'));
         if ( ! startRoute ) return;
         const url = providerStartUrl(startRoute, kind, referrer());
         // A provider won't load in a frame, so the framing page opens this
@@ -188,5 +246,20 @@ export async function renderProviderButtons ($list, { kind, referrer, flow }) {
         }
         window.location.href = url;
     });
-    return { providers: ordered, signupOidcOnly: data.signupOidcOnly === true };
+    return { providers: shown, signupOidcOnly: offered.signupOidcOnly };
 }
+
+/**
+ * Marks a provider's button in `$list` as the one to use; with no provider,
+ * or one that isn't listed, no button is marked.
+ *
+ * @param {jQuery} $list
+ * @param {string} [provider]
+ * @returns {boolean} Whether the provider has a button.
+ */
+export const suggestProviderButton = ($list, provider) => {
+    const $buttons = $list.find('.auth-provider-btn').removeClass('auth-provider-btn-suggested');
+    const $button = $buttons.filter((_, el) => el.getAttribute('data-provider') === provider);
+    $button.addClass('auth-provider-btn-suggested');
+    return $button.length > 0;
+};
