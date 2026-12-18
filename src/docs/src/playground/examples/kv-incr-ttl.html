@@ -1,0 +1,14 @@
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <script>
+        (async () => {
+            // The first call creates the counter with a 60-second TTL. Calls in
+            // those 60 seconds add to it, and after that the count starts over.
+            const count = await puter.kv.incr('recentVisits', 1, 60);
+
+            puter.print(`Visits in this window: ${count}`);
+        })();
+    </script>
+</body>
+</html>
