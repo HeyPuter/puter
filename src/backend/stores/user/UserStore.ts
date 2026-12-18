@@ -800,7 +800,11 @@ export class UserStore extends PuterStore {
         );
     }
 
-    /** Replaces a pending address while the account has no confirmed address. */
+    /**
+     * Replaces a pending address while the account has no confirmed address.
+     * Never turns a confirmed account without a password into one a signup
+     * could claim.
+     */
     async retargetUnconfirmedEmail(
         userId: number,
         {
@@ -815,10 +819,10 @@ export class UserStore extends PuterStore {
             token: string | null;
         },
     ): Promise<boolean> {
+        const no = this.clients.db.booleanLiteral(false);
         const unconfirmed =
-            "(`email` IS NULL OR `email` = '' OR `email_confirmed` = " +
-            this.clients.db.booleanLiteral(false) +
-            ')';
+            `(\`email\` IS NULL OR \`email\` = '' OR \`email_confirmed\` = ${no})` +
+            ` AND (\`password\` IS NOT NULL OR \`email_confirmed\` = ${no})`;
         return this.#write(
             userId,
             {

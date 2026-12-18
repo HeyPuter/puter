@@ -1222,6 +1222,39 @@ describe('UserStore batched and uncached lookups', () => {
         });
     });
 
+    it('retargetUnconfirmedEmail never leaves a confirmed account without a password claimable', async () => {
+        const target = {
+            email: 'next@test.local',
+            cleanEmail: 'next@test.local',
+            code: null,
+            token: null,
+        };
+        const passwordless = await makeUser({ email: null });
+        await server.stores.user.update(passwordless.id, {
+            email_confirmed: 1,
+        });
+        expect(
+            await server.stores.user.retargetUnconfirmedEmail(
+                passwordless.id,
+                target,
+            ),
+        ).toBe(false);
+
+        const withPassword = await makeUser({
+            email: null,
+            password: 'hashed',
+        });
+        await server.stores.user.update(withPassword.id, {
+            email_confirmed: 1,
+        });
+        expect(
+            await server.stores.user.retargetUnconfirmedEmail(
+                withPassword.id,
+                target,
+            ),
+        ).toBe(true);
+    });
+
     it('markDeletedById tombstones every key the cached copy names', async () => {
         const user = await makeUser();
         const redis = server.clients.redis;
