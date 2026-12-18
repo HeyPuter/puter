@@ -21,7 +21,12 @@ import { metrics } from '@opentelemetry/api';
 import { createPool, ExecuteValues, type Pool } from 'mysql2';
 import { Span } from '../../util/span.js';
 import { assertBindableParams } from './bindableParams.js';
-import { AbstractDatabaseClient, type WriteResult } from './DatabaseClient';
+import {
+    AbstractDatabaseClient,
+    type BatchEntry,
+    type BatchWriteOptions,
+    type WriteResult,
+} from './DatabaseClient';
 import { SQLBatcher } from './SQLBatcher.js';
 import { isRetriableError } from './retriableErrors.js';
 import { splitMysqlStatements } from './splitMysqlStatements.js';
@@ -44,6 +49,24 @@ enum Configuration {
     SINGLE,
     REPLICA,
 }
+
+const mapMysqlWriteResult = (header: unknown): WriteResult => {
+    const {
+        insertId,
+        affectedRows = 0,
+        warningStatus,
+    } = header as {
+        insertId?: number;
+        affectedRows?: number;
+        warningStatus?: number;
+    };
+    return {
+        insertId: insertId ?? 0,
+        affectedRows,
+        anyRowsAffected: affectedRows > 0,
+        warningStatus,
+    };
+};
 
 export class MySQLDatabaseClient extends AbstractDatabaseClient {
     override readonly engineName = 'mysql';
@@ -165,29 +188,26 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     ): Promise<WriteResult> {
         assertBindableParams(query, params);
         const result = await this.db.execute(query, params);
-        const header = result[0] as {
-            insertId?: number;
-            affectedRows?: number;
-            warningStatus?: number;
-        };
-        const affectedRows = header.affectedRows ?? 0;
-        return {
-            insertId: header.insertId ?? 0,
-            affectedRows,
-            anyRowsAffected: affectedRows > 0,
-            warningStatus: header.warningStatus,
-        };
+        return mapMysqlWriteResult(result[0]);
     }
 
+    /**
+     * With `singleRoundTrip`, the transaction goes out as one multi-statement
+     * query, values escaped by the driver as `write()`'s are; entries holding
+     * more than one statement are refused. Otherwise each entry is a prepared
+     * statement of its own.
+     */
     @Span('db.batchWrite', (entries: unknown[]) => ({
         'db.batch_size': entries.length,
     }))
     override async batchWrite(
-        entries: { statement: string; values: unknown[] }[],
-    ): Promise<void> {
-        if (entries.length === 0) return;
+        entries: BatchEntry[],
+        { singleRoundTrip = false }: BatchWriteOptions = {},
+    ): Promise<WriteResult[]> {
+        if (entries.length === 0) return [];
         for (const { statement, values } of entries)
             assertBindableParams(statement, values);
+        if (singleRoundTrip) return this.#batchWriteAsOneQuery(entries);
         // Bypass the SQLBatcher: it coalesces queries from unrelated callers
         // into a single multi-statement string, which is incompatible with
         // wrapping a transaction around just *our* statements. Acquire a
@@ -196,16 +216,59 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         try {
             await conn.beginTransaction();
             try {
+                const results: WriteResult[] = [];
                 for (const { statement, values } of entries) {
-                    await conn.execute(statement, values as ExecuteValues);
+                    const [header] = await conn.execute(
+                        statement,
+                        values as ExecuteValues,
+                    );
+                    results.push(mapMysqlWriteResult(header));
                 }
                 await conn.commit();
+                return results;
             } catch (err) {
                 await conn.rollback().catch(() => {});
                 throw err;
             }
         } finally {
             conn.release();
+        }
+    }
+
+    async #batchWriteAsOneQuery(entries: BatchEntry[]): Promise<WriteResult[]> {
+        // One result per statement: a second statement in an entry would
+        // shift every result after it.
+        const statements = entries.map(({ statement }) => {
+            if (splitMysqlStatements(statement).length !== 1) {
+                throw new Error(
+                    'batchWrite with singleRoundTrip takes one statement per entry',
+                );
+            }
+            return statement.trim().replace(/;+$/u, '');
+        });
+        const conn = await this.primaryPool.promise().getConnection();
+        let destroyed = false;
+        try {
+            const [results] = await conn.query(
+                `START TRANSACTION; ${statements.join('; ')}; COMMIT`,
+                entries.flatMap(({ values }) => values),
+            );
+            // results[0] is START TRANSACTION's.
+            return entries.map((_, i) =>
+                mapMysqlWriteResult((results as unknown[])[i + 1]),
+            );
+        } catch (err) {
+            // The server stops at the failing statement with the transaction
+            // open; a connection we can't roll back never goes back to the pool.
+            try {
+                await conn.rollback();
+            } catch {
+                conn.destroy();
+                destroyed = true;
+            }
+            throw err;
+        } finally {
+            if (!destroyed) conn.release();
         }
     }
 

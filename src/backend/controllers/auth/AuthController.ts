@@ -2822,20 +2822,7 @@ if (window.opener) {
             console.warn('[change-username] fs home rename failed:', e);
         }
 
-        try {
-            this.clients.event?.emit(
-                'user.username-changed' as never,
-                {
-                    user_id: req.actor!.user.id,
-                    old_username: req.actor!.user.username,
-                    new_username,
-                } as never,
-                {},
-            );
-        } catch {
-            // event emission best-effort
-        }
-
+        // `UserStore` announces the rename.
         res.json({ username: new_username });
     }
 

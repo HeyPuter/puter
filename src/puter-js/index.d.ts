@@ -344,6 +344,8 @@ export type {
     TeamAppAccess,
     TeamAuditEntry,
     TeamDirectoryEntry,
+    TeamDirectoryPage,
+    TeamDirectoryUnchanged,
     TeamMember,
     TeamPolicy,
     TeamPolicyApp,

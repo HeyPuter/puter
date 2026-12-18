@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 17, 2026
+
+- Added the `ifVersion` option and the `version` field to [`puter.teams.listDirectory()`](/Teams/listDirectory/). A page carries the directory's `version`, a hint that grows when the list may have changed, and a call with `ifVersion` resolves to `{ unchanged: true, version }` without the list while the version is the same. Apps that keep a copy should still read the whole list now and then; see [Watch for changes](/Teams/listDirectory/#watch-for-changes).
+
 ## December 16, 2026
 
 - Added [`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/) to get one member of a team, and the `role` field to [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/).

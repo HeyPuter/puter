@@ -63,6 +63,22 @@
  */
 
 /**
+ * A page of `Teams.listDirectory()`. `version` is a non-negative integer within
+ * `Number.MAX_SAFE_INTEGER`, a hint that grows when the directory may have
+ * changed; it is absent from a server that doesn't keep one.
+ *
+ * @typedef {import('../../lib/types.js').ListPage<TeamDirectoryEntry> & { version?: number }} TeamDirectoryPage
+ */
+
+/**
+ * What `Teams.listDirectory()` resolves to when `ifVersion` is the directory's current version.
+ *
+ * @typedef {Object} TeamDirectoryUnchanged
+ * @property {true} unchanged The directory hasn't changed since `ifVersion`.
+ * @property {number} version The directory's current version.
+ */
+
+/**
  * @typedef {Object} TeamMember
  * @property {string} username The member's Puter username.
  * @property {boolean} [orgOwned] Whether the team provisioned and pays for this account, as opposed
