@@ -24,7 +24,11 @@ import type { IConfig } from '../../types';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { Span } from '../../util/span.js';
 import { assertBindableParams } from './bindableParams.js';
-import { AbstractDatabaseClient, type WriteResult } from './DatabaseClient';
+import {
+    AbstractDatabaseClient,
+    type BatchWriteOptions,
+    type WriteResult,
+} from './DatabaseClient';
 
 const MIGRATIONS_DIR = resolve(__dirname, './migrations/sqlite');
 const STATEMENT_CACHE_SIZE = 1000;
@@ -240,6 +244,8 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: { statement: string; values: unknown[] }[],
+        // One local transaction already: nothing to save.
+        _options: BatchWriteOptions = {},
     ): Promise<WriteResult[]> {
         return this.db.transaction(() =>
             entries.map(({ statement, values }) =>

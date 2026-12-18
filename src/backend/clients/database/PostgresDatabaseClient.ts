@@ -23,6 +23,7 @@ import { Span } from '../../util/span.js';
 import {
     AbstractDatabaseClient,
     type BatchEntry,
+    type BatchWriteOptions,
     type WriteResult,
 } from './DatabaseClient';
 import { assertBindableParams } from './bindableParams.js';
@@ -235,12 +236,15 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
 
     /**
      * One result per entry. An entry with several commands and no parameters
-     * reports its last command's result.
+     * reports its last command's result. `singleRoundTrip` is ignored.
      */
     @Span('db.batchWrite', (entries: unknown[]) => ({
         'db.batch_size': entries.length,
     }))
-    override async batchWrite(entries: BatchEntry[]): Promise<WriteResult[]> {
+    override async batchWrite(
+        entries: BatchEntry[],
+        _options: BatchWriteOptions = {},
+    ): Promise<WriteResult[]> {
         if (entries.length === 0) return [];
 
         const conn = await this.primaryPool.connect();

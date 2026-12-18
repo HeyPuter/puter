@@ -42,6 +42,15 @@ export interface BatchEntry {
     values: unknown[];
 }
 
+export interface BatchWriteOptions {
+    /**
+     * Send the whole transaction as one request where the engine supports it
+     * (MySQL): fewer round trips, and locks are held only while the server
+     * runs the batch. Each entry must be a single statement. Off by default.
+     */
+    singleRoundTrip?: boolean;
+}
+
 type SqlJsonPath = readonly [string, ...string[]];
 
 /** The slice of a pooled connection that migrations need. */
@@ -96,9 +105,12 @@ export class AbstractDatabaseClient extends PuterClient {
 
     /**
      * Execute multiple write statements in a single transaction; one result per
-     * entry.
+     * entry. See `BatchWriteOptions`; engines without the option ignore it.
      */
-    async batchWrite(_entries: BatchEntry[]): Promise<WriteResult[]> {
+    async batchWrite(
+        _entries: BatchEntry[],
+        _options: BatchWriteOptions = {},
+    ): Promise<WriteResult[]> {
         throw new Error('DatabaseClient.batchWrite() not implemented');
     }
 
