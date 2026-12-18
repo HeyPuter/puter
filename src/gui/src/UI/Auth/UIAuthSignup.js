@@ -18,8 +18,9 @@
  */
 
 // The signup screen: the identity provider buttons, the email form behind
-// them, and the account checks (email, phone, card) a new account may have
-// to pass once created.
+// them (the address first, then the rest unless it has to use a provider),
+// and the account checks (email, phone, card) a new account may have to pass
+// once created.
 
 import check_password_strength from '../../helpers/checkPasswordStrength.js';
 import { bonusRequirementsKey, checkSignupBonusCode } from '../../helpers/signupBonusCode.js';
@@ -35,13 +36,12 @@ import openAuthFlow, {
     submitButtonHtml,
     wireAuthHead,
 } from './authFlow.js';
-import { mayOfferProviders, renderProviderButtons } from './authProviders.js';
+import { PROVIDERS_WAIT_MS, mayOfferProviders, renderProviderButtons } from './authProviders.js';
 import { mountTurnstile, turnstileHtml } from './authTurnstile.js';
 import { pushLoginScreen } from './UIAuthLogin.js';
+import { ssoCheck } from './UIAuthSso.js';
 
 const SIGNUP_TIMEOUT_MS = 30000;
-// How long the email form waits for the provider lookup before showing anyway.
-const PROVIDERS_WAIT_MS = 1500;
 
 /**
  * @typedef {object} SignupScreenOptions
@@ -123,6 +123,8 @@ export function pushSignupScreen (flow, options = {}) {
     // The email form stays hidden until the providers are known, so it
     // doesn't show and then fold away behind "Sign up with email".
     let awaiting_providers = mayOfferProviders() && ! options.username && ! options.email;
+    // The form asks for the address alone until it is known to take a password.
+    let asks_details = !! options.username;
 
     let h = '<div class="dashboard-dialog-body auth-body">';
     h += authHeadHtml(flow, i18n('create_free_account', [], false));
@@ -138,12 +140,6 @@ export function pushSignupScreen (flow, options = {}) {
     h += '</div>';
     h += `<form class="auth-form signup-form" novalidate${awaiting_providers ? ' hidden' : ''}>`;
     h += formFieldHtml({
-        name: 'username',
-        label: i18n('username'),
-        value: options.username ?? '',
-        attrs: { autocomplete: 'username', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'data-gramm_editor': 'false' },
-    }, id);
-    h += formFieldHtml({
         name: 'email',
         type: 'email',
         label: i18n('email'),
@@ -151,21 +147,30 @@ export function pushSignupScreen (flow, options = {}) {
         attrs: { autocomplete: 'email', inputmode: 'email', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'data-gramm_editor': 'false' },
     }, id);
     h += formFieldHtml({
+        name: 'username',
+        label: i18n('username'),
+        value: options.username ?? '',
+        hidden: ! asks_details,
+        attrs: { autocomplete: 'username', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'data-gramm_editor': 'false' },
+    }, id);
+    h += formFieldHtml({
         name: 'password',
         type: 'password',
         label: i18n('password'),
+        hidden: ! asks_details,
         attrs: { autocomplete: 'new-password' },
     }, id);
     h += formFieldHtml({
         name: 'confirm_password',
         type: 'password',
         label: i18n('signup_confirm_password'),
+        hidden: ! asks_details,
         attrs: { autocomplete: 'new-password' },
     }, id);
     // Bot trap: the server ignores a request that fills it in.
     h += '<input type="text" name="p102xyzname" class="p102xyzname" value="" tabindex="-1" autocomplete="off" aria-hidden="true">';
     if ( turnstile_key ) h += turnstileHtml(turnstile_key);
-    h += submitButtonHtml(i18n('create_free_account', [], false), 'signup-btn');
+    h += submitButtonHtml(i18n(asks_details ? 'create_free_account' : 'continue', [], false), 'signup-btn');
     h += '</form>';
     h += `<p class="signup-terms">${i18n('tos_fineprint', [], false)}</p>`;
     h += '</div>';
@@ -232,11 +237,14 @@ export function pushSignupScreen (flow, options = {}) {
     };
     const form_fallback = awaiting_providers ? setTimeout(revealForm, PROVIDERS_WAIT_MS) : undefined;
 
-    renderProviderButtons($screen.find('.auth-provider-list'), {
+    const providers = renderProviderButtons($screen.find('.auth-provider-list'), {
         kind: 'signup',
         flow,
         referrer: () => flow.options.referrer ?? window.referrerStr,
-    }).then((offered) => {
+    });
+    const sso = ssoCheck({ flow, $screen, kind: 'signup', providers });
+    field('email').on('input', () => sso.clear());
+    providers.then((offered) => {
         if ( ! offered ) {
             revealForm();
             return;
@@ -263,7 +271,7 @@ export function pushSignupScreen (flow, options = {}) {
 
     $screen.find('.signup-with-email-btn').on('click', () => {
         showForm();
-        field('username').get(0)?.focus({ preventScroll: true });
+        field('email').get(0)?.focus({ preventScroll: true });
     });
 
     $screen.find('.auth-to-login').on('click', () => {
@@ -285,25 +293,45 @@ export function pushSignupScreen (flow, options = {}) {
         const password = String(field('password').val() ?? '');
         const confirm_password = String(field('confirm_password').val() ?? '');
 
-        if ( ! username ) return fail(i18n('username_required', [], false), 'username');
         if ( ! email ) return fail(i18n('email_required', [], false), 'email');
         if ( ! window.is_email(email) ) return fail(i18n('email_invalid', [], false), 'email');
-        if ( ! password ) return fail(i18n('password_required', [], false), 'password');
-        if ( ! check_password_strength(password).overallPass ) return fail(i18n('password_strength_error', [], false), 'password');
-        if ( ! confirm_password ) return fail(i18n('confirm_password_required', [], false), 'confirm_password');
-        if ( password !== confirm_password ) return fail(i18n('passwords_do_not_match', [], false), 'confirm_password');
-
+        // Held from here, before the first wait, so a second submit can't run beside this one.
         flow.setBusy(true);
         setFormBusy($form, true);
+        const release = () => {
+            setFormBusy($form, false);
+            flow.setBusy(false);
+        };
+        const refuse = (text, field_name) => {
+            release();
+            fail(text, field_name);
+        };
+
+        if ( await sso.run(email) !== 'form' ) {
+            release();
+            flow.focus();
+            return;
+        }
+        if ( ! asks_details ) {
+            asks_details = true;
+            $form.find('.dashboard-form-field').prop('hidden', false);
+            $form.find('.dashboard-form-submit-label').text(i18n('create_free_account', [], false));
+            release();
+            field('username').get(0)?.focus({ preventScroll: true });
+            return;
+        }
+        if ( ! username ) return refuse(i18n('username_required', [], false), 'username');
+        if ( ! password ) return refuse(i18n('password_required', [], false), 'password');
+        if ( ! check_password_strength(password).overallPass ) return refuse(i18n('password_strength_error', [], false), 'password');
+        if ( ! confirm_password ) return refuse(i18n('confirm_password_required', [], false), 'confirm_password');
+        if ( password !== confirm_password ) return refuse(i18n('passwords_do_not_match', [], false), 'confirm_password');
 
         let turnstile_token = null;
         if ( turnstile ) {
             try {
                 turnstile_token = await turnstile.waitForToken((key) => setAuthStatus($screen, i18n(key, [], false)));
             } catch ( reason ) {
-                setFormBusy($form, false);
-                flow.setBusy(false);
-                return fail(i18n(reason, [], false));
+                return refuse(i18n(reason, [], false));
             }
         }
         setAuthStatus($screen, '');
