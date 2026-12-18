@@ -20,6 +20,7 @@
 import { PuterStore } from '../types';
 import { HttpError } from '../../core/http/HttpError.js';
 import { isUniqueViolation } from '../../util/dbError.js';
+import { fitsCharset } from '../../util/narrowCharset.js';
 
 /**
  * CRUD over the `user_oidc_providers` table.
@@ -105,6 +106,7 @@ export class OIDCStore extends PuterStore {
     async getLinkHoldingAddress(provider, providerSub, email, canonical) {
         if (typeof providerSub !== 'string' && typeof providerSub !== 'number')
             return null;
+        if (!storableAddress(email, canonical)) return null;
         const { db } = this.clients;
         const [row] = await db.pread(
             'SELECT o.`user_id`, CASE WHEN u.`email_confirmed` = ' +
@@ -133,6 +135,7 @@ export class OIDCStore extends PuterStore {
      * another account's.
      */
     async linkWhileAddress(userId, provider, providerSub, email, canonical) {
+        if (!storableAddress(email, canonical)) return false;
         const { db } = this.clients;
         // A link that goes between the failed insert and the read is tried
         // once more, guarded as before; nothing here inserts unguarded.
@@ -182,3 +185,11 @@ export class OIDCStore extends PuterStore {
         );
     }
 }
+
+/**
+ * Whether an account could hold this address: `user.email` is latin1, and MySQL
+ * fails a comparison with a value outside it rather than match nothing.
+ */
+const storableAddress = (email, canonical) =>
+    fitsCharset(String(email ?? ''), 'latin1') &&
+    fitsCharset(String(canonical ?? ''), 'latin1');

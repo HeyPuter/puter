@@ -154,6 +154,31 @@ describe('OIDCStore', () => {
     });
 });
 
+describe('OIDCStore address checks outside latin1', () => {
+    // No account can hold it, and MySQL fails the comparison instead of
+    // matching nothing.
+    const email = 'jos\u00e9.\u0142ukasz@example.com';
+
+    it('getLinkHoldingAddress answers no holder without a query', async () => {
+        const { db, store } = createStore([
+            { user_id: 1, provider: 'p', provider_sub: 's' },
+        ]);
+        await expect(
+            store.getLinkHoldingAddress('p', 's', email, email),
+        ).resolves.toBeNull();
+        expect(db.pread).not.toHaveBeenCalled();
+    });
+
+    it('linkWhileAddress links nothing without a query', async () => {
+        const { db, store } = createStore([]);
+        await expect(
+            store.linkWhileAddress(1, 'p', 's', email, email),
+        ).resolves.toBe(false);
+        expect(db.write).not.toHaveBeenCalled();
+        expect(db.pread).not.toHaveBeenCalled();
+    });
+});
+
 describe('OIDCStore.link behind a lagging replica', () => {
     let server: PuterServer;
 
