@@ -16,5 +16,7 @@
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 -- Mirrors SQLite migration 0108: whether allowed apps may manage a team's
--- members. Added through `_puter_add_col`, so a replay does nothing.
+-- members, and the app a membership change was made through. Added through
+-- `_puter_add_col`, so a replay does nothing.
 CALL _puter_add_col('group', 'apps_manage_enabled', '`apps_manage_enabled` tinyint(1) NOT NULL DEFAULT 0');
+CALL _puter_add_col('audit_team_membership', 'app_uid', '`app_uid` varchar(64) DEFAULT NULL');

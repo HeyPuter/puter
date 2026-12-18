@@ -1975,6 +1975,26 @@ export class AuthService extends PuterService {
         // the app row's `last_ip` / `last_user_agent` start NULL and get
         // populated later via `SessionStore.touch` on the first verified
         // request that carries those headers.
+        // A staff debug session reissues on itself, expiring with it, so its
+        // token never becomes the user's own app session.
+        if (actor.session?.kind === DEBUG_APP_SESSION_KIND) {
+            const row = await this.stores.session.getByUuid(actor.session.uid);
+            const exp = Number(row?.expires_at);
+            if (!row || !Number.isSafeInteger(exp)) {
+                throw new HttpError(401, 'Session expired', {
+                    legacyCode: 'token_auth_failed',
+                });
+            }
+            return this.services.token.sign('auth', {
+                ...this.#appUnderUserClaims(
+                    actor.user as UserRow,
+                    appUid,
+                    actor.session.uid,
+                ),
+                exp,
+            });
+        }
+
         app ??= await this.stores.app.getByUid(appUid);
         await assertTeamApp(actor, appUid, this.stores);
         const appSession = await this.stores.session.getOrCreateApp(
@@ -1995,6 +2015,7 @@ export class AuthService extends PuterService {
                 appUid,
                 appSession?.uuid,
             ),
+            ...(this.#mintedByWorker(actor) ? { via_worker: true } : {}),
             ...(actor.handlerDepth
                 ? {
                       handler_depth: actor.handlerDepth,
@@ -2605,6 +2626,7 @@ export class AuthService extends PuterService {
         if (actor.handlerDepth) {
             jwtPayload.handler_depth = actor.handlerDepth;
         }
+        if (this.#mintedByWorker(actor)) jwtPayload.via_worker = true;
 
         // jsonwebtoken's SignOptions.expiresIn is typed as `number |
         // ${number}${unit}` (template literal), so a plain string can't
@@ -3288,11 +3310,20 @@ export class AuthService extends PuterService {
         }
     }
 
-    /** An events handler token's depth and expiry; see `Actor.handlerDepth`. */
+    /** A worker session, or a token one minted; see `Actor.viaWorker`. */
+    #mintedByWorker(actor: Actor): boolean {
+        return actor.session?.kind === 'worker' || actor.viaWorker === true;
+    }
+
+    /**
+     * An events handler token's depth and expiry, and whether a worker minted
+     * it; see `Actor.handlerDepth` and `Actor.viaWorker`.
+     */
     #applyHandlerDepth(
         actor: Actor,
         decoded: AppUnderUserTokenPayload | AccessTokenPayload,
     ): void {
+        if (decoded.via_worker === true) actor.viaWorker = true;
         const { handler_depth: handlerDepth, exp } = decoded;
         if (!Number.isSafeInteger(handlerDepth) || handlerDepth! <= 0) return;
         actor.handlerDepth = handlerDepth;

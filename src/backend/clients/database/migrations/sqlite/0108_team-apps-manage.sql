@@ -18,3 +18,6 @@
 -- Whether apps the deployment allows may manage the team's members, acting
 -- for its owner or an admin. Off until the team's owner turns it on.
 ALTER TABLE `group` ADD COLUMN `apps_manage_enabled` INTEGER NOT NULL DEFAULT 0;
+
+-- The app a membership change was made through, when one was.
+ALTER TABLE `audit_team_membership` ADD COLUMN `app_uid` TEXT DEFAULT NULL;

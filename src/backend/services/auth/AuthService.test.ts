@@ -20,7 +20,7 @@
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { makeActor, type Actor } from '../../core/actor.js';
+import { makeActor, viaWorkerOf, type Actor } from '../../core/actor.js';
 import { PuterServer } from '../../server.js';
 import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { setupTestServer } from '../../testUtil.js';
@@ -221,6 +221,102 @@ describe('AuthService (integration)', () => {
             const result = await authService.authenticate(token);
             expect(result.actor).toBeUndefined();
             expect(result.reauth).toEqual({ reason: 'session_revoked' });
+        });
+    });
+
+    describe('getUserAppToken from server-side code or a debug session', () => {
+        const claims = (token: string) =>
+            server.services.token.verify('auth', token) as Record<
+                string,
+                unknown
+            >;
+        const asActor = async (token: string) =>
+            (await authService.authenticate(token)).actor!;
+        /** A deployed worker's name and subdomain row. */
+        const deployed = async (userId: number) => {
+            const name = `wk-${uuidv4().slice(0, 8)}`;
+            const { uuid } = await server.stores.subdomain.create({
+                userId,
+                subdomain: `${WORKER_SUBDOMAIN_PREFIX}${name}`,
+            });
+            return { name, workerUid: String(uuid) };
+        };
+
+        it('marks a token a user-scoped worker mints, and the actor it authenticates as', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const { name, workerUid } = await deployed(user.id);
+            const { token } = await authService.createWorkerSessionToken(
+                makeActor({ user }),
+                user,
+                name,
+                {},
+                { workerUid },
+            );
+            const minted = await authService.getUserAppToken(
+                await asActor(token),
+                appUid,
+            );
+            expect(claims(minted).via_worker).toBe(true);
+            const actor = await asActor(minted);
+            expect(actor.session?.kind).toBe('app');
+            expect(viaWorkerOf(actor)).toBe(true);
+        });
+
+        it('marks a token an app worker mints for its own app, and one minted from that', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const { name, workerUid } = await deployed(user.id);
+            const worker = await authService.createWorkerAppToken(
+                makeActor({ user }),
+                appUid,
+                name,
+                { workerUid },
+            );
+            const minted = await authService.getUserAppToken(
+                await asActor(worker),
+                appUid,
+            );
+            expect(claims(minted).via_worker).toBe(true);
+            const again = await authService.getUserAppToken(
+                await asActor(minted),
+                appUid,
+            );
+            expect(viaWorkerOf(await asActor(again))).toBe(true);
+            const access = await authService.createAccessToken(
+                await asActor(minted),
+                [['service:puter-kvstore:ii:puter-kvstore']],
+            );
+            expect(viaWorkerOf(await asActor(access))).toBe(true);
+        });
+
+        it('leaves a token the person`s own session mints unmarked', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const minted = await authService.getUserAppToken(
+                makeActor({ user }),
+                appUid,
+            );
+            expect(claims(minted).via_worker).toBeUndefined();
+            expect(viaWorkerOf(await asActor(minted))).toBe(false);
+        });
+
+        it('reissues a debug token on its own session, expiring with it', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const { token, sessionUuid, expiresAt } =
+                await authService.createDebugAppToken(
+                    user as never,
+                    { uid: appUid },
+                    { ttlSeconds: 600 },
+                );
+            const minted = await authService.getUserAppToken(
+                await asActor(token),
+                appUid,
+            );
+            expect(claims(minted).session_uid).toBe(sessionUuid);
+            expect(claims(minted).exp).toBe(Math.floor(expiresAt / 1000));
+            expect((await asActor(minted)).session?.kind).toBe('debug_app');
         });
     });
 

@@ -840,13 +840,20 @@ export class UserStore extends PuterStore {
      * Suspends an account that is active or held by a suspension in
      * `replaceable`, in one guarded write that emits `user.suspended`. False
      * when it is suspended otherwise, so overlapping batches suspend it once.
+     * `onlyIf` is a further SQL condition the write checks in the same
+     * statement, for a caller whose authority depends on another row.
      */
     async claimSuspension(
         userId: number,
         {
             reason,
             replaceable = [],
-        }: { reason: string; replaceable?: readonly string[] },
+            onlyIf,
+        }: {
+            reason: string;
+            replaceable?: readonly string[];
+            onlyIf?: { sql: string; values: readonly unknown[] };
+        },
     ): Promise<boolean> {
         const db = this.clients.db;
         const replaced = replaceable.length
@@ -859,8 +866,9 @@ export class UserStore extends PuterStore {
                 suspended_at: Math.floor(Date.now() / 1000),
                 suspended_reason: reason,
             },
-            `(\`suspended\` IS NULL OR \`suspended\` = ${db.booleanLiteral(false)}${replaced})`,
-            [...replaceable],
+            `(\`suspended\` IS NULL OR \`suspended\` = ${db.booleanLiteral(false)}${replaced})` +
+                (onlyIf ? ` AND (${onlyIf.sql})` : ''),
+            [...replaceable, ...(onlyIf?.values ?? [])],
         );
     }
 

@@ -732,6 +732,9 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
             await before.write(
                 'ALTER TABLE `group` DROP COLUMN `apps_manage_enabled`',
             );
+            await before.write(
+                'ALTER TABLE `audit_team_membership` DROP COLUMN `app_uid`',
+            );
             await before.write('PRAGMA user_version = 98');
             before.onServerShutdown();
 
