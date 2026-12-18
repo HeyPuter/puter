@@ -688,6 +688,23 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
         expect(conn.release).toHaveBeenCalledTimes(1);
     });
 
+    it("answers each statement's result in order", async () => {
+        const client = await startClient();
+        const pool = createdPools[0];
+        pool.respond = (sql) => [
+            { affectedRows: sql.startsWith('UPDATE') ? 2 : 0, insertId: 0 },
+            undefined,
+        ];
+
+        const results = await client.batchWrite([
+            { statement: 'UPDATE `user` SET `x` = ?', values: [1] },
+            { statement: 'DELETE FROM `user` WHERE `id` = ?', values: [9] },
+        ]);
+
+        expect(results.map((r) => r.affectedRows)).toEqual([2, 0]);
+        expect(results.map((r) => r.anyRowsAffected)).toEqual([true, false]);
+    });
+
     it('rolls back and releases the connection when a statement fails', async () => {
         const client = await startClient();
         const pool = createdPools[0];

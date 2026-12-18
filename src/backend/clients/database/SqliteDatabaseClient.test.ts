@@ -1174,6 +1174,22 @@ describe('SqliteDatabaseClient — query interface', () => {
         ).resolves.toEqual([{ name: 'one' }, { name: 'two' }]);
     });
 
+    it("answers each batch statement's result in order", async () => {
+        const results = await client.batchWrite([
+            {
+                statement: 'INSERT INTO `widget` (`name`) VALUES (?)',
+                values: ['one'],
+            },
+            {
+                statement: 'UPDATE `widget` SET `name` = ? WHERE `name` = ?',
+                values: ['two', 'missing'],
+            },
+        ]);
+
+        expect(results.map((r) => r.affectedRows)).toEqual([1, 0]);
+        expect(results[0]!.anyRowsAffected).toBe(true);
+    });
+
     it('rolls the whole batch back when one statement fails', async () => {
         await expect(
             client.batchWrite([

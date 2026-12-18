@@ -351,7 +351,7 @@ describe('PostgresDatabaseClient', () => {
         );
         await client.onServerStart();
 
-        await client.batchWrite([
+        const results = await client.batchWrite([
             {
                 statement:
                     'UPDATE `user` SET `username` = ? WHERE `id` = ?',
@@ -363,6 +363,7 @@ describe('PostgresDatabaseClient', () => {
             },
         ]);
 
+        expect(results.map((r) => r.affectedRows)).toEqual([1, 1]);
         expect(conn.calls).toEqual([
             { text: 'BEGIN', values: undefined },
             {

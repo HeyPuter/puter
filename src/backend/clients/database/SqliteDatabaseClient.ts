@@ -234,14 +234,19 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: { statement: string; values: unknown[] }[],
-    ): Promise<void> {
-        this.db.transaction(() => {
-            for (const { statement, values } of entries) {
-                this.prepare(statement).run(
+    ): Promise<WriteResult[]> {
+        return this.db.transaction(() =>
+            entries.map(({ statement, values }) => {
+                const info = this.prepare(statement).run(
                     ...this.transformParams(statement, values),
                 );
-            }
-        })();
+                return {
+                    insertId: info.lastInsertRowid,
+                    affectedRows: info.changes,
+                    anyRowsAffected: info.changes > 0,
+                };
+            }),
+        )();
     }
 
     // ------------------------------------------------------------------
