@@ -550,6 +550,210 @@ describe('app data', () => {
     });
 });
 
+describe('app config', () => {
+    it('reads, replaces and deletes the config of a team', async () => {
+        const config = { orgId: 'o-1' };
+        routes({
+            'GET /teams/t-1/app-config': { config, setByOwner: true },
+            'PUT /teams/t-1/app-config': { config, setByOwner: false },
+            'DELETE /teams/t-1/app-config': { config: null, setByOwner: false },
+        });
+        await expect(teams.getAppConfig('t-1')).resolves.toEqual({ config, setByOwner: true });
+        await expect(teams.setAppConfig('t-1', config)).resolves.toEqual({ config, setByOwner: false });
+        await expect(teams.deleteAppConfig('t-1')).resolves.toBeUndefined();
+        expect(call(1).body).toEqual({ config });
+        expect(call(2).body).toBeUndefined();
+    });
+
+    it('is an envelope with a null config where the app keeps nothing', async () => {
+        routes({ 'GET /teams/t-1/app-config': { config: null, setByOwner: false } });
+        await expect(teams.getAppConfig('t-1')).resolves.toEqual({ config: null, setByOwner: false });
+    });
+
+    it('reads a missing or non-boolean flag as not the owner`s', async () => {
+        routes({ 'GET /teams/t-1/app-config': { config: { setByOwner: true }, setByOwner: 'yes' } });
+        await expect(teams.getAppConfig('t-1')).resolves.toEqual({
+            config: { setByOwner: true },
+            setByOwner: false,
+        });
+    });
+
+    it.each([undefined, null, 'text', 3, true, ['a']])('refuses to set %j without making a request', async (config) => {
+        await expect(teams.setAppConfig('t-1', config)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['a Map', new Map([['a', 1]])],
+        ['a Set', new Set([1])],
+        ['a Date', new Date(0)],
+        ['a class instance', new (class Settings { a = 1; })()],
+    ])('refuses to set %s without making a request', async (_, config) => {
+        await expect(teams.setAppConfig('t-1', config)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('sets an object made without a prototype', async () => {
+        const config = Object.assign(Object.create(null), { orgId: 'o-1' });
+        routes({ 'PUT /teams/t-1/app-config': { config: { orgId: 'o-1' }, setByOwner: true } });
+        await expect(teams.setAppConfig('t-1', config)).resolves.toEqual({
+            config: { orgId: 'o-1' },
+            setByOwner: true,
+        });
+        expect(call(0).body).toEqual({ config });
+    });
+
+    it('needs a team', async () => {
+        for ( const run of [() => teams.getAppConfig(''), () => teams.setAppConfig('', {}), () => teams.deleteAppConfig('')] )
+            await expect(run()).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('leaves getAppData returning the bare record, whatever else it is passed', async () => {
+        const data = { data: { workspaceId: 'w' }, setByOwner: true };
+        routes({ 'GET /teams/t-1/app-data': { data } });
+        await expect(teams.getAppData('t-1', { includeSetByOwner: true })).resolves.toEqual(data);
+        expect(teams.getAppData.length).toBe(1);
+    });
+});
+
+describe('activity log holds', () => {
+    const HOLDS = 'POST /teams/t-1/audit/holds';
+    const RELEASE = 'POST /teams/t-1/audit/holds/release';
+
+    it('holds records by ref in one request', async () => {
+        routes({ [HOLDS]: { held: 2 } });
+        await expect(teams.placeAuditHold('t-1', { refs: ['r1', 'r2'] })).resolves.toEqual({ held: 2 });
+        expect(mockReq).toHaveBeenCalledTimes(1);
+        expect(call().body).toEqual({ refs: ['r1', 'r2'] });
+    });
+
+    it('follows the cursor and adds up the counts', async () => {
+        routes({
+            [HOLDS]: ({ body }) => {
+                if ( ! body.cursor ) return { held: 20000, cursor: 'c-1' };
+                return body.cursor === 'c-1' ? { held: 20000, cursor: 'c-2' } : { held: 5 };
+            },
+        });
+        await expect(teams.placeAuditHold('t-1', { all: true })).resolves.toEqual({ held: 40005 });
+        expect(mockReq.mock.calls.map(([, , , opts]) => opts.body)).toEqual([
+            { all: true },
+            { all: true, cursor: 'c-1' },
+            { all: true, cursor: 'c-2' },
+        ]);
+    });
+
+    it('sends a filter and resolves one step when given a cursor', async () => {
+        routes({ [HOLDS]: { held: 3, cursor: 'c-1' } });
+        const filter = { category: 'file', since: 10, action: undefined };
+        await expect(teams.placeAuditHold('t-1', { filter }, { cursor: null }))
+            .resolves.toEqual({ held: 3, cursor: 'c-1' });
+        expect(call().body).toEqual({ filter: { category: 'file', since: 10 } });
+
+        mockReq.mockClear();
+        await teams.placeAuditHold('t-1', { filter }, { cursor: 'c-1' });
+        expect(call().body).toEqual({ filter: { category: 'file', since: 10 }, cursor: 'c-1' });
+    });
+
+    it('sums released and pastRetention across calls', async () => {
+        routes({
+            [RELEASE]: ({ body }) => (body.cursor
+                ? { released: 4, pastRetention: 1 }
+                : { released: 20000, pastRetention: 7, cursor: 'c-1' }),
+        });
+        await expect(teams.releaseAuditHold('t-1', { filter: { username: 'ann' } }))
+            .resolves.toEqual({ released: 20004, pastRetention: 8 });
+    });
+
+    it('stops with the error of a call partway through', async () => {
+        const error = Object.assign(new Error('Holds are not available'), { code: 'audit_holds_unavailable' });
+        routes({
+            [HOLDS]: ({ body }) => {
+                if ( body.cursor ) throw error;
+                return { held: 20000, cursor: 'c-1' };
+            },
+        });
+        await expect(teams.placeAuditHold('t-1', { all: true })).rejects.toBe(error);
+        expect(mockReq).toHaveBeenCalledTimes(2);
+    });
+
+    it('checks the scope before sending', async () => {
+        const bad = [
+            undefined,
+            {},
+            { refs: [] },
+            { refs: ['r1', ''] },
+            { refs: Array.from({ length: 1001 }, (_, i) => `r${i}`) },
+            { refs: ['r1'], all: true },
+            { filter: {} },
+            { filter: { category: '' } },
+            { filter: { since: -1 } },
+            { filter: { since: 1.5 } },
+            { filter: { colour: 'red' } },
+            { all: false },
+            { all: true, extra: 1 },
+        ];
+        for ( const scope of bad ) {
+            await expect(teams.placeAuditHold('t-1', scope)).rejects.toMatchObject({ code: 'invalid_request' });
+            await expect(teams.releaseAuditHold('t-1', scope)).rejects.toMatchObject({ code: 'invalid_request' });
+        }
+        await expect(teams.placeAuditHold('', { all: true })).rejects.toMatchObject({ code: 'invalid_request' });
+        await expect(teams.placeAuditHold('t-1', { refs: ['r1'] }, { cursor: 'c-1' }))
+            .rejects.toMatchObject({ code: 'invalid_request' });
+        await expect(teams.placeAuditHold('t-1', { all: true }, { cursor: '' }))
+            .rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+});
+
+describe('activity log', () => {
+    it('lists records with the held filter and the log filter', async () => {
+        const record = { id: 'e1', ref: 'r1', action: 'file.opened', held: true };
+        routes({ 'GET /teams/t-1/audit/log': { items: [record], cursor: 'c-2' } });
+        await expect(teams.listActivityLog('t-1', { cursor: null, held: true, category: 'file', limit: 50 }))
+            .resolves.toEqual({ items: [record], cursor: 'c-2' });
+        expect(call().query).toEqual({ held: true, category: 'file', limit: 50, cursor: null });
+    });
+
+    it('sends the filter with every page of a plain list', async () => {
+        routes({
+            'GET /teams/t-1/audit/log': ({ query }) => (query.cursor
+                ? { items: [{ ref: 'r2' }] }
+                : { items: [{ ref: 'r1' }], cursor: 'c-2' }),
+        });
+        await expect(teams.listActivityLog('t-1', { held: false })).resolves.toEqual([{ ref: 'r1' }, { ref: 'r2' }]);
+        expect(mockReq.mock.calls.every(([, , , opts]) => opts.query.held === false)).toBe(true);
+    });
+
+    it('refuses a bad filter or an offset', async () => {
+        for ( const options of [{ held: 'yes' }, { since: 'now' }, { offset: 5 }] )
+            expect(() => teams.listActivityLog('t-1', options)).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('reads and changes the settings', async () => {
+        const settings = { retentionDays: 180, standingHold: false, holdsAvailable: true };
+        routes({
+            'GET /teams/t-1/audit/settings': settings,
+            'PUT /teams/t-1/audit/settings': { ...settings, standingHold: false, pastRetention: 12 },
+        });
+        await expect(teams.getAuditSettings('t-1')).resolves.toEqual(settings);
+        await expect(teams.setAuditSettings('t-1', { standingHold: false }))
+            .resolves.toMatchObject({ pastRetention: 12 });
+        expect(call(1).body).toEqual({ retentionDays: undefined, standingHold: false });
+    });
+
+    it('checks the settings before sending', async () => {
+        for ( const change of [{}, { retentionDays: 29 }, { retentionDays: 3651 }, { retentionDays: 90.5 }, { standingHold: 'on' }, { export: {} }] )
+            await expect(teams.setAuditSettings('t-1', change)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+        routes({ 'PUT /teams/t-1/audit/settings': {} });
+        await teams.setAuditSettings('t-1', { retentionDays: 30 });
+        await teams.setAuditSettings('t-1', { retentionDays: 3650 });
+        expect(mockReq).toHaveBeenCalledTimes(2);
+    });
+});
+
 describe('binding', () => {
     it('keeps `this` when a method is destructured off the module', async () => {
         routes({ 'GET /teams': { items: [TEAM_ROW] }, 'POST /teams': TEAM_ROW });

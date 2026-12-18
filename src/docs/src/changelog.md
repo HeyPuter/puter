@@ -4,6 +4,8 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 17, 2026
 
+- Added [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/), and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/). [`getAppConfig()`](/Teams/getAppConfig/) resolves to `{ config, setByOwner }`, which says whether the team's owner saved the config.
+- Deprecated [`puter.teams.getAppData()`](/Teams/getAppData/), [`puter.teams.setAppData()`](/Teams/setAppData/), and [`puter.teams.deleteAppData()`](/Teams/deleteAppData/). Use the `AppConfig` methods, which work on the same record. The old methods return what they did before.
 - Added the `ifVersion` option and the `version` field to [`puter.teams.listDirectory()`](/Teams/listDirectory/). A page carries the directory's `version`, a hint that grows when the list may have changed, and a call with `ifVersion` resolves to `{ unchanged: true, version }` without the list while the version is the same. Apps that keep a copy should still read the whole list now and then; see [Watch for changes](/Teams/listDirectory/#watch-for-changes).
 
 ## December 16, 2026

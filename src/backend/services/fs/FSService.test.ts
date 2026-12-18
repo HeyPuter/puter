@@ -4694,7 +4694,7 @@ describe('FSService mkdir, touch, rename and shortcuts', () => {
         const probeSpy = vi
             .spyOn(store, 'getEntryByPath')
             .mockImplementation(async (candidate, options) => {
-                if (candidate === path && !options?.useTryHardRead) return null;
+                if (candidate === path && !options?.primary) return null;
                 return originalRead.call(store, candidate, options);
             });
 
@@ -5874,7 +5874,7 @@ describe('FSService move', () => {
         const probeSpy = vi
             .spyOn(store, 'getEntryByPath')
             .mockImplementation(async (candidate, options) => {
-                if (candidate === targetPath && !options?.useTryHardRead)
+                if (candidate === targetPath && !options?.primary)
                     return null;
                 return originalRead.call(store, candidate, options);
             });

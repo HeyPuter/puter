@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
+    benchServerConfig,
     DISTRIBUTED_LATENCY_MS,
     instrumentClientIo,
     profileIo,
     type IoInstrumentation,
 } from './benchUtil.js';
 import type { PuterServer } from './server.js';
+import { setupPuterTestEnv, type PuterTestEnv } from './testUtil.js';
 
 const fakeClients = () => {
     const db = {
@@ -155,5 +157,38 @@ describe('instrumentClientIo', () => {
         io!.begin();
         await clients.db.read();
         expect(await io!.end()).toEqual([]);
+    });
+});
+
+describe('benchServerConfig', () => {
+    let env: PuterTestEnv;
+    beforeAll(async () => {
+        env = await setupPuterTestEnv(benchServerConfig());
+    });
+    afterAll(async () => {
+        await env?.shutdown();
+    });
+
+    it('leaves buffered usage to settle, past the default flush interval', async () => {
+        const metering = env.server.services.metering;
+        const actor = {
+            user: {
+                id: 990_001,
+                uuid: 'bench-flush-user',
+                username: 'bench-flush-user',
+                email: 'bench-flush@test.com',
+            },
+        } as Parameters<typeof metering.bufferIncrementUsages>[0];
+        metering.bufferIncrementUsages(actor, [
+            { usageType: 'egress:bytes', usageAmount: 100, costOverride: 5 },
+        ]);
+
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        const waited = await metering.getActorCurrentMonthUsageDetails(actor);
+        expect(waited.usage.total ?? 0).toBe(0);
+
+        await metering.flushBufferedUsages();
+        const settled = await metering.getActorCurrentMonthUsageDetails(actor);
+        expect(settled.usage.total).toBe(5);
     });
 });
