@@ -44,9 +44,17 @@ export interface BatchEntry {
 
 export interface BatchWriteOptions {
     /**
-     * Send the whole transaction as one request where the engine supports it
-     * (MySQL): fewer round trips, and locks are held only while the server
-     * runs the batch. Each entry must be a single statement. Off by default.
+     * A hint to send the whole transaction as one request where the engine
+     * supports it (MySQL): fewer round trips, and locks are held only while the
+     * server runs the batch. Off by default.
+     *
+     * A batch qualifies when every entry is one INSERT, UPDATE or DELETE with
+     * no comments, no double-quoted text, no `?` inside quotes or backticks,
+     * one `?` per value and no `undefined` value, and the session's sql_mode
+     * keeps backslash escapes and backtick-only identifiers. Any other batch
+     * runs as it would without the option; an entry holding several statements
+     * is refused. The combined request must fit the server's packet limit
+     * (`max_allowed_packet`).
      */
     singleRoundTrip?: boolean;
 }
