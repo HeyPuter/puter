@@ -27,7 +27,7 @@ import { DatabaseClientFactory } from './index.js';
 import { SqliteDatabaseClient } from './SqliteDatabaseClient.js';
 
 /** Highest schema version the migration table can reach. */
-const CURRENT_SCHEMA_VERSION = 103;
+const CURRENT_SCHEMA_VERSION = 104;
 
 /**
  * These suites migrate real files on disk. Idle they finish in well under a
@@ -691,6 +691,25 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         }
     });
 
+    it('adds the team directory version and app-manage switch from 0108, both 0', async () => {
+        const uid = 'team-0108';
+        const [owner] = (await client.read(
+            'SELECT MIN(`id`) AS id FROM `user`',
+        )) as { id: number }[];
+        await client.write(
+            'INSERT INTO `group` (`uid`, `owner_user_id`, `kind`, `extra`, `metadata`) ' +
+                'VALUES (?, ?, ?, ?, ?)',
+            [uid, owner.id, 'team', '{}', '{}'],
+        );
+        await expect(
+            client.read(
+                'SELECT `directory_version`, `apps_manage_enabled` FROM `group` WHERE `uid` = ?',
+                [uid],
+            ),
+        ).resolves.toEqual([{ directory_version: 0, apps_manage_enabled: 0 }]);
+        await client.write('DELETE FROM `group` WHERE `uid` = ?', [uid]);
+    });
+
     it('fills a share row missing its entry owner from 0103, invites left alone', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-share-owner-'));
         const path = join(dir, 'puter.sqlite');
@@ -729,6 +748,12 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
             );
             await before.write('ALTER TABLE `jct_user_group` DROP COLUMN `role`');
             await before.write('ALTER TABLE `group` DROP COLUMN `seat_cap`');
+            await before.write(
+                'ALTER TABLE `group` DROP COLUMN `directory_version`',
+            );
+            await before.write(
+                'ALTER TABLE `group` DROP COLUMN `apps_manage_enabled`',
+            );
             await before.write('PRAGMA user_version = 98');
             before.onServerShutdown();
 
@@ -1172,6 +1197,29 @@ describe('SqliteDatabaseClient — query interface', () => {
         await expect(
             client.read('SELECT `name` FROM `widget` ORDER BY `id`'),
         ).resolves.toEqual([{ name: 'one' }, { name: 'two' }]);
+    });
+
+    it('answers a batch write with each statement`s result', async () => {
+        await client.write('INSERT INTO `widget` (`name`) VALUES (?)', ['a']);
+        const results = await client.batchWrite([
+            {
+                statement: 'UPDATE `widget` SET `name` = ? WHERE `name` = ?',
+                values: ['b', 'a'],
+            },
+            {
+                statement: 'DELETE FROM `widget` WHERE `name` = ?',
+                values: ['missing'],
+            },
+        ]);
+        expect(
+            results.map(({ affectedRows, anyRowsAffected }) => ({
+                affectedRows,
+                anyRowsAffected,
+            })),
+        ).toEqual([
+            { affectedRows: 1, anyRowsAffected: true },
+            { affectedRows: 0, anyRowsAffected: false },
+        ]);
     });
 
     it('rolls the whole batch back when one statement fails', async () => {

@@ -480,6 +480,26 @@ export default suite('teams', needsTeams({
             });
         }),
 
+    'listDirectory with ifVersion answers unchanged at the current version': async (t) =>
+        asOther(t, async () => {
+            const { teams } = t.puter;
+            const team = await makeTeam(t, 'version');
+            // Switching the directory on is itself a change.
+            await teams.update(team.uid, { directoryEnabled: true });
+            const page = await teams.listDirectory(team.uid, { cursor: null });
+            t.assert.ok(page.version > 0, 'the version should have grown');
+            t.assert.deepEqual(
+                await teams.listDirectory(team.uid, { ifVersion: page.version }),
+                { unchanged: true, version: page.version },
+            );
+
+            const older = await teams.listDirectory(team.uid, { ifVersion: page.version - 1 });
+            t.assert.ok(!('unchanged' in older), 'an older version should return a page');
+            const { items, version } = older as { items: Array<{ role: string }>; version: number };
+            t.assert.equal(version, page.version);
+            t.assert.equal(items[0]?.role, 'owner');
+        }),
+
     'another user cannot read a team they do not belong to': async (t) => {
         const team = await makeTeam(t, 'isolation');
         const resp = await fetch(`${t.env.apiOrigin}/teams/${team.uid}`, {

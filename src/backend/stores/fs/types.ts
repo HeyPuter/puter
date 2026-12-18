@@ -74,6 +74,12 @@ export interface ReadEntriesByPathsOptions {
     useTryHardRead?: boolean;
     skipCache?: boolean;
     /**
+     * Reads the primary alone, past the cache. For a caller the primary has
+     * just refused for a row it holds, such as a unique-key violation: a
+     * lagging replica can still answer with a row the primary has removed.
+     */
+    primary?: boolean;
+    /**
      * Opt-out of the user-namespace check applied by
      * `getEntriesByPathsForUser`. Default `false` — paths must live under
      * `/<username>/...` for the supplied userId, otherwise the entry is dropped

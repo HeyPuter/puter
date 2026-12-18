@@ -2785,6 +2785,7 @@ describe('PermissionStore', () => {
                     entries: { statement: string; values: unknown[] }[],
                 ) {
                     this.batches.push(entries);
+                    return [];
                 }
             }
             const db = new MysqlRows();
