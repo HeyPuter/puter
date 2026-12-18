@@ -782,6 +782,43 @@ describe('UserStore batched and uncached lookups', () => {
         });
     });
 
+    it('announces every write that names a username, once each', async () => {
+        const user = await makeUser();
+        const renamed = `${user.username}-2`;
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        try {
+            await server.stores.user.update(user.id, {
+                username: user.username,
+            });
+            await server.stores.user.update(user.id, { username: renamed });
+            await server.stores.user.update(user.id, { free_storage: 1 });
+            expect(
+                emit.mock.calls.filter(([e]) => e === 'user.username-changed'),
+            ).toEqual([
+                [
+                    'user.username-changed',
+                    {
+                        user_id: user.id,
+                        old_username: user.username,
+                        new_username: user.username,
+                    },
+                    {},
+                ],
+                [
+                    'user.username-changed',
+                    {
+                        user_id: user.id,
+                        old_username: user.username,
+                        new_username: renamed,
+                    },
+                    {},
+                ],
+            ]);
+        } finally {
+            emit.mockRestore();
+        }
+    });
+
     describe('guarded moderation flags', () => {
         it('claims a suspension once, over a replaceable one only, and announces it', async () => {
             const user = await makeUser();

@@ -68,6 +68,22 @@
  */
 
 /**
+ * A page of `Teams.listDirectory()`. `version` is a non-negative integer within
+ * `Number.MAX_SAFE_INTEGER`, a hint that grows when the directory may have
+ * changed; it is absent from a server that doesn't keep one.
+ *
+ * @typedef {import('../../lib/types.js').ListPage<TeamDirectoryEntry> & { version?: number }} TeamDirectoryPage
+ */
+
+/**
+ * What `Teams.listDirectory()` resolves to when `ifVersion` is the directory's current version.
+ *
+ * @typedef {Object} TeamDirectoryUnchanged
+ * @property {true} unchanged The directory hasn't changed since `ifVersion`.
+ * @property {number} version The directory's current version.
+ */
+
+/**
  * @typedef {Object} TeamMember
  * @property {string} username The member's Puter username.
  * @property {boolean} [orgOwned] Whether the team provisioned and pays for this account, as opposed
@@ -98,6 +114,15 @@
  * @typedef {Object} TemporaryCredential
  * @property {string} username The account the credential is for.
  * @property {string} temporaryPassword The password the member signs in with once, then must change.
+ */
+
+/**
+ * What `Teams.getAppConfig()` and `Teams.setAppConfig()` resolve to.
+ *
+ * @typedef {Object} TeamAppConfig
+ * @property {Record<string, unknown> | null} config The object last saved with `Teams.setAppConfig()`, or `null` if there is none.
+ * @property {boolean} setByOwner Whether the team's current owner saved `config`, or saved the same object again
+ * after an admin did. `false` when there is no config.
  */
 
 /**
@@ -185,6 +210,82 @@
  * @property {string} action Lowercase words joined by dots or underscores, at most 64 characters, such as `board.opened`.
  * @property {{ type: string, id?: string | null, name?: string | null } | null} [target] What it was done to.
  * @property {Record<string, unknown> | null} [details] At most 4096 bytes of JSON.
+ */
+
+/**
+ * What narrows a team's activity log. `since` and `until` are epoch milliseconds.
+ *
+ * @typedef {Object} TeamActivityFilter
+ * @property {'team' | 'auth' | 'file' | 'share' | 'app' | 'usage'} [category]
+ * @property {string} [action] One action, such as `file.opened`.
+ * @property {string} [app] An app uid.
+ * @property {string} [username] What that account did.
+ * @property {string} [targetId] What it was done to.
+ * @property {number} [since] Records at or after this time.
+ * @property {number} [until] Records before this time.
+ */
+
+/**
+ * One record in a team's activity log.
+ *
+ * @typedef {Object} TeamActivityRecord
+ * @property {string} id
+ * @property {string} ref Names the record to `placeAuditHold()` and `releaseAuditHold()`. Opaque.
+ * @property {number} createdAt When it happened, in epoch milliseconds.
+ * @property {string} category
+ * @property {string} action
+ * @property {string} source `platform`, `app` or `import`.
+ * @property {string | null} username Who did it.
+ * @property {string | null} targetUsername The account it was done to.
+ * @property {{ type: string, id: string | null, name: string | null } | null} target
+ * @property {{ uid: string, name: string | null } | null} app
+ * @property {string | null} ip
+ * @property {string | null} userAgent
+ * @property {Record<string, unknown> | null} details
+ * @property {boolean} held Whether the record is on hold.
+ */
+
+/**
+ * Which records a hold or release is for: records by `ref`, the records a
+ * filter matches, or every record.
+ *
+ * @typedef {{ refs: string[] } | { filter: TeamActivityFilter } | { all: true }} TeamHoldScope
+ */
+
+/**
+ * @typedef {Object} TeamHoldResult
+ * @property {number} held Records newly put on hold. Records already held are not counted.
+ * @property {string} [cursor] Present when more records remain. Pass it as `cursor` to carry on.
+ */
+
+/**
+ * @typedef {Object} TeamReleaseResult
+ * @property {number} released Records released.
+ * @property {number} pastRetention How many of those the next purge deletes.
+ * @property {string} [cursor] Present when more records remain. Pass it as `cursor` to carry on.
+ */
+
+/**
+ * The settings of a team's activity log.
+ *
+ * @typedef {Object} TeamAuditSettings
+ * @property {boolean} recordsActivity False when only the team's own actions are recorded.
+ * @property {number} retentionDays How long records are kept, from 30 to 3650.
+ * @property {boolean} holdsAvailable Whether holds can be used on this server.
+ * @property {boolean} standingHold Whether every record is kept and the purge is paused.
+ * @property {number | null} standingHoldSince When the standing hold began, in epoch milliseconds.
+ * @property {boolean} exportAvailable Whether SIEM export can be used on this server.
+ */
+
+/**
+ * @typedef {Object} TeamAuditSettingsChange
+ * @property {number} [retentionDays] A whole number from 30 to 3650.
+ * @property {boolean} [standingHold] Keep every record, and pause the purge.
+ */
+
+/**
+ * @typedef {TeamAuditSettings & { pastRetention?: number }} TeamAuditSettingsResult
+ * `pastRetention` is set when the standing hold is turned off: the records the next purge deletes.
  */
 
 export {};

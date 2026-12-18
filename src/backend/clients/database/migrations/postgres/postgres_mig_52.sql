@@ -15,9 +15,6 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Whether apps the deployment allows may manage the team's members, acting
--- for its owner or an admin. Off until the team's owner turns it on.
-ALTER TABLE `group` ADD COLUMN `apps_manage_enabled` INTEGER NOT NULL DEFAULT 0;
-
--- The app a membership change was made through, when one was.
-ALTER TABLE `audit_team_membership` ADD COLUMN `app_uid` TEXT DEFAULT NULL;
+-- Mirrors SQLite migration 0109: the app a membership change was made
+-- through. Idempotent, as files are replayed.
+ALTER TABLE audit_team_membership ADD COLUMN IF NOT EXISTS app_uid varchar(64) DEFAULT NULL;

@@ -154,6 +154,13 @@ const ORPHAN_AGE_MS = 30_000;
 /** Long enough that a counter for the current month can never expire. */
 const BUFFER_TTL_MS = 40 * 24 * 60 * 60 * 1000;
 
+/**
+ * How long a cached base is trusted. Only this cache's own settles update it,
+ * and the cache is regional, so another region's writes reach a read here once
+ * the base expires and is seeded again from the store.
+ */
+export const BASE_TTL_MS = 60_000;
+
 /** Cache reads per call or counter writes per cycle in flight at once. */
 const BUFFER_IO_CONCURRENCY = 20;
 
@@ -199,13 +206,23 @@ export const bucketTag = (key: string): string =>
 
 const deltaKey = (tag: string, key: string): string =>
     `meter:d:{${tag}}:${key}`;
-const baseKey = (tag: string, key: string): string => `meter:b:{${tag}}:${key}`;
+const baseKey = (tag: string, key: string): string =>
+    `meter:base:{${tag}}:${key}`;
 /**
  * Which settle a counter's base came from — see `seqKey`. Kept beside the base
  * rather than in it, so the base holds amounts and nothing else: a bookkeeping
  * field inside it would read back as a counter path of its own.
  */
 const baseSeqKey = (tag: string, key: string): string =>
+    `meter:baseq:{${tag}}:${key}`;
+/**
+ * Where a node on the earlier key names keeps its base and sequence. A settle
+ * drops them, so that node seeds from the store instead of reading a base this
+ * settle didn't update.
+ */
+const legacyBaseKey = (tag: string, key: string): string =>
+    `meter:b:{${tag}}:${key}`;
+const legacyBaseSeqKey = (tag: string, key: string): string =>
     `meter:bq:{${tag}}:${key}`;
 /**
  * Hands out the ordering token a settle carries, one sequence per bucket.
@@ -700,7 +717,7 @@ if replace then
     redis.call('PEXPIRE', KEYS[1], ARGV[2])
     redis.call('SET', KEYS[6], ARGV[3], 'PX', ARGV[2])
 end
-redis.call('DEL', KEYS[2])
+redis.call('DEL', KEYS[2], KEYS[8], KEYS[9])
 redis.call('HDEL', KEYS[3], ARGV[1])
 if redis.call('HGET', KEYS[7], ARGV[4]) == ARGV[1] then
     redis.call('HDEL', KEYS[7], ARGV[4])
@@ -930,10 +947,13 @@ export class MeteringBufferStore extends PuterStore {
         try {
             const snapshot = await this.#buffer(input);
             buffered = true;
-            const total =
-                Object.keys(snapshot.base).length > 0
-                    ? addAmounts(snapshot.base, snapshot.delta)
-                    : await this.#seedBase(input.key, snapshot);
+            let total: FlatAmounts;
+            if (Object.keys(snapshot.base).length > 0) {
+                total = addAmounts(snapshot.base, snapshot.delta);
+            } else {
+                const seeded = await this.#seedBase(input.key, snapshot);
+                total = addAmounts(seeded.persisted, seeded.buffered);
+            }
             return { res: unflattenAmounts(total), exact: false };
         } catch (e) {
             // A counter that decides whether someone may spend is never worth
@@ -1340,7 +1360,7 @@ export class MeteringBufferStore extends PuterStore {
             lua: INTENT_SCRIPT,
         });
         client.defineCommand('meterSettle', {
-            numberOfKeys: 7,
+            numberOfKeys: 9,
             lua: SETTLE_SCRIPT,
         });
         client.defineCommand('meterRetire', {
@@ -1409,18 +1429,21 @@ export class MeteringBufferStore extends PuterStore {
 
     /**
      * The base mirrors what the KV store holds, so a counter the cache has not
-     * seen yet — a new month, or one whose entry has since gone — has to be
-     * fetched once. From the first flush onward the base is maintained from
-     * what the KV store returns, and increments are served from the cache
-     * alone. A counter with nothing stored against it yet seeds nothing, so it
-     * keeps reading for that first cycle; reads are the cheap direction and it
-     * is over within seconds.
+     * seen yet — a new month, or one whose base has expired — has to be fetched
+     * once. Until it expires the base is maintained from what the KV store
+     * returns, and increments are served from the cache alone. A counter with
+     * nothing stored against it yet seeds nothing, so it keeps reading for that
+     * first cycle; reads are the cheap direction and it is over within
+     * seconds.
      *
-     * Returns the counter's total as of `snapshot`, the increment's own view of
-     * the buffer: the store is read in order with it, or a flush landing in
-     * between would be counted from both.
+     * Returns what the store holds and what is still buffered as of `snapshot`,
+     * the caller's own view of the buffer: the store is read in order with it,
+     * or a flush landing in between would be counted from both.
      */
-    async #seedBase(key: string, snapshot: BufferedRead): Promise<FlatAmounts> {
+    async #seedBase(
+        key: string,
+        snapshot: BufferedRead,
+    ): Promise<{ persisted: FlatAmounts; buffered: FlatAmounts }> {
         const [{ stored, buffered, seedToken }] =
             await this.#readStoreAndBuffer(key, [snapshot]);
         const persisted = flattenAmounts(stored);
@@ -1429,12 +1452,12 @@ export class MeteringBufferStore extends PuterStore {
             await this.#redis.meterSeed(
                 baseKey(tag, key),
                 tokenKey(tag),
-                String(BUFFER_TTL_MS),
+                String(BASE_TTL_MS),
                 seedToken,
                 ...toScriptArgs(persisted),
             );
         }
-        return addAmounts(persisted, buffered);
+        return { persisted, buffered };
     }
 
     // -- Internals: reads ---------------------------------------------
@@ -1461,10 +1484,10 @@ export class MeteringBufferStore extends PuterStore {
         const snapshot = await this.#readBuffered(key);
         const { delta, base } = snapshot;
         if (Object.keys(base).length > 0) return mergedOrNull(base, delta);
-        const [{ stored, buffered }] = await this.#readStoreAndBuffer(key, [
-            snapshot,
-        ]);
-        return mergedOrNull(flattenAmounts(stored), buffered);
+        // Seeded, or every read of a counter this node never increments would
+        // reach the store.
+        const { persisted, buffered } = await this.#seedBase(key, snapshot);
+        return mergedOrNull(persisted, buffered);
     }
 
     /**
@@ -1561,8 +1584,10 @@ export class MeteringBufferStore extends PuterStore {
 
     #scheduleFlush(): void {
         if (this.#stopped) return;
+        const configured = this.config.meteringBufferFlushMs;
         const delay =
-            FLUSH_INTERVAL_MS + (Math.random() * 2 - 1) * FLUSH_JITTER_MS;
+            (configured && configured > 0 ? configured : FLUSH_INTERVAL_MS) +
+            (Math.random() * 2 - 1) * FLUSH_JITTER_MS;
         this.#flushTimer = setTimeout(() => {
             this.flushCycle()
                 .catch((e) => {
@@ -1979,8 +2004,10 @@ export class MeteringBufferStore extends PuterStore {
             trackedKey(tag),
             baseSeqKey(tag, key),
             claimedKey(tag),
+            legacyBaseKey(tag, key),
+            legacyBaseSeqKey(tag, key),
             nonce,
-            String(BUFFER_TTL_MS),
+            String(BASE_TTL_MS),
             String(seq),
             key,
             ...toScriptArgs(flat),

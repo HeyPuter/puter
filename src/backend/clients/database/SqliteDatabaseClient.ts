@@ -24,7 +24,11 @@ import type { IConfig } from '../../types';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { Span } from '../../util/span.js';
 import { assertBindableParams } from './bindableParams.js';
-import { AbstractDatabaseClient, type WriteResult } from './DatabaseClient';
+import {
+    AbstractDatabaseClient,
+    type BatchWriteOptions,
+    type WriteResult,
+} from './DatabaseClient';
 
 const MIGRATIONS_DIR = resolve(__dirname, './migrations/sqlite');
 const STATEMENT_CACHE_SIZE = 1000;
@@ -143,7 +147,8 @@ const AVAILABLE_MIGRATIONS: [number, string[]][] = [
     [100, ['0105_sessions_kind_debug_app.sql']],
     [101, ['0106_background_tasks.sql']],
     [102, ['0107_team-roles-and-seat-cap.sql']],
-    [103, ['0108_team-apps-manage.sql']],
+    [103, ['0108_team-directory-version.sql']],
+    [104, ['0109_team-membership-audit-app.sql']],
 ];
 
 export class SqliteDatabaseClient extends AbstractDatabaseClient {
@@ -216,10 +221,15 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
         query: string,
         params: unknown[] = [],
     ): Promise<WriteResult> {
-        const info = this.prepare(query).run(
-            ...this.transformParams(query, params),
+        return this.#writeResult(
+            this.prepare(query).run(...this.transformParams(query, params)),
         );
+    }
 
+    #writeResult(info: {
+        changes: number;
+        lastInsertRowid: number | bigint;
+    }): WriteResult {
         return {
             insertId: info.lastInsertRowid,
             affectedRows: info.changes,
@@ -235,14 +245,18 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: { statement: string; values: unknown[] }[],
-    ): Promise<void> {
-        this.db.transaction(() => {
-            for (const { statement, values } of entries) {
-                this.prepare(statement).run(
-                    ...this.transformParams(statement, values),
-                );
-            }
-        })();
+        // One local transaction already: nothing to save.
+        _options: BatchWriteOptions = {},
+    ): Promise<WriteResult[]> {
+        return this.db.transaction(() =>
+            entries.map(({ statement, values }) =>
+                this.#writeResult(
+                    this.prepare(statement).run(
+                        ...this.transformParams(statement, values),
+                    ),
+                ),
+            ),
+        )();
     }
 
     // ------------------------------------------------------------------

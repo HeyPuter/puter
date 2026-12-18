@@ -443,12 +443,13 @@ export default suite('teams', needsTeams({
         );
     },
 
-    'an app reads roles from the directory and keeps data for the team': async (t) =>
+    'an app reads roles from the directory and keeps config for the team': async (t) =>
         asOther(t, async (runAsApp) => {
             const { teams } = t.puter;
             const team = await makeTeam(t, 'app');
             await teams.update(team.uid, { directoryEnabled: true });
             t.assert.equal(await codeOf(() => teams.getAppData(team.uid)), 'forbidden');
+            t.assert.equal(await codeOf(() => teams.getAppConfig(team.uid)), 'forbidden');
 
             await runAsApp(async () => {
                 const [entry] = await teams.listDirectory(team.uid);
@@ -465,6 +466,17 @@ export default suite('teams', needsTeams({
                 t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-1' });
                 await teams.deleteAppData(team.uid);
                 t.assert.equal(await teams.getAppData(team.uid), null);
+
+                const none = { config: null, setByOwner: false };
+                t.assert.deepEqual(await teams.getAppConfig(team.uid), none);
+                const saved = { config: { workspaceId: 'ws-2' }, setByOwner: true };
+                t.assert.deepEqual(await teams.setAppConfig(team.uid, { workspaceId: 'ws-2' }), saved);
+                t.assert.deepEqual(await teams.getAppConfig(team.uid), saved);
+                // One record under both names.
+                t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-2' });
+                t.assert.equal(await codeOf(() => teams.setAppConfig(team.uid, ['a'] as never)), 'invalid_request');
+                await teams.deleteAppConfig(team.uid);
+                t.assert.deepEqual(await teams.getAppConfig(team.uid), none);
             });
         }),
 
@@ -488,6 +500,26 @@ export default suite('teams', needsTeams({
                 );
             });
             t.assert.equal((await teams.get(team.uid)).appsManageEnabled, true);
+        }),
+
+    'listDirectory with ifVersion answers unchanged at the current version': async (t) =>
+        asOther(t, async () => {
+            const { teams } = t.puter;
+            const team = await makeTeam(t, 'version');
+            // Switching the directory on is itself a change.
+            await teams.update(team.uid, { directoryEnabled: true });
+            const page = await teams.listDirectory(team.uid, { cursor: null });
+            t.assert.ok(page.version > 0, 'the version should have grown');
+            t.assert.deepEqual(
+                await teams.listDirectory(team.uid, { ifVersion: page.version }),
+                { unchanged: true, version: page.version },
+            );
+
+            const older = await teams.listDirectory(team.uid, { ifVersion: page.version - 1 });
+            t.assert.ok(!('unchanged' in older), 'an older version should return a page');
+            const { items, version } = older as { items: Array<{ role: string }>; version: number };
+            t.assert.equal(version, page.version);
+            t.assert.equal(items[0]?.role, 'owner');
         }),
 
     'another user cannot read a team they do not belong to': async (t) => {

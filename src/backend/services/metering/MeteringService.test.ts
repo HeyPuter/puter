@@ -2678,7 +2678,7 @@ describe('MeteringService', () => {
             // take even though there is nothing to write.
             const key = `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${new Date().toISOString().slice(0, 7)}`;
             await server.clients.redis.hset(
-                `meter:b:{${bucketTag(key)}}:${key}`,
+                `meter:base:{${bucketTag(key)}}:${key}`,
                 'total',
                 '999999',
             );

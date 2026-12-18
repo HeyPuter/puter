@@ -15,8 +15,7 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Mirrors SQLite migration 0108: whether allowed apps may manage a team's
--- members, and the app a membership change was made through. Idempotent, as
--- files are replayed.
+-- Mirrors SQLite migration 0108: a team's directory version, and whether apps
+-- may manage its people. Idempotent, as files are replayed.
+ALTER TABLE "group" ADD COLUMN IF NOT EXISTS directory_version bigint NOT NULL DEFAULT 0;
 ALTER TABLE "group" ADD COLUMN IF NOT EXISTS apps_manage_enabled smallint NOT NULL DEFAULT 0;
-ALTER TABLE audit_team_membership ADD COLUMN IF NOT EXISTS app_uid varchar(64) DEFAULT NULL;
