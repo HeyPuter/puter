@@ -488,24 +488,8 @@ describe('app data', () => {
     });
 
     it('is null where the app keeps nothing', async () => {
-        routes({ 'GET /teams/t-1/app-data': { data: null, setByOwner: false } });
+        routes({ 'GET /teams/t-1/app-data': { data: null } });
         await expect(teams.getAppData('t-1')).resolves.toBeNull();
-    });
-
-    it('says whether the owner saved it with `includeSetByOwner`', async () => {
-        const data = { orgId: 'o-1' };
-        routes({ 'GET /teams/t-1/app-data': { data, setByOwner: true } });
-        await expect(teams.getAppData('t-1')).resolves.toEqual(data);
-        await expect(teams.getAppData('t-1', { includeSetByOwner: false })).resolves.toEqual(data);
-        await expect(teams.getAppData('t-1', { includeSetByOwner: true })).resolves.toEqual({ data, setByOwner: true });
-    });
-
-    it('reads a missing flag as not the owner`s', async () => {
-        routes({ 'GET /teams/t-1/app-data': { data: { orgId: 'o-1' } } });
-        await expect(teams.getAppData('t-1', { includeSetByOwner: true })).resolves.toEqual({
-            data: { orgId: 'o-1' },
-            setByOwner: false,
-        });
     });
 
     it.each([undefined, null, 'text', 3, ['a']])('refuses to set %j without making a request', async (data) => {
@@ -517,6 +501,53 @@ describe('app data', () => {
         for ( const run of [() => teams.getAppData(''), () => teams.setAppData('', {}), () => teams.deleteAppData('')] )
             await expect(run()).rejects.toMatchObject({ code: 'invalid_request' });
         expect(mockReq).not.toHaveBeenCalled();
+    });
+});
+
+describe('app config', () => {
+    it('reads, replaces and deletes the config of a team', async () => {
+        const config = { orgId: 'o-1' };
+        routes({
+            'GET /teams/t-1/app-config': { config, setByOwner: true },
+            'PUT /teams/t-1/app-config': { config, setByOwner: false },
+            'DELETE /teams/t-1/app-config': { config: null, setByOwner: false },
+        });
+        await expect(teams.getAppConfig('t-1')).resolves.toEqual({ config, setByOwner: true });
+        await expect(teams.setAppConfig('t-1', config)).resolves.toEqual({ config, setByOwner: false });
+        await expect(teams.deleteAppConfig('t-1')).resolves.toBeUndefined();
+        expect(call(1).body).toEqual({ config });
+        expect(call(2).body).toBeUndefined();
+    });
+
+    it('is an envelope with a null config where the app keeps nothing', async () => {
+        routes({ 'GET /teams/t-1/app-config': { config: null, setByOwner: false } });
+        await expect(teams.getAppConfig('t-1')).resolves.toEqual({ config: null, setByOwner: false });
+    });
+
+    it('reads a missing or non-boolean flag as not the owner`s', async () => {
+        routes({ 'GET /teams/t-1/app-config': { config: { setByOwner: true }, setByOwner: 'yes' } });
+        await expect(teams.getAppConfig('t-1')).resolves.toEqual({
+            config: { setByOwner: true },
+            setByOwner: false,
+        });
+    });
+
+    it.each([undefined, null, 'text', 3, true, ['a']])('refuses to set %j without making a request', async (config) => {
+        await expect(teams.setAppConfig('t-1', config)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('needs a team', async () => {
+        for ( const run of [() => teams.getAppConfig(''), () => teams.setAppConfig('', {}), () => teams.deleteAppConfig('')] )
+            await expect(run()).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('leaves getAppData returning the bare record, whatever else it is passed', async () => {
+        const data = { data: { workspaceId: 'w' }, setByOwner: true };
+        routes({ 'GET /teams/t-1/app-data': { data } });
+        await expect(teams.getAppData('t-1', { includeSetByOwner: true })).resolves.toEqual(data);
+        expect(teams.getAppData.length).toBe(1);
     });
 });
 

@@ -75,6 +75,7 @@ When the allowance and purchased credits are both spent, calls that cost credit 
 The reserve covers these calls:
 
 - The key-value methods [`get()`](/KV/get/), [`set()`](/KV/set/), [`update()`](/KV/update/), [`add()`](/KV/add/), [`incr()`](/KV/incr/), [`decr()`](/KV/decr/), [`expire()`](/KV/expire/) and [`expireAt()`](/KV/expireAt/), and [`list()`](/KV/list/) when it returns values or a total. While the reserve lasts, [`remove()`](/KV/remove/) resolves to the updated value. The methods [`del()`](/KV/del/), [`remove()`](/KV/remove/), [`flush()`](/KV/flush/) and a keys-only [`list()`](/KV/list/) need no credit at all.
+- [`puter.teams.getAppConfig()`](/Teams/getAppConfig/) and [`puter.teams.setAppConfig()`](/Teams/setAppConfig/). [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/) needs no credit at all.
 - Reading, writing and copying files with [`puter.fs.read()`](/FS/read/), [`puter.fs.write()`](/FS/write/), [`puter.fs.upload()`](/FS/upload/) and [`puter.fs.copy()`](/FS/copy/), signing file URLs, and reading a file through a URL from [`puter.fs.getReadURL()`](/FS/getReadURL/).
 
 Only these calls spend the reserve. Other usage, such as a hosted site's traffic or AI calls, never draws on it.
@@ -741,9 +742,18 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | Seats per team, free owner                 | 3 |
 | Seats per team, paid owner                 | Set by the owner's plan; 40 if the plan sets none |
 | Member password resets                     | 20/day |
-| Data one app keeps for a team              | 8 KB |
+| App config reads                           | 30/min |
+| App config changes                         | 10/min, 100/day |
+| Config one app keeps for a team            | 8 KB |
 
-The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. The app config budgets are per user across every team and app, and [`getAppData()`](/Teams/getAppData/), [`setAppData()`](/Teams/setAppData/) and [`deleteAppData()`](/Teams/deleteAppData/) spend them too.
+
+| App config call              | Cost                       | Charged to |
+| ---------------------------- | -------------------------- | ---------- |
+| A read                       | 50 µ¢ ($0.50 per million)  | The user reading |
+| A save or a delete           | 250 µ¢ ($2.50 per million) | The user saving or deleting |
+
+A read costs the same whether or not it's served from cache. A save that changes nothing is charged too. A refused call isn't charged.
 
 - **Seats.** A seat is a Puter account the team creates and its owner pays for. Over the seat limit, provisioning fails with `seat_limit_reached`; over the team limit, creation fails with `team_limit_reached`. Both errors include the limit in `fields.limit`.
 - **Seat plan.** A seat on a team with no paid tier is on the `org_seat_free` plan, which gets **half** the free allowance and the free rate limits. A seat on a paid team tier gets that tier. A seat beyond the owner's current seat limit is on `org_seat_over_cap`, which has no allowance: only purchased credit can be spent.

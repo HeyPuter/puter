@@ -96,12 +96,12 @@
  */
 
 /**
- * What `Teams.getAppData()` resolves to with `includeSetByOwner: true`.
+ * What `Teams.getAppConfig()` and `Teams.setAppConfig()` resolve to.
  *
- * @typedef {Object} TeamAppData
- * @property {Record<string, unknown> | null} data The object last saved with `Teams.setAppData()`, or `null` if there is none.
- * @property {boolean} setByOwner Whether the team's current owner saved `data`, or saved the same object again
- * after an admin did. `false` when there is no data.
+ * @typedef {Object} TeamAppConfig
+ * @property {Record<string, unknown> | null} config The object last saved with `Teams.setAppConfig()`, or `null` if there is none.
+ * @property {boolean} setByOwner Whether the team's current owner saved `config`, or saved the same object again
+ * after an admin did. `false` when there is no config.
  */
 
 /**

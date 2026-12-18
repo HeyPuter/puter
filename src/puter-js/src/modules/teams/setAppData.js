@@ -5,6 +5,7 @@ import { req, requireSegment } from './lib/req.js';
  * Replaces everything the calling app keeps for a team, up to 8 KB of JSON.
  * The user must be the team's owner or an admin. Every member can read it.
  *
+ * @deprecated Use `setAppConfig()`, which reads and writes the same record.
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
  * @param {Record<string, unknown>} data

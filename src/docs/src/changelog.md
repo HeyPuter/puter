@@ -4,7 +4,8 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 17, 2026
 
-- Added the `includeSetByOwner` option to [`puter.teams.getAppData()`](/Teams/getAppData/). It resolves to `{ data, setByOwner }`, which tells whether the team's owner saved the data.
+- Added [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/), and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/). [`getAppConfig()`](/Teams/getAppConfig/) resolves to `{ config, setByOwner }`, which says whether the team's owner saved the config.
+- Deprecated [`puter.teams.getAppData()`](/Teams/getAppData/), [`puter.teams.setAppData()`](/Teams/setAppData/), and [`puter.teams.deleteAppData()`](/Teams/deleteAppData/). Use the `AppConfig` methods, which work on the same record. The old methods return what they did before.
 
 ## December 16, 2026
 
