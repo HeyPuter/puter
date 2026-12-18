@@ -465,6 +465,24 @@ export type EventMap = {
         code: string | null;
         trail_id: string | undefined;
     };
+    /**
+     * Which sign-in an email domain's addresses use, asked before a form shows
+     * its password fields, via `emitAndWait` with a short deadline. A listener
+     * sees only the domain, so the answer can't depend on whether an account
+     * exists. One that throws or leaves `sso` malformed counts as no answer.
+     */
+    'puter.signin.options': {
+        /** The part of the address after its last `@`, lower-cased. */
+        domain: string;
+        sso: {
+            /** The provider's id, as the provider listing gives it. */
+            provider: string;
+            /** The provider's name, for display. */
+            label: string;
+            /** False when a password works for the domain too. */
+            required: boolean;
+        } | null;
+    };
     /** After a sign-in's session exists, signups included. */
     'puter.signin': {
         user_id: number;
