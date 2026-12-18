@@ -722,20 +722,32 @@ export function buildPublicHostRedirect(
     }
 }
 
-/** Redirect URL when private access is denied — lands on the app-center listing. */
+/** The app whose listing a visitor without access to a private app is sent to. */
+export const APP_CENTER_APP_NAME = 'app-center';
+
+/**
+ * Redirect URL when private access is denied: the app's listing in App Center,
+ * at `appCenterUrl` (App Center's `index_url`), or the main page without one.
+ */
 export function buildAppCenterFallback(
     app: AppLike,
     config: PrivateHostingConfig,
+    appCenterUrl: string | null | undefined,
 ): string {
-    if (!config.domain) return '/';
+    const home = config.domain ? `https://${config.domain}/` : '/';
+    if (!appCenterUrl) return home;
+    let url: URL;
+    try {
+        url = new URL(appCenterUrl);
+    } catch {
+        return home;
+    }
     const appName =
         typeof app?.name === 'string' && app.name.trim()
             ? app.name.trim()
             : null;
-    if (!appName) {
-        return `https://${config.domain}/app/app-center/?item=${encodeURIComponent(app?.uid ?? '')}`;
-    }
-    return `https://${config.domain}/app/app-center/?item=${encodeURIComponent(appName)}`;
+    url.searchParams.set('item', appName ?? app?.uid ?? '');
+    return url.toString();
 }
 
 // -- Login bootstrap HTML --------------------------------------------

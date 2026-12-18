@@ -45,11 +45,6 @@ describe('get_oidc_return_to', () => {
         expect(at('/dashboard')).toBe('/dashboard');
     });
 
-    it('returns app landings, normalizing a trailing slash', () => {
-        expect(at('/app/editor')).toBe('/app/editor');
-        expect(at('/app/editor/')).toBe('/app/editor');
-    });
-
     it('carries a share link so the item survives the round trip', () => {
         expect(at('/', share_search(shared_path('Report.pdf')))).toBe(
             `/${share_search(shared_path('Report.pdf'))}`,
@@ -87,6 +82,7 @@ describe('get_oidc_return_to', () => {
         expect(at('/')).toBe(null);
         expect(at('/settings')).toBe(null);
         expect(at('/action/login')).toBe(null);
+        expect(at('/app/editor')).toBe(null);
         expect(at('/app/editor/extra')).toBe(null);
         expect(at('/desktop')).toBe(null);
         expect(at('/desktop/app/editor')).toBe(null);
@@ -124,7 +120,6 @@ describe('provider second-factor return context', () => {
 
     it.each([
         'https://puter.test/dashboard?action=login&embedded_in_popup=true&msg_id=1',
-        'https://puter.test/app/editor?action=login&embedded_in_popup=true&msg_id=1',
         'https://puter.test/action/login',
     ])('keeps a sign-in page the backend returns to: %s', retryUrl => {
         const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
@@ -141,7 +136,7 @@ describe('provider second-factor return context', () => {
 
     it.each([
         'https://puter.test/auth/oidc/google/start?flow=login&action=login&embedded_in_popup=true',
-        'https://puter.test/app/editor/extra?action=login',
+        'https://puter.test/app/editor?action=login',
         'https://puter.test/desktop?action=login',
     ])('refuses a same-origin target that is not a sign-in page: %s', retryUrl => {
         const { result } = bootAt(`https://puter.test/action/oidc-2fa#${new URLSearchParams({ token: 'challenge', retryUrl })}`);
@@ -153,11 +148,11 @@ describe('provider second-factor return context', () => {
         expect(result.retryUrl).toBe('/action/login');
     });
 
-    it('keeps ordinary app URL fragments intact', () => {
-        const { result, location, replaced } = bootAt('https://puter.test/app/editor#document=123');
+    it('keeps ordinary URL fragments intact', () => {
+        const { result, location, replaced } = bootAt('https://puter.test/dashboard#files');
         expect(result).toBeNull();
         expect(replaced).toBe(false);
-        expect(location.href).toContain('#document=123');
+        expect(location.href).toContain('#files');
     });
 
     it('returns to ordinary login when a challenge link has no retry context', () => {

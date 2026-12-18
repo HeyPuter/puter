@@ -36,7 +36,7 @@ import { embedFrameAncestors } from './HomepageController.js';
 // redis) and re-registers HomepageController's inline lambda routes
 // onto a fresh PuterRouter so each handler is reachable. Tests
 // exercise the live PuterHomepageService (it renders the shell HTML
-// to res.send) and the real AppStore for /app/:name.
+// to res.send).
 
 let server: PuterServer;
 let router: PuterRouter;
@@ -90,10 +90,11 @@ const makeReq = (init: {
     hostname?: string;
     protocol?: string;
     originalUrl?: string;
+    query?: Record<string, unknown>;
 }): Request => {
     return {
         body: {},
-        query: {},
+        query: init.query ?? {},
         headers: {},
         params: init.params ?? {},
         path: init.path ?? '/',
@@ -302,192 +303,61 @@ describe('HomepageController shell routes', () => {
 
 // ── /app/:name ──────────────────────────────────────────────────────
 
-describe('HomepageController GET /app/:name', () => {
-    it('returns 404 (still renders the shell) when the app is unknown', async () => {
-        const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/app/:name',
-            makeReq({
-                params: { name: 'no-such-app' },
-                path: '/app/no-such-app',
-            }),
-            res,
-        );
-        expect(captured.statusCode).toBe(404);
-        // The shell still renders so the client router can take over.
-        expect(typeof captured.body).toBe('string');
-        expect(String(captured.body)).toMatch(/<!DOCTYPE html>/i);
-    });
-
-    it('renders the shell with the app row in scope when the app exists', async () => {
-        const { userId } = await makeUser();
-        const name = `app-${Math.random().toString(36).slice(2, 10)}`;
-        await server.stores.app.create(
-            {
-                name,
-                title: 'Cool App',
-                description: 'a real app row',
-                index_url: `https://example.com/${name}/`,
-                approved_for_listing: 1,
-            },
-            { ownerUserId: userId },
-        );
-
-        const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/app/:name',
-            makeReq({ params: { name }, path: `/app/${name}` }),
-            res,
-        );
-
-        expect(captured.statusCode).toBe(200);
-        // Shell payload is HTML; the app's title appears in the page meta.
-        const html = String(captured.body);
-        expect(html).toMatch(/<!DOCTYPE html>/i);
-        expect(html).toContain('Cool App');
-    });
-
-    it('caps description, og:description and twitter:description at 150 chars', async () => {
-        const { userId } = await makeUser();
-        const name = `long-${Math.random().toString(36).slice(2, 10)}`;
-        const longDescription =
-            'This drawing app has brushes, layers, filters and more. '.repeat(
-                8,
+describe.each(['/app/:name', '/desktop/app/:name'])(
+    'HomepageController GET %s',
+    (route) => {
+        it('returns 404 without rendering the shell, even for an app that exists', async () => {
+            const { userId } = await makeUser();
+            const name = `pub-${Math.random().toString(36).slice(2, 10)}`;
+            await server.stores.app.create(
+                {
+                    name,
+                    title: 'Public App',
+                    index_url: `https://${name}.example.com/`,
+                },
+                { ownerUserId: userId },
             );
-        await server.stores.app.create(
-            {
-                name,
-                title: 'Wordy App',
-                description: longDescription,
-                index_url: `https://example.com/${name}/`,
-            },
-            { ownerUserId: userId },
-        );
 
-        const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/app/:name',
-            makeReq({ params: { name }, path: `/app/${name}` }),
-            res,
-        );
-
-        const html = String(captured.body);
-        for (const tag of [
-            'name="description"',
-            'property="og:description"',
-            'name="twitter:description"',
-        ]) {
-            const match = new RegExp(`${tag} content="([^"]*)"`).exec(html);
-            expect(match, `no ${tag} tag`).toBeTruthy();
-            const content = match![1];
-            expect(content.length).toBeLessThanOrEqual(150);
-            expect(content.endsWith('…')).toBe(true);
-            // Cut at a word boundary, not mid-word.
-            expect(longDescription).toContain(content.slice(0, -1));
-        }
-    });
-
-    it('does not leak a private app index_url or owner id to an anonymous visitor', async () => {
-        const { userId } = await makeUser();
-        const name = `priv-${Math.random().toString(36).slice(2, 10)}`;
-        const secretUrl = `https://secret-${name}.example.com/`;
-        // `is_private` is a READ_ONLY_COLUMN, so it can't be set through the
-        // store's create/update allow-list — insert the private row directly.
-        await server.clients.db.write(
-            `INSERT INTO \`apps\` (\`uid\`, \`name\`, \`title\`, \`description\`, \`index_url\`, \`owner_user_id\`, \`is_private\`)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [
-                `app-${uuidv4()}`,
-                name,
-                'Private App',
-                'a private app row',
-                secretUrl,
-                userId,
-                1,
-            ],
-        );
-
-        const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/app/:name',
-            makeReq({ params: { name }, path: `/app/${name}` }),
-            res,
-        );
-
-        expect(captured.statusCode).toBe(200);
-        const html = String(captured.body);
-        // Public meta (title) is fine to render...
-        expect(html).toContain('Private App');
-        // ...but the private hosting URL and owner id must be redacted.
-        expect(html).not.toContain(secretUrl);
-        expect(html).not.toContain('owner_user_id');
-    });
-
-    it('redirects /desktop/app/:name to /app/:name, keeping the query', async () => {
-        const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/desktop/app/:name',
-            makeReq({
-                params: { name: 'editor' },
-                path: '/desktop/app/editor',
-                originalUrl: '/desktop/app/editor?file=%2Falice%2Fa.txt&x=1',
-            }),
-            res,
-        );
-        expect(captured.statusCode).toBe(302);
-        expect(captured.location).toBe('/app/editor?file=%2Falice%2Fa.txt&x=1');
-        expect(captured.body).toBeUndefined();
-    });
-
-    it('omits index_url even for a public app — the shell is not the launch authority', async () => {
-        const { userId } = await makeUser();
-        const name = `pub-${Math.random().toString(36).slice(2, 10)}`;
-        const indexUrl = `https://public-${name}.example.com/`;
-        await server.stores.app.create(
-            { name, title: 'Public App', index_url: indexUrl },
-            { ownerUserId: userId },
-        );
-
-        const { res, captured } = makeRes();
-        await callRoute(
-            'get',
-            '/app/:name',
-            makeReq({ params: { name }, path: `/app/${name}` }),
-            res,
-        );
-
-        expect(captured.statusCode).toBe(200);
-        const html = String(captured.body);
-        expect(html).toContain('Public App');
-        // The GUI re-reads the app through the driver before launching, which
-        // is where the entitlement gate and hosted-backing guard run. Baking
-        // a launch URL into server-rendered HTML buys nothing and costs the
-        // lookups those guards require.
-        expect(html).not.toContain(indexUrl);
-    });
-});
-
-// -- app landing rate limit --
-
-describe('HomepageController app landing rate limit', () => {
-    it('rate-limits /app/:name per network', () => {
-        const route = router.routes.find(
-            (r) => r.method === 'get' && r.path === '/app/:name',
-        );
-        if (!route) throw new Error('No GET /app/:name route');
-        expect(route.options.rateLimit).toEqual({
-            scope: 'app-landing',
-            limit: 600,
-            window: 60_000,
-            key: 'ip',
+            const { res, captured } = makeRes();
+            await expect(
+                callRoute('get', route, makeReq({ params: { name } }), res),
+            ).rejects.toMatchObject({ statusCode: 404 });
+            expect(captured.body).toBeUndefined();
         });
-    });
-});
+
+        it('redirects a link that names a file to the dashboard', async () => {
+            const { res, captured } = makeRes();
+            await callRoute(
+                'get',
+                route,
+                makeReq({
+                    params: { name: 'editor' },
+                    query: { file: '/alice/a b.txt', x: '1' },
+                }),
+                res,
+            );
+            expect(captured.statusCode).toBe(302);
+            expect(captured.location).toBe(
+                '/dashboard?file=%2Falice%2Fa%20b.txt',
+            );
+            expect(captured.body).toBeUndefined();
+        });
+
+        it('returns 404 for a file parameter that is not one string', async () => {
+            for (const file of ['', ['a', 'b'], { a: 'b' }]) {
+                const { res } = makeRes();
+                await expect(
+                    callRoute(
+                        'get',
+                        route,
+                        makeReq({ params: { name: 'editor' }, query: { file } }),
+                        res,
+                    ),
+                ).rejects.toMatchObject({ statusCode: 404 });
+            }
+        });
+    },
+);
 
 // ── /show/* ─────────────────────────────────────────────────────────
 

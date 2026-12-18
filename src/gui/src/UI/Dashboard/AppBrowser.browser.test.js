@@ -98,7 +98,7 @@ beforeAll(async () => {
         res.json({ token: `token-for-${req.body.app_uid}` });
     });
     app.post('/rao', (_req, res) => res.json({}));
-    app.get('/app/:name', (_req, res) => res.send('<title>Opened app</title>'));
+    app.get('/', (_req, res) => res.send('<title>Dashboard</title>'));
     // An app's own page, which signs in with the token the embed hands it.
     app.get('/index', (_req, res) => res.send(`<title>App</title>
         <script>window.PUTER_ORIGIN = '${origin}'; window.PUTER_API_ORIGIN = '${origin}';</script>
@@ -223,7 +223,7 @@ describe('embedded app browser', () => {
         }
     });
 
-    it('opens the desktop landing, cut off from the embed, for an app it can\'t launch itself', async () => {
+    it('opens the dashboard, cut off from the embed, for an app it can\'t launch itself', async () => {
         const context = await browser.newContext({ storageState: {
             cookies: [], origins: [{ origin, localStorage: [{ name: 'auth_token_v2', value: sessionToken }] }],
         } });
@@ -237,7 +237,7 @@ describe('embedded app browser', () => {
             const popupPromise = context.waitForEvent('page');
             await page.locator('.myapps-tile').click();
             const popup = await popupPromise;
-            await popup.waitForURL(`${origin}/app/app-104`);
+            await popup.waitForURL(`${origin}/`);
             expect(await popup.evaluate(() => window.opener)).toBeNull();
         } finally {
             appRead = previousRead;
@@ -288,7 +288,7 @@ describe('embedded app browser', () => {
             popupPromise = context.waitForEvent('page');
             await frame.locator('[data-app-name="editor"]').click();
             popup = await popupPromise;
-            await popup.waitForURL(`${origin}/app/editor`);
+            await popup.waitForURL(`${origin}/`);
             expect(requests.some(req => ['/auth/get-user-app-token', '/rao'].includes(req.path))).toBe(false);
             expect(errors).toEqual([]);
         } finally {

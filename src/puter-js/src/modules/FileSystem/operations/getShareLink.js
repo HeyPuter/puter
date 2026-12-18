@@ -18,9 +18,9 @@ import stat from './stat.js';
 
 /**
  * Builds the link that shows a file on Puter, selected in Files:
- * `<origin>/app/<appName>?file=<uid>`. `item` is a path (relative paths
- * resolve against the app's root directory) or a uid; `appName` defaults to
- * the calling app.
+ * `<origin>/dashboard?file=<uid>`. `item` is a path (relative paths resolve
+ * against the app's root directory) or a uid. `appName` has no effect; it
+ * keeps its place so the callbacks after it stay where callers pass them.
  *
  * The link grants nothing by itself. Whoever follows it must already be able
  * to reach the file: as its owner, as someone it was shared with, or as
@@ -48,14 +48,6 @@ const getShareLinkImpl = async function (...args) {
         return fail({ message: 'getShareLink() needs a path or a uid.', code: 'field_missing' });
     }
 
-    const appName = options.appName ?? this.puter.appName;
-    if ( typeof appName !== 'string' || appName === '' ) {
-        return fail({
-            message: 'getShareLink() needs the name of the app to open the file with; pass `appName`.',
-            code: 'app_name_required',
-        });
-    }
-
     let entry;
     try {
         entry = await stat.call(this, uid !== undefined ? { uid } : { path });
@@ -65,13 +57,13 @@ const getShareLinkImpl = async function (...args) {
     }
     if ( entry.is_dir ) {
         return fail({
-            message: 'getShareLink() needs a file; a directory cannot be opened with an app.',
+            message: 'getShareLink() needs a file, not a directory.',
             code: 'not_a_file',
         });
     }
 
     const origin = String(this.puter.defaultGUIOrigin).replace(/\/+$/, '');
-    const link = `${origin}/app/${encodeURIComponent(appName)}?file=${encodeURIComponent(entry.uid)}`;
+    const link = `${origin}/dashboard?file=${encodeURIComponent(entry.uid)}`;
     if ( typeof options.success === 'function' ) options.success(link);
     return link;
 };

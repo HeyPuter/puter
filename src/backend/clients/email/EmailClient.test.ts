@@ -399,7 +399,7 @@ describe('EmailClient — template rendering', () => {
             sender_email: null,
             app_title: "Bob's App & Games",
             app_name: 'bobs-app',
-            app_link: 'https://puter.example/app/bobs-app',
+            app_link: 'https://bobs-app.example/',
             message: 'hi',
         });
 
@@ -441,6 +441,33 @@ describe('EmailClient — template rendering', () => {
         });
 
         expect(html).toContain('<blockquote></blockquote>');
+    });
+
+    it('links an app only when given its address', async () => {
+        const client = startClient();
+        let html = '';
+        vi.spyOn(client, 'sendRaw').mockImplementation(async (options) => {
+            html = options.html ?? '';
+            return null;
+        });
+
+        await client.send('dev@example.test', 'approved-for-listing', {
+            app_name: 'demo',
+            app_title: 'Demo',
+            app_url: 'https://demo.example/',
+        });
+        expect(html).toContain('<a href="https://demo.example/">Demo</a>');
+        expect(html).toContain(
+            'gain traction: <a href="https://demo.example/">https://demo.example/</a>',
+        );
+
+        await client.send('dev@example.test', 'approved-for-listing', {
+            app_name: 'demo',
+            app_title: 'Demo',
+        });
+        expect(html).toContain('Demo is now approved');
+        expect(html).not.toContain('/app/demo');
+        expect(html).not.toContain('gain traction:');
     });
 });
 

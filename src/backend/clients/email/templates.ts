@@ -224,10 +224,10 @@ export const EMAIL_TEMPLATES = {
         html: `
 <p>Hi there,</p>
 <p>
-Exciting news! <a href="https://puter.com/app/{{app_name}}">{{app_title}}</a> is now approved and live on <a href="https://puter.com/app/app-center" target="_blank">Puter App Center</a>. It's now ready for users worldwide to discover and enjoy.
+Exciting news! {{#if app_url}}<a href="{{app_url}}">{{app_title}}</a>{{else}}{{app_title}}{{/if}} is now approved and live on Puter App Center. It's now ready for users worldwide to discover and enjoy.
 </p>
 <p>
-<strong>Next Step</strong>: As your app begins to gain traction with more users, we will conduct periodic reviews to assess its performance and user engagement. Once your app meets our criteria, we'll invite you to our Incentive Program. This exclusive program will allow you to earn revenue each time users open your app. So, keep an eye out for updates and stay tuned for this exciting opportunity! Make sure to share your app with your fans, friends and family to help it gain traction: <a href="https://puter.com/app/{{app_name}}">https://puter.com/app/{{app_name}}</a>
+<strong>Next Step</strong>: As your app begins to gain traction with more users, we will conduct periodic reviews to assess its performance and user engagement. Once your app meets our criteria, we'll invite you to our Incentive Program. This exclusive program will allow you to earn revenue each time users open your app. So, keep an eye out for updates and stay tuned for this exciting opportunity! Make sure to share your app with your fans, friends and family to help it gain traction{{#if app_url}}: <a href="{{app_url}}">{{app_url}}</a>{{/if}}
 </p>
 
 <p>Best,<br />
@@ -240,7 +240,7 @@ The Puter Team
         html: `
 <p>Hi{{#if owner_username}} {{owner_username}}{{/if}},</p>
 <p>
-Thanks for submitting <a href="https://puter.com/app/{{app_name}}">{{app_title}}</a> for the Puter App Center. We reviewed your listing and have rejected it for the following reason(s):
+Thanks for submitting {{#if app_url}}<a href="{{app_url}}">{{app_title}}</a>{{else}}{{app_title}}{{/if}} for the Puter App Center. We reviewed your listing and have rejected it for the following reason(s):
 </p>
 <blockquote>{{{nl2br reason}}}</blockquote>
 <p>
@@ -256,7 +256,7 @@ The Puter Team
         html: `
 <p>Hi{{#if owner_username}} {{owner_username}}{{/if}},</p>
 <p>
-Please update <a href="https://puter.com/app/{{app_name}}">{{app_title}}</a>.
+Please update {{#if app_url}}<a href="{{app_url}}">{{app_title}}</a>{{else}}{{app_title}}{{/if}}.
 </p>
 <p><strong>Requested updates:</strong></p>
 <blockquote>{{nl2br message}}</blockquote>
@@ -270,13 +270,13 @@ The Puter Team
         html: `
 <p>Hi{{#if owner_username}} {{owner_username}}{{/if}},</p>
 <p>
-<strong>{{sender_username}}</strong>{{#if sender_email}} (<a href="mailto:{{sender_email}}">{{sender_email}}</a>){{/if}} sent feedback about <a href="{{app_link}}">{{app_title}}</a>:
+<strong>{{sender_username}}</strong>{{#if sender_email}} (<a href="mailto:{{sender_email}}">{{sender_email}}</a>){{/if}} sent feedback about {{#if app_link}}<a href="{{app_link}}">{{app_title}}</a>{{else}}{{app_title}}{{/if}}:
 </p>
 <blockquote>{{{nl2br message}}}</blockquote>
 {{#if sender_email}}<p>Just reply to this email to respond to them directly.</p>{{/if}}
 <p>
 You're receiving this because feedback is enabled for
-<a href="{{app_link}}">{{app_title}}</a> — manage it in the
+{{#if app_link}}<a href="{{app_link}}">{{app_title}}</a>{{else}}{{app_title}}{{/if}} — manage it in the
 <a href="{{dev_center_link}}">Dev Center</a> under your app's settings.
 </p>
 <p>Best,<br />

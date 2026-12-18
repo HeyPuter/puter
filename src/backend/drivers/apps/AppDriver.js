@@ -32,6 +32,7 @@ import {
     validateIconDataUrl,
 } from '../../util/appIcon.js';
 import { isOriginBootstrapApp, toAppReadView } from '../../util/appView.js';
+import { BUILTIN_APPS_HOST } from '../../util/appOwnUrl.js';
 import { awaitLater } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
 import { isGodmodeApp } from '../../util/godmodeApps.js';
@@ -101,12 +102,6 @@ const INDEX_URL_UNIQUENESS_EXEMPTION_CANDIDATES = [
 // URL through.
 const NEW_APP_PLACEHOLDER_INDEX_URL =
     'https://console.puter.com/coming-soon.html';
-
-// Sentinel host for builtin apps. The GUI rewrites index_urls on this
-// host to `<gui origin>/builtin/<name>` (see launchApp.js), so rows
-// carrying it are reserved for migration-seeded builtins — a user app
-// claiming it would load its code same-origin with the desktop.
-const BUILTIN_APPS_HOST = 'builtins.namespaces.puter.com';
 
 const systemHostError = () =>
     new HttpError(400, '`index_url` cannot point at a Puter system host', {
@@ -763,7 +758,8 @@ export class AppDriver extends PuterDriver {
      * loading from the GUI host would execute third-party code same-origin with
      * the desktop — a full sandbox escape. The API host is reserved for the
      * same reason, and the builtin sentinel host is rewritten by the GUI to
-     * `<gui origin>/builtin/…` (see BUILTIN_APPS_HOST above). A subdomain an
+     * `<gui origin>/builtin/…` (see BUILTIN_APPS_HOST), so a user app claiming
+     * it would load its code same-origin with the desktop. A subdomain an
      * extension has claimed is a system host too. Host comparison (rather than
      * full origin) deliberately also catches scheme/port variants of these
      * hosts.

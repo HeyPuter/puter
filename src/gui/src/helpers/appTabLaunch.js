@@ -88,7 +88,7 @@ export const offerAppTabLaunch = ({ appInstanceID, tab, origin, token, item }) =
     });
 };
 
-/** Apps that only open inside the desktop, at the GUI's `/app/<name>`. */
+/** Apps that only open inside the dashboard, in a window. */
 const needsDesktop = app => app.index_url?.startsWith(BUILTIN_PREFIX)
     || app.godmode === true || app.godmode === 1
     || app.privateAccess?.hasAccess === false;
@@ -146,7 +146,7 @@ export const launchAppInTab = async ({ name, tab, guiOrigin, apiOrigin, authToke
 /**
  * Where a visitor without a session opens an app: the same URL a signed-in
  * launch uses, with no token on offer, so the app signs in on its own. Apps
- * that need the desktop get null, for the caller's `/app/<name>` link.
+ * that only open inside the dashboard get null.
  *
  * @param {object} options
  * @param {{ name: string, uuid?: string, uid?: string, index_url?: string | null, godmode?: boolean }} options.app

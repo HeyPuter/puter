@@ -235,10 +235,16 @@ describe('buildAppCenterFallback', () => {
         protocol: 'http',
     } as unknown as IConfig);
 
-    it('encodes the app name into the app-center query string', () => {
-        const url = buildAppCenterFallback({ name: 'cool app & co' }, cfg);
+    const appCenterUrl = 'https://app-center.puter.localhost';
+
+    it('names the app in the query of App Center\'s own URL', () => {
+        const url = buildAppCenterFallback(
+            { name: 'cool app & co' },
+            cfg,
+            appCenterUrl,
+        );
         expect(url).toBe(
-            'https://puter.localhost/app/app-center/?item=cool%20app%20%26%20co',
+            'https://app-center.puter.localhost/?item=cool+app+%26+co',
         );
     });
 
@@ -246,15 +252,32 @@ describe('buildAppCenterFallback', () => {
         const url = buildAppCenterFallback(
             { name: '   ', uid: 'app-1234' },
             cfg,
+            appCenterUrl,
         );
-        expect(url).toBe(
-            'https://puter.localhost/app/app-center/?item=app-1234',
-        );
+        expect(url).toBe('https://app-center.puter.localhost/?item=app-1234');
+    });
+
+    it('keeps the path and query App Center\'s URL already has', () => {
+        expect(
+            buildAppCenterFallback(
+                { name: 'x' },
+                cfg,
+                'https://apps.puter.localhost/store/?ref=gate',
+            ),
+        ).toBe('https://apps.puter.localhost/store/?ref=gate&item=x');
+    });
+
+    it('lands on the main page when App Center has no usable URL', () => {
+        for (const missing of [null, undefined, '', 'not a url']) {
+            expect(buildAppCenterFallback({ name: 'x' }, cfg, missing)).toBe(
+                'https://puter.localhost/',
+            );
+        }
     });
 
     it("returns '/' when no main domain is configured", () => {
         const empty = { ...cfg, domain: null };
-        expect(buildAppCenterFallback({ name: 'x' }, empty)).toBe('/');
+        expect(buildAppCenterFallback({ name: 'x' }, empty, null)).toBe('/');
     });
 });
 

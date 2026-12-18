@@ -393,14 +393,14 @@ describe('OIDCController GET /auth/oidc/:provider/start', () => {
         expect(decoded).toMatchObject({ referrer: 'http://ref.test' });
     });
 
-    it('bakes a whitelisted return_to (/app/<name>) into the state redirect_uri', async () => {
+    it('bakes a whitelisted return_to (/dashboard) into the state redirect_uri', async () => {
         const { res, captured } = makeRes();
         await callRoute(
             'get',
             '/auth/oidc/:provider/start',
             makeReq({
                 params: { provider: 'custom' },
-                query: { return_to: '/app/my-App_2' },
+                query: { return_to: '/dashboard' },
             }),
             res,
         );
@@ -408,13 +408,12 @@ describe('OIDCController GET /auth/oidc/:provider/start', () => {
             'state',
         );
         const decoded = oidc().verifyState(state!);
-        expect(String(decoded?.redirect_uri)).toBe(
-            `${TEST_ORIGIN}/app/my-App_2`,
-        );
+        expect(String(decoded?.redirect_uri)).toBe(`${TEST_ORIGIN}/dashboard`);
     });
 
     it('ignores a non-whitelisted return_to', async () => {
         const bad_values = [
+            '/app/my-App_2',
             '/app/evil/extra',
             '/app/',
             '/app/name?x=1',
@@ -966,10 +965,10 @@ describe('OIDCController login callback', () => {
         expect(url.searchParams.get('user_uuid')).toBe(created.user!.uuid);
     });
 
-    it('redirects back to an /app/<name> landing after sign-in', async () => {
+    it('redirects back to the page the flow started from after sign-in', async () => {
         const state = oidc().signState({
             provider: 'custom',
-            redirect_uri: `${TEST_ORIGIN}/app/some-app`,
+            redirect_uri: `${TEST_ORIGIN}/dashboard`,
         });
         vi.spyOn(oidc(), 'exchangeCodeForTokens').mockResolvedValue({
             access_token: 'access',
@@ -989,10 +988,10 @@ describe('OIDCController login callback', () => {
             res,
         );
         expect(captured.cookies).toHaveLength(1);
-        expect(captured.redirectUrl).toBe(`${TEST_ORIGIN}/app/some-app`);
+        expect(captured.redirectUrl).toBe(`${TEST_ORIGIN}/dashboard`);
     });
 
-    it('keeps an /app/<name> landing in the error redirect (suspended user)', async () => {
+    it('keeps the page the flow started from in the error redirect (suspended user)', async () => {
         const sub = `sub-${Math.random().toString(36).slice(2, 8)}`;
         const email = `sus-app-${Math.random().toString(36).slice(2, 8)}@test.local`;
         const created = await runWithContext({ req: makeReq({}) }, () =>
@@ -1007,7 +1006,7 @@ describe('OIDCController login callback', () => {
 
         const state = oidc().signState({
             provider: 'custom',
-            redirect_uri: `${TEST_ORIGIN}/app/some-app`,
+            redirect_uri: `${TEST_ORIGIN}/dashboard`,
         });
         vi.spyOn(oidc(), 'exchangeCodeForTokens').mockResolvedValue({
             access_token: 'access',
@@ -1028,7 +1027,7 @@ describe('OIDCController login callback', () => {
         );
         expect(captured.redirectStatus).toBe(302);
         const url = new URL(captured.redirectUrl ?? '');
-        expect(url.pathname).toBe('/app/some-app');
+        expect(url.pathname).toBe('/dashboard');
         expect(url.searchParams.get('auth_error')).toBe('1');
         expect(url.searchParams.get('action')).toBe('login');
         expect(captured.cookies).toHaveLength(0);

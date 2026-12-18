@@ -18,6 +18,7 @@
  */
 
 import { HttpError } from '../../core/http/HttpError.js';
+import { appOwnUrl } from '../../util/appOwnUrl.js';
 import { isBlockedEmail, mayEmailNotify } from '../../util/email.js';
 import { PuterService } from '../types.js';
 
@@ -325,7 +326,10 @@ export class AppFeedbackService extends PuterService {
             return;
         }
 
-        const sender = await this.stores.user.getById(senderUserId);
+        const [sender, devCenter] = await Promise.all([
+            this.stores.user.getById(senderUserId),
+            this.stores.app.getByName('dev-center'),
+        ]);
         // Share the sender's email so the developer can respond — but only
         // when it's verified. An unverified address can be anyone's (typed at
         // signup, never proven), so using it as Reply-To would let a sender
@@ -351,11 +355,12 @@ export class AppFeedbackService extends PuterService {
                         ' ',
                     ),
                     app_name: String(app.name),
-                    app_link: `${this.config.origin}/app/${encodeURIComponent(String(app.name))}`,
-                    // The footer's "manage it" pointer — built from
-                    // config.origin like app_link so it holds on self-hosted
-                    // deployments.
-                    dev_center_link: `${this.config.origin}/app/dev-center`,
+                    // Null for a built-in app, which has no address to link.
+                    app_link: appOwnUrl(app),
+                    // A built-in Dev Center opens from the dashboard.
+                    dev_center_link:
+                        appOwnUrl(devCenter) ??
+                        `${this.config.origin}/dashboard`,
                     message,
                 },
                 {

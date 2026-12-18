@@ -27,10 +27,10 @@ import { unsubscribeTokenValid } from '../../util/unsubscribeLink.js';
 /**
  * One-off user-facing pages.
  *
- * /robots.txt — static text /sitemap.xml — docs + approved apps /unsubscribe —
- * sets `user.unsubscribed` from a signed email link (GET confirms, POST
- * applies) /confirm-email-by-token — email-link confirmation flow (distinct
- * from the POST /confirm-email JSON API used by the in-app code-entry form)
+ * /robots.txt — static text /sitemap.xml — the docs site /unsubscribe — sets
+ * `user.unsubscribed` from a signed email link (GET confirms, POST applies)
+ * /confirm-email-by-token — email-link confirmation flow (distinct from the
+ * POST /confirm-email JSON API used by the in-app code-entry form)
  *
  * All root-subdomain-only, all unauthenticated (the confirm/unsubscribe tokens
  * in the query string are the auth).
@@ -45,9 +45,6 @@ const TOKEN_LINK_LIMIT = {
     window: 60_000,
     key: 'ip' as const,
 };
-
-/** A sitemap holds at most 50,000 URLs; one goes to the docs. */
-const SITEMAP_MAX_APPS = 49_999;
 
 const protectUnsubscribeResponse = (res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -89,38 +86,15 @@ export class StaticPagesController extends PuterController {
         });
 
         // -- /sitemap.xml --------------------------------------------
-        router.get(
-            '/sitemap.xml',
-            {
-                // Unauthenticated and runs a full-table scan over approved
-                // apps on every request, with no response cache in front.
-                rateLimit: {
-                    scope: 'sitemap',
-                    limit: 10,
-                    window: 60_000,
-                    key: 'ip',
-                },
-            },
-            async (req, res) => {
-                const domain = this.config.domain ?? req.hostname;
-                const origin = `${req.protocol}://${domain}`;
-                const names = await this.stores.app.listApprovedNames({
-                    limit: SITEMAP_MAX_APPS,
-                });
-                const urls = [
-                    `<url><loc>${req.protocol}://docs.${domain}/</loc></url>`,
-                    ...names.map(
-                        (name) => `<url><loc>${origin}/app/${name}</loc></url>`,
-                    ),
-                ];
-                const body =
-                    '<?xml version="1.0" encoding="UTF-8"?>' +
-                    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
-                    urls.join('') +
-                    '</urlset>';
-                res.type('application/xml').send(body);
-            },
-        );
+        router.get('/sitemap.xml', {}, (req, res) => {
+            const domain = this.config.domain ?? req.hostname;
+            const body =
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
+                `<url><loc>${req.protocol}://docs.${domain}/</loc></url>` +
+                '</urlset>';
+            res.type('application/xml').send(body);
+        });
 
         // -- /unsubscribe --------------------------------------------
         // Mail scanners and link previews fetch GET links, so GET only asks

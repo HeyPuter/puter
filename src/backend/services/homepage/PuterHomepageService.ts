@@ -43,8 +43,6 @@ export interface PageMeta {
     company?: string;
     canonical_url?: string;
     social_media_image?: string;
-    icon?: string;
-    app?: { name?: string; [k: string]: unknown } | null;
 }
 
 /**
@@ -90,9 +88,8 @@ interface PuterGuiAddonsEvent {
  * The shell is rendered from the session cookie alone, and a browser drops that
  * cookie on quit while the GUI's localStorage token lives on. So a returning
  * user is served the anonymous markup extensions splice in - the marketing
- * homepage, an `/app/<name>` landing - and the GUI only tears it down once
- * `whoami` answers, a network round-trip after first paint. That teardown is
- * the flash.
+ * homepage - and the GUI only tears it down once `whoami` answers, a network
+ * round-trip after first paint. That teardown is the flash.
  *
  * This runs in `<head>`, before any of that markup is parsed, so a browser
  * holding a token never paints it: the rule is already in the cascade when the

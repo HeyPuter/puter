@@ -73,8 +73,8 @@ let active_flow = null;
  */
 export const authFlowOptions = (options = {}) => ({
     reload_on_success: options.reload_on_success ?? true,
-    // Stay on the page the flow started from (e.g. an /app/<name> landing);
-    // standalone auth pages go to the root dashboard.
+    // Stay on the page the flow started from; standalone auth pages go to
+    // the root dashboard.
     redirect_url: options.redirect_url === undefined ? get_auth_redirect_url() : options.redirect_url,
     referrer: options.referrer,
     send_confirmation_code: options.send_confirmation_code ?? false,

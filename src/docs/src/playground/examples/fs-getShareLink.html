@@ -7,7 +7,7 @@
             // Anyone signed in who has the link may read it (paid plans).
             await puter.fs.share('notes.txt', { anyone: true }, 'read');
 
-            const link = await puter.fs.getShareLink('notes.txt', 'editor');
+            const link = await puter.fs.getShareLink('notes.txt');
             puter.print(`Show on Puter: <a href="${link}" target="_blank">${link}</a>`);
         })()
     </script>

@@ -6,7 +6,7 @@
 <p align="center">The easiest way to publish and manage web apps.</p>
 
 <p align="center">
-    <a href="https://puter.com/app/dev-center"><strong>« LIVE DEMO »</strong></a>
+    <a href="https://dev-center.puter.com/"><strong>« LIVE DEMO »</strong></a>
     <br />
     <br />
     <a href="https://puter.com">Puter.com</a>
@@ -28,7 +28,7 @@
 
 ## Dev Center
 
-Dev Center is a Puter app that allows you to publish and manage web apps. It is built with Puter SDK and is available on [Puter.com](https://puter.com/app/dev-center) as well as [the self-hosted Puter](https://github.com/heyPuter/puter/).
+Dev Center is a Puter app that allows you to publish and manage web apps. It is built with Puter SDK and is available on [Puter.com](https://dev-center.puter.com/) as well as [the self-hosted Puter](https://github.com/heyPuter/puter/).
 
 <br>
 
