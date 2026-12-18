@@ -34,7 +34,7 @@ export function listRoute (puter, route, options, operation, extraQuery = {}) {
 
     const toPage = result => (Array.isArray(result) ? { items: result } : (result ?? { items: [] }));
     const fetchPage = pageParams => req(puter, 'GET', route, {
-        query: { limit, search, ...extraQuery, ...pageParams },
+        query: { ...extraQuery, limit, search, ...pageParams },
         operation,
     });
 
@@ -45,9 +45,9 @@ export function listRoute (puter, route, options, operation, extraQuery = {}) {
     if ( hasCursor || includeTotal !== undefined ) {
         return (async () => toPage(await req(puter, 'GET', route, {
             query: {
+                ...extraQuery,
                 limit,
                 search,
-                ...extraQuery,
                 ...(hasCursor ? { cursor } : {}),
                 ...(includeTotal !== undefined ? { includeTotal } : {}),
             },
