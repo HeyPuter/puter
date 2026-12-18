@@ -207,7 +207,7 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         await expect(insert()).rejects.toThrow(/UNIQUE/iu);
     });
 
-    it('applies the audit table and group-share columns from 0079', async () => {
+    it('applies the audit table and group-share columns from 0079, and app_uid from 0109', async () => {
         const columns = (await client.read(
             "SELECT name FROM pragma_table_info('audit_team_membership')",
         )) as { name: string }[];
@@ -221,6 +221,7 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
             'action',
             'reason',
             'created_at',
+            'app_uid',
         ]);
 
         const shareColumns = (await client.read(
