@@ -1021,6 +1021,18 @@ export class UserStore extends PuterStore {
                 {},
             );
         }
+        // Here, not in the routes: every rename passes through this write.
+        if (before && fresh && before.username !== fresh.username) {
+            this.clients.event.emit(
+                'user.username-changed',
+                {
+                    user_id: userId,
+                    old_username: before.username,
+                    new_username: fresh.username,
+                },
+                {},
+            );
+        }
         return fresh;
     }
 
