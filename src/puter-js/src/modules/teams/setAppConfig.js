@@ -14,8 +14,10 @@ import { req, requireSegment } from './lib/req.js';
  */
 export async function setAppConfig (uid, config) {
     const segment = requireSegment(uid, 'uid');
-    if ( typeof config !== 'object' || config === null || Array.isArray(config) ) {
-        throw new PuterJSError('`config` must be an object', 'invalid_request');
+    // A Map, Set, Date or class instance would be sent as `{}` and replace the config.
+    const proto = typeof config === 'object' && config !== null ? Object.getPrototypeOf(config) : undefined;
+    if ( proto !== Object.prototype && proto !== null ) {
+        throw new PuterJSError('`config` must be a plain object', 'invalid_request');
     }
     const body = /** @type {{ config?: Record<string, unknown> | null, setByOwner?: boolean }} */ (
         await req(this.puter, 'PUT', `/teams/${segment}/app-config`, {

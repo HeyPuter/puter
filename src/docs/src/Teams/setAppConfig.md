@@ -26,7 +26,7 @@ The team's `uid`, from [`puter.teams.list()`](/Teams/list/).
 
 #### `config` (Object) (required)
 
-The object to save, a JSON object of up to 8 KB.
+The object to save, a plain JSON object of up to 8 KB. A `Map`, `Set`, `Date`, or class instance is refused.
 
 ## Return value
 
@@ -43,7 +43,7 @@ A rejection carries an `Error` with a `code`:
 
 | Code | Meaning |
 | -- | -- |
-| `invalid_request` | `uid` is empty, or `config` is not an object. |
+| `invalid_request` | `uid` is empty, or `config` is not a plain object. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
 | `forbidden` | Called without an app, or with a scoped access token. |

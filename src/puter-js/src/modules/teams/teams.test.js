@@ -537,6 +537,26 @@ describe('app config', () => {
         expect(mockReq).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['a Map', new Map([['a', 1]])],
+        ['a Set', new Set([1])],
+        ['a Date', new Date(0)],
+        ['a class instance', new (class Settings { a = 1; })()],
+    ])('refuses to set %s without making a request', async (_, config) => {
+        await expect(teams.setAppConfig('t-1', config)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('sets an object made without a prototype', async () => {
+        const config = Object.assign(Object.create(null), { orgId: 'o-1' });
+        routes({ 'PUT /teams/t-1/app-config': { config: { orgId: 'o-1' }, setByOwner: true } });
+        await expect(teams.setAppConfig('t-1', config)).resolves.toEqual({
+            config: { orgId: 'o-1' },
+            setByOwner: true,
+        });
+        expect(call(0).body).toEqual({ config });
+    });
+
     it('needs a team', async () => {
         for ( const run of [() => teams.getAppConfig(''), () => teams.setAppConfig('', {}), () => teams.deleteAppConfig('')] )
             await expect(run()).rejects.toMatchObject({ code: 'invalid_request' });
