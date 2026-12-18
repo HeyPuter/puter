@@ -27,7 +27,7 @@ import { DatabaseClientFactory } from './index.js';
 import { SqliteDatabaseClient } from './SqliteDatabaseClient.js';
 
 /** Highest schema version the migration table can reach. */
-const CURRENT_SCHEMA_VERSION = 103;
+const CURRENT_SCHEMA_VERSION = 104;
 
 /**
  * These suites migrate real files on disk. Idle they finish in well under a
@@ -729,6 +729,9 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
             );
             await before.write('ALTER TABLE `jct_user_group` DROP COLUMN `role`');
             await before.write('ALTER TABLE `group` DROP COLUMN `seat_cap`');
+            await before.write(
+                'ALTER TABLE `group` DROP COLUMN `apps_manage_enabled`',
+            );
             await before.write('PRAGMA user_version = 98');
             before.onServerShutdown();
 
