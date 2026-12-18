@@ -45,6 +45,24 @@ enum Configuration {
     REPLICA,
 }
 
+const mapMysqlWriteResult = (header: unknown): WriteResult => {
+    const {
+        insertId,
+        affectedRows = 0,
+        warningStatus,
+    } = header as {
+        insertId?: number;
+        affectedRows?: number;
+        warningStatus?: number;
+    };
+    return {
+        insertId: insertId ?? 0,
+        affectedRows,
+        anyRowsAffected: affectedRows > 0,
+        warningStatus,
+    };
+};
+
 export class MySQLDatabaseClient extends AbstractDatabaseClient {
     override readonly engineName = 'mysql';
 
@@ -165,18 +183,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     ): Promise<WriteResult> {
         assertBindableParams(query, params);
         const result = await this.db.execute(query, params);
-        const header = result[0] as {
-            insertId?: number;
-            affectedRows?: number;
-            warningStatus?: number;
-        };
-        const affectedRows = header.affectedRows ?? 0;
-        return {
-            insertId: header.insertId ?? 0,
-            affectedRows,
-            anyRowsAffected: affectedRows > 0,
-            warningStatus: header.warningStatus,
-        };
+        return mapMysqlWriteResult(result[0]);
     }
 
     @Span('db.batchWrite', (entries: unknown[]) => ({
@@ -184,8 +191,8 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: { statement: string; values: unknown[] }[],
-    ): Promise<void> {
-        if (entries.length === 0) return;
+    ): Promise<WriteResult[]> {
+        if (entries.length === 0) return [];
         for (const { statement, values } of entries)
             assertBindableParams(statement, values);
         // Bypass the SQLBatcher: it coalesces queries from unrelated callers
@@ -196,10 +203,16 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         try {
             await conn.beginTransaction();
             try {
+                const results: WriteResult[] = [];
                 for (const { statement, values } of entries) {
-                    await conn.execute(statement, values as ExecuteValues);
+                    const [header] = await conn.execute(
+                        statement,
+                        values as ExecuteValues,
+                    );
+                    results.push(mapMysqlWriteResult(header));
                 }
                 await conn.commit();
+                return results;
             } catch (err) {
                 await conn.rollback().catch(() => {});
                 throw err;

@@ -351,7 +351,7 @@ describe('PostgresDatabaseClient', () => {
         );
         await client.onServerStart();
 
-        await client.batchWrite([
+        const results = await client.batchWrite([
             {
                 statement:
                     'UPDATE `user` SET `username` = ? WHERE `id` = ?',
@@ -376,6 +376,7 @@ describe('PostgresDatabaseClient', () => {
             { text: 'COMMIT', values: undefined },
         ]);
         expect(conn.released).toBe(true);
+        expect(results.map((r) => r.affectedRows)).toEqual([1, 1]);
     });
 
     it('rolls back and releases the pg connection when a batch write fails', async () => {

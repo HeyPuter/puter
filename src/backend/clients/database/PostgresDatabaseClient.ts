@@ -228,17 +228,23 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
     @Span('db.batchWrite', (entries: unknown[]) => ({
         'db.batch_size': entries.length,
     }))
-    override async batchWrite(entries: BatchEntry[]): Promise<void> {
-        if (entries.length === 0) return;
+    override async batchWrite(entries: BatchEntry[]): Promise<WriteResult[]> {
+        if (entries.length === 0) return [];
 
         const conn = await this.primaryPool.connect();
         try {
             await conn.query('BEGIN');
             try {
+                const results: WriteResult[] = [];
                 for (const { statement, values } of entries) {
-                    await this.query(conn, statement, values);
+                    results.push(
+                        mapPostgresWriteResult(
+                            await this.query(conn, statement, values),
+                        ),
+                    );
                 }
                 await conn.query('COMMIT');
+                return results;
             } catch (err) {
                 await conn.query('ROLLBACK').catch(() => {});
                 throw err;

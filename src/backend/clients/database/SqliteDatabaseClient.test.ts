@@ -1199,6 +1199,29 @@ describe('SqliteDatabaseClient — query interface', () => {
         ).resolves.toEqual([{ name: 'one' }, { name: 'two' }]);
     });
 
+    it('answers a batch write with each statement`s result', async () => {
+        await client.write('INSERT INTO `widget` (`name`) VALUES (?)', ['a']);
+        const results = await client.batchWrite([
+            {
+                statement: 'UPDATE `widget` SET `name` = ? WHERE `name` = ?',
+                values: ['b', 'a'],
+            },
+            {
+                statement: 'DELETE FROM `widget` WHERE `name` = ?',
+                values: ['missing'],
+            },
+        ]);
+        expect(
+            results.map(({ affectedRows, anyRowsAffected }) => ({
+                affectedRows,
+                anyRowsAffected,
+            })),
+        ).toEqual([
+            { affectedRows: 1, anyRowsAffected: true },
+            { affectedRows: 0, anyRowsAffected: false },
+        ]);
+    });
+
     it('rolls the whole batch back when one statement fails', async () => {
         await expect(
             client.batchWrite([

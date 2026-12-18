@@ -216,10 +216,15 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
         query: string,
         params: unknown[] = [],
     ): Promise<WriteResult> {
-        const info = this.prepare(query).run(
-            ...this.transformParams(query, params),
+        return this.#writeResult(
+            this.prepare(query).run(...this.transformParams(query, params)),
         );
+    }
 
+    #writeResult(info: {
+        changes: number;
+        lastInsertRowid: number | bigint;
+    }): WriteResult {
         return {
             insertId: info.lastInsertRowid,
             affectedRows: info.changes,
@@ -235,14 +240,16 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: { statement: string; values: unknown[] }[],
-    ): Promise<void> {
-        this.db.transaction(() => {
-            for (const { statement, values } of entries) {
-                this.prepare(statement).run(
-                    ...this.transformParams(statement, values),
-                );
-            }
-        })();
+    ): Promise<WriteResult[]> {
+        return this.db.transaction(() =>
+            entries.map(({ statement, values }) =>
+                this.#writeResult(
+                    this.prepare(statement).run(
+                        ...this.transformParams(statement, values),
+                    ),
+                ),
+            ),
+        )();
     }
 
     // ------------------------------------------------------------------

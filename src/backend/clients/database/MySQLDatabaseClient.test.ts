@@ -667,8 +667,12 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
     it('runs every statement on one connection inside a transaction', async () => {
         const client = await startClient();
         const pool = createdPools[0];
+        pool.respond = (sql) => [
+            { affectedRows: sql.startsWith('UPDATE') ? 2 : 0, insertId: 0 },
+            undefined,
+        ];
 
-        await client.batchWrite([
+        const results = await client.batchWrite([
             { statement: 'UPDATE `user` SET `x` = ?', values: [1] },
             {
                 statement: 'DELETE FROM `sessions` WHERE `uuid` = ?',
@@ -686,6 +690,15 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
         expect(conn.commit).toHaveBeenCalledTimes(1);
         expect(conn.rollback).not.toHaveBeenCalled();
         expect(conn.release).toHaveBeenCalledTimes(1);
+        expect(
+            results.map(({ affectedRows, anyRowsAffected }) => ({
+                affectedRows,
+                anyRowsAffected,
+            })),
+        ).toEqual([
+            { affectedRows: 2, anyRowsAffected: true },
+            { affectedRows: 0, anyRowsAffected: false },
+        ]);
     });
 
     it('rolls back and releases the connection when a statement fails', async () => {

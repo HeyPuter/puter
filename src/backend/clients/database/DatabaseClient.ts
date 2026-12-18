@@ -94,8 +94,11 @@ export class AbstractDatabaseClient extends PuterClient {
         throw new Error('DatabaseClient.write() not implemented');
     }
 
-    /** Execute multiple write statements in a single transaction. */
-    async batchWrite(_entries: BatchEntry[]): Promise<void> {
+    /**
+     * Execute multiple write statements in a single transaction; one result per
+     * entry.
+     */
+    async batchWrite(_entries: BatchEntry[]): Promise<WriteResult[]> {
         throw new Error('DatabaseClient.batchWrite() not implemented');
     }
 
