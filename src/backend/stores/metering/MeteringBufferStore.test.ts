@@ -38,6 +38,7 @@ import {
     type SystemKVStore,
 } from '../systemKv/SystemKVStore.ts';
 import {
+    BASE_TTL_MS,
     bucketTag,
     chunkAmounts,
     IncrNotAppliedError,
@@ -951,7 +952,7 @@ describe('MeteringBufferStore', () => {
                     // Nothing read mid-write is kept as the base.
                     expect(
                         await server.clients.redis.exists(
-                            `meter:b:{${bucketTag(key)}}:${key}`,
+                            `meter:base:{${bucketTag(key)}}:${key}`,
                         ),
                     ).toBe(0);
                 } finally {
@@ -1013,7 +1014,7 @@ describe('MeteringBufferStore', () => {
             // read, before the base from that read is laid.
             const seed = vi
                 .spyOn(redis, 'meterSeed')
-                .mockImplementation(async (...args: string[]) => {
+                .mockImplementationOnce(async (...args: string[]) => {
                     flushing = target.flushCycle();
                     await vi.waitFor(() =>
                         expect(settle.spy).toHaveBeenCalled(),
@@ -1037,6 +1038,47 @@ describe('MeteringBufferStore', () => {
                 settle.spy.mockRestore();
             }
             expect(await readTotal()).toBe(15);
+        });
+
+        it('writes an increment through when its base cannot be cached', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const redis = server.clients.redis as unknown as {
+                meterSeed: (...args: string[]) => Promise<number>;
+            };
+            const seed = vi
+                .spyOn(redis, 'meterSeed')
+                .mockRejectedValueOnce(new Error('cache unavailable'));
+            try {
+                const { res, exact } = await target.incr({
+                    key,
+                    pathAndAmountMap: { total: 5 },
+                });
+                expect(exact).toBe(true);
+                expect((res as { total: number }).total).toBe(15);
+                expect(await storedTotal(key)).toBe(15);
+            } finally {
+                seed.mockRestore();
+            }
+            await target.flushCycle();
+            expect(await storedTotal(key)).toBe(15);
+        });
+
+        it('answers a read from the store when its base cannot be cached', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const redis = server.clients.redis as unknown as {
+                meterSeed: (...args: string[]) => Promise<number>;
+            };
+            const seed = vi
+                .spyOn(redis, 'meterSeed')
+                .mockRejectedValue(new Error('cache unavailable'));
+            try {
+                expect(await readTotal()).toBe(10);
+                const { res } = await target.get({ key: [key] });
+                expect(res).toEqual([{ total: 10 }]);
+                expect(seed).toHaveBeenCalledTimes(2);
+            } finally {
+                seed.mockRestore();
+            }
         });
 
         it('reads a written-through increment once the cache is back', async () => {
@@ -1068,6 +1110,46 @@ describe('MeteringBufferStore', () => {
                 );
             } finally {
                 get.mockRestore();
+            }
+        });
+
+        it('caches what a read fetched, so a counter only read here reads the store once', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 3 } });
+            const get = vi.spyOn(kv, 'get');
+            try {
+                expect(await readTotal()).toBe(3);
+                expect(await readTotal()).toBe(3);
+                expect(get).toHaveBeenCalledTimes(1);
+            } finally {
+                get.mockRestore();
+            }
+        });
+
+        it('caches what an array read fetched for each counter', async () => {
+            const keys = [`${key}:a`, `${key}:b`];
+            await kv.incr({ key: keys[0]!, pathAndAmountMap: { total: 1 } });
+            await kv.incr({ key: keys[1]!, pathAndAmountMap: { total: 2 } });
+            const get = vi.spyOn(kv, 'get');
+            try {
+                await target.get({ key: keys });
+                const { res } = await target.get({ key: keys });
+                expect(res).toEqual([{ total: 1 }, { total: 2 }]);
+                expect(get).toHaveBeenCalledTimes(1);
+            } finally {
+                get.mockRestore();
+            }
+        });
+
+        it('reads the store again once a base cached by a read expires', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 3 } });
+            expect(await readTotal()).toBe(3);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(Date.now() + BASE_TTL_MS + 1_000);
+                await kv.incr({ key, pathAndAmountMap: { total: 4 } });
+                expect(await readTotal()).toBe(7);
+            } finally {
+                vi.useRealTimers();
             }
         });
 
@@ -1847,6 +1929,31 @@ describe('MeteringBufferStore', () => {
             ).toBe(0);
         });
 
+        it('keeps a base only briefly, so writes from another region reach reads here', async () => {
+            const tag = bucketTag(key);
+            const base = `meter:base:{${tag}}:${key}`;
+            const baseSeq = `meter:baseq:{${tag}}:${key}`;
+
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            await target.incr({ key, pathAndAmountMap: { total: 5 } });
+            const seeded = await server.clients.redis.pttl(base);
+            expect(seeded).toBeGreaterThan(0);
+            expect(seeded).toBeLessThanOrEqual(BASE_TTL_MS);
+
+            await target.flushCycle();
+            for (const slot of [base, baseSeq]) {
+                const ttl = await server.clients.redis.pttl(slot);
+                expect(ttl).toBeGreaterThan(0);
+                expect(ttl).toBeLessThanOrEqual(BASE_TTL_MS);
+            }
+
+            // Another region's settle, replicated into this region's store.
+            await kv.incr({ key, pathAndAmountMap: { total: 100 } });
+            await server.clients.redis.del(base, baseSeq);
+            const { res } = await target.get({ key });
+            expect((res as { total: number }).total).toBe(115);
+        });
+
         it('maintains the base from what the store returned', async () => {
             await target.incr({ key, pathAndAmountMap: { total: 10 } });
             await target.flushCycle();
@@ -1854,7 +1961,7 @@ describe('MeteringBufferStore', () => {
             const tag = bucketTag(key);
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${tag}}:${key}`,
+                    `meter:base:{${tag}}:${key}`,
                     'total',
                 ),
             ).toBe('10');
@@ -1865,7 +1972,7 @@ describe('MeteringBufferStore', () => {
             await target.flushCycle();
 
             const tag = bucketTag(key);
-            const base = `meter:b:{${tag}}:${key}`;
+            const base = `meter:base:{${tag}}:${key}`;
             // A claim another deployment left behind, re-driven here: its
             // amounts reach the store, so the base takes what came back.
             await server.clients.redis.hset(
@@ -1890,11 +1997,11 @@ describe('MeteringBufferStore', () => {
             await target.flushCycle();
 
             const tag = bucketTag(key);
-            const base = `meter:b:{${tag}}:${key}`;
+            const base = `meter:base:{${tag}}:${key}`;
             // Stand in for a settle that finished later: this one's view of the
             // store is the older of the two however large its total is.
             await server.clients.redis.set(
-                `meter:bq:{${tag}}:${key}`,
+                `meter:baseq:{${tag}}:${key}`,
                 '1000000000',
             );
 
@@ -1919,7 +2026,7 @@ describe('MeteringBufferStore', () => {
             const tag = bucketTag(key);
             // Stand in for a cached view that no longer matches the record.
             await server.clients.redis.hset(
-                `meter:b:{${tag}}:${key}`,
+                `meter:base:{${tag}}:${key}`,
                 'total',
                 '999',
             );
@@ -2182,7 +2289,7 @@ describe('MeteringBufferStore', () => {
             ).toEqual({});
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${tag}}:${key}`,
+                    `meter:base:{${tag}}:${key}`,
                     'total',
                 ),
             ).toBe('40');
@@ -2949,13 +3056,13 @@ describe('MeteringBufferStore', () => {
 
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${bucketTag(august)}}:${august}`,
+                    `meter:base:{${bucketTag(august)}}:${august}`,
                     'total',
                 ),
             ).toBe('10');
             expect(
                 await server.clients.redis.hget(
-                    `meter:b:{${bucketTag(september)}}:${september}`,
+                    `meter:base:{${bucketTag(september)}}:${september}`,
                     'total',
                 ),
             ).toBe('1');

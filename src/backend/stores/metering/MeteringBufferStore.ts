@@ -30,7 +30,10 @@ import {
     isRedisUnavailable,
     sendAsUndo,
 } from '../../clients/redis/commandTimeout.js';
-import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
+import {
+    runWithConcurrencyLimit,
+    runWithConcurrencyLimitSettled,
+} from '../../util/concurrency.js';
 import { PuterStore } from '../types';
 import {
     meteringRecordExpiresAt,
@@ -154,6 +157,13 @@ const ORPHAN_AGE_MS = 30_000;
 /** Long enough that a counter for the current month can never expire. */
 const BUFFER_TTL_MS = 40 * 24 * 60 * 60 * 1000;
 
+/**
+ * How long a cached base is trusted. Only this cache's own settles update it,
+ * and the cache is regional, so another region's writes reach a read here once
+ * the base expires and is seeded again from the store.
+ */
+export const BASE_TTL_MS = 60_000;
+
 /** Cache reads per call or counter writes per cycle in flight at once. */
 const BUFFER_IO_CONCURRENCY = 20;
 
@@ -199,14 +209,15 @@ export const bucketTag = (key: string): string =>
 
 const deltaKey = (tag: string, key: string): string =>
     `meter:d:{${tag}}:${key}`;
-const baseKey = (tag: string, key: string): string => `meter:b:{${tag}}:${key}`;
+const baseKey = (tag: string, key: string): string =>
+    `meter:base:{${tag}}:${key}`;
 /**
  * Which settle a counter's base came from — see `seqKey`. Kept beside the base
  * rather than in it, so the base holds amounts and nothing else: a bookkeeping
  * field inside it would read back as a counter path of its own.
  */
 const baseSeqKey = (tag: string, key: string): string =>
-    `meter:bq:{${tag}}:${key}`;
+    `meter:baseq:{${tag}}:${key}`;
 /**
  * Hands out the ordering token a settle carries, one sequence per bucket.
  *
@@ -1041,10 +1052,17 @@ export class MeteringBufferStore extends PuterStore {
                 misses.map((i) => keys[i]!),
                 misses.map((i) => snapshots[i]!),
             );
-            misses.forEach((i, idx) => {
-                const { stored, buffered } = fetched[idx]!;
-                results[i] = mergedOrNull(flattenAmounts(stored), buffered);
-            });
+            await runWithConcurrencyLimit(
+                misses,
+                BUFFER_IO_CONCURRENCY,
+                async (i, idx) => {
+                    const read = fetched[idx]!;
+                    results[i] = mergedOrNull(
+                        await this.#seedFromRead(keys[i]!, read),
+                        read.buffered,
+                    );
+                },
+            );
         }
 
         return { res: results };
@@ -1409,32 +1427,58 @@ export class MeteringBufferStore extends PuterStore {
 
     /**
      * The base mirrors what the KV store holds, so a counter the cache has not
-     * seen yet — a new month, or one whose entry has since gone — has to be
-     * fetched once. From the first flush onward the base is maintained from
-     * what the KV store returns, and increments are served from the cache
-     * alone. A counter with nothing stored against it yet seeds nothing, so it
-     * keeps reading for that first cycle; reads are the cheap direction and it
-     * is over within seconds.
+     * seen yet — a new month, or one whose base has expired — has to be fetched
+     * once. Until it expires the base is maintained from what the KV store
+     * returns, and increments are served from the cache alone. A counter with
+     * nothing stored against it yet seeds nothing, so it keeps reading for that
+     * first cycle; reads are the cheap direction and it is over within
+     * seconds.
      *
      * Returns the counter's total as of `snapshot`, the increment's own view of
      * the buffer: the store is read in order with it, or a flush landing in
      * between would be counted from both.
      */
     async #seedBase(key: string, snapshot: BufferedRead): Promise<FlatAmounts> {
-        const [{ stored, buffered, seedToken }] =
-            await this.#readStoreAndBuffer(key, [snapshot]);
+        const [read] = await this.#readStoreAndBuffer(key, [snapshot]);
+        return addAmounts(await this.#seedFrom(key, read!), read!.buffered);
+    }
+
+    /**
+     * Caches what a store read returned as the counter's base, when no write
+     * was out across it, and returns those amounts. Reads seed too, so a
+     * counter only read here costs one store read per base lifetime.
+     */
+    async #seedFrom(
+        key: string,
+        { stored, seedToken }: StoreAndBufferRead,
+    ): Promise<FlatAmounts> {
         const persisted = flattenAmounts(stored);
         if (seedToken !== null && Object.keys(persisted).length > 0) {
             const tag = bucketTag(key);
             await this.#redis.meterSeed(
                 baseKey(tag, key),
                 tokenKey(tag),
-                String(BUFFER_TTL_MS),
+                String(BASE_TTL_MS),
                 seedToken,
                 ...toScriptArgs(persisted),
             );
         }
-        return addAmounts(persisted, buffered);
+        return persisted;
+    }
+
+    /** A read's seed: one that fails only costs the next read a store read. */
+    async #seedFromRead(
+        key: string,
+        read: StoreAndBufferRead,
+    ): Promise<FlatAmounts> {
+        try {
+            return await this.#seedFrom(key, read);
+        } catch (e) {
+            console.warn(
+                `[metering] could not cache the base of ${key}: ${(e as Error).message}`,
+            );
+            return flattenAmounts(read.stored);
+        }
     }
 
     // -- Internals: reads ---------------------------------------------
@@ -1461,10 +1505,11 @@ export class MeteringBufferStore extends PuterStore {
         const snapshot = await this.#readBuffered(key);
         const { delta, base } = snapshot;
         if (Object.keys(base).length > 0) return mergedOrNull(base, delta);
-        const [{ stored, buffered }] = await this.#readStoreAndBuffer(key, [
-            snapshot,
-        ]);
-        return mergedOrNull(flattenAmounts(stored), buffered);
+        const [read] = await this.#readStoreAndBuffer(key, [snapshot]);
+        return mergedOrNull(
+            await this.#seedFromRead(key, read!),
+            read!.buffered,
+        );
     }
 
     /**
@@ -1980,7 +2025,7 @@ export class MeteringBufferStore extends PuterStore {
             baseSeqKey(tag, key),
             claimedKey(tag),
             nonce,
-            String(BUFFER_TTL_MS),
+            String(BASE_TTL_MS),
             String(seq),
             key,
             ...toScriptArgs(flat),
