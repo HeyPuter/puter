@@ -379,6 +379,34 @@ describe('PostgresDatabaseClient', () => {
         expect(results.map((r) => r.affectedRows)).toEqual([1, 1]);
     });
 
+    it('answers a multi-command batch entry with its last command', async () => {
+        const conn = new RecordingPoolClient();
+        const answers = new Map<string, unknown>([
+            [
+                'DELETE FROM "a"; DELETE FROM "b"',
+                [queryResult([], 3), queryResult([], 2)],
+            ],
+        ]);
+        const query = conn.query.bind(conn);
+        conn.query = (async (text: string, values?: unknown[]) => {
+            await query(text, values);
+            return answers.get(text) ?? queryResult([], 1);
+        }) as typeof conn.query;
+        const client = new PostgresDatabaseClient(
+            postgresConfig(),
+            () => new RecordingPool(conn),
+        );
+        await client.onServerStart();
+
+        const results = await client.batchWrite([
+            { statement: 'DELETE FROM `a`; DELETE FROM `b`', values: [] },
+            { statement: 'DELETE FROM `c` WHERE `id` = ?', values: [1] },
+        ]);
+
+        expect(results.map((r) => r.affectedRows)).toEqual([2, 1]);
+        expect(conn.calls.at(-1)?.text).toBe('COMMIT');
+    });
+
     it('rolls back and releases the pg connection when a batch write fails', async () => {
         const conn = new RecordingPoolClient('UPDATE "user"');
         const client = new PostgresDatabaseClient(

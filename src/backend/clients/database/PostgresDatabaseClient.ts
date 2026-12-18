@@ -110,7 +110,15 @@ const normalizePostgresRows = (
     });
 };
 
-export const mapPostgresWriteResult = (result: QueryResult): WriteResult => {
+/**
+ * A parameterless entry holding several commands answers one `QueryResult`
+ * per command; the last command's result stands for the entry.
+ */
+export const mapPostgresWriteResult = (
+    answer: QueryResult | QueryResult[],
+): WriteResult => {
+    const result = Array.isArray(answer) ? answer[answer.length - 1] : answer;
+    if (!result) return { insertId: 0, affectedRows: 0, anyRowsAffected: false };
     const affectedRows = result.rowCount ?? 0;
     const rowId = result.rows[0]?.id;
     const insertId =
@@ -225,6 +233,10 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
         return mapPostgresWriteResult(result);
     }
 
+    /**
+     * One result per entry. An entry with several commands and no parameters
+     * reports its last command's result.
+     */
     @Span('db.batchWrite', (entries: unknown[]) => ({
         'db.batch_size': entries.length,
     }))
