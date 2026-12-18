@@ -12,20 +12,25 @@ import { get } from './get.js';
 import { getAppConfig } from './getAppConfig.js';
 import { getAppData } from './getAppData.js';
 import { getDirectoryEntry } from './getDirectoryEntry.js';
+import { getAuditSettings } from './getAuditSettings.js';
 import { getMemberPolicy } from './getMemberPolicy.js';
 import { ActivityQueue } from './lib/activityQueue.js';
 import { list } from './list.js';
+import { listActivityLog } from './listActivityLog.js';
 import { listAudit } from './listAudit.js';
 import { listDirectory } from './listDirectory.js';
 import { listMembers } from './listMembers.js';
 import { listOwnAudit } from './listOwnAudit.js';
 import { listPolicies } from './listPolicies.js';
+import { placeAuditHold } from './placeAuditHold.js';
+import { releaseAuditHold } from './releaseAuditHold.js';
 import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
 import { setAppConfig } from './setAppConfig.js';
 import { setAppData } from './setAppData.js';
+import { setAuditSettings } from './setAuditSettings.js';
 import { setMemberRole } from './setMemberRole.js';
 import { setPolicy } from './setPolicy.js';
 import { update } from './update.js';
@@ -41,6 +46,7 @@ const METHODS = [
     'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount', 'setMemberRole',
     'listAudit', 'listOwnAudit', 'listDirectory', 'getDirectoryEntry', 'reportActivity',
     'getAppConfig', 'setAppConfig', 'deleteAppConfig',
+    'listActivityLog', 'placeAuditHold', 'releaseAuditHold', 'getAuditSettings', 'setAuditSettings',
     'getAppData', 'setAppData', 'deleteAppData',
     'listPolicies', 'setPolicy', 'clearPolicy', 'getMemberPolicy',
 ];
@@ -90,6 +96,11 @@ export class TeamsModule extends PuterModule {
     getAppConfig = getAppConfig;
     setAppConfig = setAppConfig;
     deleteAppConfig = deleteAppConfig;
+    listActivityLog = listActivityLog;
+    placeAuditHold = placeAuditHold;
+    releaseAuditHold = releaseAuditHold;
+    getAuditSettings = getAuditSettings;
+    setAuditSettings = setAuditSettings;
 
     getAppData = getAppData;
     setAppData = setAppData;
@@ -129,6 +140,7 @@ export class TeamsModule extends PuterModule {
  *     | 'disableMember' | 'enableMember' | 'resetPassword' | 'resetTwoFactor'
  *     | 'deleteMemberAccount' | 'setMemberRole'
  *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
+ *     | 'listActivityLog' | 'placeAuditHold' | 'releaseAuditHold' | 'getAuditSettings' | 'setAuditSettings'
  *     | 'listPolicies' | 'setPolicy' | 'clearPolicy' | 'getMemberPolicy'
  * >} TeamsConstructor
  */
