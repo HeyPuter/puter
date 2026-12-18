@@ -66,13 +66,19 @@ const imageResponse = (bytes: Buffer = ONE_MP_PNG) =>
 
 // ── Replicate SDK mock ──────────────────────────────────────────────
 
-const { createPredictionMock, waitMock, cancelMock, replicateCtor } =
-    vi.hoisted(() => ({
-        createPredictionMock: vi.fn(),
-        waitMock: vi.fn(),
-        cancelMock: vi.fn(),
-        replicateCtor: vi.fn(),
-    }));
+const {
+    createPredictionMock,
+    getPredictionMock,
+    waitMock,
+    cancelMock,
+    replicateCtor,
+} = vi.hoisted(() => ({
+    createPredictionMock: vi.fn(),
+    getPredictionMock: vi.fn(),
+    waitMock: vi.fn(),
+    cancelMock: vi.fn(),
+    replicateCtor: vi.fn(),
+}));
 
 vi.mock('replicate', () => {
     const Replicate = vi.fn().mockImplementation(function (
@@ -81,7 +87,11 @@ vi.mock('replicate', () => {
     ) {
         replicateCtor(opts);
         this.wait = waitMock;
-        this.predictions = { create: createPredictionMock, cancel: cancelMock };
+        this.predictions = {
+            create: createPredictionMock,
+            get: getPredictionMock,
+            cancel: cancelMock,
+        };
     });
     return { default: Replicate };
 });
@@ -124,6 +134,7 @@ const makeProvider = () =>
 
 beforeEach(() => {
     createPredictionMock.mockReset();
+    getPredictionMock.mockReset();
     waitMock.mockReset();
     cancelMock.mockReset();
     replicateCtor.mockReset();
@@ -137,8 +148,20 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
 });
+
+const useCleanupTimers = () =>
+    vi.useFakeTimers({
+        toFake: [
+            'setTimeout',
+            'clearTimeout',
+            'setInterval',
+            'clearInterval',
+            'Date',
+        ],
+    });
 
 // ── Construction ────────────────────────────────────────────────────
 
@@ -1063,7 +1086,7 @@ it.each(['cancel failure', 'poll failure'])(
             cancelMock.mockRejectedValueOnce(
                 new Error('cancel connection failed'),
             );
-            waitMock.mockResolvedValueOnce({
+            getPredictionMock.mockResolvedValueOnce({
                 ...prediction,
                 status: 'succeeded',
                 output: ['https://r.example/done.png'],
@@ -1073,20 +1096,28 @@ it.each(['cancel failure', 'poll failure'])(
                 ...prediction,
                 status: 'canceled',
             });
-        await expect(
-            withTestActor(() =>
-                runWithContext(
-                    {
-                        actor: Context.get('actor'),
-                        abortSignal: controller.signal,
-                    },
-                    () => makeProvider().generate({ prompt: 'hi' }),
+        useCleanupTimers();
+        try {
+            const rejection = expect(
+                withTestActor(() =>
+                    runWithContext(
+                        {
+                            actor: Context.get('actor'),
+                            abortSignal: controller.signal,
+                        },
+                        () => makeProvider().generate({ prompt: 'hi' }),
+                    ),
                 ),
-            ),
-        ).rejects.toMatchObject({
-            statusCode: 400,
-            legacyCode: 'client_aborted',
-        });
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'client_aborted',
+            });
+            await vi.waitFor(() => expect(cancelMock).toHaveBeenCalled());
+            await vi.advanceTimersByTimeAsync(2_000);
+            await rejection;
+        } finally {
+            vi.useRealTimers();
+        }
         expect(cancelMock).toHaveBeenCalledWith('pending-cleanup');
         expect(incrementUsageSpy).toHaveBeenCalledTimes(
             failure === 'cancel failure' ? 1 : 0,
@@ -1134,39 +1165,6 @@ it('stops polling and cancels at the prediction deadline', async () => {
     });
     expect(stopResult).toBe(true);
     expect(cancelMock).toHaveBeenCalledWith(prediction.id);
-    expect(incrementUsageSpy).not.toHaveBeenCalled();
-});
-
-it('bounds cleanup when cancellation fails and the prediction stays pending', async () => {
-    let stopResult: boolean | undefined;
-    let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const controller = new AbortController();
-    const prediction = {
-        id: 'cleanup-timeout',
-        status: 'processing',
-        output: null,
-    };
-    createPredictionMock.mockImplementationOnce(async () => {
-        controller.abort();
-        return prediction;
-    });
-    cancelMock.mockRejectedValueOnce(new Error('unreachable'));
-    waitMock.mockImplementationOnce(async (current, options, stop) => {
-        now += 30_000;
-        stopResult =
-            typeof stop === 'function' ? await stop(current) : undefined;
-        return current;
-    });
-    await expect(
-        withTestActor(() =>
-            runWithContext(
-                { actor: Context.get('actor'), abortSignal: controller.signal },
-                () => makeProvider().generate({ prompt: 'hi' }),
-            ),
-        ),
-    ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'client_aborted' });
-    expect(stopResult).toBe(true);
     expect(incrementUsageSpy).not.toHaveBeenCalled();
 });
 
@@ -1408,6 +1406,138 @@ it('returns the image when a timed-out prediction completes during cleanup', asy
         withTestActor(() => makeProvider().generate({ prompt: 'hi' })),
     ).resolves.toBe('https://r.example/late.png');
     expect(incrementUsageSpy).toHaveBeenCalledTimes(1);
+});
+
+describe('Replicate canceled prediction billing', () => {
+    const MODEL = 'stability-ai/sdxl';
+    const runtimeCharge = (seconds: number) => [
+        {
+            usageType: `replicate:${MODEL}:second`,
+            usageAmount: seconds,
+            costOverride: seconds * 97_500,
+        },
+    ];
+    const running = { id: 'canceled-run', status: 'processing', output: null };
+
+    const generateThenDisconnect = () => {
+        const controller = new AbortController();
+        createPredictionMock.mockResolvedValueOnce(running);
+        waitMock.mockImplementationOnce(async (current, options, stop) => {
+            controller.abort();
+            await stop(current);
+            return current;
+        });
+        return withTestActor(() =>
+            runWithContext(
+                { actor: Context.get('actor'), abortSignal: controller.signal },
+                () => makeProvider().generate({ model: MODEL, prompt: 'a cup' }),
+            ),
+        );
+    };
+
+    it('bills the runtime of a cancel that settles during cleanup', async () => {
+        cancelMock.mockResolvedValueOnce({
+            ...running,
+            status: 'canceled',
+            metrics: { predict_time: 42 },
+        });
+        await expect(generateThenDisconnect()).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'client_aborted',
+        });
+        expect(batchIncrementUsagesSpy).toHaveBeenCalledWith(
+            expect.anything(),
+            runtimeCharge(42),
+        );
+    });
+
+    it.each([
+        ['canceled', { status: 'canceled', metrics: { predict_time: 75 } }],
+        [
+            'succeeded',
+            {
+                status: 'succeeded',
+                output: ['https://r.example/late.png'],
+                metrics: { predict_time: 75 },
+            },
+        ],
+    ])(
+        'answers after cleanup and bills a prediction that ends %s later',
+        async (_, settled) => {
+            cancelMock.mockRejectedValueOnce(new Error('unreachable'));
+            getPredictionMock.mockResolvedValue(running);
+            useCleanupTimers();
+            try {
+                const rejection = expect(
+                    generateThenDisconnect(),
+                ).rejects.toMatchObject({
+                    statusCode: 400,
+                    legacyCode: 'client_aborted',
+                });
+                await vi.waitFor(() =>
+                    expect(cancelMock).toHaveBeenCalled(),
+                );
+                await vi.advanceTimersByTimeAsync(32_000);
+                await rejection;
+                expect(batchIncrementUsagesSpy).not.toHaveBeenCalled();
+
+                getPredictionMock.mockResolvedValue({ ...running, ...settled });
+                await vi.advanceTimersByTimeAsync(2_000);
+                expect(batchIncrementUsagesSpy).toHaveBeenCalledWith(
+                    expect.anything(),
+                    runtimeCharge(75),
+                );
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it.each([
+        ['Puter cancels it', 'processing'],
+        ['Replicate stops it', 'canceled'],
+    ])(
+        'bills the runtime of a prediction cut at the deadline when %s',
+        async (_, statusAtDeadline) => {
+            let now = Date.now();
+            vi.spyOn(Date, 'now').mockImplementation(() => now);
+            const ranToDeadline = {
+                ...running,
+                status: 'canceled',
+                metrics: { predict_time: 600 },
+            };
+            createPredictionMock.mockResolvedValueOnce(running);
+            waitMock.mockImplementationOnce(async (current, options, stop) => {
+                now += 10 * 60 * 1000;
+                await stop(current);
+                return statusAtDeadline === 'canceled'
+                    ? ranToDeadline
+                    : current;
+            });
+            cancelMock.mockResolvedValueOnce(ranToDeadline);
+            await expect(
+                withTestActor(() =>
+                    makeProvider().generate({ model: MODEL, prompt: 'a cup' }),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 504,
+                legacyCode: 'upstream_timeout',
+            });
+            expect(batchIncrementUsagesSpy).toHaveBeenCalledWith(
+                expect.anything(),
+                runtimeCharge(600),
+            );
+        },
+    );
+
+    it('bills nothing for a cancel that reports no runtime', async () => {
+        cancelMock.mockResolvedValueOnce({ ...running, status: 'canceled' });
+        await expect(generateThenDisconnect()).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'client_aborted',
+        });
+        expect(batchIncrementUsagesSpy).not.toHaveBeenCalled();
+    });
 });
 
 it('rejects more than ten input images before fetching or pricing any', async () => {
