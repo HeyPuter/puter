@@ -24,6 +24,13 @@ import { cleanEmail, isSameAddress } from '../../util/email.js';
 import { fitsCharset, type NarrowCharset } from '../../util/narrowCharset.js';
 import { normalizeReferralCode } from '../../util/referralCode.js';
 import { PuterStore } from '../types';
+import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
+
+/** Statements run in the same transaction as a guarded user write. */
+interface Alongside {
+    before?: BatchEntry[];
+    after?: BatchEntry[];
+}
 
 // -- Types ------------------------------------------------------------
 
@@ -841,7 +848,9 @@ export class UserStore extends PuterStore {
      * `replaceable`, in one guarded write that emits `user.suspended`. False
      * when it is suspended otherwise, so overlapping batches suspend it once.
      * `onlyIf` is a further SQL condition the write checks in the same
-     * statement, for a caller whose authority depends on another row.
+     * statement, for a caller whose authority depends on another row;
+     * `alongside` runs statements before and after it in the same transaction
+     * (rows to lock first, a record that must commit with it).
      */
     async claimSuspension(
         userId: number,
@@ -849,10 +858,12 @@ export class UserStore extends PuterStore {
             reason,
             replaceable = [],
             onlyIf,
+            alongside,
         }: {
             reason: string;
             replaceable?: readonly string[];
             onlyIf?: { sql: string; values: readonly unknown[] };
+            alongside?: Alongside;
         },
     ): Promise<boolean> {
         const db = this.clients.db;
@@ -869,6 +880,7 @@ export class UserStore extends PuterStore {
             `(\`suspended\` IS NULL OR \`suspended\` = ${db.booleanLiteral(false)}${replaced})` +
                 (onlyIf ? ` AND (${onlyIf.sql})` : ''),
             [...replaceable, ...(onlyIf?.values ?? [])],
+            alongside,
         );
     }
 
@@ -900,12 +912,14 @@ export class UserStore extends PuterStore {
         patch: Record<string, unknown>,
         guard?: string,
         guardValues: unknown[] = [],
+        alongside?: Alongside,
     ): Promise<boolean> {
         const fresh = await this.#writeAndRead(
             userId,
             patch,
             guard,
             guardValues,
+            alongside,
         );
         return fresh !== false;
     }
@@ -919,6 +933,7 @@ export class UserStore extends PuterStore {
         patch: Record<string, unknown>,
         guard?: string,
         guardValues: unknown[] = [],
+        alongside?: Alongside,
     ): Promise<UserRow | null | false> {
         const dbPatch: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(patch)) {
@@ -984,11 +999,22 @@ export class UserStore extends PuterStore {
             guard = [guard, NOT_PENDING_DELETION].filter(Boolean).join(' AND ');
         }
 
-        const result = await this.clients.db.write(
-            `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
+        const update = {
+            statement:
+                `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
                 (guard ? ` AND ${guard}` : ''),
-            [...values, userId, ...guardValues],
-        );
+            values: [...values, userId, ...guardValues],
+        };
+        const leading = alongside?.before ?? [];
+        const result = alongside
+            ? (
+                  await this.clients.db.batchWrite([
+                      ...leading,
+                      update,
+                      ...(alongside.after ?? []),
+                  ])
+              )[leading.length]!
+            : await this.clients.db.write(update.statement, update.values);
 
         // Nothing was written, so there are no cache keys to retire.
         if (callerGuarded && !result.anyRowsAffected) return false;

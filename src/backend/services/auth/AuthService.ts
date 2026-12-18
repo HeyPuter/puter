@@ -23,6 +23,7 @@ import {
     isAppActor,
     isPlainUserActor,
     makeActor,
+    viaWorkerOf,
     type Actor,
 } from '../../core/actor';
 import type { EventMap } from '../../clients/event/types';
@@ -2016,6 +2017,7 @@ export class AuthService extends PuterService {
                 appSession?.uuid,
             ),
             ...(this.#mintedByWorker(actor) ? { via_worker: true } : {}),
+            ...(this.#issuesInteractive(actor) ? { interactive: true } : {}),
             ...(actor.handlerDepth
                 ? {
                       handler_depth: actor.handlerDepth,
@@ -3096,6 +3098,7 @@ export class AuthService extends PuterService {
 
         const actor = this.#buildAppUnderUserActor(user, app, session);
         this.#applyHandlerDepth(actor, decoded);
+        if (decoded.interactive === true) actor.interactive = true;
         return { actor, ...(teamLimits ? { teamLimits } : {}) };
     }
 
@@ -3313,6 +3316,21 @@ export class AuthService extends PuterService {
     /** A worker session, or a token one minted; see `Actor.viaWorker`. */
     #mintedByWorker(actor: Actor): boolean {
         return actor.session?.kind === 'worker' || actor.viaWorker === true;
+    }
+
+    /**
+     * Whether an app token minted by `actor` carries `interactive`: only from
+     * the person's own web session, or reissued from an app token that carries
+     * it. See `Actor.interactive`.
+     */
+    #issuesInteractive(actor: Actor): boolean {
+        if (actor.accessToken || viaWorkerOf(actor)) return false;
+        if (isPlainUserActor(actor)) return actor.session?.kind === 'web';
+        return (
+            isAppActor(actor) &&
+            actor.session?.kind === 'app' &&
+            actor.interactive === true
+        );
     }
 
     /**

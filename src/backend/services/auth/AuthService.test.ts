@@ -20,7 +20,12 @@
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { makeActor, viaWorkerOf, type Actor } from '../../core/actor.js';
+import {
+    makeActor,
+    userRelatedActor,
+    viaWorkerOf,
+    type Actor,
+} from '../../core/actor.js';
 import { PuterServer } from '../../server.js';
 import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { setupTestServer } from '../../testUtil.js';
@@ -317,6 +322,136 @@ describe('AuthService (integration)', () => {
             expect(claims(minted).session_uid).toBe(sessionUuid);
             expect(claims(minted).exp).toBe(Math.floor(expiresAt / 1000));
             expect((await asActor(minted)).session?.kind).toBe('debug_app');
+        });
+    });
+
+    describe('the interactive claim on app tokens', () => {
+        const claims = (token: string) =>
+            server.services.token.verify('auth', token) as Record<
+                string,
+                unknown
+            >;
+        const asActor = async (token: string) =>
+            (await authService.authenticate(token)).actor!;
+        const webActor = async (user: Parameters<typeof authService.createSessionToken>[0]) =>
+            asActor((await authService.createSessionToken(user, {})).token);
+        const deployed = async (userId: number) => {
+            const name = `wk-${uuidv4().slice(0, 8)}`;
+            const { uuid } = await server.stores.subdomain.create({
+                userId,
+                subdomain: `${WORKER_SUBDOMAIN_PREFIX}${name}`,
+            });
+            return { name, workerUid: String(uuid) };
+        };
+
+        it('is set from the person`s web session and kept on every reissue', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const minted = await authService.getUserAppToken(
+                await webActor(user),
+                appUid,
+            );
+            expect(claims(minted).interactive).toBe(true);
+            const actor = await asActor(minted);
+            expect(actor.interactive).toBe(true);
+            const again = await authService.getUserAppToken(actor, appUid);
+            expect(claims(again).interactive).toBe(true);
+            expect((await asActor(again)).interactive).toBe(true);
+        });
+
+        it('is never set by server-side code, a handler, an access token or an unmarked token', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const unmarked = await authService.getUserAppToken(
+                makeActor({ user }),
+                appUid,
+            );
+            const marked = await authService.getUserAppToken(
+                await webActor(user),
+                appUid,
+            );
+            const handler = {
+                ...(await asActor(marked)),
+                handlerDepth: 1,
+            } as Actor;
+            const access = await authService.createAccessToken(
+                await asActor(marked),
+                [['service:puter-kvstore:ii:puter-kvstore']],
+            );
+            const issuers: Array<[string, Actor]> = [
+                ['no session', makeActor({ user })],
+                ['an unmarked app token', await asActor(unmarked)],
+                ['an events handler', handler],
+                ['an access token', await asActor(access)],
+            ];
+            for (const [name, issuer] of issuers) {
+                let minted: string;
+                try {
+                    minted = await authService.getUserAppToken(issuer, appUid);
+                } catch {
+                    // Refused outright, as an access token's mint is.
+                    expect(name).toBe('an access token');
+                    continue;
+                }
+                expect([name, claims(minted).interactive]).toEqual([
+                    name,
+                    undefined,
+                ]);
+                expect([name, (await asActor(minted)).interactive]).toEqual([
+                    name,
+                    undefined,
+                ]);
+            }
+        });
+
+        it('is never set by a worker, nor on a debug session', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const { name, workerUid } = await deployed(user.id);
+            const { token: userWorker } =
+                await authService.createWorkerSessionToken(
+                    await webActor(user),
+                    user,
+                    name,
+                    {},
+                    { workerUid },
+                );
+            const appWorker = await authService.createWorkerAppToken(
+                await webActor(user),
+                appUid,
+                name,
+                { workerUid },
+            );
+            const { token: debug } = await authService.createDebugAppToken(
+                user as never,
+                { uid: appUid },
+                { ttlSeconds: 600 },
+            );
+            for (const token of [appWorker, debug]) {
+                expect(claims(token).interactive).toBeUndefined();
+            }
+            for (const token of [userWorker, appWorker, debug]) {
+                const minted = await authService.getUserAppToken(
+                    await asActor(token),
+                    appUid,
+                );
+                expect(claims(minted).interactive).toBeUndefined();
+            }
+        });
+
+        it('keeps an app worker`s actor classed as a worker once it acts as the user', async () => {
+            const user = await makeUser();
+            const appUid = await makeDebugApp();
+            const { name, workerUid } = await deployed(user.id);
+            const appWorker = await authService.createWorkerAppToken(
+                makeActor({ user }),
+                appUid,
+                name,
+                { workerUid },
+            );
+            const actor = await asActor(appWorker);
+            expect(actor.viaWorker).toBeFalsy();
+            expect(viaWorkerOf(userRelatedActor(actor))).toBe(true);
         });
     });
 

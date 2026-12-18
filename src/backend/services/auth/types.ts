@@ -76,6 +76,8 @@ export interface AppUnderUserTokenPayload extends TokenPayloadBase {
     handler_depth?: number;
     /** Minted by a worker session; see `Actor.viaWorker`. */
     via_worker?: boolean;
+    /** Issued from the person's own web session; see `Actor.interactive`. */
+    interactive?: boolean;
     worker?: boolean;
     worker_name?: string;
     /** Uuid of the worker's subdomain row; the token dies with that row. */
@@ -113,7 +115,9 @@ export interface AccessTokenPayload extends TokenPayloadBase {
 }
 
 export type AnyTokenPayload =
-    SessionTokenPayload | AppUnderUserTokenPayload | AccessTokenPayload;
+    | SessionTokenPayload
+    | AppUnderUserTokenPayload
+    | AccessTokenPayload;
 
 // -- Session row (from `sessions` table) ----------------------------
 
