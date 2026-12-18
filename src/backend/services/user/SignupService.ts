@@ -50,6 +50,21 @@ import {
 import { PuterService } from '../types.js';
 
 /** How another account may treat an address its holder has; see `holderAnswer`. */
+/** Takes every password credential off an account, pending reset links included. */
+export const WITHOUT_PASSWORD = {
+    password: null,
+    requires_password_change: 0,
+    temp_password_expires_at: null,
+    pass_recovery_token: null,
+} as const;
+
+const emailTaken = () =>
+    new HttpError(
+        400,
+        'This email already exists in our database. Please use another one.',
+        { legacyCode: 'bad_request' },
+    );
+
 export type EmailHolderAnswer = 'held' | 'release' | 'claimable';
 type EmailHolder = Pick<
     UserRow,
@@ -482,11 +497,12 @@ export class SignupService extends PuterService {
 
         // The validate hook and bcrypt take long enough for a concurrent
         // signup to take the address or claim the same placeholder row.
+        let releaseIds: number[] = [];
         if (!isTemp) {
-            pseudoUser = await this.#resolveSignupEmailClaim(body.email, {
-                force: true,
-            });
+            ({ placeholder: pseudoUser, releaseIds } =
+                await this.#lastSignupEmailCheck(body.email));
         }
+        const release = { email: body.email as string, ids: releaseIds };
 
         let user: UserRow;
         if (pseudoUser) {
@@ -513,6 +529,7 @@ export class SignupService extends PuterService {
                         requires_card_verification:
                             gate.requiresCardVerification ? 1 : 0,
                     },
+                    release,
                 );
             } catch (e) {
                 if (
@@ -603,6 +620,7 @@ export class SignupService extends PuterService {
                     isTemp
                         ? this.config.default_temp_group
                         : this.config.default_user_group,
+                    { release },
                 );
             } catch (e) {
                 // Lost the race between the re-check above and the insert.
@@ -867,20 +885,14 @@ export class SignupService extends PuterService {
         }
 
         // Only one row may own an address once this one is confirmed, so the
-        // others lose it first.
-        await this.releaseEmail([...release, ...claimable], email);
+        // others lose it in the same write.
         let confirmed: boolean;
         try {
             confirmed = await this.stores.user.confirmEmailIfCurrent(
                 user.id,
                 email,
-                dropPassword
-                    ? {
-                          password: null,
-                          requires_password_change: 0,
-                          temp_password_expires_at: null,
-                      }
-                    : {},
+                dropPassword ? WITHOUT_PASSWORD : {},
+                [...release, ...claimable].map(({ id }) => id),
             );
         } catch (e) {
             // An owner the checks above don't strip, such as a variant
@@ -992,46 +1004,31 @@ export class SignupService extends PuterService {
     }
 
     /**
-     * Clears `email` off `holders` that never confirmed it. One that confirmed
-     * or changed it meanwhile keeps its own; the owned-email index refuses the
-     * write that follows if that left it owned.
+     * Decide whether a signup may take `email`, and hand back the placeholder
+     * row it should convert instead of inserting a new one. Throws when a live
+     * account owns the address.
      */
-    async releaseEmail(holders: UserRow[], email: string): Promise<void> {
-        await Promise.all(
-            holders.map((holder) =>
-                this.stores.user.clearUnconfirmedEmail(holder.id, email),
-            ),
-        );
+    async #resolveSignupEmailClaim(email: string): Promise<UserRow | null> {
+        const existing = await this.stores.user.findEmailOwner(email);
+        if (!existing) return null;
+        const answer = await this.holderAnswer(existing);
+        if (answer === 'held') throw emailTaken();
+        return answer === 'claimable' ? existing : null;
     }
 
     /**
-     * Decide whether a signup may take `email`, and hand back the placeholder
-     * row it should convert instead of inserting a new one. Throws when a live
-     * account owns the address. `force` is the last check before the write: it
-     * reads every holder from the primary and clears the address off the ones
-     * that release it.
+     * The check right before the write, from the primary: the placeholder to
+     * convert, and the holders the write takes the address off.
      */
-    async #resolveSignupEmailClaim(
+    async #lastSignupEmailCheck(
         email: string,
-        opts: { force?: boolean } = {},
-    ): Promise<UserRow | null> {
-        const taken = () =>
-            new HttpError(
-                400,
-                'This email already exists in our database. Please use another one.',
-                { legacyCode: 'bad_request' },
-            );
-        if (!opts.force) {
-            const existing = await this.stores.user.findEmailOwner(email);
-            if (!existing) return null;
-            const answer = await this.holderAnswer(existing);
-            if (answer === 'held') throw taken();
-            return answer === 'claimable' ? existing : null;
-        }
+    ): Promise<{ placeholder: UserRow | null; releaseIds: number[] }> {
         const { held, release, claimable } = await this.emailHolders(email);
-        if (held.length > 0) throw taken();
-        await this.releaseEmail(release, email);
-        return claimable[0] ?? null;
+        if (held.length > 0) throw emailTaken();
+        return {
+            placeholder: claimable[0] ?? null,
+            releaseIds: release.map(({ id }) => id),
+        };
     }
 
     #emitEmailConfirmed(user: UserRow): void {

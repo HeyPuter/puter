@@ -85,6 +85,7 @@ import {
 } from '../../util/verificationOrder.js';
 import { sessionCookieFlags } from '../../util/cookieFlags.js';
 import {
+    credentialFingerprint,
     generateEmailConfirmCode,
     hashPassword,
 } from '../../util/credentials.js';
@@ -751,6 +752,9 @@ export class AuthController extends PuterController {
                 purpose: 'otp-login',
                 // Keeps each token distinct for the single-use check.
                 jti: uuidv4(),
+                // The password this leg verified must still be the account's
+                // when the second factor completes it.
+                pwf: credentialFingerprint(user.password as string),
             };
             if (reauthAuthId) otpClaims.auth_id = reauthAuthId;
             const otp_jwt_token = this.services.token.sign('otp', otpClaims, {
@@ -765,7 +769,19 @@ export class AuthController extends PuterController {
             return;
         }
 
-        await this.#completeLogin(req, res, user, 'password');
+        await this.#completeLogin(
+            req,
+            res,
+            user,
+            'password',
+            undefined,
+            {},
+            {
+                passwordFingerprint: credentialFingerprint(
+                    user.password as string,
+                ),
+            },
+        );
     }
 
     // -- Login: OTP verification -------------------------------------
@@ -805,6 +821,8 @@ export class AuthController extends PuterController {
             user,
             'otp',
             decoded.oidcContinuation,
+            {},
+            { passwordFingerprint: decoded.pwf },
         );
     }
 
@@ -936,6 +954,8 @@ if (window.opener) {
             user,
             'recovery_code',
             decoded.oidcContinuation,
+            {},
+            { passwordFingerprint: decoded.pwf },
         );
     }
 
@@ -951,6 +971,8 @@ if (window.opener) {
             purpose: string;
             auth_id?: string;
             oidcContinuation?: unknown;
+            /** Set when the first leg was a password. */
+            pwf?: string;
         };
         user: UserRow;
     }> {
@@ -971,6 +993,7 @@ if (window.opener) {
                 purpose: string;
                 auth_id?: string;
                 oidcContinuation?: unknown;
+                pwf?: string;
             }>('otp', token);
         } catch {
             throw new HttpError(400, 'Invalid token.', {
@@ -2709,13 +2732,25 @@ if (window.opener) {
         const password_hash = await hashPassword(new_pass);
         // Clearing the forced-change gate is what lets a team seat back
         // in; nothing else writes these two columns to their cleared state.
-        await this.stores.user.update(user.id, {
-            password: password_hash,
-            pass_recovery_token: null,
-            change_email_confirm_token: null,
-            requires_password_change: 0,
-            temp_password_expires_at: null,
-        });
+        // Only over the password this request was let in with.
+        const replaced = await this.stores.user.replacePassword(
+            user.id,
+            user.password ?? null,
+            {
+                password: password_hash,
+                pass_recovery_token: null,
+                change_email_confirm_token: null,
+                requires_password_change: 0,
+                temp_password_expires_at: null,
+            },
+        );
+        if (!replaced) {
+            throw new HttpError(
+                409,
+                'Your password changed meanwhile. Sign in again and retry.',
+                { legacyCode: 'conflict' },
+            );
+        }
         await this.services.team
             ?.recordPasswordSelfChange(user.id)
             ?.catch((err: unknown) => {
@@ -3210,8 +3245,8 @@ if (window.opener) {
 
         // Re-check nobody claimed the new email meanwhile, against every
         // holder on the primary: the request that took the address may have
-        // landed moments ago. The others lose it first, so this row is the
-        // only owner.
+        // landed moments ago. The others lose it in the same transaction, so
+        // this row is the only owner.
         const canonical = cleanEmail(newEmail);
         const { held, release, claimable } =
             await this.services.signup.emailHolders(newEmail, user.id);
@@ -3220,21 +3255,22 @@ if (window.opener) {
                 legacyCode: 'email_already_in_use' as never,
             });
         }
-        await this.services.signup.releaseEmail(
-            [...release, ...claimable],
-            newEmail,
-        );
 
         try {
-            await this.stores.user.update(user.id, {
-                email: newEmail,
-                clean_email: canonical,
-                unconfirmed_change_email: null,
-                change_email_confirm_token: null,
-                pass_recovery_token: null,
-                email_confirmed: 1,
-                requires_email_confirmation: 0,
-            });
+            await this.stores.user.takeEmail(
+                newEmail,
+                [...release, ...claimable].map(({ id }) => id),
+                user.id,
+                {
+                    email: newEmail,
+                    clean_email: canonical,
+                    unconfirmed_change_email: null,
+                    change_email_confirm_token: null,
+                    pass_recovery_token: null,
+                    email_confirmed: 1,
+                    requires_email_confirmation: 0,
+                },
+            );
         } catch (e) {
             if (!isOwnedEmailConflict(e)) throw e;
             throw new HttpError(400, 'This email is already in use.', {
@@ -3383,8 +3419,9 @@ if (window.opener) {
         // bcrypt above is slow enough for someone else to take the address in
         // the meantime, so re-check against the primary before the write.
         // Every holder, so one row can't hide another; those that release
-        // the address lose it now. A placeholder keeps its copy, as it always
-        // has: it owns nothing.
+        // the address lose it in the same transaction, so a taken username
+        // leaves them theirs. A placeholder keeps its copy, as it always has:
+        // it owns nothing.
         const { held, release } = await this.services.signup.emailHolders(
             email,
             user.id,
@@ -3394,19 +3431,23 @@ if (window.opener) {
                 legacyCode: 'email_already_in_use' as never,
             });
         }
-        await this.services.signup.releaseEmail(release, email);
 
         try {
-            await this.stores.user.update(user.id, {
-                username,
+            await this.stores.user.takeEmail(
                 email,
-                clean_email: canonical,
-                password: password_hash,
-                email_confirm_code,
-                email_confirm_token,
-                email_confirmed: 0,
-                requires_email_confirmation: 1,
-            });
+                release.map(({ id }) => id),
+                user.id,
+                {
+                    username,
+                    email,
+                    clean_email: canonical,
+                    password: password_hash,
+                    email_confirm_code,
+                    email_confirm_token,
+                    email_confirmed: 0,
+                    requires_email_confirmation: 1,
+                },
+            );
         } catch (e) {
             if (isOwnedEmailConflict(e)) {
                 throw new HttpError(400, 'This email is already in use.', {
@@ -5447,6 +5488,7 @@ if (window.opener) {
         method: SignInInput['method'],
         oidcContinuation?: unknown,
         extra: { confirmation_email_sent?: boolean } = {},
+        { passwordFingerprint }: { passwordFingerprint?: string } = {},
     ): Promise<void> {
         const redirectUrl =
             oidcContinuation === undefined
@@ -5479,6 +5521,7 @@ if (window.opener) {
                 oidcProvider: (
                     oidcContinuation as OidcLoginContinuation | undefined
                 )?.provider,
+                passwordFingerprint,
             },
         );
 

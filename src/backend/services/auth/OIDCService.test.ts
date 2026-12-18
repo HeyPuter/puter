@@ -30,9 +30,12 @@ import { generate_identifier } from '../../util/identifier.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import {
     OIDCService as OIDCServiceClass,
+    SIGN_IN_UNAVAILABLE,
     type OIDCService,
 } from './OIDCService.js';
 import { signRevalidation } from '../../core/http/middleware/userProtected.js';
+import { HttpError } from '../../core/http/HttpError.js';
+import { resolutionErrorCode } from '../../controllers/auth/ssoRedirects.js';
 
 const TEST_ORIGIN = 'http://test.local';
 const MS_CLIENT_ID = 'ms-client';
@@ -488,14 +491,33 @@ describe('OIDCService.linkProviderToUser', () => {
         expect(result.error).toMatch(/verify/i);
     });
 
-    it('links when the provider attests email_verified: true', async () => {
+    it('links when the provider attests email_verified: true for the account address', async () => {
         const userId = await makeConfirmedUser();
+        const { email } = (await server.stores.user.getById(userId, {
+            force: true,
+        }))!;
         const result = await oidc().linkProviderToUser(userId, 'custom-idp', {
             sub: `legit-${crypto.randomBytes(4).toString('hex')}`,
-            email: 'anything@corp.example',
+            email: email!.toUpperCase(),
             email_verified: true,
         });
         expect(result.success).toBe(true);
+    });
+
+    it('links nothing once the account has another address', async () => {
+        const userId = await makeConfirmedUser();
+        const sub = `moved-${crypto.randomBytes(4).toString('hex')}`;
+        const result = await oidc().linkProviderToUser(userId, 'custom-idp', {
+            sub,
+            email: 'someone-else@corp.example',
+            email_verified: true,
+        });
+        expect(result.success).toBe(false);
+        expect(
+            await server.stores.oidc.getByProviderSub('custom-idp', sub, {
+                primary: true,
+            }),
+        ).toBeNull();
     });
 });
 
@@ -1263,6 +1285,40 @@ describe('OIDCService.resolveOrCreateUser — account listeners', () => {
             expect(result).toMatchObject({ user: { id: user.id } });
         } finally {
             error.mockRestore();
+        }
+    });
+});
+
+describe('OIDCService.resolveOrCreateUser — holder checks', () => {
+    it('answers a holder check that could not run with a code to try again', async () => {
+        const username = `oh-${Math.random().toString(36).slice(2, 10)}`;
+        const email = `${username}@example.com`;
+        await server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: 'hash',
+            email,
+            clean_email: email,
+        } as never);
+        const holders = vi
+            .spyOn(server.services.signup, 'emailHolders')
+            .mockRejectedValue(
+                new HttpError(503, 'Try again', {
+                    legacyCode: 'service_unavailable',
+                }),
+            );
+        try {
+            const result = await oidc().resolveOrCreateUser('google', {
+                sub: `holder-${username}`,
+                email,
+                email_verified: true,
+            });
+            expect(result).toMatchObject({ code: SIGN_IN_UNAVAILABLE });
+            expect(resolutionErrorCode(SIGN_IN_UNAVAILABLE)).toBe(
+                SIGN_IN_UNAVAILABLE,
+            );
+        } finally {
+            holders.mockRestore();
         }
     });
 });

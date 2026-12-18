@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
 import { HttpError } from '../../core/http/index.js';
 import { chunk } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
@@ -156,6 +157,26 @@ const fitsUserColumn = (column: string, value: string): boolean => {
 };
 /** `suspended_reason` of an account whose deletion is under way. */
 export const PENDING_DELETION_REASON = 'pending_deletion';
+
+/** The most holders of one address `listEmailHolders` reads. */
+export const EMAIL_HOLDERS_LIMIT = 50;
+
+/** A clear of an unconfirmed address, ready to go in a transaction. */
+type PreparedClear = {
+    id: number;
+    entry: BatchEntry;
+    before: UserRow | null;
+    touchesSecurity: boolean;
+};
+
+/** What taking an unconfirmed address off an account writes to it. */
+const CLEARED_EMAIL = {
+    email: null,
+    clean_email: null,
+    requires_email_confirmation: false,
+    email_confirm_code: null,
+    email_confirm_token: null,
+} as const;
 const SUSPENSION_COLUMNS = ['suspended', 'suspended_at', 'suspended_reason'];
 const NOT_PENDING_DELETION = `(\`suspended_reason\` IS NULL OR \`suspended_reason\` <> '${PENDING_DELETION_REASON}')`;
 
@@ -554,42 +575,50 @@ export class UserStore extends PuterStore {
      * Returns the created user (by id). Password must already be hashed. Pass
      * `null` for temporary users (no email, no password).
      */
-    async create(fields: {
-        username: string;
-        uuid: string;
-        password: string | null;
-        email: string | null;
-        clean_email?: string | null;
-        free_storage?: number | null;
-        requires_email_confirmation?: boolean;
+    async create(
+        fields: {
+            username: string;
+            uuid: string;
+            password: string | null;
+            email: string | null;
+            clean_email?: string | null;
+            free_storage?: number | null;
+            requires_email_confirmation?: boolean;
+            /**
+             * Set this at insert time for accounts that are confirmed from
+             * birth (an identity provider already verified the address).
+             * Confirming in a follow-up `update` instead means the insert does
+             * not yet own the address, so two concurrent creates both succeed
+             * and only collide on the later update — past the point where the
+             * caller can cleanly report a duplicate.
+             */
+            email_confirmed?: boolean;
+            email_confirm_code?: string | null;
+            email_confirm_token?: string | null;
+            audit_metadata?: Record<string, unknown> | null;
+            signup_ip?: string | null;
+            signup_ip_forwarded?: string | null;
+            signup_user_agent?: string | null;
+            signup_tls_fingerprint?: string | null;
+            signup_origin?: string | null;
+            signup_server?: string | null;
+            referrer?: string | null;
+            last_activity_ts?: string | null;
+            reputation?: number | null;
+            phone?: string | null;
+            requires_phone_verification?: boolean;
+            requires_card_verification?: boolean;
+            unconfirmed_change_email?: string | null;
+        },
         /**
-         * Set this at insert time for accounts that are confirmed from birth
-         * (an identity provider already verified the address). Confirming in a
-         * follow-up `update` instead means the insert does not yet own the
-         * address, so two concurrent creates both succeed and only collide on
-         * the later update — past the point where the caller can cleanly report
-         * a duplicate.
+         * Accounts that never confirmed `email` lose it in the same transaction
+         * as the insert, so a refused insert takes it off nobody.
          */
-        email_confirmed?: boolean;
-        email_confirm_code?: string | null;
-        email_confirm_token?: string | null;
-        audit_metadata?: Record<string, unknown> | null;
-        signup_ip?: string | null;
-        signup_ip_forwarded?: string | null;
-        signup_user_agent?: string | null;
-        signup_tls_fingerprint?: string | null;
-        signup_origin?: string | null;
-        signup_server?: string | null;
-        referrer?: string | null;
-        last_activity_ts?: string | null;
-        reputation?: number | null;
-        phone?: string | null;
-        requires_phone_verification?: boolean;
-        requires_card_verification?: boolean;
-    }): Promise<UserRow> {
+        { release }: { release?: { email: string; ids: number[] } } = {},
+    ): Promise<UserRow> {
         assertLatin1Writable(fields as Record<string, unknown>);
-        const result = await this.clients.db.write(
-            `INSERT INTO \`user\`
+        const insert: BatchEntry = {
+            statement: `INSERT INTO \`user\`
             (username,
              email,
              clean_email,
@@ -612,9 +641,10 @@ export class UserStore extends PuterStore {
              reputation,
              phone,
              requires_phone_verification,
-             requires_card_verification)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${this.clients.db.returningIdClause()}`,
-            [
+             requires_card_verification,
+             unconfirmed_change_email)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${this.clients.db.returningIdClause()}`,
+            values: [
                 fields.username,
                 fields.email,
                 fields.clean_email ?? null,
@@ -647,8 +677,26 @@ export class UserStore extends PuterStore {
                 this.clients.db.booleanValue(
                     Boolean(fields.requires_card_verification),
                 ),
+                fields.unconfirmed_change_email ?? null,
             ],
-        );
+        };
+        const clears = release?.ids.length
+            ? await this.#prepareClears(release.email, release.ids)
+            : [];
+        let result;
+        if (clears.length === 0) {
+            result = await this.clients.db.write(
+                insert.statement,
+                insert.values,
+            );
+        } else {
+            const results = await this.clients.db.batchWrite([
+                ...clears.map(({ entry }) => entry),
+                insert,
+            ]);
+            await this.#finishClears(clears, results);
+            result = results.at(-1);
+        }
 
         const insertId = (result as unknown as { insertId?: number }).insertId;
         if (!insertId)
@@ -698,6 +746,29 @@ export class UserStore extends PuterStore {
         return fresh || null;
     }
 
+    /** The password hash on the primary, past every cache; null for none. */
+    async passwordFromPrimary(userId: number): Promise<string | null> {
+        const [row] = (await this.clients.db.pread(
+            'SELECT `password` FROM `user` WHERE `id` = ? LIMIT 1',
+            [userId],
+        )) as { password: string | null }[];
+        return row?.password ?? null;
+    }
+
+    /**
+     * Writes `patch` only while the password is still `expected` (null for
+     * none): a credential changed by anything else since stays. False then.
+     */
+    async replacePassword(
+        userId: number,
+        expected: string | null,
+        patch: Record<string, unknown>,
+    ): Promise<boolean> {
+        return expected === null
+            ? this.#write(userId, patch, '`password` IS NULL')
+            : this.#write(userId, patch, '`password` = ?', [expected]);
+    }
+
     /**
      * Convert an unconfirmed, password-less placeholder row — the
      * admin-provisioned pre-registration a signup claims instead of inserting a
@@ -716,11 +787,18 @@ export class UserStore extends PuterStore {
     async claimPlaceholder(
         userId: number,
         patch: Record<string, unknown>,
+        release: { email: string; ids: number[] } = { email: '', ids: [] },
     ): Promise<boolean> {
         const unclaimed =
             '`password` IS NULL AND `email_confirmed` = ' +
             this.clients.db.booleanLiteral(false);
-        return this.#write(userId, patch, unclaimed);
+        return this.takeEmail(
+            release.email,
+            release.ids,
+            userId,
+            patch,
+            unclaimed,
+        );
     }
 
     /**
@@ -738,13 +816,7 @@ export class UserStore extends PuterStore {
             this.clients.db.booleanLiteral(false);
         return this.#write(
             userId,
-            {
-                email: null,
-                clean_email: null,
-                requires_email_confirmation: false,
-                email_confirm_code: null,
-                email_confirm_token: null,
-            },
+            CLEARED_EMAIL,
             email === undefined
                 ? unconfirmed
                 : `${unconfirmed} AND (\`email\` = ? OR \`clean_email\` = ?)`,
@@ -753,15 +825,108 @@ export class UserStore extends PuterStore {
     }
 
     /**
+     * Clears `email` off the accounts in `releaseIds` that never confirmed it
+     * and writes `patch` to `userId`, in one transaction: a write the database
+     * refuses (the owned-email index, a taken username) takes the address off
+     * nobody. With `guard`, each clear also requires it of `userId`; false when
+     * it matched no row.
+     */
+    async takeEmail(
+        email: string,
+        releaseIds: number[],
+        userId: number,
+        patch: Record<string, unknown>,
+        guard?: string,
+        guardValues: unknown[] = [],
+    ): Promise<boolean> {
+        if (releaseIds.length === 0)
+            return this.#write(userId, patch, guard, guardValues);
+        const [clears, write] = await Promise.all([
+            this.#prepareClears(
+                email,
+                releaseIds,
+                guard ? { userId, guard, guardValues } : undefined,
+            ),
+            this.#prepareUpdate(userId, patch, guard, guardValues),
+        ]);
+        if (write === false) return false;
+        const results = await this.clients.db.batchWrite([
+            ...clears.map(({ entry }) => entry),
+            ...(write ? [write.entry] : []),
+        ]);
+        await this.#finishClears(clears, results);
+        if (!write) return true;
+        const acquired = Boolean(results.at(-1)?.anyRowsAffected);
+        if (write.guarded && !acquired) return false;
+        await this.#finishUpdate(userId, patch, write);
+        return true;
+    }
+
+    /**
+     * The guarded clears of `email` off `ids`, for one transaction. With
+     * `acquirer`, a clear runs only while the acquiring row meets its guard.
+     */
+    async #prepareClears(
+        email: string,
+        ids: number[],
+        acquirer?: { userId: number; guard: string; guardValues: unknown[] },
+    ): Promise<PreparedClear[]> {
+        let unconfirmed =
+            '`email` IS NOT NULL AND `email_confirmed` = ' +
+            this.clients.db.booleanLiteral(false) +
+            ' AND (`email` = ? OR `clean_email` = ?)';
+        const values: unknown[] = [email, cleanEmail(email)];
+        if (acquirer) {
+            // The aggregate keeps MySQL from merging the derived table, which
+            // it refuses to read from the table being updated.
+            unconfirmed +=
+                ' AND (SELECT `n` FROM (SELECT COUNT(*) AS `n` FROM `user`' +
+                ` WHERE \`id\` = ? AND (${acquirer.guard})) AS \`acquirer\`) = 1`;
+            values.push(acquirer.userId, ...acquirer.guardValues);
+        }
+        const prepared = await Promise.all(
+            ids.map(async (id) => ({
+                id,
+                write: await this.#prepareUpdate(
+                    id,
+                    CLEARED_EMAIL,
+                    unconfirmed,
+                    values,
+                ),
+            })),
+        );
+        return prepared.flatMap(({ id, write }) =>
+            write ? [{ id, ...write }] : [],
+        );
+    }
+
+    async #finishClears(
+        clears: PreparedClear[],
+        results: { anyRowsAffected: boolean }[],
+    ): Promise<void> {
+        await Promise.all(
+            clears.map((clear, i) =>
+                results[i]?.anyRowsAffected
+                    ? this.#finishUpdate(clear.id, CLEARED_EMAIL, clear)
+                    : null,
+            ),
+        );
+    }
+
+    /**
      * Confirm `email` on the account while it is still the account's address;
-     * `patch` goes in the same write. False when the address changed.
+     * `patch` goes in the same write, and `releaseIds` lose the address in its
+     * transaction. False when the address changed.
      */
     async confirmEmailIfCurrent(
         userId: number,
         email: string,
         patch: Record<string, unknown> = {},
+        releaseIds: number[] = [],
     ): Promise<boolean> {
-        return this.#write(
+        return this.takeEmail(
+            email,
+            releaseIds,
             userId,
             {
                 ...patch,
@@ -971,6 +1136,41 @@ export class UserStore extends PuterStore {
         guard?: string,
         guardValues: unknown[] = [],
     ): Promise<UserRow | null | false> {
+        const prepared = await this.#prepareUpdate(
+            userId,
+            patch,
+            guard,
+            guardValues,
+        );
+        if (prepared === null || prepared === false) return prepared;
+        const result = await this.clients.db.write(
+            prepared.entry.statement,
+            prepared.entry.values,
+        );
+        // Nothing was written, so there are no cache keys to retire.
+        if (prepared.guarded && !result.anyRowsAffected) return false;
+        return this.#finishUpdate(userId, patch, prepared);
+    }
+
+    /**
+     * The UPDATE a write sends, and what its cache work needs. Null for an
+     * empty patch; false when an account being deleted refuses a guarded one.
+     */
+    async #prepareUpdate(
+        userId: number,
+        patch: Record<string, unknown>,
+        guard?: string,
+        guardValues: unknown[] = [],
+    ): Promise<
+        | {
+              entry: BatchEntry;
+              guarded: boolean;
+              before: UserRow | null;
+              touchesSecurity: boolean;
+          }
+        | null
+        | false
+    > {
         const dbPatch: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(patch)) {
             dbPatch[key] =
@@ -1035,15 +1235,28 @@ export class UserStore extends PuterStore {
             guard = [guard, NOT_PENDING_DELETION].filter(Boolean).join(' AND ');
         }
 
-        const result = await this.clients.db.write(
-            `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
-                (guard ? ` AND ${guard}` : ''),
-            [...values, userId, ...guardValues],
-        );
+        return {
+            entry: {
+                statement:
+                    `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
+                    (guard ? ` AND ${guard}` : ''),
+                values: [...values, userId, ...guardValues],
+            },
+            guarded: callerGuarded,
+            before,
+            touchesSecurity,
+        };
+    }
 
-        // Nothing was written, so there are no cache keys to retire.
-        if (callerGuarded && !result.anyRowsAffected) return false;
-
+    /** The cache work and announcements after a write that went through. */
+    async #finishUpdate(
+        userId: number,
+        patch: Record<string, unknown>,
+        {
+            before,
+            touchesSecurity,
+        }: { before: UserRow | null; touchesSecurity: boolean },
+    ): Promise<UserRow | null> {
         const fresh = await this.getByProperty('id', userId, { force: true });
 
         if (before) {
@@ -1164,6 +1377,7 @@ export class UserStore extends PuterStore {
      * Every account but `exceptUserId` holding `email` or another spelling of
      * it, by raw and canonical address. From the primary: callers are about to
      * take the address, and one row can hide another from `findEmailOwner`.
+     * Refuses the address as in use when there are too many to list.
      */
     async listEmailHolders(
         email: string,
@@ -1178,9 +1392,15 @@ export class UserStore extends PuterStore {
             return [];
         const rows = (await this.clients.db.pread(
             'SELECT * FROM `user` WHERE `id` != ? AND (`email` = ? OR `clean_email` = ?) ' +
-                'ORDER BY `id` ASC LIMIT 50',
+                `ORDER BY \`id\` ASC LIMIT ${EMAIL_HOLDERS_LIMIT}`,
             [exceptUserId ?? 0, email, canonical],
         )) as Array<Record<string, unknown>>;
+        // A partial list can't decide who may take the address.
+        if (rows.length >= EMAIL_HOLDERS_LIMIT) {
+            throw new HttpError(400, 'This email is already in use.', {
+                legacyCode: 'email_already_in_use' as never,
+            });
+        }
         // The collation also matches accent variants, which are other addresses.
         return rows
             .filter(

@@ -52,6 +52,8 @@ const MICROSOFT_SCOPES = 'openid email profile';
 // admin-editable and only attested via the opt-in `xms_edov` claim.
 const MICROSOFT_CONSUMER_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad';
 const STATE_EXPIRY_SEC = 600; // 10 minutes
+/** A resolution that failed on a check that could not run; worth retrying. */
+export const SIGN_IN_UNAVAILABLE = 'sign_in_unavailable';
 const VALID_OIDC_FLOWS = ['login', 'signup', 'revalidate'] as const;
 
 interface ProviderConfig {
@@ -445,7 +447,10 @@ export class OIDCService extends PuterService {
                         await this.services.signup.emailHolders(claimedEmail);
                 } catch (e) {
                     if (!(e instanceof HttpError)) throw e;
-                    return { error: e.message };
+                    // A check that could not run is worth trying again.
+                    return e.statusCode === 503
+                        ? { error: e.message, code: SIGN_IN_UNAVAILABLE }
+                        : { error: e.message };
                 }
                 // Only a verified inbox takes an address, and only from
                 // holders that all release it.
@@ -613,7 +618,24 @@ export class OIDCService extends PuterService {
             };
         }
 
-        await this.stores.oidc.link(userId, providerId, claims.sub, null);
+        // Only while the account still has the address the provider vouched
+        // for: one retargeted meanwhile gets no link from its old address.
+        const email = typeof claims.email === 'string' ? claims.email : '';
+        const linked =
+            email !== '' &&
+            (await this.stores.oidc.linkWhileAddress(
+                userId,
+                providerId,
+                claims.sub,
+                email,
+                cleanEmail(email),
+            ));
+        if (!linked) {
+            return {
+                success: false,
+                error: 'The account email changed. Try signing in again.',
+            };
+        }
         return { success: true };
     }
 
@@ -736,10 +758,13 @@ export class OIDCService extends PuterService {
         // validate hook and the blocklist checks above sit in between — long
         // enough for a second callback (another tab, a provider retry) to have
         // created the account. Re-check against the primary, and let the unique
-        // index catch anything still in flight. Past every refusal, the
-        // holders that release the address lose it first.
-        await this.services.signup.releaseEmail(release, email);
-        if (await this.stores.user.findEmailOwner(email, { force: true })) {
+        // index catch anything still in flight. The holders that release the
+        // address lose it in the insert's transaction.
+        const releaseIds = release.map(({ id }) => id);
+        const owner = await this.stores.user.findEmailOwner(email, {
+            force: true,
+        });
+        if (owner && !releaseIds.includes(owner.id)) {
             return { success: false, raced: true };
         }
 
@@ -792,6 +817,7 @@ export class OIDCService extends PuterService {
                     referrer: referrer ?? null,
                 },
                 this.config.default_user_group,
+                { release: { email, ids: releaseIds } },
             );
         } catch (e) {
             if (!isOwnedEmailConflict(e)) throw e;

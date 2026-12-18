@@ -7091,6 +7091,68 @@ describe('AuthController.handleConfirmEmail', () => {
 });
 
 describe('AuthController.handleSaveAccount address conflicts', () => {
+    it('leaves a seat its address when the save loses its username at the last moment', async () => {
+        const email = `save-${uniq()}@test.local`;
+        const seatName = `save_seat_${uniq()}`;
+        await controller.handleSignup(
+            makeReq({
+                username: seatName,
+                email,
+                password: 'correct-horse-battery',
+            }),
+            makeRes(),
+        );
+        const seat = (await server.stores.user.getByUsername(seatName))!;
+        installSeatStub(server as never, [seat.id]);
+
+        const tempRes = makeRes();
+        await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
+        const tempRow = (await server.stores.user.getByUuid(
+            (tempRes.body as { user: { uuid: string } }).user.uuid,
+        ))!;
+        const actor = {
+            user: {
+                id: tempRow.id,
+                uuid: tempRow.uuid,
+                username: tempRow.username,
+                email: null,
+                email_confirmed: false,
+            },
+        } as Actor;
+        const username = `save_race_${uniq()}`;
+        const take = server.stores.user.takeEmail.bind(server.stores.user);
+        vi.spyOn(server.stores.user, 'takeEmail').mockImplementationOnce(
+            async (...args) => {
+                await server.stores.user.create({
+                    username,
+                    uuid: uuidv4(),
+                    password: null,
+                    email: null,
+                });
+                return take(...args);
+            },
+        );
+        try {
+            await expect(
+                controller.handleSaveAccount(
+                    makeReq(
+                        { username, email, password: 'another-strong-password' },
+                        { actor },
+                    ),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'username_already_in_use',
+            });
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(
+            (await server.stores.user.getById(seat.id, { force: true }))!.email,
+        ).toBe(email);
+    });
+
     it('refuses to promote a temp account onto a taken address', async () => {
         const email = `save-${Math.random().toString(36).slice(2, 10)}@test.local`;
         await controller.handleSignup(
@@ -12733,5 +12795,138 @@ describe('AuthController account mail streams', () => {
         } finally {
             send.mockRestore();
         }
+    });
+});
+
+describe('AuthController password replaced during a sign-in', () => {
+    /** Replaces the password right after the session row is written. */
+    const replaceOnSessionCreate = (userId: number) => {
+        const created: string[] = [];
+        const original = server.services.auth.createSessionToken.bind(
+            server.services.auth,
+        );
+        vi.spyOn(server.services.auth, 'createSessionToken').mockImplementation(
+            async (...args: Parameters<typeof original>) => {
+                const out = await original(...args);
+                created.push(String((out.session as { uuid: string }).uuid));
+                await server.stores.user.update(userId, {
+                    password: await bcrypt.hash('another-password-9', 4),
+                });
+                return out;
+            },
+        );
+        return created;
+    };
+
+    it('a password login refuses, and drops its session, when the password changed meanwhile', async () => {
+        const { user } = await makeUserAndActor();
+        const created = replaceOnSessionCreate(user.id);
+        try {
+            await expect(
+                controller.handleLogin(
+                    makeReq({
+                        username: user.username,
+                        password: 'correct-horse-battery',
+                    }),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 401,
+                legacyCode: 'password_mismatch',
+            });
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(created).toHaveLength(1);
+        expect(await server.stores.session.getByUuid(created[0])).toBeNull();
+    });
+
+    it('a password login refuses when the password was removed meanwhile', async () => {
+        const { user } = await makeUserAndActor();
+        const original = server.services.auth.createSessionToken.bind(
+            server.services.auth,
+        );
+        vi.spyOn(server.services.auth, 'createSessionToken').mockImplementation(
+            async (...args: Parameters<typeof original>) => {
+                const out = await original(...args);
+                await server.stores.user.update(user.id, { password: null });
+                return out;
+            },
+        );
+        try {
+            await expect(
+                controller.handleLogin(
+                    makeReq({
+                        username: user.username,
+                        password: 'correct-horse-battery',
+                    }),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({ statusCode: 401 });
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('the second factor refuses a login whose password changed after it was checked', async () => {
+        const { user } = await makeUserAndActor();
+        const secret = otpCreateSecret(user.username).secret;
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: secret,
+        });
+        const first = makeRes();
+        await controller.handleLogin(
+            makeReq({
+                username: user.username,
+                password: 'correct-horse-battery',
+            }),
+            first,
+        );
+        const token = (first.body as { otp_jwt_token: string }).otp_jwt_token;
+        await server.stores.user.update(user.id, {
+            password: await bcrypt.hash('another-password-9', 4),
+        });
+        await expect(
+            controller.handleLoginOtp(
+                makeReq({ token, code: liveTotp(user.username, secret) }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 401,
+            legacyCode: 'password_mismatch',
+        });
+    });
+
+    it('change-password refuses with 409 when the password changed after the request was let in', async () => {
+        const { user, actor } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            password: await bcrypt.hash('another-password-9', 4),
+        });
+        const req = makeReq({ new_pass: 'yet-another-password' }, { actor });
+        (req as unknown as { userProtected: unknown }).userProtected = { user };
+        await expect(
+            controller.handleChangePassword(req, makeRes()),
+        ).rejects.toMatchObject({ statusCode: 409, legacyCode: 'conflict' });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(
+            await bcrypt.compare('another-password-9', after!.password!),
+        ).toBe(true);
+    });
+
+    it('change-password refuses with 409 when the password was removed after the request was let in', async () => {
+        const { user, actor } = await makeUserAndActor();
+        await server.stores.user.update(user.id, { password: null });
+        const req = makeReq({ new_pass: 'yet-another-password' }, { actor });
+        (req as unknown as { userProtected: unknown }).userProtected = { user };
+        await expect(
+            controller.handleChangePassword(req, makeRes()),
+        ).rejects.toMatchObject({ statusCode: 409 });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.password).toBeNull();
     });
 });

@@ -49,11 +49,12 @@ export class OIDCStore extends PuterStore {
         return rows[0] ?? null;
     }
 
-    async listByUserId(userId) {
-        return this.clients.db.read(
-            'SELECT * FROM `user_oidc_providers` WHERE `user_id` = ?',
-            [userId],
-        );
+    /** Pass `primary` when a link may have just been made or removed. */
+    async listByUserId(userId, { primary = false } = {}) {
+        const sql = 'SELECT * FROM `user_oidc_providers` WHERE `user_id` = ?';
+        return primary
+            ? this.clients.db.pread(sql, [userId])
+            : this.clients.db.read(sql, [userId]);
     }
 
     // -- Writes -------------------------------------------------------
@@ -92,6 +93,37 @@ export class OIDCStore extends PuterStore {
                 { legacyCode: 'conflict' },
             );
         }
+    }
+
+    /**
+     * `link`, only while the account has `email` (raw or canonical) confirmed,
+     * in the insert itself: an address changed in between links nothing.
+     * Returns whether the link exists now.
+     */
+    async linkWhileAddress(userId, provider, providerSub, email, canonical) {
+        let inserted;
+        try {
+            inserted = await this.clients.db.write(
+                'INSERT INTO `user_oidc_providers` (`user_id`, `provider`, `provider_sub`, `refresh_token`) ' +
+                    'SELECT ?, ?, ?, NULL FROM `user` u WHERE u.`id` = ? AND u.`email_confirmed` = ' +
+                    this.clients.db.booleanLiteral(true) +
+                    ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?)',
+                [
+                    userId,
+                    provider,
+                    String(providerSub),
+                    userId,
+                    String(email).toLowerCase(),
+                    canonical,
+                ],
+            );
+        } catch (e) {
+            if (!isUniqueViolation(e)) throw e;
+            // As `link`: idempotent for this account, a conflict for another.
+            await this.link(userId, provider, providerSub, null);
+            return true;
+        }
+        return inserted.anyRowsAffected;
     }
 
     async unlinkAllByUserId(userId) {

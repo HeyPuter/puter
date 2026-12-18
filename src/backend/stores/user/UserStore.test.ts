@@ -22,7 +22,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { setupTestServer } from '../../testUtil.ts';
 import { PuterServer } from '../../server.ts';
 import { cleanEmail } from '../../util/email.ts';
-import { isOwnedEmailConflict } from './UserStore.ts';
+import { EMAIL_HOLDERS_LIMIT, isOwnedEmailConflict } from './UserStore.ts';
 
 describe('UserStore', () => {
     let server: PuterServer;
@@ -529,6 +529,148 @@ describe('UserStore', () => {
         expect(
             await server.stores.user.countOthersByPhone('+19995550000', -1),
         ).toBe(0);
+    });
+
+    describe('handing an address over', () => {
+        const rand = () => Math.random().toString(36).slice(2, 10);
+        /** An account that signed up with `email` and never confirmed it. */
+        const unconfirmedHolder = (email: string) =>
+            server.stores.user.create({
+                username: `uh-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email,
+                clean_email: cleanEmail(email),
+            });
+        const emailOf = async (id: number) =>
+            (await server.stores.user.getById(id, { force: true }))?.email;
+
+        it('takeEmail clears the rival and writes the taker together', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            expect(
+                await server.stores.user.takeEmail(email, [rival.id], taker.id, {
+                    email,
+                    clean_email: cleanEmail(email),
+                    email_confirmed: 1,
+                }),
+            ).toBe(true);
+            expect(await emailOf(rival.id)).toBeNull();
+            expect(await emailOf(taker.id)).toBe(email);
+        });
+
+        it('takeEmail leaves the rival its address when the taker write is refused', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const other = await server.stores.user.create({
+                username: `uo-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email: null,
+            });
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            // A username another account holds: the database refuses the write.
+            await expect(
+                server.stores.user.takeEmail(email, [rival.id], taker.id, {
+                    email,
+                    clean_email: cleanEmail(email),
+                    email_confirmed: 1,
+                    username: other.username,
+                }),
+            ).rejects.toThrow();
+            expect(await emailOf(rival.id)).toBe(email);
+            expect(await emailOf(taker.id)).toBeNull();
+        });
+
+        it('confirmEmailIfCurrent leaves the rival its address when the taker moved on', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: `elsewhere-${rand()}@test.local`,
+            });
+            expect(
+                await server.stores.user.confirmEmailIfCurrent(
+                    taker.id,
+                    email,
+                    {},
+                    [rival.id],
+                ),
+            ).toBe(false);
+            expect(await emailOf(rival.id)).toBe(email);
+        });
+
+        it('create leaves the rival its address when the insert is refused', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taken = await server.stores.user.create({
+                username: `uo-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email: null,
+            });
+            await expect(
+                server.stores.user.create(
+                    {
+                        username: taken.username,
+                        uuid: uuidv4(),
+                        password: 'hashed',
+                        email,
+                        clean_email: cleanEmail(email),
+                        email_confirmed: 1,
+                    },
+                    { release: { email, ids: [rival.id] } },
+                ),
+            ).rejects.toThrow();
+            expect(await emailOf(rival.id)).toBe(email);
+        });
+
+        it('create with a release takes the address off the rival', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const created = await server.stores.user.create(
+                {
+                    username: `un-${rand()}`,
+                    uuid: uuidv4(),
+                    password: 'hashed',
+                    email,
+                    clean_email: cleanEmail(email),
+                    email_confirmed: 1,
+                },
+                { release: { email, ids: [rival.id] } },
+            );
+            expect(await emailOf(rival.id)).toBeNull();
+            expect(await emailOf(created.id)).toBe(email);
+        });
+
+        it('listEmailHolders refuses rather than answer from a truncated list', async () => {
+            const email = `crowd-${rand()}@test.local`;
+            for (let i = 0; i < EMAIL_HOLDERS_LIMIT; i++) {
+                await server.stores.user.create({
+                    username: `uc-${rand()}`,
+                    uuid: uuidv4(),
+                    password: null,
+                    email,
+                    clean_email: email,
+                });
+            }
+            await expect(
+                server.stores.user.listEmailHolders(email, -1),
+            ).rejects.toMatchObject({ statusCode: 400 });
+        });
     });
 });
 
