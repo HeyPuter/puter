@@ -32,10 +32,8 @@ import type {
 } from '../../../interfaces/chat/types.js';
 import { XAI_BASE_URL, XAI_CHAT_MODELS, fetchXaiCatalog } from './catalog.js';
 import { cachedRemoteCatalog } from '../../../shared/cachedRemoteCatalog.js';
-import {
-    meterChatUsage,
-    warnUnreadUsageFields,
-} from '../../../interfaces/chat/utils/meterChatUsage.js';
+import { meterChatUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { modelLookupNames } from '../../../interfaces/chat/utils/modelRouting.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import { toolsToWire } from '../../../protocols/openaiCompatible/openaiParams.js';

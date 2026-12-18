@@ -23,6 +23,7 @@ import type { Actor } from '../../../../../core/actor.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import { Context } from '../../../../../core/context.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import type { DriverStreamResult } from '../../../../meta.js';
 import { SAMPLE_AUDIO_URL } from '../../../shared/testMode.js';
 import { withStreamedAiCharge } from '../../../shared/streamedAiCharge.js';
@@ -48,6 +49,11 @@ interface SpeechUsage {
     input_tokens?: unknown;
     output_tokens?: unknown;
 }
+
+const OPENAI_SPEECH_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens',
+    'output_tokens',
+]);
 
 /**
  * Turns OpenAI's speech event stream into the audio bytes it carries, and hands
@@ -361,6 +367,11 @@ export class OpenAITTSProvider implements ITTSProvider {
             },
             async () => {
                 const reported = await usage;
+                warnUnreadUsageFields(
+                    `openai:${model}`,
+                    reported,
+                    OPENAI_SPEECH_USAGE_FIELDS,
+                );
                 const input = catalogTokenCount(reported?.input_tokens);
                 const output = catalogTokenCount(reported?.output_tokens);
                 if (input === undefined || output === undefined)

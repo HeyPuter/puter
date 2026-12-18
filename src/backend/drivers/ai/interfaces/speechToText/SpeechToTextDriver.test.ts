@@ -48,6 +48,7 @@ import { runWithContext } from '../../../../core/context.js';
 import { PuterServer } from '../../../../server.js';
 import type { MeteringService } from '../../../../services/metering/MeteringService.js';
 import { setupTestServer, withAiCostFactorHook } from '../../../../testUtil.js';
+import { unreadUsageWarnings } from '../../../../util/aiUnreadUsageTestUtil.js';
 import { generateDefaultFsentries } from '../../../../util/userProvisioning.js';
 import type { SpeechToTextDriver } from './SpeechToTextDriver.js';
 import { SPEECH_TO_TEXT_COSTS } from '../../providers/openai/speechToText/costs.js';
@@ -1017,5 +1018,70 @@ describe('SpeechToTextDriver request log', () => {
             expect.anything(),
             expect.anything(),
         );
+    });
+});
+
+describe('SpeechToTextDriver OpenAI unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on openai:gpt-transcribe is not read by metering`;
+    const READ_FIELDS = { type: 'duration', seconds: 42 };
+    const transcribeWith = async (
+        actor: Actor,
+        usage: Record<string, unknown>,
+    ) => {
+        transcriptionsCreateMock.mockResolvedValueOnce({ text: 'x', usage });
+        await withActor(actor, () =>
+            driver.transcribe({
+                file: dataUrl(Buffer.alloc(32000, 0), 'audio/mp3'),
+            }),
+        );
+    };
+    const secondCharges = () =>
+        incrementUsageSpy.mock.calls.filter(
+            ([, type]) => type === 'openai:gpt-transcribe:second',
+        );
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        const { actor } = await makeUser();
+        expect(
+            await unreadUsageWarnings(() => transcribeWith(actor, READ_FIELDS)),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const { actor } = await makeUser();
+        const documentedTokens = {
+            type: 'tokens',
+            input_tokens: 14,
+            input_token_details: { text_tokens: 4, audio_tokens: 10 },
+            output_tokens: 45,
+            total_tokens: 59,
+        };
+        expect(
+            await unreadUsageWarnings(async () => {
+                await transcribeWith(actor, READ_FIELDS);
+                await transcribeWith(actor, documentedTokens);
+            }),
+        ).toEqual([
+            unread('input_tokens'),
+            unread('input_token_details.text_tokens'),
+            unread('input_token_details.audio_tokens'),
+            unread('output_tokens'),
+            unread('total_tokens'),
+        ]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        const { actor } = await makeUser();
+        await transcribeWith(actor, READ_FIELDS);
+        const [plain] = secondCharges();
+        incrementUsageSpy.mockClear();
+        const probe = { ...READ_FIELDS, probe_minutes: 1 };
+        const warnings = await unreadUsageWarnings(async () => {
+            await transcribeWith(actor, probe);
+            await transcribeWith(actor, probe);
+        });
+        expect(warnings).toEqual([unread('probe_minutes')]);
+        expect(secondCharges()).toEqual([plain, plain]);
     });
 });

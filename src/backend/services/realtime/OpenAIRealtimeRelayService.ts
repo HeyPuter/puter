@@ -41,6 +41,7 @@ import {
 } from '../../util/aiCostFactor.js';
 import { OPENAI_GPT_TRANSCRIBE_UCENTS_PER_SECOND } from '../../util/aiPrices.js';
 import { readProviderKey } from '../../util/aiProviderKey.js';
+import { warnUnreadUsageFields } from '../../util/aiUnreadUsage.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { kv } from '../../util/kvSingleton.js';
@@ -115,6 +116,17 @@ export interface RealtimeUsage {
     output_token_details?: { text_tokens?: number; audio_tokens?: number };
 }
 
+const OPENAI_REALTIME_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_token_details.text_tokens',
+    'input_token_details.audio_tokens',
+    'input_token_details.image_tokens',
+    'input_token_details.cached_tokens_details.text_tokens',
+    'input_token_details.cached_tokens_details.audio_tokens',
+    'input_token_details.cached_tokens_details.image_tokens',
+    'output_token_details.text_tokens',
+    'output_token_details.audio_tokens',
+]);
+
 /** Micro-cents per token for input transcription billed in tokens. */
 const TRANSCRIPTION_TOKEN_PRICES: Record<
     string,
@@ -137,6 +149,14 @@ export interface RealtimeTranscriptionUsage {
     input_token_details?: { text_tokens?: number; audio_tokens?: number };
     seconds?: number;
 }
+
+const OPENAI_REALTIME_TRANSCRIPT_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'seconds',
+    'input_tokens',
+    'output_tokens',
+    'input_token_details.text_tokens',
+    'input_token_details.audio_tokens',
+]);
 
 const OPENAI_KEY_PROTOCOL = 'openai-insecure-api-key.';
 export const MAX_REALTIME_MESSAGE_BYTES = 64 * 1024;
@@ -1775,6 +1795,11 @@ export class OpenAIRealtimeRelayService extends PuterService {
                 case 'response.done': {
                     inFlight = Math.max(0, inFlight - 1);
                     const usage = event.response?.usage ?? undefined;
+                    warnUnreadUsageFields(
+                        `openai:${billingModel}:realtime`,
+                        usage,
+                        OPENAI_REALTIME_USAGE_FIELDS,
+                    );
                     if (usage) contextTokens = realtimeResponseTokens(usage);
                     const rows = realtimeUsageRows(billingModel, usage);
                     meter(rows, takeHold(event.response?.id));
@@ -1905,6 +1930,12 @@ export class OpenAIRealtimeRelayService extends PuterService {
                     if (typeof itemId !== 'string') break;
                     const pending = settleTranscription(itemId);
                     if (!pending) break;
+                    if (event.type === TRANSCRIPTION_DONE)
+                        warnUnreadUsageFields(
+                            `openai:${transcriptionBillingModel(pending.model)}:realtime:transcription`,
+                            event.usage,
+                            OPENAI_REALTIME_TRANSCRIPT_USAGE_FIELDS,
+                        );
                     const rows =
                         event.type !== TRANSCRIPTION_DONE
                             ? unreportedTranscriptionRows(pending.model)

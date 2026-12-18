@@ -46,6 +46,7 @@ import { PuterServer } from '../../../../../server.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type { UsageInput } from '../../../../../services/metering/types.js';
 import { setupTestServer } from '../../../../../testUtil.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import { generateDefaultFsentries } from '../../../../../util/userProvisioning.js';
 import { callerError } from '../../../shared/integrationTestUtil.js';
 import type { SpeechToTextDriver } from '../../../interfaces/speechToText/SpeechToTextDriver.js';
@@ -1454,5 +1455,80 @@ describe('GeminiSpeechToTextProvider usage', () => {
             }),
         ]);
         expect(released).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('GeminiSpeechToTextProvider unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on gemini:${MODEL} is not read by metering`;
+    const READ_FIELDS = {
+        input_tokens_by_modality: [
+            { modality: 'audio', tokens: 71 },
+            { modality: 'text', tokens: 1 },
+        ],
+        total_input_tokens: 72,
+        total_output_tokens: 6,
+        total_thought_tokens: 5,
+    };
+    const transcribeWith = async (
+        actor: Actor,
+        usage: Record<string, unknown>,
+    ) => {
+        reply(interaction({ usage }));
+        await withActor(actor, () => driver.transcribe({ file: dataUrl() }));
+    };
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        const { actor } = await makeUser();
+        expect(
+            await unreadUsageWarnings(() => transcribeWith(actor, READ_FIELDS)),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const { actor } = await makeUser();
+        const documented = {
+            total_input_tokens: 72,
+            initial_input_tokens: 72,
+            input_tokens_by_modality: [
+                { modality: 'audio', tokens: 71 },
+                { modality: 'text', tokens: 1 },
+            ],
+            total_cached_tokens: 4,
+            cached_tokens_by_modality: [{ modality: 'audio', tokens: 4 }],
+            total_output_tokens: 6,
+            output_tokens_by_modality: [{ modality: 'text', tokens: 6 }],
+            total_tool_use_tokens: 2,
+            tool_use_tokens_by_modality: [{ modality: 'text', tokens: 2 }],
+            total_thought_tokens: 5,
+            total_tokens: 85,
+            grounding_tool_count: [{ type: 'google_search', count: 1 }],
+        };
+        expect(
+            await unreadUsageWarnings(() => transcribeWith(actor, documented)),
+        ).toEqual([
+            unread('initial_input_tokens'),
+            unread('total_cached_tokens'),
+            unread('cached_tokens_by_modality[].tokens'),
+            unread('total_tool_use_tokens'),
+            unread('tool_use_tokens_by_modality[].tokens'),
+            unread('total_tokens'),
+            unread('grounding_tool_count[].count'),
+        ]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        const { actor } = await makeUser();
+        await transcribeWith(actor, READ_FIELDS);
+        const plain = metered();
+        expect(plain).not.toEqual([]);
+        batchSpy.mockClear();
+        const probe = { ...READ_FIELDS, total_probe_audio_tokens: 3 };
+        const warnings = await unreadUsageWarnings(async () => {
+            await transcribeWith(actor, probe);
+            await transcribeWith(actor, probe);
+        });
+        expect(warnings).toEqual([unread('total_probe_audio_tokens')]);
+        expect(metered()).toEqual([...plain, ...plain]);
     });
 });

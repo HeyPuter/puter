@@ -21,6 +21,7 @@ import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { UsageInput } from '../../../../../services/metering/types.js';
 import { withAiCreditHold } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
 import {
     countGeminiTokens,
@@ -185,6 +186,23 @@ interface InteractionUsage {
     total_output_tokens?: number;
     total_thought_tokens?: number;
 }
+
+const GEMINI_SPEECH_TO_TEXT_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens_by_modality',
+    'total_input_tokens',
+    'total_output_tokens',
+    'total_thought_tokens',
+]);
+
+const GEMINI_SPEECH_TO_TEXT_BILLED_COUNT_MODALITY_BREAKDOWNS = [
+    'output_tokens_by_modality[].modality',
+    'output_tokens_by_modality[].tokens',
+];
+
+const GEMINI_SPEECH_TO_TEXT_LOGGED_AS_READ: ReadonlySet<string> = new Set([
+    ...GEMINI_SPEECH_TO_TEXT_USAGE_FIELDS,
+    ...GEMINI_SPEECH_TO_TEXT_BILLED_COUNT_MODALITY_BREAKDOWNS,
+]);
 
 /** The reply as documented; every field is checked before use. */
 interface Interaction {
@@ -388,6 +406,11 @@ export class GeminiSpeechToTextProvider extends SpeechToTextProvider {
                         timeoutMs: GEMINI_STT_TIMEOUT_MS,
                         signal,
                     },
+                );
+                warnUnreadUsageFields(
+                    usagePrefix,
+                    interaction.usage,
+                    GEMINI_SPEECH_TO_TEXT_LOGGED_AS_READ,
                 );
                 // Google bills what it processed, finished or not, so usage is
                 // recorded before the reply is checked. The counted audio stands in

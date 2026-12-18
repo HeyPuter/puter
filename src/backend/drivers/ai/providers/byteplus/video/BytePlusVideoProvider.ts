@@ -20,6 +20,7 @@
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import {
     fetchBoundedJson,
     malformedUpstreamResponse,
@@ -74,6 +75,10 @@ interface ArkVideoTask {
     duration?: number;
     error?: { code?: string; message?: string } | null;
 }
+
+const BYTEPLUS_VIDEO_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'completion_tokens',
+]);
 
 /**
  * BytePlus ModelArk video generation provider (Seedance).
@@ -237,6 +242,11 @@ export class BytePlusVideoProvider extends VideoProvider {
                 const finalCentsPerToken =
                     model.costs?.[finalCostKey] ?? centsPerToken;
                 const estimate = Math.round(tokensPerSecond * cappedSeconds);
+                warnUnreadUsageFields(
+                    `byteplus-video-generation:${model.id}`,
+                    finalTask?.usage,
+                    BYTEPLUS_VIDEO_USAGE_FIELDS,
+                );
                 const reported = finalTask?.usage?.completion_tokens;
                 const tokens =
                     typeof reported === 'number' &&

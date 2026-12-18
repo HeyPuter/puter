@@ -45,10 +45,8 @@ import {
     sdkClientOptions,
     sdkRetryOptions,
 } from '../../../interfaces/chat/utils/sdkClient.js';
-import {
-    meterChatUsage,
-    warnUnreadUsageFields,
-} from '../../../interfaces/chat/utils/meterChatUsage.js';
+import { meterChatUsage } from '../../../interfaces/chat/utils/meterChatUsage.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 
 const ANTHROPIC_WEB_SEARCH_TYPE = (type: unknown): boolean =>
     type === 'web_search_20250305' ||
