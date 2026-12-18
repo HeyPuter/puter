@@ -747,7 +747,7 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | App config changes                         | 10/min, 100/day |
 | Config one app keeps for a team            | 8 KB |
 
-The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. The app config budgets are per user across every team and app, and [`getAppData()`](/Teams/getAppData/), [`setAppData()`](/Teams/setAppData/) and [`deleteAppData()`](/Teams/deleteAppData/) spend them too.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too.
 
 | App config call              | Cost                       | Charged to |
 | ---------------------------- | -------------------------- | ---------- |
