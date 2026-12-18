@@ -74,12 +74,10 @@ describe('core without a teams registration', () => {
     it('answers the address-claim question signup asks', async () => {
         const user = await makeUser();
         const row = (await server.stores.user.getById(user.id))!;
-        // Nothing is a seat, so the holder is returned as-is.
-        await expect(
-            server.services.signup.signupEmailHolder(row.email as string, {
-                releaseSeat: true,
-            }),
-        ).resolves.toMatchObject({ id: user.id });
+        // Nothing answers `email.held`, so a password-less placeholder is claimable.
+        await expect(server.services.signup.holdsEmail(row)).resolves.toBe(
+            false,
+        );
     });
 
     it('lists what is shared with an account, folding in no team shares', async () => {

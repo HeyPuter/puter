@@ -378,11 +378,8 @@ export class SignupService extends PuterService {
                 const existing = await this.stores.user.findEmailOwner(
                     body.email,
                 );
-                claimable = Boolean(
-                    existing &&
-                    !existing.email_confirmed &&
-                    existing.password === null,
-                );
+                claimable =
+                    existing !== null && !(await this.holdsEmail(existing));
             }
             if (!claimable) {
                 throw new HttpError(403, 'User registration is disabled.', {
@@ -480,7 +477,6 @@ export class SignupService extends PuterService {
         if (!isTemp) {
             pseudoUser = await this.#resolveSignupEmailClaim(body.email, {
                 force: true,
-                releaseSeat: true,
             });
         }
 
@@ -906,42 +902,27 @@ export class SignupService extends PuterService {
     }
 
     /**
-     * The account holding `email` that a signup has to contend with. A seat
-     * whose address its team typed and nobody confirmed doesn't count; with
-     * `releaseSeat` the seat gives the address up so the signup can take it.
+     * Whether `holder` keeps its address from every other account: it confirmed
+     * it, holds a password, or an `email.held` listener says so. Otherwise it
+     * is a placeholder another account may claim or strip.
      */
-    async signupEmailHolder(
-        email: string,
-        opts: { force?: boolean; releaseSeat?: boolean } = {},
-    ): Promise<UserRow | null> {
-        return (await this.#emailHolder(email, opts)).holder;
-    }
-
-    /** `seated`: an unconfirmed holder that still holds a team seat. */
-    async #emailHolder(
-        email: string,
-        opts: { force?: boolean; releaseSeat?: boolean },
-    ): Promise<{ holder: UserRow | null; seated: boolean }> {
-        let force = opts.force;
-        for (;;) {
-            const holder = await this.stores.user.findEmailOwner(email, {
-                force,
-            });
-            if (!holder || holder.email_confirmed) {
-                return { holder, seated: false };
-            }
-            if (!(await this.stores.team?.getOrgSeat(holder.id))) {
-                return { holder, seated: false };
-            }
-            if (!opts.releaseSeat) return { holder: null, seated: false };
-            if (
-                !(await this.services.team?.releaseUnconfirmedSeatEmail(
-                    holder.id,
-                ))
-            )
-                return { holder, seated: true };
-            force = true;
+    async holdsEmail(
+        holder: Pick<UserRow, 'id' | 'email' | 'email_confirmed' | 'password'>,
+    ): Promise<boolean> {
+        if (holder.email_confirmed || holder.password !== null) return true;
+        const event: EventMap['email.held'] = {
+            email: holder.email ?? '',
+            userId: holder.id,
+            held: false,
+        };
+        const meta: EventMetadata = {};
+        try {
+            await this.clients.event?.emitAndWait('email.held', event, meta);
+        } catch (e) {
+            console.warn('[email-held] hook failed:', e);
+            return true;
         }
+        return event.held || meta.listener_failed === true;
     }
 
     /**
@@ -951,16 +932,11 @@ export class SignupService extends PuterService {
      */
     async #resolveSignupEmailClaim(
         email: string,
-        opts: { force?: boolean; releaseSeat?: boolean } = {},
+        opts: { force?: boolean } = {},
     ): Promise<UserRow | null> {
-        const { holder: existing, seated } = await this.#emailHolder(
-            email,
-            opts,
-        );
+        const existing = await this.stores.user.findEmailOwner(email, opts);
         if (!existing) return null;
-        // A provisioned account looks exactly like a claimable placeholder,
-        // but claiming it hands a stranger that team's membership.
-        if (existing.email_confirmed || existing.password !== null || seated) {
+        if (await this.holdsEmail(existing)) {
             throw new HttpError(
                 400,
                 'This email already exists in our database. Please use another one.',

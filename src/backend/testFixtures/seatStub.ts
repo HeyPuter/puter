@@ -44,16 +44,10 @@ export interface SeatStubOptions {
     members?: number[];
     role?: TeamRole;
     ownerUserId?: number;
-    /** What `releaseUnconfirmedSeatEmail` reports back. */
-    released?: boolean;
-    /** Called with the id the signup path asked to release. */
-    onRelease?: (userId: number) => void;
 }
 
 interface Registries {
-    stores: Record<string, unknown> & {
-        user?: { clearUnconfirmedEmail?: (id: number) => Promise<boolean> };
-    };
+    stores: Record<string, unknown>;
     services: Record<string, unknown>;
 }
 
@@ -107,18 +101,6 @@ export const installSeatStub = (
         emitSeatDeleted: () => undefined,
         forgetSeat: async () => undefined,
         recordPasswordSelfChange: async () => undefined,
-        releaseUnconfirmedSeatEmail: async (userId: number) => {
-            opts.onRelease?.(userId);
-            if (!seats.has(userId)) return false;
-            if (opts.released === false) return false;
-            seats.delete(userId);
-            // The real one clears the address; callers observe that, not the
-            // boolean.
-            return (
-                (await server.stores.user?.clearUnconfirmedEmail?.(userId)) ??
-                true
-            );
-        },
     };
     server.services.team = serviceStub;
     const previousPolicies = server.stores.teamPolicies;

@@ -19,6 +19,7 @@
 
 import type { Request } from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { HttpError } from '../../core/http/HttpError.js';
 import { PuterServer } from '../../server.js';
 import { installSeatStub } from '../../testFixtures/seatStub.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
@@ -678,7 +679,8 @@ const withListener = async <T>(
         | 'puter.signup.policy'
         | 'puter.signup.validate'
         | 'puter.signup-bonus.check'
-        | 'puter.signup-bonus.validate',
+        | 'puter.signup-bonus.validate'
+        | 'email.held',
     listener: (key: string, data: unknown) => void,
     run: () => Promise<T>,
 ): Promise<T> => {
@@ -1280,56 +1282,99 @@ describe('SignupService address and username conflicts', () => {
         ).toBeFalsy();
     });
 
-    describe('an address held by an unconfirmed team seat', () => {
-        const makeSeat = async () => {
-            const email = `seat-${slug()}@example.com`;
-            const seat = await server.stores.user.create({
-                username: `st_${slug()}`,
+    describe('an address its holder never confirmed', () => {
+        const makeHolder = async (password: string | null) => {
+            const email = `held-${slug()}@example.com`;
+            const holder = await server.stores.user.create({
+                username: `hd_${slug()}`,
                 uuid: crypto.randomUUID(),
-                password: null,
+                password,
                 email,
                 clean_email: email,
             });
-            return { seat, email };
+            return {
+                holder: (await server.stores.user.getById(holder.id, {
+                    force: true,
+                }))!,
+                email,
+            };
+        };
+        const signupWith = (email: string) =>
+            formSignup({ ...signupBody(), email });
+        const confirmedTaken = async () => {
+            const { holder, email } = await makeHolder('hashed');
+            await server.stores.user.update(holder.id, {
+                email_confirmed: true,
+            });
+            try {
+                await signupWith(email);
+            } catch (e) {
+                return e;
+            }
+            throw new Error('signup took a confirmed address');
         };
 
-        it('does not count as a holder unless the signup is about to take it', async () => {
-            const { seat, email } = await makeSeat();
-            installSeatStub(server as never, [seat.id]);
+        it('is held by a password, and by a listener for a password-less holder', async () => {
+            const listener = vi.fn(patch({ held: true }));
+            const { holder: withPassword } = await makeHolder('hashed');
+            const { holder: placeholder } = await makeHolder(null);
+            await withListener('email.held', listener, async () => {
+                expect(
+                    await server.services.signup.holdsEmail(withPassword),
+                ).toBe(true);
+                expect(listener).not.toHaveBeenCalled();
+                expect(
+                    await server.services.signup.holdsEmail(placeholder),
+                ).toBe(true);
+            });
+            expect(listener).toHaveBeenCalledWith(
+                'email.held',
+                expect.objectContaining({
+                    userId: placeholder.id,
+                    email: placeholder.email,
+                }),
+                expect.anything(),
+            );
+            expect(await server.services.signup.holdsEmail(placeholder)).toBe(
+                false,
+            );
+            await withListener('email.held', throwing, async () => {
+                expect(
+                    await server.services.signup.holdsEmail(placeholder),
+                ).toBe(true);
+            });
+        });
 
+        it('refuses a signup for a placeholder a listener holds, as for a confirmed address', async () => {
+            const { holder, email } = await makeHolder(null);
+            const taken = await confirmedTaken();
+            await withListener('email.held', patch({ held: true }), () =>
+                expect(signupWith(email)).rejects.toMatchObject({
+                    statusCode: (taken as HttpError).statusCode,
+                    legacyCode: (taken as HttpError).legacyCode,
+                    message: (taken as HttpError).message,
+                }),
+            );
+            const after = await server.stores.user.getById(holder.id, {
+                force: true,
+            });
+            expect(after).toMatchObject({
+                username: holder.username,
+                email,
+                password: null,
+            });
+        });
+
+        it("leaves a team seat's unconfirmed address with the seat", async () => {
+            const { holder, email } = await makeHolder('hashed');
+            installSeatStub(server as never, [holder.id]);
+            await expect(signupWith(email)).rejects.toMatchObject({
+                statusCode: 400,
+            });
             expect(
-                await server.services.signup.signupEmailHolder(email),
-            ).toBeNull();
-            expect(
-                (await server.stores.user.getById(seat.id, { force: true }))
+                (await server.stores.user.getById(holder.id, { force: true }))
                     ?.email,
             ).toBe(email);
-        });
-
-        it('stays the holder when the seat will not give the address up', async () => {
-            const { seat, email } = await makeSeat();
-            installSeatStub(server as never, [seat.id], { released: false });
-
-            const holder = await server.services.signup.signupEmailHolder(
-                email,
-                { releaseSeat: true },
-            );
-            expect(holder?.id).toBe(seat.id);
-        });
-
-        it('frees the address once the seat releases it', async () => {
-            const { seat, email } = await makeSeat();
-            installSeatStub(server as never, [seat.id]);
-
-            expect(
-                await server.services.signup.signupEmailHolder(email, {
-                    releaseSeat: true,
-                }),
-            ).toBeNull();
-            expect(
-                (await server.stores.user.getById(seat.id, { force: true }))
-                    ?.email,
-            ).toBeNull();
         });
     });
 });

@@ -2925,16 +2925,16 @@ if (window.opener) {
             user,
         });
 
-        // Block if any OTHER confirmed account (password or OIDC) already
-        // owns that email. Match raw + canonical to collapse gmail
-        // aliases — which is also why the caller has to be excluded: an
-        // alias of your own current address resolves back to you, and
-        // "already in use" about yourself is nonsense.
+        // Block if any OTHER account holds that email (`holdsEmail`). Match
+        // raw + canonical to collapse gmail aliases — which is also why the
+        // caller has to be excluded: an alias of your own current address
+        // resolves back to you, and "already in use" about yourself is
+        // nonsense.
         const existing = await this.stores.user.findEmailOwner(new_email);
         if (
             existing &&
             existing.id !== req.actor!.user.id &&
-            (existing.email_confirmed || existing.password !== null)
+            (await this.services.signup.holdsEmail(existing))
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -3222,9 +3222,9 @@ if (window.opener) {
         });
 
         // Re-check nobody claimed the new email meanwhile. Match raw +
-        // canonical; block if any real account (confirmed OR
-        // password-holding) already owns it. Read the primary — the request
-        // that took the address may have landed moments ago.
+        // canonical; block if another account holds it (`holdsEmail`). Read
+        // the primary — the request that took the address may have landed
+        // moments ago.
         const canonical = cleanEmail(newEmail);
         const owner = await this.stores.user.findEmailOwner(newEmail, {
             force: true,
@@ -3232,7 +3232,7 @@ if (window.opener) {
         if (
             owner &&
             owner.id !== user.id &&
-            (owner.email_confirmed || owner.password !== null)
+            (await this.services.signup.holdsEmail(owner))
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -3384,15 +3384,13 @@ if (window.opener) {
             });
         }
         // Match raw + canonical to catch gmail-alias collisions, and
-        // reject on ANY confirmed account (OIDC accounts have
-        // password=null but are real) — not just password-holders.
+        // reject on any account that holds the address (`holdsEmail`).
         const canonical = cleanEmail(email);
-        const existingEmail =
-            await this.services.signup.signupEmailHolder(email);
+        const existingEmail = await this.stores.user.findEmailOwner(email);
         if (
             existingEmail &&
             existingEmail.id !== user.id &&
-            (existingEmail.email_confirmed || existingEmail.password !== null)
+            (await this.services.signup.holdsEmail(existingEmail))
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -3406,14 +3404,13 @@ if (window.opener) {
 
         // bcrypt above is slow enough for someone else to take the address in
         // the meantime, so re-check against the primary before the write.
-        const raced = await this.services.signup.signupEmailHolder(email, {
+        const raced = await this.stores.user.findEmailOwner(email, {
             force: true,
-            releaseSeat: true,
         });
         if (
             raced &&
             raced.id !== user.id &&
-            (raced.email_confirmed || raced.password !== null)
+            (await this.services.signup.holdsEmail(raced))
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,

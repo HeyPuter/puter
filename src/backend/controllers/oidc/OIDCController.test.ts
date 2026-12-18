@@ -1316,7 +1316,7 @@ describe('OIDCController login callback', () => {
         return captured;
     };
 
-    it("signs up a provider-verified inbox a seat holds unconfirmed, taking the seat's address", async () => {
+    it('leaves a seat its unconfirmed address when the provider verified the inbox', async () => {
         const email = `seat-${Math.random().toString(36).slice(2, 8)}@test.local`;
         const seat = await seatHolding(email);
         const sub = `sub-${Math.random().toString(36).slice(2, 8)}`;
@@ -1326,14 +1326,13 @@ describe('OIDCController login callback', () => {
             email_verified: true,
         });
 
-        expect(captured.cookies).toHaveLength(1);
-        const created = await oidc().findUserByProviderSub('custom', sub);
-        expect(created?.id).not.toBe(seat.id);
-        expect(created?.email).toBe(email);
+        expect(captured.redirectUrl).toContain('auth_error=1');
+        expect(captured.cookies).toHaveLength(0);
+        expect(await oidc().findUserByProviderSub('custom', sub)).toBeNull();
         const after = await server.stores.user.getById(seat.id, {
             force: true,
         });
-        expect(after?.email ?? null).toBeNull();
+        expect(after?.email).toBe(email);
     });
 
     it('leaves the seat its address when the provider did not verify the email', async () => {

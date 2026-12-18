@@ -12461,21 +12461,22 @@ describe('AuthController — a seat address nobody confirmed', () => {
     const emailOf = async (id: number) =>
         (await server.stores.user.getById(id, { force: true }))!.email ?? null;
 
-    it('signup takes the address, and the seat gives it up', async () => {
+    it('signup refuses the address, and the seat keeps it', async () => {
         const seat = await makeSeat();
         const username = `own_${uniq()}`;
-        await controller.handleSignup(
-            makeReq({
-                username,
-                email: seat.email!,
-                password: 'correct-horse-battery',
-            }),
-            makeRes(),
-        );
+        await expect(
+            controller.handleSignup(
+                makeReq({
+                    username,
+                    email: seat.email!,
+                    password: 'correct-horse-battery',
+                }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
 
-        const owner = await server.stores.user.getByUsername(username);
-        expect(owner?.email).toBe(seat.email);
-        expect(await emailOf(seat.id)).toBeNull();
+        expect(await server.stores.user.getByUsername(username)).toBeNull();
+        expect(await emailOf(seat.id)).toBe(seat.email);
     });
 
     it('signup still refuses an address the seat confirmed', async () => {
@@ -12517,7 +12518,7 @@ describe('AuthController — a seat address nobody confirmed', () => {
         expect(await emailOf(seat.id)).toBe(seat.email);
     });
 
-    it('saving a temp account takes the address too', async () => {
+    it('saving a temp account refuses the address too', async () => {
         const seat = await makeSeat();
         const tempRes = makeRes();
         await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
@@ -12533,19 +12534,48 @@ describe('AuthController — a seat address nobody confirmed', () => {
             },
         } as Actor;
 
-        await controller.handleSaveAccount(
-            makeReq(
-                {
-                    username: `save_${uniq()}`,
-                    email: seat.email!,
-                    password: 'another-strong-password',
-                },
-                { actor },
+        await expect(
+            controller.handleSaveAccount(
+                makeReq(
+                    {
+                        username: `save_${uniq()}`,
+                        email: seat.email!,
+                        password: 'another-strong-password',
+                    },
+                    { actor },
+                ),
+                makeRes(),
             ),
-            makeRes(),
-        );
-        expect(await emailOf(tempRow!.id)).toBe(seat.email);
-        expect(await emailOf(seat.id)).toBeNull();
+        ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
+        expect(await emailOf(tempRow!.id)).toBeNull();
+        expect(await emailOf(seat.id)).toBe(seat.email);
+    });
+
+    it('change of email refuses an address a listener holds for a password-less account', async () => {
+        const seat = await makeSeat();
+        await server.stores.user.update(seat.id, { password: null });
+        const { user, actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        const held = (_k: string, data: unknown) => {
+            Object.assign(data as object, { held: true });
+        };
+        server.clients.event.on('email.held', held);
+        try {
+            await expect(
+                controller.handleChangeEmail(
+                    makeReq({ new_email: seat.email! }, { actor }),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
+        } finally {
+            server.clients.event.off('email.held', held);
+        }
+        expect(
+            (await server.stores.user.getById(user.id, { force: true }))
+                ?.unconfirmed_change_email ?? null,
+        ).toBeNull();
     });
 });
 

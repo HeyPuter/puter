@@ -556,6 +556,16 @@ export type EventMap = {
         message: string | null;
         [key: string]: unknown;
     };
+    /**
+     * Asked via `emitAndWait` about a password-less account holding an address
+     * it never confirmed. A listener sets `held` when no other account may take
+     * the address from it; a failed listener counts as held.
+     */
+    'email.held': {
+        email: string;
+        userId: number;
+        held: boolean;
+    };
     /** Before notification emails; a listener clears `allow` per recipient. */
     'email.notify.validate': EmailNotifyValidateEvent;
     // Inbound mail to a feedback address (`abuse@`, `fbl@`, ...), emitted via
