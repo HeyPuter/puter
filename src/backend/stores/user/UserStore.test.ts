@@ -613,7 +613,7 @@ describe('UserStore', () => {
             expect(await emailOf(rival.id)).toBe(email);
         });
 
-        it('takeEmail locks the taker on its guard before clearing anyone', async () => {
+        it('takeEmail locks the taker and the rival before clearing anyone', async () => {
             const email = `take-${rand()}@test.local`;
             const rival = await unconfirmedHolder(email);
             // Password-less, so both can hold the unconfirmed address.
@@ -626,19 +626,19 @@ describe('UserStore', () => {
             });
             const db = server.clients.db;
             const original = db.batchWrite.bind(db);
-            // Runs the batch's first statement, then moves the taker off the
-            // address, then the rest: the clears must see the move.
+            // Runs the batch's locks, then moves the taker off the address,
+            // then the rest: the clears must see the move.
             const spy = vi
                 .spyOn(db, 'batchWrite')
                 .mockImplementationOnce(async (entries, opts) => {
-                    const first = await original(entries.slice(0, 1), opts);
+                    const first = await original(entries.slice(0, 2), opts);
                     await db.write(
                         'UPDATE `user` SET `email` = ?, `clean_email` = ? WHERE `id` = ?',
                         [`moved-${email}`, `moved-${email}`, taker.id],
                     );
                     return [
                         ...first,
-                        ...(await original(entries.slice(1), opts)),
+                        ...(await original(entries.slice(2), opts)),
                     ];
                 });
             try {
@@ -651,14 +651,141 @@ describe('UserStore', () => {
                     ),
                 ).toBe(false);
                 const [entries] = spy.mock.calls[0]!;
-                expect(entries[0]!.statement).toMatch(
-                    /^UPDATE `user` SET `id` = `id` WHERE `id` = \? AND \(`email` = \?\)$/,
+                expect(entries.slice(0, 2)).toEqual(
+                    [rival.id, taker.id].map((id) => ({
+                        statement: 'UPDATE `user` SET `id` = `id` WHERE `id` = ?',
+                        values: [id],
+                    })),
                 );
-                expect(entries[0]!.values).toEqual([taker.id, email]);
             } finally {
                 spy.mockRestore();
             }
             expect(await emailOf(rival.id)).toBe(email);
+        });
+
+        it('takeEmail locks every row it writes in ascending id order', async () => {
+            const db = server.clients.db;
+            const spy = vi.spyOn(db, 'batchWrite');
+            try {
+                // Once with the taker newer than its rivals, once older.
+                for (const takerFirst of [false, true]) {
+                    const email = `take-${rand()}@test.local`;
+                    const newTaker = () =>
+                        server.stores.user.create({
+                            username: `ut-${rand()}`,
+                            uuid: uuidv4(),
+                            password: 'hashed',
+                            email: null,
+                        });
+                    const early = takerFirst ? await newTaker() : null;
+                    // Password-less, so two can hold the unconfirmed address.
+                    const placeholder = () =>
+                        server.stores.user.create({
+                            username: `up-${rand()}`,
+                            uuid: uuidv4(),
+                            password: null,
+                            email,
+                            clean_email: cleanEmail(email),
+                        });
+                    const rivals = [await placeholder(), await placeholder()];
+                    const taker = early ?? (await newTaker());
+                    spy.mockClear();
+                    expect(
+                        await server.stores.user.takeEmail(
+                            email,
+                            [rivals[1]!.id, rivals[0]!.id],
+                            taker.id,
+                            { email, clean_email: cleanEmail(email) },
+                        ),
+                    ).toBe(true);
+                    const [entries] = spy.mock.calls[0]!;
+                    const ids = [taker.id, ...rivals.map(({ id }) => id)].sort(
+                        (a, b) => a - b,
+                    );
+                    expect(entries.slice(0, 3)).toEqual(
+                        ids.map((id) => ({
+                            statement:
+                                'UPDATE `user` SET `id` = `id` WHERE `id` = ?',
+                            values: [id],
+                        })),
+                    );
+                    // The clears follow in the same order, the taker's write last.
+                    expect(
+                        entries.slice(3, 5).map(({ values }) => values.at(-3)),
+                    ).toEqual(rivals.map(({ id }) => id));
+                }
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        const deadlock = () =>
+            Object.assign(new Error('Deadlock found when trying to get lock'), {
+                code: 'ER_LOCK_DEADLOCK',
+                errno: 1213,
+            });
+
+        it('takeEmail sends the batch again after a deadlock', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            const db = server.clients.db;
+            const spy = vi
+                .spyOn(db, 'batchWrite')
+                .mockRejectedValueOnce(deadlock());
+            try {
+                expect(
+                    await server.stores.user.takeEmail(
+                        email,
+                        [rival.id],
+                        taker.id,
+                        { email, clean_email: cleanEmail(email) },
+                    ),
+                ).toBe(true);
+                expect(spy).toHaveBeenCalledTimes(2);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await emailOf(rival.id)).toBeNull();
+            expect(await emailOf(taker.id)).toBe(email);
+        });
+
+        it('takeEmail answers 409 when the deadlock keeps coming back', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            const db = server.clients.db;
+            const spy = vi
+                .spyOn(db, 'batchWrite')
+                .mockImplementation(async () => {
+                    throw deadlock();
+                });
+            try {
+                await expect(
+                    server.stores.user.takeEmail(email, [rival.id], taker.id, {
+                        email,
+                        clean_email: cleanEmail(email),
+                    }),
+                ).rejects.toMatchObject({
+                    statusCode: 409,
+                    legacyCode: 'conflict',
+                });
+                expect(spy).toHaveBeenCalledTimes(3);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await emailOf(rival.id)).toBe(email);
+            expect(await emailOf(taker.id)).toBeNull();
         });
 
         it('create leaves the rival its address when the insert is refused', async () => {

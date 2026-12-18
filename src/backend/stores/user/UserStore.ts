@@ -17,7 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
+import type {
+    BatchEntry,
+    WriteResult,
+} from '../../clients/database/DatabaseClient.js';
+import { isRolledBackError } from '../../clients/database/retriableErrors.js';
 import { HttpError } from '../../core/http/index.js';
 import { chunk } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
@@ -177,6 +181,14 @@ const CLEARED_EMAIL: Readonly<Record<string, boolean | null>> = {
     email_confirm_code: null,
     email_confirm_token: null,
 };
+
+/** Tries at a release batch the database rolled back on a lock conflict. */
+const LOCK_CONFLICT_TRIES = 3;
+
+/** Distinct ids, ascending: the order every release batch locks rows in. */
+const lockOrder = (ids: number[]): number[] =>
+    [...new Set(ids.map(Number))].sort((a, b) => a - b);
+
 const SUSPENSION_COLUMNS = ['suspended', 'suspended_at', 'suspended_reason'];
 const NOT_PENDING_DELETION = `(\`suspended_reason\` IS NULL OR \`suspended_reason\` <> '${PENDING_DELETION_REASON}')`;
 
@@ -690,7 +702,7 @@ export class UserStore extends PuterStore {
                 insert.values,
             );
         } else {
-            const results = await this.clients.db.batchWrite([
+            const results = await this.#batchWriteRetrying([
                 ...clears.map(({ entry }) => entry),
                 insert,
             ]);
@@ -850,25 +862,23 @@ export class UserStore extends PuterStore {
             this.#prepareUpdate(userId, patch, guard, guardValues),
         ]);
         if (write === false) return false;
-        // Locks the acquiring row while it meets `guard` before any clear, so
-        // it stays eligible until commit and the clears' own guard sees what
-        // the acquiring write will. Matching nothing takes no lock, and the
-        // clears' guard then matches nothing either.
-        const lock: BatchEntry[] = guard
-            ? [
-                  {
-                      statement: `UPDATE \`user\` SET \`id\` = \`id\` WHERE \`id\` = ? AND (${guard})`,
-                      values: [userId, ...guardValues],
-                  },
-              ]
-            : [];
+        // Every row this writes is locked first, one by one in ascending id
+        // order, so two takers releasing each other's rows wait instead of
+        // deadlocking. The acquiring row then stays as the clears' guard saw it.
+        const locks: BatchEntry[] = lockOrder([
+            userId,
+            ...clears.map(({ id }) => id),
+        ]).map((id) => ({
+            statement: 'UPDATE `user` SET `id` = `id` WHERE `id` = ?',
+            values: [id],
+        }));
         const results = (
-            await this.clients.db.batchWrite([
-                ...lock,
+            await this.#batchWriteRetrying([
+                ...locks,
                 ...clears.map(({ entry }) => entry),
                 ...(write ? [write.entry] : []),
             ])
-        ).slice(lock.length);
+        ).slice(locks.length);
         await this.#finishClears(clears, results);
         if (!write) return true;
         const acquired = Boolean(results.at(-1)?.anyRowsAffected);
@@ -900,7 +910,7 @@ export class UserStore extends PuterStore {
             values.push(acquirer.userId, ...acquirer.guardValues);
         }
         const prepared = await Promise.all(
-            ids.map(async (id) => ({
+            lockOrder(ids).map(async (id) => ({
                 id,
                 write: await this.#prepareUpdate(
                     id,
@@ -913,6 +923,28 @@ export class UserStore extends PuterStore {
         return prepared.flatMap(({ id, write }) =>
             write ? [{ id, ...write }] : [],
         );
+    }
+
+    /**
+     * `batchWrite`, sent again while the database answers a deadlock or lock
+     * wait; the batch is rolled back whole either way. Still refused after
+     * `LOCK_CONFLICT_TRIES`, it answers as an address that changed meanwhile.
+     */
+    async #batchWriteRetrying(entries: BatchEntry[]): Promise<WriteResult[]> {
+        for (let tries = 1; ; tries++) {
+            try {
+                return await this.clients.db.batchWrite(entries);
+            } catch (e) {
+                if (!isRolledBackError(e)) throw e;
+                if (tries >= LOCK_CONFLICT_TRIES) {
+                    throw new HttpError(
+                        409,
+                        'The email address changed. Try again.',
+                        { legacyCode: 'conflict' },
+                    );
+                }
+            }
+        }
     }
 
     async #finishClears(
