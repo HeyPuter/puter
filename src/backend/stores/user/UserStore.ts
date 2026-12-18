@@ -170,13 +170,13 @@ type PreparedClear = {
 };
 
 /** What taking an unconfirmed address off an account writes to it. */
-const CLEARED_EMAIL = {
+const CLEARED_EMAIL: Readonly<Record<string, boolean | null>> = {
     email: null,
     clean_email: null,
     requires_email_confirmation: false,
     email_confirm_code: null,
     email_confirm_token: null,
-} as const;
+};
 const SUSPENSION_COLUMNS = ['suspended', 'suspended_at', 'suspended_reason'];
 const NOT_PENDING_DELETION = `(\`suspended_reason\` IS NULL OR \`suspended_reason\` <> '${PENDING_DELETION_REASON}')`;
 
@@ -1142,7 +1142,8 @@ export class UserStore extends PuterStore {
             guard,
             guardValues,
         );
-        if (prepared === null || prepared === false) return prepared;
+        if (prepared === false) return false;
+        if (!prepared) return null;
         const result = await this.clients.db.write(
             prepared.entry.statement,
             prepared.entry.values,

@@ -49,14 +49,13 @@ import {
 } from '../../util/userProvisioning.js';
 import { PuterService } from '../types.js';
 
-/** How another account may treat an address its holder has; see `holderAnswer`. */
 /** Takes every password credential off an account, pending reset links included. */
-export const WITHOUT_PASSWORD = {
+export const WITHOUT_PASSWORD: Readonly<Record<string, number | null>> = {
     password: null,
     requires_password_change: 0,
     temp_password_expires_at: null,
     pass_recovery_token: null,
-} as const;
+};
 
 const emailTaken = () =>
     new HttpError(
@@ -65,6 +64,7 @@ const emailTaken = () =>
         { legacyCode: 'bad_request' },
     );
 
+/** How another account may treat an address its holder has; see `holderAnswer`. */
 export type EmailHolderAnswer = 'held' | 'release' | 'claimable';
 type EmailHolder = Pick<
     UserRow,
