@@ -16,6 +16,7 @@ An app can keep one small object for each team, such as which workspace in your 
 
 ```js
 puter.teams.getAppData(uid)
+puter.teams.getAppData(uid, options)
 ```
 
 ## Parameters
@@ -24,11 +25,24 @@ puter.teams.getAppData(uid)
 
 The team's `uid`, from [`puter.teams.list()`](/Teams/list/).
 
+#### `options` (Object) (optional)
+
+| Option | Type | Description |
+| -- | -- | -- |
+| `includeSetByOwner` | `Boolean` | When `true`, the call resolves to an object with the data and `setByOwner`. Defaults to `false`. |
+
 ## Return value
 
 A `Promise` that resolves to the object last saved with [`puter.teams.setAppData()`](/Teams/setAppData/), or `null` if there is none.
 
-The team's owner and admins can save anything in this object, so treat it as untrusted input.
+With `includeSetByOwner: true`, it resolves to an object with these fields:
+
+| Field | Type | Description |
+| -- | -- | -- |
+| `data` | `Object \| null` | The object last saved, or `null` if there is none. |
+| `setByOwner` | `Boolean` | `true` if the team's current owner saved `data`. It's `false` when there is no data, when an admin saved it, or when it was saved before Puter recorded who saved it. |
+
+The team's owner and admins can save anything in this object, so treat it as untrusted input. To accept only what the owner saved, check `setByOwner`. The owner can save the same object again with [`puter.teams.setAppData()`](/Teams/setAppData/) to confirm what an admin saved.
 
 ## Errors
 
@@ -65,6 +79,34 @@ A rejection carries an `Error` with a `code`:
                 puter.print(`Your team uses workspace ${data.workspaceId}.`, { escapeHTML: true });
             } else {
                 puter.print('Ask your team owner or an admin to connect a workspace.');
+            }
+        })();
+    </script>
+</body>
+</html>
+```
+
+### Use only a workspace the owner saved
+
+```html
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <script>
+        (async () => {
+            const [team] = await puter.teams.list();
+            if (!team) {
+                puter.print('You are not on a team.');
+                return;
+            }
+
+            const { data, setByOwner } = await puter.teams.getAppData(team.uid, { includeSetByOwner: true });
+            if (data && setByOwner) {
+                puter.print(`Your team uses workspace ${data.workspaceId}.`, { escapeHTML: true });
+            } else if (data) {
+                puter.print('Ask your team owner to confirm this workspace.');
+            } else {
+                puter.print('Ask your team owner to connect a workspace.');
             }
         })();
     </script>

@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 17, 2026
+
+- Added the `includeSetByOwner` option to [`puter.teams.getAppData()`](/Teams/getAppData/). It resolves to `{ data, setByOwner }`, which tells whether the team's owner saved the data.
+
 ## December 16, 2026
 
 - Added [`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/) to get one member of a team, and the `role` field to [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/).

@@ -488,8 +488,24 @@ describe('app data', () => {
     });
 
     it('is null where the app keeps nothing', async () => {
-        routes({ 'GET /teams/t-1/app-data': { data: null } });
+        routes({ 'GET /teams/t-1/app-data': { data: null, setByOwner: false } });
         await expect(teams.getAppData('t-1')).resolves.toBeNull();
+    });
+
+    it('says whether the owner saved it with `includeSetByOwner`', async () => {
+        const data = { orgId: 'o-1' };
+        routes({ 'GET /teams/t-1/app-data': { data, setByOwner: true } });
+        await expect(teams.getAppData('t-1')).resolves.toEqual(data);
+        await expect(teams.getAppData('t-1', { includeSetByOwner: false })).resolves.toEqual(data);
+        await expect(teams.getAppData('t-1', { includeSetByOwner: true })).resolves.toEqual({ data, setByOwner: true });
+    });
+
+    it('reads a missing flag as not the owner`s', async () => {
+        routes({ 'GET /teams/t-1/app-data': { data: { orgId: 'o-1' } } });
+        await expect(teams.getAppData('t-1', { includeSetByOwner: true })).resolves.toEqual({
+            data: { orgId: 'o-1' },
+            setByOwner: false,
+        });
     });
 
     it.each([undefined, null, 'text', 3, ['a']])('refuses to set %j without making a request', async (data) => {

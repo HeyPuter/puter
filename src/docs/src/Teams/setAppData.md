@@ -12,6 +12,8 @@ The current user must be the team's owner or an admin, and the directory setting
 
 The call replaces the whole object. If two calls run at once, the later one stays. Every member of the team can read the object through your app, so leave out passwords and keys.
 
+[`puter.teams.getAppData()`](/Teams/getAppData/) with `includeSetByOwner: true` tells whether the team's owner saved the object. When the owner saves the same object an admin saved, it counts as saved by the owner. When an admin saves the same object again, nothing changes.
+
 ## Syntax
 
 ```js

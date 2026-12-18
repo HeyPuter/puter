@@ -463,8 +463,16 @@ export default suite('teams', needsTeams({
                 t.assert.equal(await teams.getAppData(team.uid), null);
                 await teams.setAppData(team.uid, { workspaceId: 'ws-1' });
                 t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-1' });
+                t.assert.deepEqual(await teams.getAppData(team.uid, { includeSetByOwner: true }), {
+                    data: { workspaceId: 'ws-1' },
+                    setByOwner: true,
+                });
                 await teams.deleteAppData(team.uid);
                 t.assert.equal(await teams.getAppData(team.uid), null);
+                t.assert.deepEqual(await teams.getAppData(team.uid, { includeSetByOwner: true }), {
+                    data: null,
+                    setByOwner: false,
+                });
             });
         }),
 

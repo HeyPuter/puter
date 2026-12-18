@@ -96,6 +96,15 @@
  */
 
 /**
+ * What `Teams.getAppData()` resolves to with `includeSetByOwner: true`.
+ *
+ * @typedef {Object} TeamAppData
+ * @property {Record<string, unknown> | null} data The object last saved with `Teams.setAppData()`, or `null` if there is none.
+ * @property {boolean} setByOwner Whether the team's current owner saved `data`, or saved the same object again
+ * after an admin did. `false` when there is no data.
+ */
+
+/**
  * One entry in a team's record of what it did to its accounts.
  *
  * @typedef {Object} TeamAuditEntry
