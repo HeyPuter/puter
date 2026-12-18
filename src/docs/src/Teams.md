@@ -114,9 +114,6 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
 - **[`puter.teams.getAppConfig()`](/Teams/getAppConfig/)** - Get your app's config for a team, and whether the owner saved it
 - **[`puter.teams.setAppConfig()`](/Teams/setAppConfig/)** - Save your app's config for a team
 - **[`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/)** - Delete your app's config for a team
-- **[`puter.teams.getAppData()`](/Teams/getAppData/)** - Deprecated, use `getAppConfig()`
-- **[`puter.teams.setAppData()`](/Teams/setAppData/)** - Deprecated, use `setAppConfig()`
-- **[`puter.teams.deleteAppData()`](/Teams/deleteAppData/)** - Deprecated, use `deleteAppConfig()`
 
 ## Examples
 
