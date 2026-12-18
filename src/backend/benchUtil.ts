@@ -79,6 +79,18 @@ export type ScenarioResult = IoProfile & { name: string; iterations: number };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The config a bench server boots with. `settle` flushes buffered usage between
+ * iterations, so both flush timers are set past any run: one would otherwise
+ * fire inside an iteration that runs longer than its interval.
+ */
+export const benchServerConfig = (config?: IConfig): IConfig =>
+    ({
+        meteringUsageBufferFlushMs: 24 * 60 * 60 * 1000,
+        meteringBufferFlushMs: 24 * 60 * 60 * 1000,
+        ...config,
+    }) as IConfig;
+
+/**
  * A clock that only round trips advance. A round trip stays pending until the
  * process has issued no further one for `quietMs` of real time, then the
  * earliest pending ones complete together and the clock jumps to that moment.
@@ -411,7 +423,10 @@ export const useBenchEnv = (
     // Bench mode runs no `beforeAll`/`afterAll`, so the env boots with the
     // first scenario and shuts down after the last.
     const boot = async () => {
-        Object.assign(env, await setupPuterTestEnv(options.config));
+        Object.assign(
+            env,
+            await setupPuterTestEnv(benchServerConfig(options.config)),
+        );
         await options.seed?.(env);
         await settle();
         io = instrumentClientIo(env.server);
