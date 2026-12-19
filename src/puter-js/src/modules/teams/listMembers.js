@@ -27,7 +27,9 @@ import { mapListResult, toMember } from './lib/shapes.js';
 /**
  * Returns the accounts belonging to a team. Any member may call it. From an
  * app it needs the team's directory open (else `team_not_found`), lists
- * active accounts only, and never carries `uuid`. The response carries no
+ * active accounts only, and never carries `uuid`, unless the app is one Puter
+ * allows to manage teams, the team's owner turned `appsManageEnabled` on, and
+ * the user is the owner or an admin: then it gets what their own session gets. The response carries no
  * email or usage, and only the team's owner and admins get `disabled`,
  * `passwordPending` and `twoFactor`. `search` keeps the usernames that contain it.
  *

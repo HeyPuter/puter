@@ -31,6 +31,10 @@ What the current user is in the team: `owner`, `admin` or `member`. An admin man
 
 Whether the directory setting is on, which lets apps use the Teams API for this team.
 
+#### `appsManageEnabled` (Boolean)
+
+Whether the team owner lets apps manage the team's members. See [Manage members from an app](/Teams/appManagement/). Only the team owner and admins get this field.
+
 #### `createdAt` (String)
 
 When the team was created, in `YYYY-MM-DDTHH:MM:SSZ` format.

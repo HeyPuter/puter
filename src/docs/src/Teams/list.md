@@ -10,7 +10,7 @@ Get the current user's team information.
 
 If the user is not on a team, it resolves to an empty array.
 
-The team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams) for the team to be returned to your app.
+The team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams) for the team to be returned to your app. An app that can manage teams also gets the teams whose owner lets apps manage them. See [Manage members from an app](/Teams/appManagement/).
 
 ## Syntax
 

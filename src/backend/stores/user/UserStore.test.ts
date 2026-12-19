@@ -1257,6 +1257,77 @@ describe('UserStore batched and uncached lookups', () => {
             ).toBe('other');
         });
 
+        describe('with a record that must land with the write', () => {
+            const rows = async (userId: number) =>
+                (
+                    (await server.clients.db.read(
+                        'SELECT `user_id` FROM `test_guarded_record` WHERE `user_id` = ?',
+                        [userId],
+                    )) as unknown[]
+                ).length;
+            const recording = (userId: number) => ({
+                lockFirst: [],
+                recordIfWritten: (where: {
+                    sql: string;
+                    values: readonly unknown[];
+                }) => ({
+                    statement:
+                        'INSERT INTO `test_guarded_record` (`user_id`) ' +
+                        `SELECT ? FROM \`user\` WHERE ${where.sql}`,
+                    values: [userId, ...where.values],
+                }),
+            });
+            beforeAll(async () => {
+                await server.clients.db.write(
+                    'CREATE TABLE IF NOT EXISTS `test_guarded_record` (`user_id` INTEGER)',
+                );
+            });
+
+            it('records a claimed suspension once, and none that is refused', async () => {
+                const user = await makeUser();
+                const claim = (extra = {}) =>
+                    server.stores.user.claimSuspension(user.id, {
+                        reason: 'phishing',
+                        ...recording(user.id),
+                        ...extra,
+                    });
+                expect(
+                    await claim({ onlyIf: { sql: '1 = 0', values: [] } }),
+                ).toBe(false);
+                expect(await rows(user.id)).toBe(0);
+                expect(await claim()).toBe(true);
+                expect(await claim()).toBe(false);
+                expect(await rows(user.id)).toBe(1);
+            });
+
+            it('holds a suspension made for another reason, once', async () => {
+                const user = await makeUser();
+                const hold = (extra = {}) =>
+                    server.stores.user.holdSuspension(user.id, 'heldHere', {
+                        exceptReason: 'ours',
+                        ...recording(user.id),
+                        ...extra,
+                    });
+                // Active: nothing to hold.
+                expect(await hold()).toBe(false);
+                await server.stores.user.claimSuspension(user.id, {
+                    reason: 'ours',
+                });
+                expect(await hold()).toBe(false);
+                await server.stores.user.update(user.id, {
+                    suspended_reason: 'phishing',
+                });
+                expect(
+                    await hold({ onlyIf: { sql: '1 = 0', values: [] } }),
+                ).toBe(false);
+                expect(await hold()).toBe(true);
+                expect(await hold()).toBe(false);
+                expect(await rows(user.id)).toBe(1);
+                const row = await server.stores.user.getById(user.id);
+                expect(row?.metadata?.heldHere).toBe(true);
+            });
+        });
+
         it('holds an account that is being deleted suspended', async () => {
             const user = await makeUser();
             const retire = () =>
