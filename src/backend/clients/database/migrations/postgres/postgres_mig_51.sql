@@ -15,7 +15,6 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Mirrors SQLite migration 0108: a team's directory version, and whether apps
--- may manage its people. Idempotent, as files are replayed.
-ALTER TABLE "group" ADD COLUMN IF NOT EXISTS directory_version bigint NOT NULL DEFAULT 0;
-ALTER TABLE "group" ADD COLUMN IF NOT EXISTS apps_manage_enabled smallint NOT NULL DEFAULT 0;
+-- Intentionally empty: nothing in this repository uses the schema this
+-- number used to add. Kept so the number is not reused.
+SELECT 1;

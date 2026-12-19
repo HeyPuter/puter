@@ -15,9 +15,5 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- A member's role in a team: 'admin', or NULL for an ordinary member. The
--- team's owner is `group`.`owner_user_id`, whatever is here.
-ALTER TABLE `jct_user_group` ADD COLUMN `role` TEXT DEFAULT NULL;
-
--- How many accounts a team may hold, when it isn't what its owner's plan gives.
-ALTER TABLE `group` ADD COLUMN `seat_cap` INTEGER DEFAULT NULL;
+-- Intentionally empty: nothing in this repository uses the schema this
+-- number used to add. Kept so the number is not reused.

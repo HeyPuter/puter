@@ -15,7 +15,6 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Mirrors SQLite migration 0107: a member's role in a team, and a team's own
--- limit of accounts. Idempotent, as files are replayed.
-ALTER TABLE jct_user_group ADD COLUMN IF NOT EXISTS role varchar(16) DEFAULT NULL;
-ALTER TABLE "group" ADD COLUMN IF NOT EXISTS seat_cap integer DEFAULT NULL;
+-- Intentionally empty: nothing in this repository uses the schema this
+-- number used to add. Kept so the number is not reused.
+SELECT 1;

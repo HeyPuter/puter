@@ -691,23 +691,14 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         }
     });
 
-    it('adds the team directory version and app-manage switch from 0108, both 0', async () => {
-        const uid = 'team-0108';
-        const [owner] = (await client.read(
-            'SELECT MIN(`id`) AS id FROM `user`',
-        )) as { id: number }[];
-        await client.write(
-            'INSERT INTO `group` (`uid`, `owner_user_id`, `kind`, `extra`, `metadata`) ' +
-                'VALUES (?, ?, ?, ?, ?)',
-            [uid, owner.id, 'team', '{}', '{}'],
-        );
-        await expect(
-            client.read(
-                'SELECT `directory_version`, `apps_manage_enabled` FROM `group` WHERE `uid` = ?',
-                [uid],
-            ),
-        ).resolves.toEqual([{ directory_version: 0, apps_manage_enabled: 0 }]);
-        await client.write('DELETE FROM `group` WHERE `uid` = ?', [uid]);
+    it('applies 0107 and 0108 as empty files', async () => {
+        const columns = (
+            (await client.read(
+                "SELECT name FROM pragma_table_info('group')",
+            )) as { name: string }[]
+        ).map((row) => row.name);
+        expect(columns).not.toContain('seat_cap');
+        expect(columns).not.toContain('directory_version');
     });
 
     it('fills a share row missing its entry owner from 0103, invites left alone', async () => {
@@ -745,14 +736,6 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
             await before.write('DROP INDEX idx_user_signup_tls_fingerprint');
             await before.write(
                 'ALTER TABLE `user` DROP COLUMN `signup_tls_fingerprint`',
-            );
-            await before.write('ALTER TABLE `jct_user_group` DROP COLUMN `role`');
-            await before.write('ALTER TABLE `group` DROP COLUMN `seat_cap`');
-            await before.write(
-                'ALTER TABLE `group` DROP COLUMN `directory_version`',
-            );
-            await before.write(
-                'ALTER TABLE `group` DROP COLUMN `apps_manage_enabled`',
             );
             await before.write('PRAGMA user_version = 98');
             before.onServerShutdown();
