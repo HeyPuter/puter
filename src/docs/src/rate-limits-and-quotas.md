@@ -734,8 +734,6 @@ A push to three of the user's devices counts three times. A push that didn't rea
 
 ### Teams
 
-Available only where the deployment has teams turned on; elsewhere `puter.teams` rejects with `not_found`.
-
 | Limit                                      | Value |
 | ------------------------------------------ | ----- |
 | Team mutations                             | 60/min, 500/day |
@@ -745,6 +743,11 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | Seats per team, free owner                 | 3 |
 | Seats per team, paid owner                 | Set by the owner's plan; 40 if the plan sets none |
 | Member password resets                     | 20/day |
+| Changes from an app that manages members   | 30/min, 300/day, on top of the mutation budget |
+| Activity log downloads                     | 10/min, on top of the read budget |
+| Activity log holds and releases            | 60/min |
+| SIEM export tests                          | 10/min, on top of the mutation budget |
+| SCIM requests                              | 500 per 10 seconds for each key |
 | App config reads                           | 30/min |
 | App config changes                         | 10/min, 100/day |
 | Config one app keeps for a team            | 8 KB |
@@ -760,16 +763,16 @@ The mutation and read budgets are per user, per app, not per team: administering
 
 A read costs the same whether or not it's served from cache. A save that changes nothing is charged too. A refused call isn't charged.
 
-- **Seats.** A seat is a Puter account the team creates and its owner pays for. Over the seat limit, provisioning fails with `seat_limit_reached`; over the team limit, creation fails with `team_limit_reached`. Both errors include the limit in `fields.limit`.
+- **Seats.** A seat is a Puter account the team creates and its owner pays for. Over the seat limit, provisioning fails with `seat_limit_reached`; over the team limit, creation fails with `team_limit_reached`. Both errors include the limit in `limit`.
 - **Seat plan.** A seat on a team with no paid tier is on the `org_seat_free` plan, which gets **half** the free allowance and the free rate limits. A seat on a paid team tier gets that tier. A seat beyond the owner's current seat limit is on `org_seat_over_cap`, which has no allowance: only purchased credit can be spent.
 - **Changing the seat limit.** The limit follows the owner's plan, so upgrading raises it immediately. Lowering it disables no one, but a team over the new limit can't add seats, and its newest seats beyond the limit lose their allowance until the team is back under or the owner upgrades. Seats count oldest first, a suspended seat included, and a change reaches seats within about a minute.
-- **Deployment config.** `max_seats_per_team_free` and `max_seats_per_team_paid` set the two seat limits; a plan registered with `teamSeatCap` uses its own instead. `max_seats_per_team` sets one flat limit that overrides all of them. `max_teams_per_user` sets the team limit. These apply to every team on the deployment.
+- **Seat limit.** The limit follows the owner's plan, unless the team has a fixed limit. The current limit is `seats.limit` in `GET /teams/:uid`.
 - **Password resets.** A reset returns a temporary password once, valid for 24 hours. Until the member sets their own password, every request except signing in fails with `password_change_required`.
 - **Required 2FA.** A team can require two-factor authentication for the accounts it created, its admins and its owner (not for other members who joined with their own accounts). Until one of them sets it up, every request except signing in and setting up 2FA fails with `two_factor_required`. The owner, and the admin turning this on, need 2FA first. The owner or an admin can clear a member's second factor if they lose their device; the reset is logged and the member is emailed.
-- **Subteams.** Over the subteam limit, creating one fails with `subteam_limit_reached` and the limit in `fields.limit`; adding an account that is already in 100 of the team's subteams fails with the same code. Subteams are available only where the server has them; elsewhere the subteam methods reject with `not_found`.
+- **Subteams.** Over the subteam limit, creating one fails with `subteam_limit_reached` and the limit in `fields.limit`. Adding an account that is already in 100 of the team's subteams is refused with the same code: a `409` on the single-account route, and a refused result with `limit` in a batch. While groups are temporarily unavailable, calls fail with `503` `subteams_unavailable`. Subteams are available only where the server has them; elsewhere the subteam methods reject with `not_found`. See [Groups](/Teams/administration/groups/).
 - **Deleting a team** frees the owner's team slot but not the seats. Its accounts are disabled, not removed, and keep their files and usernames.
 - **Deleting a seat** requires disabling it first (`account_must_be_disabled_first` otherwise). Deletion is permanent, with no restore window: files, username and credentials are all removed. Disabled accounts are never deleted automatically.
-- **No sharing policy.** A team is configured only by its name, its handle, and whether its directory is open to apps. Members share like any other account.
+- **Policies.** A team can turn features off and choose which apps its accounts can open. See [Policies](/Teams/administration/policies/).
 
 ### Events
 

@@ -118,6 +118,10 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
 - **[`puter.teams.setAppConfig()`](/Teams/setAppConfig/)** - Save your app's config for a team
 - **[`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/)** - Delete your app's config for a team
 
+## Administration
+
+To create and manage a team's accounts, roles, groups and policies from code, or to sync them from an identity provider, see the [Team administration API](/Teams/administration/).
+
 ## Examples
 
 You can see various Puter.js Teams features in action from the following examples:
