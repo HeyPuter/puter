@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 18, 2026
+
+- Added a way for an app Puter allows to manage a team's members for the team owner or an admin, once the owner turns it on. [`puter.teams.get()`](/Teams/get/), [`puter.teams.listMembers()`](/Teams/listMembers/), [`puter.teams.disableMember()`](/Teams/disableMember/), [`puter.teams.enableMember()`](/Teams/enableMember/), [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) and [`puter.teams.setMemberRole()`](/Teams/setMemberRole/) work from such an app, the [`Team`](/Objects/team/) object has `appsManageEnabled` for the owner and admins, and calls reject with `app_management_disabled` while the owner hasn't turned it on. See [Manage members from an app](/Teams/appManagement/).
+
 ## December 17, 2026
 
 - Added [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/), and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/). [`getAppConfig()`](/Teams/getAppConfig/) resolves to `{ config, setByOwner }`, which says whether the team's owner saved the config.

@@ -127,6 +127,34 @@ describe('teams', () => {
         await expect(teams.listPolicies('t-1', { limit: 5 })).resolves.toEqual(page.items);
     });
 
+    it('shows managers whether apps may manage the team, and turns it on and off', async () => {
+        routes({
+            'GET /teams/t-1': { ...TEAM_ROW, appsManageEnabled: true },
+            'PUT /teams/t-1': ({ body }) => ({ ...TEAM_ROW, appsManageEnabled: body.appsManageEnabled }),
+        });
+        await expect(teams.get('t-1')).resolves.toEqual({ ...TEAM, appsManageEnabled: true });
+        await expect(teams.update('t-1', { appsManageEnabled: false }))
+            .resolves.toEqual({ ...TEAM, appsManageEnabled: false });
+        expect(call(1).body).toEqual({ appsManageEnabled: false });
+    });
+
+    it('leaves `appsManageEnabled` out for a member, whom the server tells nothing', async () => {
+        routes({ 'GET /teams/t-1': { ...TEAM_ROW, is_owner: false, role: 'member' } });
+        const team = await teams.get('t-1');
+        expect(team).not.toHaveProperty('appsManageEnabled');
+    });
+
+    it('passes an app`s refusal code through, for the app to explain', async () => {
+        routes({
+            'POST /teams/t-1/members/bob/disable': () => {
+                throw Object.assign(new Error('The team owner has not allowed apps to manage this team'), {
+                    code: 'app_management_disabled',
+                });
+            },
+        });
+        await expect(teams.disableMember('t-1', 'bob')).rejects.toMatchObject({ code: 'app_management_disabled' });
+    });
+
     it('sends `handle: null` on update, which releases the handle', async () => {
         routes({ 'PUT /teams/t-1': { ...TEAM_ROW, handle: null } });
         await expect(teams.update('t-1', { handle: null })).resolves.toMatchObject({ handle: null });

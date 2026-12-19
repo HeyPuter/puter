@@ -148,6 +148,7 @@ const AVAILABLE_MIGRATIONS: [number, string[]][] = [
     [101, ['0106_background_tasks.sql']],
     [102, ['0107_team-roles-and-seat-cap.sql']],
     [103, ['0108_team-directory-version.sql']],
+    [104, ['0109_team-membership-audit-app.sql']],
 ];
 
 export class SqliteDatabaseClient extends AbstractDatabaseClient {

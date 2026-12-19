@@ -7,6 +7,10 @@ import { req, requireSegment } from './lib/req.js';
  * A disabled account no longer costs a per-account charge, but the team is
  * still billed for the bytes it holds.
  *
+ * From an app, works only for an app Puter allows to manage teams, for the
+ * team's owner or an admin, once the owner turns `appsManageEnabled` on; a
+ * manager otherwise gets `app_management_disabled`.
+ *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
  * @param {string} username

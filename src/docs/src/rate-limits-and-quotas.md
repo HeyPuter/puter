@@ -739,6 +739,7 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | Limit                                      | Value |
 | ------------------------------------------ | ----- |
 | Team mutations                             | 60/min, 500/day |
+| Team changes made by apps                  | 30/min, 300/day |
 | Team reads                                 | 600/min |
 | Teams one account may own                  | 1 |
 | Seats per team, free owner                 | 3 |
@@ -748,7 +749,7 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | App config changes                         | 10/min, 100/day |
 | Config one app keeps for a team            | 8 KB |
 
-The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too. Changes an app makes for a user, as described in [Manage members from an app](/Teams/appManagement/), also count against the budget for team changes made by apps, which is per user and shared by every app.
 
 | App config call              | Cost                       | Charged to |
 | ---------------------------- | -------------------------- | ---------- |
