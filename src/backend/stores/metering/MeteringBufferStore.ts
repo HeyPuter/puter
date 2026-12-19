@@ -1399,7 +1399,7 @@ export class MeteringBufferStore extends PuterStore {
     }
 
     #writeThrough(input: IncrInput): Promise<{ res: RecursiveRecord<number> }> {
-        return this.stores.kv.incr({
+        return this.stores.kv.meteringHome.incr({
             ...input,
             expireAt: this.expiryFor(input.key),
         }) as Promise<{
@@ -1516,7 +1516,7 @@ export class MeteringBufferStore extends PuterStore {
             // One cache has one writer, so any intent names it.
             const fenceWriter = pending.find((item) => item.before?.intent)
                 ?.before?.intent?.writer;
-            const { res, fences } = await this.stores.kv.get({
+            const { res, fences } = await this.stores.kv.meteringHome.get({
                 key: multi ? pending.map((item) => item.key) : pending[0]!.key,
                 consistentRead: true,
                 fenceWriter,
@@ -1928,12 +1928,13 @@ export class MeteringBufferStore extends PuterStore {
 
             let usage: { write: number };
             try {
-                ({ res: settled, usage } = await this.stores.kv.incr({
-                    key,
-                    pathAndAmountMap: batch,
-                    expireAt: this.expiryFor(key),
-                    fence: { writer: fence.writer, token: fence.token },
-                }));
+                ({ res: settled, usage } =
+                    await this.stores.kv.meteringHome.incr({
+                        key,
+                        pathAndAmountMap: batch,
+                        expireAt: this.expiryFor(key),
+                        fence: { writer: fence.writer, token: fence.token },
+                    }));
             } catch (e) {
                 const err = e as Error;
                 if (err instanceof KvFencedWriteError) {

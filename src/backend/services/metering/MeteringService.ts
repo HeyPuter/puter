@@ -3016,7 +3016,11 @@ export class MeteringService extends PuterService {
                     legacyCode: 'forbidden',
                 },
             );
-        const { res: purchased } = await this.stores.kv.get({
+        // Only the home table has every region's writes as soon as they land.
+        const kv = consistentRead
+            ? this.stores.kv.meteringHome
+            : this.stores.kv;
+        const { res: purchased } = await kv.get({
             key: addonsKey(actor.user.uuid),
             consistentRead,
         });
@@ -3026,7 +3030,7 @@ export class MeteringService extends PuterService {
         // cancels `overdrawn` below zero (see `creditBalanceFrom`).
         if (!(addons.purchasedCredits > 0) && !((addons.overdrawn ?? 0) < 0))
             return { addons, recordConsumed };
-        const { res: consumed } = await this.stores.kv.get({
+        const { res: consumed } = await kv.get({
             key: addonsConsumedKey(actor.user.uuid),
             consistentRead,
         });
@@ -3157,7 +3161,7 @@ export class MeteringService extends PuterService {
                 // Another deployment may be storing the same sum; first wins.
                 this.handleAuxPromise(
                     `globalMonthTotal ${month}`,
-                    this.stores.kv.set({
+                    this.stores.kv.meteringHome.set({
                         key: `${GLOBAL_USAGE_PREFIX}total:${month}`,
                         value: { total: totals.get(month) ?? 0, closedAt: now },
                         onlyIfAbsent: true,
@@ -3197,7 +3201,7 @@ export class MeteringService extends PuterService {
             // The rest are listed again by the next run.
             if (signal?.aborted) return;
             const startedAt = Date.now();
-            const { usage } = await this.stores.kv.batchDel({
+            const { usage } = await this.stores.kv.meteringHome.batchDel({
                 keys: keys.slice(i, i + pageItems),
             });
             const waitMs =
@@ -3215,7 +3219,7 @@ export class MeteringService extends PuterService {
         tokenAmount: number,
     ): Promise<void> {
         if (!userId) throw new Error('User needed to update extra credits');
-        await this.stores.kv.incr({
+        await this.stores.kv.meteringHome.incr({
             key: addonsKey(userId),
             pathAndAmountMap: { purchasedCredits: tokenAmount },
         });
@@ -3500,7 +3504,7 @@ export class MeteringService extends PuterService {
         const expireAt = this.stores.meteringBuffer.expiryFor(claimKey);
         let claim: unknown;
         try {
-            const { res } = await this.stores.kv.update({
+            const { res } = await this.stores.kv.meteringHome.update({
                 key: claimKey,
                 pathAndValueMap: { [MONTHLY_CHARGE_CLAIM]: token },
                 onlyIfAbsent: true,
@@ -3777,7 +3781,7 @@ export class MeteringService extends PuterService {
         const consumedChange = drawn + repaid - paired;
         const consumedWrite =
             consumedChange !== 0
-                ? this.stores.kv.incr({
+                ? this.stores.kv.meteringHome.incr({
                       key: addonsConsumedKey(userId),
                       pathAndAmountMap: {
                           consumedPurchaseCredits: consumedChange,
@@ -3807,7 +3811,7 @@ export class MeteringService extends PuterService {
                 newlyOwed + fromCredit + paired - paidOff - repaid + overshoot;
             await Promise.all([
                 overshoot > 0
-                    ? this.stores.kv.incr({
+                    ? this.stores.kv.meteringHome.incr({
                           key: addonsConsumedKey(userId),
                           pathAndAmountMap: {
                               consumedPurchaseCredits: -overshoot,
@@ -3815,7 +3819,7 @@ export class MeteringService extends PuterService {
                       })
                     : null,
                 overdrawnChange !== 0
-                    ? this.stores.kv.incr({
+                    ? this.stores.kv.meteringHome.incr({
                           key: addonsKey(userId),
                           pathAndAmountMap: { overdrawn: overdrawnChange },
                       })
