@@ -35,6 +35,7 @@ import {
 import type { OrgSeatRow, TeamPolicy } from './teams.js';
 
 const SEAT_ID = 7;
+const OWNER_ID = 10;
 const TEAM = 'team-1';
 
 const stores = (policy: Partial<TeamPolicy> = {}) => ({
@@ -49,6 +50,7 @@ const stores = (policy: Partial<TeamPolicy> = {}) => ({
                       } as OrgSeatRow)
                     : null,
             requires2fa: false,
+            ...(id === OWNER_ID ? { owns: [TEAM, 'team-3'] } : {}),
         })),
         isMember: vi.fn(async (_uid: string, id: number) => id === 8),
     },
@@ -87,6 +89,32 @@ describe('team features', () => {
         await assertTeamFeature(undefined, 'ai', off);
         await assertTeamFeature({ ...as(SEAT_ID), system: true }, 'ai', off);
         expect(off.teamPolicies.effectiveFor).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds an owner to its oldest team`s policy, as that team`s owner', async () => {
+        const off = stores({ ai: false });
+        await expect(
+            assertTeamFeature(as(OWNER_ID), 'ai', off),
+        ).rejects.toMatchObject({ legacyCode: 'team_feature_disabled' });
+        expect(off.teamPolicies.effectiveFor).toHaveBeenCalledWith({
+            team_uid: TEAM,
+            user_id: OWNER_ID,
+            role: 'owner',
+        });
+        expect(await readTeamLimits(OWNER_ID, off)).toMatchObject({
+            seat: null,
+            teamUid: TEAM,
+        });
+    });
+
+    it('reads no policy for an account that is neither seat nor owner', async () => {
+        const all = stores();
+        expect(await readTeamLimits(1, all)).toMatchObject({
+            teamUid: null,
+            policy: null,
+        });
+        expect(all.team.standingOf).toHaveBeenCalledTimes(1);
+        expect(all.teamPolicies.effectiveFor).not.toHaveBeenCalled();
     });
 
     it('reads nothing where nothing limits accounts', async () => {
@@ -199,6 +227,29 @@ describe('team sharing', () => {
             results.push(await tryShare({ sharing, publicLinks }, audience));
         expect(results).toEqual(expected);
     });
+});
+
+it('keeps an owner sharing only in the team it owns', async () => {
+    const results = [];
+    for (const audience of [
+        { kind: 'user', userId: 8 },
+        { kind: 'user', userId: 9 },
+        { kind: 'team', teamUid: TEAM },
+        { kind: 'team', teamUid: 'team-3' },
+    ] as const) {
+        try {
+            await assertTeamSharing(
+                as(OWNER_ID),
+                audience,
+                stores({ sharing: 'team' }),
+            );
+            results.push('ok');
+        } catch (err) {
+            expect(isTeamRefusal(err)).toBe(true);
+            results.push('refused');
+        }
+    }
+    expect(results).toEqual(['ok', 'refused', 'ok', 'refused']);
 });
 
 describe('team apps', () => {

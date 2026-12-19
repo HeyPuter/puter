@@ -67,7 +67,14 @@ export interface TeamStanding {
     seat: OrgSeatRow | null;
     /** Whether a team holds it to 2FA, which an owner or admin can be too. */
     requires2fa: boolean;
+    /** Uids of the live teams it owns, oldest first; absent for none. */
+    owns?: string[];
 }
+
+/** Whom a team's policy is resolved for: one of its seats, or its owner. */
+export type PolicySubject = Pick<OrgSeatRow, 'team_uid' | 'user_id'> & {
+    role: TeamRole | 'owner';
+};
 
 /** Most members one notification fans out to. */
 export const NOTIFY_FANOUT_CAP = 500;
@@ -93,10 +100,8 @@ export type TeamPolicy = Record<TeamFeature, boolean> & {
 export interface TeamPolicyStoreContract {
     /** While false, no stored policy applies and none is read. */
     readonly enabled: boolean;
-    /** The policy a seat is held to. Throws when it can't be read. */
-    effectiveFor(
-        seat: Pick<OrgSeatRow, 'team_uid' | 'user_id' | 'role'>,
-    ): Promise<TeamPolicy>;
+    /** The policy a seat or owner is held to. Throws when it can't be read. */
+    effectiveFor(subject: PolicySubject): Promise<TeamPolicy>;
 }
 
 /** The reads core makes of teams it did not create. */

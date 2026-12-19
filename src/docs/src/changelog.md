@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 19, 2026
+
+- Changed the `teamPolicy` field of the [`User`](/Objects/user/) object so a team's owner has it too. The owner is held to what the team sets for everyone, so calls the team turned off reject with `team_feature_disabled` for the owner as well.
+
 ## December 17, 2026
 
 - Added [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/), and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/). [`getAppConfig()`](/Teams/getAppConfig/) resolves to `{ config, setByOwner }`, which says whether the team's owner saved the config.
