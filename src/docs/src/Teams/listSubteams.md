@@ -8,7 +8,7 @@ Get the subteams of a team that the current user is in. A subteam is a named gro
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-The current user must be a member of the team, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams). Your app gets the subteams the user is in. Called from the user's own session, the team owner and admins get every subteam of the team.
+The current user must be a member of the team, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams). Your app gets the subteams the user is in, or every subteam of the team when the user is the team owner or an admin. Only the user's own session gets `externalId` and can filter by it. To follow a team's subteams, poll [`puter.teams.listDirectory()`](/Teams/listDirectory/) with `ifVersion` and list them again when the version changes: every change to a subteam an app can see moves it.
 
 ## Syntax
 

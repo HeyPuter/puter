@@ -5,8 +5,8 @@ import { subteamRoute } from './lib/subteams.js';
 /**
  * One subteam of a team. Rejects with `subteam_not_found` for one that doesn't
  * exist, and for one the caller can't see: anyone other than the team's owner
- * and admins sees only the subteams they are in. An app acting for a member
- * needs the team's directory open to apps.
+ * and admins sees only the subteams they are in. An app sees the same once
+ * the team's directory is open to apps, without `externalId`.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
