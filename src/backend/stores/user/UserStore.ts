@@ -159,6 +159,9 @@ const fitsUserColumn = (column: string, value: string): boolean => {
     const charset = NARROW_USER_COLUMNS.get(column);
     return charset === undefined || fitsCharset(value, charset);
 };
+/** Whether `user.email` can hold this address; no account holds one it can't. */
+export const fitsUserEmail = (email: string): boolean =>
+    fitsUserColumn('email', email);
 /** `suspended_reason` of an account whose deletion is under way. */
 export const PENDING_DELETION_REASON = 'pending_deletion';
 

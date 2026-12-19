@@ -545,7 +545,6 @@ export class OIDCService extends PuterService {
                       provider,
                       userinfo.sub,
                       email,
-                      cleanEmail(email),
                   );
         return link?.userId === found.id && link.holdsAddress
             ? { linked: found, standing }
@@ -671,7 +670,6 @@ export class OIDCService extends PuterService {
                 providerId,
                 claims.sub,
                 email,
-                cleanEmail(email),
             ));
         if (!linked) {
             return {

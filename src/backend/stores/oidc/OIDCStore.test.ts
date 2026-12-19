@@ -164,7 +164,7 @@ describe('OIDCStore address checks outside latin1', () => {
             { user_id: 1, provider: 'p', provider_sub: 's' },
         ]);
         await expect(
-            store.getLinkHoldingAddress('p', 's', email, email),
+            store.getLinkHoldingAddress('p', 's', email),
         ).resolves.toBeNull();
         expect(db.pread).not.toHaveBeenCalled();
     });
@@ -172,7 +172,7 @@ describe('OIDCStore address checks outside latin1', () => {
     it('linkWhileAddress links nothing without a query', async () => {
         const { db, store } = createStore([]);
         await expect(
-            store.linkWhileAddress(1, 'p', 's', email, email),
+            store.linkWhileAddress(1, 'p', 's', email),
         ).resolves.toBe(false);
         expect(db.write).not.toHaveBeenCalled();
         expect(db.pread).not.toHaveBeenCalled();

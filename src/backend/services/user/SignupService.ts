@@ -26,13 +26,15 @@ import type {
 } from '../../clients/event/types.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
-import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
+import {
+    fitsUserEmail,
+    isOwnedEmailConflict,
+} from '../../stores/user/UserStore.js';
 import {
     generateEmailConfirmCode,
     hashPassword,
 } from '../../util/credentials.js';
 import { cleanEmail, isBlockedEmail } from '../../util/email.js';
-import { fitsCharset } from '../../util/narrowCharset.js';
 import { isPuterEmailAddress } from '../email/mailbox.js';
 import {
     bonusCodeInvalidError,
@@ -162,8 +164,7 @@ export class SignupService extends PuterService {
             user?: Pick<UserRow, 'id' | 'email'>;
         } = {},
     ): Promise<void> {
-        // `user.email` is latin1: anything else can't be stored.
-        if (!fitsCharset(email, 'latin1')) {
+        if (!fitsUserEmail(email)) {
             throw new HttpError(400, 'Please enter a valid email address.', {
                 legacyCode: 'bad_request',
                 fields: { field: 'email' },

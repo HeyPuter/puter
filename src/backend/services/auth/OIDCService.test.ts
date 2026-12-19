@@ -1352,7 +1352,6 @@ describe('OIDCStore.linkWhileAddress on an identity linked already', () => {
                 'google',
                 sub,
                 email,
-                email,
             ),
         ).toBe(true);
     });
@@ -1380,7 +1379,6 @@ describe('OIDCStore.linkWhileAddress on an identity linked already', () => {
                     id,
                     'google',
                     sub,
-                    email,
                     email,
                 ),
             ).toBe(false);
@@ -1415,7 +1413,6 @@ describe('OIDCStore.linkWhileAddress on an identity linked already', () => {
                     'google',
                     sub,
                     email,
-                    email,
                 ),
             ).toBe(false);
         } finally {
@@ -1434,7 +1431,6 @@ describe('OIDCStore.linkWhileAddress on an identity linked already', () => {
                 other.id,
                 'google',
                 sub,
-                other.email,
                 other.email,
             ),
         ).rejects.toMatchObject({ statusCode: 409 });
