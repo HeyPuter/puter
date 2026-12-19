@@ -19,6 +19,9 @@
 
 import { onTestFinished } from 'vitest';
 
+import type { EventClient } from '../clients/event/EventClient.js';
+import type { EventMap } from '../clients/event/types.js';
+
 import { TEAM_FEATURE_NAMES } from '../core/teamFeatures.js';
 import type {
     OrgSeatRow,
@@ -44,17 +47,21 @@ export interface SeatStubOptions {
     members?: number[];
     role?: TeamRole;
     ownerUserId?: number;
-    /** What `releaseUnconfirmedSeatEmail` reports back. */
-    released?: boolean;
-    /** Called with the id the signup path asked to release. */
-    onRelease?: (userId: number) => void;
+    /**
+     * What the stub answers `email.holder` with for its seats: `release` by
+     * default, as Teams does for a seat's unconfirmed address.
+     */
+    addressAnswer?: 'held' | 'release';
 }
 
 interface Registries {
-    stores: Record<string, unknown> & {
-        user?: { clearUnconfirmedEmail?: (id: number) => Promise<boolean> };
-    };
+    stores: Record<string, unknown>;
     services: Record<string, unknown>;
+    /**
+     * Absent in unit tests that pass bare stores; no address is asked about
+     * there.
+     */
+    clients?: { event: EventClient };
 }
 
 /** Installs the stub for `seatUserIds`; call the result to put it back. */
@@ -107,20 +114,13 @@ export const installSeatStub = (
         emitSeatDeleted: () => undefined,
         forgetSeat: async () => undefined,
         recordPasswordSelfChange: async () => undefined,
-        releaseUnconfirmedSeatEmail: async (userId: number) => {
-            opts.onRelease?.(userId);
-            if (!seats.has(userId)) return false;
-            if (opts.released === false) return false;
-            seats.delete(userId);
-            // The real one clears the address; callers observe that, not the
-            // boolean.
-            return (
-                (await server.stores.user?.clearUnconfirmedEmail?.(userId)) ??
-                true
-            );
-        },
     };
     server.services.team = serviceStub;
+    const answerHolder = (_key: string, data: EventMap['email.holder']) => {
+        if (seats.has(data.userId) && data.answer !== 'held')
+            data.answer = opts.addressAnswer ?? 'release';
+    };
+    server.clients?.event.on('email.holder', answerHolder);
     const previousPolicies = server.stores.teamPolicies;
     if (opts.policy) {
         // Read each time: a test may change the policy it passed.
@@ -144,6 +144,7 @@ export const installSeatStub = (
         else server.services.team = previousService;
         if (previousPolicies === undefined) delete server.stores.teamPolicies;
         else server.stores.teamPolicies = previousPolicies;
+        server.clients?.event.off('email.holder', answerHolder);
     };
     // Put back when the test ends, so a caller need not unwind it.
     onTestFinished(restore);

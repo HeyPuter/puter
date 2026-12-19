@@ -436,6 +436,47 @@ describe('PostgresDatabaseClient', () => {
         expect(conn.released).toBe(true);
     });
 
+    it('sends a batch again after a deadlock only when asked to', async () => {
+        const entry = {
+            statement: 'UPDATE `user` SET `username` = ? WHERE `id` = ?',
+            values: ['ada', 1],
+        };
+        for (const retryLockConflicts of [false, true]) {
+            const conn = new RecordingPoolClient();
+            const query = conn.query.bind(conn);
+            let failed = false;
+            vi.spyOn(conn, 'query').mockImplementation(async (text, values) => {
+                if (!failed && text.startsWith('UPDATE')) {
+                    failed = true;
+                    await query(text, values);
+                    throw Object.assign(new Error('deadlock detected'), {
+                        code: '40P01',
+                    });
+                }
+                return query(text, values);
+            });
+            const client = new PostgresDatabaseClient(
+                postgresConfig(),
+                () => new RecordingPool(conn),
+            );
+            await client.onServerStart();
+            const run = client.batchWrite([entry], { retryLockConflicts });
+            if (!retryLockConflicts) {
+                await expect(run).rejects.toMatchObject({ code: '40P01' });
+                continue;
+            }
+            await expect(run).resolves.toHaveLength(1);
+            expect(conn.calls.map(({ text }) => text.split(' ')[0])).toEqual([
+                'BEGIN',
+                'UPDATE',
+                'ROLLBACK',
+                'BEGIN',
+                'UPDATE',
+                'COMMIT',
+            ]);
+        }
+    });
+
     it('leaves the pool open through prepare-shutdown; only onServerShutdown closes it', async () => {
         vi.useFakeTimers();
         try {

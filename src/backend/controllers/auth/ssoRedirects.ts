@@ -44,6 +44,7 @@ const ALLOWED_ERRORS = [
     'bonus_code_invalid',
     'organization_provider_required',
     'organization_account_required',
+    'sign_in_unavailable',
 ] as const;
 
 /**

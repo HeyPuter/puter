@@ -186,6 +186,7 @@ describe('authErrorDisplayMessage', () => {
         expect(show('message=bonus_code_invalid')).toBe('signup_bonus_code_invalid_retry');
         expect(show('message=organization_provider_required')).toBe('organization_provider_required_message');
         expect(show('message=organization_account_required')).toBe('organization_account_required_message');
+        expect(show('message=sign_in_unavailable')).toBe('sign_in_unavailable_message');
     });
 
     it('never shows text written into the URL', () => {

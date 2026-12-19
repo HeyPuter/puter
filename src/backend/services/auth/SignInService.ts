@@ -216,6 +216,8 @@ export interface SignInInput {
     method: SignInMethod | 'signup';
     /** The identity provider that vouched for this sign-in, if one did. */
     oidcProvider?: string | null;
+    /** The account's team standing, when the caller read it already. */
+    standing?: TeamStanding;
     /** Started by the caller before the sign-in; null when unknowable. */
     device: Promise<SignInDevice | null>;
     /**
@@ -417,7 +419,7 @@ export class SignInService extends PuterService {
         // sign-in pays for none of them.
         const [facts, earlyDevice] = await Promise.all([
             signInMethod
-                ? this.#accountFacts(req, user, signInMethod)
+                ? this.#accountFacts(req, user, signInMethod, input.standing)
                 : NO_ACCOUNT_FACTS,
             validating ? input.device : null,
         ]);
@@ -1063,6 +1065,7 @@ export class SignInService extends PuterService {
         req: Request,
         user: UserRow,
         method: SignInMethod,
+        knownStanding?: TeamStanding,
     ): Promise<AccountFacts> {
         let reads = accountFactReads.get(req);
         if (!reads) {
@@ -1076,7 +1079,12 @@ export class SignInService extends PuterService {
             read = (async () => {
                 const [seat, oidcLinked] = await Promise.all([
                     validating || inactive
-                        ? this.#orgSeat(user)
+                        ? knownStanding
+                            ? {
+                                  isOrgSeat: Boolean(knownStanding.seat),
+                                  standing: knownStanding,
+                              }
+                            : this.#orgSeat(user)
                         : { isOrgSeat: false },
                     validating ? this.#hasOidcLink(user, method) : false,
                 ]);

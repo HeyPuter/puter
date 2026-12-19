@@ -18,13 +18,22 @@
  */
 
 import bcrypt from 'bcrypt';
-import { randomInt } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 
 const PASSWORD_HASH_ROUNDS = 8;
 
 /** The bcrypt hash stored in `user.password`. */
 export const hashPassword = (plain: string): Promise<string> =>
     bcrypt.hash(plain, PASSWORD_HASH_ROUNDS);
+
+/**
+ * Names the password hash a sign-in verified, so a later step can tell it was
+ * replaced or removed meanwhile without carrying the hash itself.
+ */
+export const credentialFingerprint = (hash: string | null): string =>
+    createHash('sha256')
+        .update(hash ?? '')
+        .digest('base64url');
 
 /** The six-digit code a confirmation email carries. */
 export const generateEmailConfirmCode = (): string =>

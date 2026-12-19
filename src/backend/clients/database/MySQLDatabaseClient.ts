@@ -29,7 +29,7 @@ import {
     type WriteResult,
 } from './DatabaseClient';
 import { SQLBatcher } from './SQLBatcher.js';
-import { isRetriableError } from './retriableErrors.js';
+import { isRetriableError, retryLockConflicts } from './retriableErrors.js';
 import { splitMysqlStatements } from './splitMysqlStatements.js';
 import { fitsTextBatch } from './textBatch.js';
 import type { IConfig } from '../../types';
@@ -212,9 +212,20 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: BatchEntry[],
-        { singleRoundTrip = false }: BatchWriteOptions = {},
+        {
+            singleRoundTrip = false,
+            retryLockConflicts: retry = false,
+        }: BatchWriteOptions = {},
     ): Promise<WriteResult[]> {
         if (entries.length === 0) return [];
+        const once = () => this.#batchWriteOnce(entries, singleRoundTrip);
+        return retry ? retryLockConflicts(once) : once();
+    }
+
+    async #batchWriteOnce(
+        entries: BatchEntry[],
+        singleRoundTrip: boolean,
+    ): Promise<WriteResult[]> {
         for (const { statement, values } of entries)
             assertBindableParams(statement, values);
         const asText = singleRoundTrip && fitsTextBatch(entries);
