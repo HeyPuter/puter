@@ -57,6 +57,14 @@ export interface BatchWriteOptions {
      * (`max_allowed_packet`).
      */
     singleRoundTrip?: boolean;
+    /**
+     * Send the whole batch again, after a short backoff, while the engine rolls
+     * it back on a lock conflict (a deadlock, a lock wait timeout, a
+     * serialization failure), up to `LOCK_CONFLICT_TRIES` tries; then the last
+     * failure is thrown. Each try is a transaction of its own, so the batch
+     * must be safe to run from the start again. Off by default.
+     */
+    retryLockConflicts?: boolean;
 }
 
 type SqlJsonPath = readonly [string, ...string[]];

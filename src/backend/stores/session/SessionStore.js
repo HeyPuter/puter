@@ -992,6 +992,8 @@ export class SessionStore extends PuterStore {
      *   to a previous app with this uid; it is revoked and replaced.
      * @param opts.idleEnds - A row past the idle window counts as lapsed (see
      *   `isSessionExpired`).
+     * @param opts.onCreate - Awaited with the row this call inserted, before it
+     *   is cached; a throw leaves it uncached.
      */
     async getOrCreateApp(userId, appUid, opts = {}) {
         if (!userId || !appUid) return null;
@@ -1058,6 +1060,7 @@ export class SessionStore extends PuterStore {
         // replica that hasn't seen it would leave `created`, which was never
         // written.
         const winner = inserted ? null : await selectRow({ primary: true });
+        if (inserted) await opts.onCreate?.(created);
         const row = winner ?? created;
         await this.#cacheComposite(cacheKey, row);
         return row;
@@ -1131,6 +1134,7 @@ export class SessionStore extends PuterStore {
      * @param opts.auth_id - Stable per-user identity (survives re-login).
      * @param opts.notBefore - Unix seconds. A live row created earlier belongs
      *   to a previous app with this uid; it is revoked and replaced.
+     * @param opts.onCreate - As in `getOrCreateApp`.
      */
     async getOrCreateWorker(userId, opts = {}) {
         if (!userId || !opts.workerName) return null;
@@ -1160,7 +1164,7 @@ export class SessionStore extends PuterStore {
         const cacheKey = this.#cacheKeyWorker(userId, appUid, workerName);
         const now = nowSeconds();
 
-        const { row: created } = await this.#insertSession(
+        const { row: created, inserted } = await this.#insertSession(
             userId,
             {
                 kind: 'worker',
@@ -1187,6 +1191,7 @@ export class SessionStore extends PuterStore {
             (o) => this.#selectWorkerRow(userId, appUid, workerName, o),
             { primary: existing !== null },
         );
+        if (inserted) await opts.onCreate?.(created);
         const row = winner ?? created;
         await this.#cacheComposite(cacheKey, row);
         return row;

@@ -556,6 +556,19 @@ export type EventMap = {
         message: string | null;
         [key: string]: unknown;
     };
+    /**
+     * Asked via `emitAndWait` before another account takes an address that
+     * `userId` holds without having confirmed it. Left null, core's rule holds:
+     * a password keeps the address, a password-less row is a placeholder to
+     * claim. `release` lets the other account take it, cleared off this one;
+     * `held` keeps it, and a listener sets it over `release`. A failed listener
+     * refuses the request with a retryable error.
+     */
+    'email.holder': {
+        email: string;
+        userId: number;
+        answer: 'held' | 'release' | null;
+    };
     /** Before notification emails; a listener clears `allow` per recipient. */
     'email.notify.validate': EmailNotifyValidateEvent;
     // Inbound mail to a feedback address (`abuse@`, `fbl@`, ...), emitted via

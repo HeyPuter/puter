@@ -9,7 +9,7 @@ Three independent checks can stop a request:
 
 | Check             | What it limits                                                   | Resets                                  | Error                         |
 | ----------------- | ---------------------------------------------------------------- | --------------------------------------- | ----------------------------- |
-| **Usage credit**  | What usage costs (AI, egress, KV, storage operations, workers)   | Monthly, per plan                       | `402` `insufficient_funds`    |
+| **Usage credit**  | What usage costs (AI, requests, egress, KV, storage, workers)    | Monthly, per plan                       | `402` `insufficient_funds`    |
 | **Rate limit**    | How many requests are made in a window                           | Rolling window (10 s, 1 min or 1 h)     | `429` `too_many_requests`     |
 | **Storage quota** | How many bytes are stored                                        | When the user deletes files or upgrades | `413` `storage_limit_reached` |
 
@@ -83,6 +83,7 @@ Only these calls spend the reserve. Other usage, such as a hosted site's traffic
 The main costs:
 
 - **Egress**: every byte sent to a client, on all responses, not just file downloads. This is the one developers underestimate.
+- **Requests**: a small flat cost per request, whatever its size.
 - **AI**: priced per model. `puter.ai.listModels()` lists the models, and `GET /metering/allCosts` returns the per-model rates.
 - **KV and storage operations**: small per-operation costs. Reads served from cache cost a fraction of uncached reads.
 

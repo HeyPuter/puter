@@ -23,6 +23,7 @@ import { isSystemActor } from '../../actor';
 import type { StorageOpClass } from '../../storageOps';
 import {
     EGRESS_COSTS,
+    REQUEST_COSTS,
     STORAGE_OP_COSTS,
     STORAGE_OP_USAGE_TYPES,
 } from '../../../services/metering/costs.js';
@@ -131,8 +132,9 @@ const storageOpUsages = (req: Request): UsageInput[] => {
 };
 
 /**
- * Meters what a request actually costs to serve: every byte written back to the
- * client, plus the object-store requests made on its behalf.
+ * Meters what a request actually costs to serve: the request itself, every byte
+ * written back to the client, and the object-store requests made on its
+ * behalf.
  *
  * This is the only place egress is counted. Handlers that stream file content
  * used to meter their own bytes, which measured the payload they handed to
@@ -205,14 +207,18 @@ export const createEgressMeteringMiddleware = (
 
                 const usages = storageOpUsages(req);
                 const bytes = bodyBytes + estimateHeaderBytes(res);
-                if (bytes > 0) {
-                    usages.push({
+                usages.push(
+                    {
                         usageType: 'egress:bytes',
                         usageAmount: bytes,
                         costOverride: EGRESS_COSTS['egress:bytes'] * bytes,
-                    });
-                }
-                if (usages.length === 0) return;
+                    },
+                    {
+                        usageType: 'request:count',
+                        usageAmount: 1,
+                        costOverride: REQUEST_COSTS['request:count'],
+                    },
+                );
 
                 metering.bufferIncrementUsages!(
                     actor,

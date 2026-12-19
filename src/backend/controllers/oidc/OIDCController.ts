@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { TeamStanding } from '../../core/teams.js';
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { HttpError } from '../../core/http/HttpError.js';
@@ -352,6 +353,7 @@ export class OIDCController extends PuterController {
                 stateDecoded,
                 'login',
                 resolved.created ? 'signup' : 'oidc',
+                resolved.standing,
             );
         };
         router.get('/auth/oidc/callback/login', cbOpts, loginCb);
@@ -424,6 +426,7 @@ export class OIDCController extends PuterController {
                 stateDecoded,
                 'signup',
                 resolved.created ? 'signup' : 'oidc',
+                resolved.standing,
             );
         };
         router.get('/auth/oidc/callback/signup', cbOpts, signupCb);
@@ -583,6 +586,7 @@ export class OIDCController extends PuterController {
         stateDecoded: Record<string, unknown>,
         sourceFlow: 'login' | 'signup',
         method: 'oidc' | 'signup',
+        standing?: TeamStanding,
     ): Promise<void> {
         const origin = this.config.origin;
         const continuation: OidcLoginContinuation = {
@@ -618,6 +622,7 @@ export class OIDCController extends PuterController {
             },
             {
                 method,
+                standing,
                 popupRetryUrl: () => {
                     const retry = new URL(
                         buildErrorRedirectUrl(

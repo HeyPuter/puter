@@ -745,6 +745,35 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
         expect(pool.connections[0].release).toHaveBeenCalledTimes(1);
     });
 
+    it('sends a batch again on a lock conflict when asked to, up to three tries', async () => {
+        const entry = { statement: 'UPDATE `user` SET `x` = ?', values: [1] };
+        const client = await startClient();
+        const pool = createdPools[0];
+        let failures = 1;
+        pool.respond = () => {
+            if (failures-- > 0) throw codedError('ER_LOCK_DEADLOCK');
+            return [{ affectedRows: 1, insertId: 0 }, undefined];
+        };
+        await expect(
+            client.batchWrite([entry], { retryLockConflicts: true }),
+        ).resolves.toHaveLength(1);
+        expect(pool.connections).toHaveLength(2);
+        expect(pool.connections[0].rollback).toHaveBeenCalledTimes(1);
+        expect(pool.connections[1].commit).toHaveBeenCalledTimes(1);
+
+        failures = 5;
+        await expect(
+            client.batchWrite([entry], { retryLockConflicts: true }),
+        ).rejects.toMatchObject({ code: 'ER_LOCK_DEADLOCK' });
+        expect(pool.connections).toHaveLength(5);
+
+        failures = 1;
+        await expect(client.batchWrite([entry])).rejects.toMatchObject({
+            code: 'ER_LOCK_DEADLOCK',
+        });
+        expect(pool.connections).toHaveLength(6);
+    });
+
     it('never acquires a connection for an empty batch', async () => {
         const client = await startClient();
         await client.batchWrite([]);

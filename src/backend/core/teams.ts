@@ -123,6 +123,5 @@ export interface TeamServiceContract {
     captureSeatForBilling(userId: number): Promise<unknown | null>;
     emitSeatDeleted(seat: unknown): void;
     forgetSeat(seat: unknown): Promise<void>;
-    releaseUnconfirmedSeatEmail(userId: number): Promise<boolean>;
     recordPasswordSelfChange(userId: number): Promise<void>;
 }

@@ -580,6 +580,8 @@ export class AuthService extends PuterService {
             last_ip: (meta.ip as string | undefined) ?? null,
             last_user_agent: (meta.user_agent as string | undefined) ?? null,
             auth_id,
+            onCreate: (row: SessionRow) =>
+                this.#keepIfIssuerLive(row.uuid, actor.session?.uid),
         });
         if (!session) {
             throw new HttpError(500, 'Worker session create failed', {
@@ -662,6 +664,8 @@ export class AuthService extends PuterService {
                 workerName,
                 auth_id,
                 notBefore: appGenerationStart(app),
+                onCreate: (row: SessionRow) =>
+                    this.#keepIfIssuerLive(row.uuid, actor.session?.uid),
             },
         );
         if (!session) {
@@ -1109,6 +1113,26 @@ export class AuthService extends PuterService {
         await this.#dropAccessTokenGrants(
             revoked.flatMap((entry) => entry.accessTokenUids),
         );
+    }
+
+    /**
+     * Revoke `rowUuid`, a token row just created on `issuerUuid`'s behalf, when
+     * the issuer is gone from the primary: a sign-out that listed the user's
+     * sessions before the insert would otherwise miss it.
+     */
+    async #keepIfIssuerLive(
+        rowUuid: string,
+        issuerUuid: string | null | undefined,
+    ): Promise<void> {
+        if (!issuerUuid) return;
+        const issuer = (await this.stores.session.getByUuidAny(issuerUuid, {
+            primary: true,
+        })) as SessionRow | null;
+        if (issuer && issuer.revoked_at == null) return;
+        await this.#revokeCascades([rowUuid]);
+        throw new HttpError(401, 'Session has ended.', {
+            legacyCode: 'token_auth_failed',
+        });
     }
 
     /**
@@ -2005,6 +2029,8 @@ export class AuthService extends PuterService {
                 auth_id: this.#authIdFor(actor.user as UserRow),
                 notBefore: appGenerationStart(app),
                 idleEnds: canSignInAgain(actor.user),
+                onCreate: (row: SessionRow) =>
+                    this.#keepIfIssuerLive(row.uuid, actor.session?.uid),
             },
         );
 
@@ -2605,6 +2631,10 @@ export class AuthService extends PuterService {
                 // `revoked_at` — see `revokeAccessToken`.
                 access_token_uid: tokenUid,
             },
+        );
+        await this.#keepIfIssuerLive(
+            tokenSession.uuid,
+            parent_session_id ?? actor.session?.uid,
         );
 
         const jwtPayload = this.#accessTokenClaims(

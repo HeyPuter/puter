@@ -48,6 +48,8 @@ type OidcFinishLoginDeps = OidcReturnDeps &
 
 export interface OidcFinishLoginOptions {
     method: SignInInput['method'];
+    /** The account's team standing, when resolving the identity read it. */
+    standing?: SignInInput['standing'];
     /** Where a popup's 2FA challenge sends the user to start over. */
     popupRetryUrl: () => string;
     /**
@@ -148,6 +150,7 @@ export async function finishOidcLogin(
             'otp',
             {
                 purpose: 'otp-login',
+                origin: 'oidc',
                 user_uid: user.uuid,
                 jti: crypto.randomUUID(),
                 oidcContinuation: continuation,
@@ -169,6 +172,7 @@ export async function finishOidcLogin(
     try {
         await startWebSession(req, res, user, deps, options.method, {
             oidcProvider: continuation.provider,
+            standing: options.standing,
         });
     } catch (e) {
         // A sign-in that has to be made again lands back on its page.
