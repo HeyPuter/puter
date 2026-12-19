@@ -30,8 +30,9 @@ import { subteamFilter, subteamsRoute } from './lib/subteams.js';
  * get all of them, or with `userUuid` the ones that account is in; anyone
  * else gets the ones they are in. An app acting for a member gets what the
  * member gets, once the team's directory is open to apps (else
- * `team_not_found`). `name` finds subteams by name, ignoring case;
- * `externalId` is for the owner and admins.
+ * `team_not_found`). `name` finds subteams by name, ignoring case, and
+ * `namePrefix` those whose name starts with it; `externalId` is for the owner
+ * and admins.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid

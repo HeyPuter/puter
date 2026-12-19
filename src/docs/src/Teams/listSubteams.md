@@ -30,6 +30,7 @@ An object with the following optional properties:
 | Option | Type | Description |
 |--------|------|-------------|
 | `name` | `String` | Only subteams with this name. Letter case is ignored, accents are not: `Équipe` matches `équipe`, not `equipe`. |
+| `namePrefix` | `String` | Only subteams whose name starts with this, compared like `name`. Can't be passed with `name`. |
 | `userUuid` | `String` | Only the subteams this account is in. Anyone but the team owner and admins can pass only their own `uuid`. |
 | `limit` | `Number` | Maximum number of items to return in a single call, up to 200. The default is 50. |
 | `cursor` | `String` | A pagination cursor from a previous call. Pass the `cursor` value returned by the previous page to fetch the next one. |
@@ -51,7 +52,7 @@ A rejection carries an `Error` with a `code`:
 
 | Code | Meaning |
 | -- | -- |
-| `invalid_request` | `uid` is empty, `name` or `userUuid` is not a non-empty string, or `options` contains `offset`, which is not supported (use `cursor` instead). |
+| `invalid_request` | `uid` is empty, `name`, `namePrefix` or `userUuid` is not a non-empty string, both `name` and `namePrefix` are passed, or `options` contains `offset`, which is not supported (use `cursor` instead). |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
 | `forbidden` | Called with a scoped access token. |

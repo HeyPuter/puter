@@ -815,8 +815,15 @@ describe('subteams', () => {
         expect(call().query.name).toBe('x');
     });
 
+    it('sends a name prefix as namePrefix', async () => {
+        routes({ 'GET /teams/t-1/subteams': { items: [SUBTEAM] } });
+        await teams.listSubteams('t-1', { namePrefix: 'Des' });
+        expect(call().query).toMatchObject({ namePrefix: 'Des' });
+        expect('name' in call().query).toBe(false);
+    });
+
     it('refuses a bad filter, an offset or a blank team without making a request', () => {
-        for ( const options of [{ userUuid: '' }, { name: 5 }, { externalId: null }, { offset: 1 }] )
+        for ( const options of [{ userUuid: '' }, { name: 5 }, { namePrefix: '' }, { name: 'a', namePrefix: 'a' }, { externalId: null }, { offset: 1 }] )
             expect(() => teams.listSubteams('t-1', options)).toThrow(expect.objectContaining({ code: 'invalid_request' }));
         expect(() => teams.listSubteams('')).toThrow(expect.objectContaining({ code: 'invalid_request' }));
         expect(mockReq).not.toHaveBeenCalled();
@@ -949,7 +956,7 @@ describe('subteams', () => {
     it('changes many accounts and resolves a result for each', async () => {
         const results = [
             { userUuid: 'u-1', op: 'add', status: 'added' },
-            { userUuid: 'u-2', op: 'add', status: 'refused', code: 'subteam_limit_reached' },
+            { userUuid: 'u-2', op: 'add', status: 'refused', code: 'subteam_limit_reached', limit: 100 },
             { userUuid: 'u-3', op: 'remove', status: 'removed' },
         ];
         routes({ 'POST /teams/t-1/subteams/s-1/members/batch': { results } });

@@ -234,6 +234,7 @@
  * @property {string} [userUuid] The subteams this account is in. Anyone other than the team's owner and admins
  * may only pass their own.
  * @property {string} [name] Subteams with this name, ignoring case.
+ * @property {string} [namePrefix] Subteams whose name starts with this, compared like `name`. Not with `name`.
  * @property {string} [externalId] The subteam with this identity provider id. The team's owner and admins only.
  */
 
@@ -281,6 +282,7 @@
  * @property {'add' | 'remove'} op
  * @property {'added' | 'already_member' | 'removed' | 'not_member' | 'refused'} status
  * @property {'not_a_team_member' | 'subteam_limit_reached'} [code] Why the account was refused.
+ * @property {number} [limit] With `subteam_limit_reached`: how many of the team's subteams an account can be in.
  */
 
 /**
