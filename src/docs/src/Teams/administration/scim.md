@@ -69,7 +69,7 @@ The address has to be on one of the team's domains. Puter picks the username and
 - `POST /Users` answers `201` with a `Location` header. If the team already has the account, it is linked instead of created twice, and a provider can also find it with a `userName` filter. Creating an account that is already linked, active and has a confirmed address is `409` `uniqueness`.
 - `PUT` needs `userName` and clears the optional profile fields it omits. It keeps the current email and suspension state when `emails` or `active` are omitted.
 - `PATCH` takes `add`, `replace` and `remove` operations on paths such as `name.givenName` and `emails[type eq "work"].value`. `add` and `replace` can leave out `path` when `value` is an object. `remove` needs a path.
-- Once a request is parsed and valid, turning an account off is applied first, so it stays in effect even if a later check on the username or email refuses the rest.
+- A request is checked whole before anything is written, so one refused for its username, email or role changes nothing, turning the account off included. A request that changes several things turns the account off first, changes the role after the username and email, and turns the account on last.
 - `DELETE` answers `204`. It suspends the account and hides it from the directory, and keeps its files and its place in the team's account limit. Creating the address again restores it. The owner or an admin can delete a disabled ordinary seat for good from the [account routes](/Teams/administration/accounts/#delete-an-account). Only the owner can act on an admin.
 - A user that has an `externalId` isn't taken over by a create with another one (`409`).
 - An account that Puter suspended stays suspended (`403`), and while the owner is suspended, accounts can be turned off but not created or restored.
@@ -85,7 +85,7 @@ A user's `roles` is its team role: `[{ "value": "admin", "display": "Admin", "pr
 - `POST` and `PUT` set the role from `roles`. `[]` or `null` removes it. Leaving `roles` out keeps the current role, so a provider that doesn't manage roles never removes one.
 - `PATCH` takes `add`, `replace` and `remove` of `roles` with a list, an object or the string `"admin"`. `remove` without a value removes the role, with a value only what it names. The paths `roles[value eq "admin"]` and `roles[primary eq true]` (as in `roles[primary eq "True"].value`) are accepted; other filters are `400` `invalidPath`. Paths such as `roles.display` change nothing.
 - A key without `assignsRoles` that asks for a different role than the account has gets `403`, and nothing else in the request is applied. Sending the role the account already has is not a change.
-- The role is checked before anything is written, except turning the account off, which still comes first. `active: false` removes the role whatever `roles` says in the same request.
+- `active: false` removes the role whatever `roles` says in the same request.
 - An account that is turned off can't be made an admin (`400` `invalidValue`). A request that turns an account on and makes it an admin does both: the account is turned on, then given the role.
 - While the owner is suspended, the role can be removed but not given (`403`).
 - Role changes follow the same rules as the owner's, and appear in the activity log as "Directory sync".
