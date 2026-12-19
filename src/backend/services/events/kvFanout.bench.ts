@@ -1,4 +1,4 @@
-import { describe } from 'vitest';
+import { describe, vi } from 'vitest';
 import { useBenchEnv, type BenchEnv } from '../../benchUtil.js';
 import { makeActor } from '../../core/actor.js';
 import { createTestUser } from '../../testUtil.js';
@@ -92,11 +92,29 @@ describe('kv fan-out', () => {
         services.events.onDelivered = () => {
             delivered++;
         };
+
+        // Each run waits out the delivery coalescing window in real time, long
+        // enough for in-process caches with a real-time TTL to lapse in some
+        // runs and not others. A fixed clock keeps them in one state.
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
     };
 
     const env = useBenchEnv({
         seed,
-        config: { events: { enabled: true, kvHandles: true } } as IConfig,
+        config: {
+            events: { enabled: true, kvHandles: true },
+            // Health checks run on a real-time interval and would land in
+            // some runs.
+            server_health: {
+                disabled_checks: [
+                    'database-liveness',
+                    'database-primary-liveness',
+                    'redis-liveness',
+                    'dynamo-liveness',
+                    's3-liveness',
+                ],
+            },
+        } as IConfig,
     });
 
     let writes = 0;
@@ -113,9 +131,9 @@ describe('kv fan-out', () => {
                     },
                     token: workerToken,
                 });
-                const deadline = Date.now() + 5_000;
+                const deadline = performance.now() + 5_000;
                 while (delivered < audience) {
-                    if (Date.now() > deadline) {
+                    if (performance.now() > deadline) {
                         throw new Error(
                             `${delivered} of ${audience} deliveries arrived`,
                         );

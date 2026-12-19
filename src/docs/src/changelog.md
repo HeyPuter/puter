@@ -6,6 +6,10 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 - Changed the `teamPolicy` field of the [`User`](/Objects/user/) object so a team's owner has it too. The owner is held to what the team sets for everyone, so calls the team turned off reject with `team_feature_disabled` for the owner as well.
 
+## December 18, 2026
+
+- Added [`puter.teams.listSubteams()`](/Teams/listSubteams/), [`puter.teams.getSubteam()`](/Teams/getSubteam/), and [`puter.teams.listSubteamMembers()`](/Teams/listSubteamMembers/). A subteam is a named group of a team's members. An app gets the subteams the user is in and their members, once the team's directory is open to apps.
+
 ## December 17, 2026
 
 - Added [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/), and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/). [`getAppConfig()`](/Teams/getAppConfig/) resolves to `{ config, setByOwner }`, which says whether the team's owner saved the config.

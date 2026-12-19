@@ -337,6 +337,7 @@ export type {
 // -- puter.teams --
 export type {
     CreateMemberOptions,
+    CreateSubteamOptions,
     CreateTeamOptions,
     OwnTeamPolicy,
     ResolvedTeamPolicy,
@@ -355,15 +356,23 @@ export type {
     TeamHoldResult,
     TeamHoldScope,
     TeamMember,
+    TeamMemberRole,
     TeamPolicy,
     TeamPolicyApp,
     TeamPolicyLayer,
     TeamPolicyPage,
     TeamPolicyTarget,
-    TeamMemberRole,
     TeamReleaseResult,
     TeamSeats,
+    TeamSubteam,
+    TeamSubteamFilter,
+    TeamSubteamMember,
+    TeamSubteamMemberChange,
+    TeamSubteamMemberResult,
+    TeamSubteamPage,
+    TeamSubteamPolicy,
     TemporaryCredential,
+    UpdateSubteamAttributes,
     UpdateTeamAttributes,
 } from './types/modules/teams/types.js';
 

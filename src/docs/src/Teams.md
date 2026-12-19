@@ -10,7 +10,7 @@ The Teams API lets your app interact with the Puter Teams feature.
 
 Puter Teams lets an organization bring its members together. Any user can create a team and invite members. Each member keeps their own Puter account, but belongs to the team, so the owner can manage them and cover their paid plan in one place.
 
-With this API, your app can get the team the user currently belongs to, list the members of that team and their roles, and keep a small object of its own for the team. To use the Teams API, the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
+With this API, your app can get the team the user currently belongs to, list the members of that team and their roles, see the subteams the user is in, and keep a small object of its own for the team. To use the Teams API, the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
 
 ## Features
 
@@ -103,6 +103,9 @@ With this API, your app can get the team the user currently belongs to, list the
 - **[`puter.teams.list()`](/Teams/list/)** - Get the current user's team information
 - **[`puter.teams.listDirectory()`](/Teams/listDirectory/)** - List the members of a team
 - **[`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/)** - Get one member of a team
+- **[`puter.teams.listSubteams()`](/Teams/listSubteams/)** - List the subteams of a team the user is in
+- **[`puter.teams.getSubteam()`](/Teams/getSubteam/)** - Get one subteam of a team
+- **[`puter.teams.listSubteamMembers()`](/Teams/listSubteamMembers/)** - List the members of a subteam
 - **[`puter.teams.getAppConfig()`](/Teams/getAppConfig/)** - Get your app's config for a team, and whether the owner saved it
 - **[`puter.teams.setAppConfig()`](/Teams/setAppConfig/)** - Save your app's config for a team
 - **[`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/)** - Delete your app's config for a team
