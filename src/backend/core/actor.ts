@@ -100,6 +100,17 @@ export interface Actor {
      * token minted from this actor expires no later.
      */
     handlerExpiresAt?: number;
+    /**
+     * Set on a token a worker session minted, so code running server-side can't
+     * shed that by minting an ordinary token. Provenance, like `handlerDepth`.
+     */
+    viaWorker?: boolean;
+    /**
+     * Set on an app token issued from the person's own web session, or reissued
+     * from a token that carries it. Absent on anything a worker, handler,
+     * access token or debug session issued, and on older tokens.
+     */
+    interactive?: boolean;
 }
 
 /** UUID of the baked-in system user (see 0025 seed migration). */
@@ -249,6 +260,7 @@ export const userRelatedActor = (actor: Actor): Actor => {
         user: actor.user,
         effectiveApp: null,
         ...(actor.handlerDepth ? { handlerDepth: actor.handlerDepth } : {}),
+        ...(viaWorkerOf(actor) ? { viaWorker: true } : {}),
     };
 };
 
@@ -258,7 +270,9 @@ export const handlerDepthOf = (actor: Actor | undefined | null): number =>
 
 /**
  * Whether a write by this actor was made by server-side code running as the
- * account: a worker session, or an events handler.
+ * account: a worker session, an events handler, or a token either minted.
  */
 export const viaWorkerOf = (actor: Actor | undefined | null): boolean =>
-    actor?.session?.kind === 'worker' || handlerDepthOf(actor) > 0;
+    actor?.session?.kind === 'worker' ||
+    actor?.viaWorker === true ||
+    handlerDepthOf(actor) > 0;

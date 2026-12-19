@@ -15,9 +15,5 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Grows by one whenever what a team's directory lists may have changed, so
--- a reader can tell whether to read the list again.
-ALTER TABLE `group` ADD COLUMN `directory_version` INTEGER NOT NULL DEFAULT 0;
-
--- Whether apps the team allows may manage its people.
-ALTER TABLE `group` ADD COLUMN `apps_manage_enabled` INTEGER NOT NULL DEFAULT 0;
+-- Intentionally empty: nothing in this repository uses the schema this
+-- number used to add. Kept so the number is not reused.

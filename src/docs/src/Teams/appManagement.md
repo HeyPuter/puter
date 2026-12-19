@@ -1,0 +1,71 @@
+---
+title: Manage members from an app
+description: Let the team owner or an admin manage the team's members from your app.
+platforms: [websites, apps]
+---
+
+An app can manage a team's members for the user signed in to it, when that user is the team owner or an admin.
+
+<div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
+
+A team owner can let apps manage the team's members, so the team's people are managed in the app the team works in, and the team keeps one member list instead of one per app.
+
+## What it takes
+
+Both of these must be true:
+
+- **Your app is allowed to manage teams.** Puter keeps the list of apps that can. Other apps get `forbidden`.
+- **The team owner lets apps manage the team.** It's off by default, and only the owner can turn it on or off, from their own Puter account. An app can't change it. While it's off, the owner and admins get `app_management_disabled` from your app, so you can ask them to turn it on.
+
+When the owner turns it off, or the user stops being the owner or an admin, your app's next change is refused: changes are checked against the latest value. Reads are served from copies that can lag behind, so for a while a read can still show the team as before. There is no fixed limit on how long; it is usually seconds.
+
+To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own: combined with another attribute the call rejects with `bad_request`.
+
+## What your app can do
+
+Your app acts as the signed-in user, with the same role. It can't do anything the user couldn't do in the Teams dashboard, and for a user who is neither the owner nor an admin it gets what any other app gets.
+
+| Method | Who can call it |
+| -- | -- |
+| [`puter.teams.get()`](/Teams/get/) | The owner and admins |
+| [`puter.teams.listMembers()`](/Teams/listMembers/) | The owner and admins, who get the full list with each account's `uuid`, `disabled`, `passwordPending` and `twoFactor`. For other members it gives what it gives any app. |
+| [`puter.teams.disableMember()`](/Teams/disableMember/) | The owner, and admins for ordinary members |
+| [`puter.teams.enableMember()`](/Teams/enableMember/) | The owner, and admins for ordinary members |
+| [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) | The owner, and admins for ordinary members |
+| [`puter.teams.setMemberRole()`](/Teams/setMemberRole/) | The owner |
+
+Every change your app makes is in the team's activity log, with the user as the one who made it and your app as the app it came through.
+
+## What your app can't do
+
+Creating accounts, resetting passwords or 2FA, changing an account's email, transferring or deleting the team, billing and seat limits, team settings (including whether apps can manage the team), sign-in and domain settings, directory sync, team policies, and the activity log stay in the Teams dashboard. Calls to them from an app reject with `forbidden`.
+
+Only your app, running for the user in their browser, can manage members. Its token must come from the user opening it in Puter: a token issued before Puter supported this, or by anything other than the user's own browser session, can't manage members until the user opens the app again. These can't, whatever their app:
+
+- A [worker](/Workers/), or a token a worker minted. A worker running as the user's own account can still read the team as the user would; your app's worker reads only what the [directory](/Teams/listDirectory/) gives it.
+- An access token. A full-access personal token reads teams and members as its account does, but makes none of these changes. A scoped token is refused.
+
+## Errors
+
+| Code | Meaning |
+| -- | -- |
+| `forbidden` | Your app can't manage teams, its token didn't come from the user opening it, the call came from a worker or an access token, the user isn't on the team or is neither its owner nor an admin, or the method isn't one an app can call. |
+| `app_management_disabled` | The user is the team owner or an admin, but the owner hasn't let apps manage the team. |
+| `not_the_team_owner` | The method, or the account it acts on, needs the owner. |
+| `app_management_unavailable` | Puter can't take changes from apps yet. Try again later. |
+| `too_many_requests` | Your app's changes went over their rate limit. Changes from apps have their own limit per user, shared by every app. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
+
+## Examples
+
+### Disable a member, or ask for the setting
+
+```js
+const [team] = await puter.teams.list();
+
+try {
+    await puter.teams.disableMember(team.uid, 'alice');
+} catch (err) {
+    if (err.code !== 'app_management_disabled') throw err;
+    puter.print('Ask the team owner to let apps manage the team.');
+}
+```

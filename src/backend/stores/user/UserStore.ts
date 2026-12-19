@@ -30,6 +30,23 @@ import { fitsCharset, type NarrowCharset } from '../../util/narrowCharset.js';
 import { normalizeReferralCode } from '../../util/referralCode.js';
 import { PuterStore } from '../types';
 
+/** What a guarded user write runs with, in one transaction. */
+export interface GuardedWrite {
+    /** A further condition the write checks, for authority held elsewhere. */
+    onlyIf?: { sql: string; values: readonly unknown[] };
+    /** Rows to lock before the account's. */
+    lockFirst?: BatchEntry[];
+    /**
+     * A statement that must land exactly when the write does. Given the write's
+     * own condition over `user`, it runs just before the write with the
+     * account's row locked.
+     */
+    recordIfWritten?: (where: {
+        sql: string;
+        values: readonly unknown[];
+    }) => BatchEntry;
+}
+
 // -- Types ------------------------------------------------------------
 
 /**
@@ -1116,13 +1133,19 @@ export class UserStore extends PuterStore {
      * Suspends an account that is active or held by a suspension in
      * `replaceable`, in one guarded write that emits `user.suspended`. False
      * when it is suspended otherwise, so overlapping batches suspend it once.
+     * See {@link GuardedWrite} for the rest.
      */
     async claimSuspension(
         userId: number,
         {
             reason,
             replaceable = [],
-        }: { reason: string; replaceable?: readonly string[] },
+            onlyIf,
+            ...withWrite
+        }: {
+            reason: string;
+            replaceable?: readonly string[];
+        } & GuardedWrite,
     ): Promise<boolean> {
         const db = this.clients.db;
         const replaced = replaceable.length
@@ -1135,8 +1158,10 @@ export class UserStore extends PuterStore {
                 suspended_at: Math.floor(Date.now() / 1000),
                 suspended_reason: reason,
             },
-            `(\`suspended\` IS NULL OR \`suspended\` = ${db.booleanLiteral(false)}${replaced})`,
-            [...replaceable],
+            `(\`suspended\` IS NULL OR \`suspended\` = ${db.booleanLiteral(false)}${replaced})` +
+                (onlyIf ? ` AND (${onlyIf.sql})` : ''),
+            [...replaceable, ...(onlyIf?.values ?? [])],
+            withWrite,
         );
     }
 
@@ -1168,12 +1193,14 @@ export class UserStore extends PuterStore {
         patch: Record<string, unknown>,
         guard?: string,
         guardValues: unknown[] = [],
+        withWrite?: Omit<GuardedWrite, 'onlyIf'>,
     ): Promise<boolean> {
         const fresh = await this.#writeAndRead(
             userId,
             patch,
             guard,
             guardValues,
+            withWrite,
         );
         return fresh !== false;
     }
@@ -1187,6 +1214,7 @@ export class UserStore extends PuterStore {
         patch: Record<string, unknown>,
         guard?: string,
         guardValues: unknown[] = [],
+        withWrite?: Omit<GuardedWrite, 'onlyIf'>,
     ): Promise<UserRow | null | false> {
         const prepared = await this.#prepareUpdate(
             userId,
@@ -1196,9 +1224,11 @@ export class UserStore extends PuterStore {
         );
         if (prepared === false) return false;
         if (!prepared) return null;
-        const result = await this.clients.db.write(
-            prepared.entry.statement,
-            prepared.entry.values,
+        const result = await this.#runGuarded(
+            prepared.entry,
+            userId,
+            prepared.where,
+            withWrite,
         );
         // Nothing was written, so there are no cache keys to retire.
         if (prepared.guarded && !result.anyRowsAffected) return false;
@@ -1217,6 +1247,7 @@ export class UserStore extends PuterStore {
     ): Promise<
         | {
               entry: BatchEntry;
+              where: { sql: string; values: readonly unknown[] };
               guarded: boolean;
               before: UserRow | null;
               touchesSecurity: boolean;
@@ -1288,13 +1319,16 @@ export class UserStore extends PuterStore {
             guard = [guard, NOT_PENDING_DELETION].filter(Boolean).join(' AND ');
         }
 
+        const where = {
+            sql: '`id` = ?' + (guard ? ` AND ${guard}` : ''),
+            values: [userId, ...guardValues],
+        };
         return {
             entry: {
-                statement:
-                    `UPDATE \`user\` SET ${setClause} WHERE \`id\` = ?` +
-                    (guard ? ` AND ${guard}` : ''),
-                values: [...values, userId, ...guardValues],
+                statement: `UPDATE \`user\` SET ${setClause} WHERE ${where.sql}`,
+                values: [...values, ...where.values],
             },
+            where,
             guarded: callerGuarded,
             before,
             touchesSecurity,
@@ -1363,6 +1397,121 @@ export class UserStore extends PuterStore {
     }
 
     /**
+     * Runs `update`, alone or with `withWrite`'s locks and record in one
+     * transaction: the record runs first, on the same condition, with the
+     * account's row locked, so it lands exactly when the update does.
+     */
+    async #runGuarded(
+        update: BatchEntry,
+        userId: number,
+        where: { sql: string; values: readonly unknown[] },
+        withWrite?: Omit<GuardedWrite, 'onlyIf'>,
+    ) {
+        const lockFirst = withWrite?.lockFirst ?? [];
+        const record = withWrite?.recordIfWritten;
+        if (!lockFirst.length && !record) {
+            return this.clients.db.write(
+                update.statement,
+                update.values as unknown[],
+            );
+        }
+        const results = await this.clients.db.batchWrite(
+            [
+                ...lockFirst,
+                ...(record
+                    ? [
+                          {
+                              statement:
+                                  'UPDATE `user` SET `suspended` = `suspended` WHERE `id` = ?',
+                              values: [userId],
+                          },
+                          record(where),
+                      ]
+                    : []),
+                update,
+            ],
+            { singleRoundTrip: true },
+        );
+        return results.at(-1)!;
+    }
+
+    /**
+     * Sets metadata flag `key` on an account suspended for a reason other than
+     * `exceptReason` (and not waiting for deletion) that doesn't have it yet.
+     * True when it did.
+     */
+    async holdSuspension(
+        userId: number,
+        key: string,
+        {
+            exceptReason,
+            onlyIf,
+            ...withWrite
+        }: { exceptReason: string } & GuardedWrite,
+    ): Promise<boolean> {
+        if (!/^[A-Za-z0-9_]+$/.test(key)) {
+            throw new Error(`invalid metadata key: ${key}`);
+        }
+        const db = this.clients.db;
+        const { set, params } = this.#metadataSet([[key, true]]);
+        const unset = db.case({
+            mysql: `COALESCE(JSON_CONTAINS(\`metadata\`, 'true', '$."${key}"'), 0) = 0`,
+            postgres: `COALESCE(\`metadata\` -> '${key}', 'null'::jsonb) <> 'true'::jsonb`,
+            otherwise: `COALESCE(json_extract(\`metadata\`, '$."${key}"'), 0) <> 1`,
+        });
+        const where = {
+            sql:
+                `\`id\` = ? AND \`suspended\` = ${db.booleanLiteral(true)} AND ${NOT_PENDING_DELETION}` +
+                ` AND (\`suspended_reason\` IS NULL OR \`suspended_reason\` <> ?) AND ${unset}` +
+                (onlyIf ? ` AND (${onlyIf.sql})` : ''),
+            values: [userId, exceptReason, ...(onlyIf?.values ?? [])],
+        };
+        const result = await this.#runGuarded(
+            {
+                statement: `UPDATE \`user\` SET \`metadata\` = ${set} WHERE ${where.sql}`,
+                values: [...params, ...where.values],
+            },
+            userId,
+            where,
+            withWrite,
+        );
+        await this.#refreshFromPrimary(userId);
+        return Boolean(result.anyRowsAffected);
+    }
+
+    /** A `SET metadata = ...` expression merging `entries`, with its values. */
+    #metadataSet(entries: Array<[string, unknown]>): {
+        set: string;
+        params: unknown[];
+    } {
+        const db = this.clients.db;
+        const pair = db.case({
+            mysql: '?, CAST(? AS JSON)',
+            postgres: '?::text, ?::jsonb',
+            otherwise: '?, json(?)',
+        });
+        const pairs = entries.map(() => pair).join(', ');
+        const set = db.case({
+            mysql: `JSON_SET(COALESCE(\`metadata\`, JSON_OBJECT()), ${pairs})`,
+            postgres: `COALESCE(\`metadata\`, '{}'::jsonb) || jsonb_build_object(${pairs})`,
+            otherwise: `json_set(COALESCE(\`metadata\`, '{}'), ${pairs})`,
+        });
+        const params = entries.flatMap(([key, value]) => [
+            db.case({ postgres: key, otherwise: `$."${key}"` }),
+            JSON.stringify(value),
+        ]);
+        return { set, params };
+    }
+
+    async #refreshFromPrimary(userId: number): Promise<void> {
+        const [row] = (await this.clients.db.pread(
+            'SELECT * FROM `user` WHERE `id` = ?',
+            [userId],
+        )) as Array<Record<string, unknown>>;
+        if (row) await this.#cache.refresh(this.#normalizeRow(row));
+    }
+
+    /**
      * Merge `patch` into the user's `metadata` in one statement, so a
      * concurrent merge of other keys is kept. Refreshes the cached row from the
      * primary.
@@ -1380,30 +1529,12 @@ export class UserStore extends PuterStore {
                 throw new Error(`invalid metadata key: ${key}`);
             }
         }
-        const db = this.clients.db;
-        const pair = db.case({
-            mysql: '?, CAST(? AS JSON)',
-            postgres: '?::text, ?::jsonb',
-            otherwise: '?, json(?)',
-        });
-        const pairs = entries.map(() => pair).join(', ');
-        const set = db.case({
-            mysql: `JSON_SET(COALESCE(\`metadata\`, JSON_OBJECT()), ${pairs})`,
-            postgres: `COALESCE(\`metadata\`, '{}'::jsonb) || jsonb_build_object(${pairs})`,
-            otherwise: `json_set(COALESCE(\`metadata\`, '{}'), ${pairs})`,
-        });
-        const params = entries.flatMap(([key, value]) => [
-            db.case({ postgres: key, otherwise: `$."${key}"` }),
-            JSON.stringify(value),
-        ]);
-        await db.write(
+        const { set, params } = this.#metadataSet(entries);
+        await this.clients.db.write(
             `UPDATE \`user\` SET \`metadata\` = ${set} WHERE \`id\` = ?`,
             [...params, userId],
         );
-        const [row] = (await db.pread('SELECT * FROM `user` WHERE `id` = ?', [
-            userId,
-        ])) as Array<Record<string, unknown>>;
-        if (row) await this.#cache.refresh(this.#normalizeRow(row));
+        await this.#refreshFromPrimary(userId);
     }
 
     /** Single-key form of `updateMetadata`. */

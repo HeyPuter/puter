@@ -74,6 +74,10 @@ export interface AppUnderUserTokenPayload extends TokenPayloadBase {
     session?: string;
     /** Events handler runs behind this token's writes; see `Actor.handlerDepth`. */
     handler_depth?: number;
+    /** Minted by a worker session; see `Actor.viaWorker`. */
+    via_worker?: boolean;
+    /** Issued from the person's own web session; see `Actor.interactive`. */
+    interactive?: boolean;
     worker?: boolean;
     worker_name?: string;
     /** Uuid of the worker's subdomain row; the token dies with that row. */
@@ -106,10 +110,14 @@ export interface AccessTokenPayload extends TokenPayloadBase {
     godmode_app_uid?: string;
     /** Minted by an events handler; see `Actor.handlerDepth`. */
     handler_depth?: number;
+    /** Minted by a worker session; see `Actor.viaWorker`. */
+    via_worker?: boolean;
 }
 
 export type AnyTokenPayload =
-    SessionTokenPayload | AppUnderUserTokenPayload | AccessTokenPayload;
+    | SessionTokenPayload
+    | AppUnderUserTokenPayload
+    | AccessTokenPayload;
 
 // -- Session row (from `sessions` table) ----------------------------
 

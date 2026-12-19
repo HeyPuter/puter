@@ -737,6 +737,7 @@ A push to three of the user's devices counts three times. A push that didn't rea
 | Limit                                      | Value |
 | ------------------------------------------ | ----- |
 | Team mutations                             | 60/min, 500/day |
+| Team changes made by apps                  | 30/min, 300/day |
 | Team reads                                 | 600/min |
 | Teams one account may own                  | 1 |
 | Seats per team, free owner                 | 3 |
@@ -753,7 +754,7 @@ A push to three of the user's devices counts three times. A push that didn't rea
 | Subteams per team                          | 500 |
 | Subteams of one team an account can be in  | 100 |
 
-The mutation and read budgets are per user, app and worker, not per team: administering several teams spends one budget. The extra budget for managing apps is shared by all of them for one user. Subteam reads and changes spend them too. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. Subteam reads and changes spend them too. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too. Changes an app makes for a user, as described in [Manage members from an app](/Teams/appManagement/), also count against the budget for team changes made by apps, which is per user and shared by every app.
 
 | App config call              | Cost                       | Charged to |
 | ---------------------------- | -------------------------- | ---------- |

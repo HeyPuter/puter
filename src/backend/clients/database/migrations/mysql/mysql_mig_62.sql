@@ -15,8 +15,6 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Mirrors SQLite migration 0108: a team's directory version, and whether apps
--- may manage its people. Added through `_puter_add_col`, so a replay does
--- nothing.
-CALL _puter_add_col('group', 'directory_version', '`directory_version` bigint unsigned NOT NULL DEFAULT 0');
-CALL _puter_add_col('group', 'apps_manage_enabled', '`apps_manage_enabled` tinyint(1) NOT NULL DEFAULT 0');
+-- Intentionally empty: nothing in this repository uses the schema this
+-- number used to add. Kept so the number is not reused.
+SELECT 1;

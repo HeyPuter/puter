@@ -64,11 +64,12 @@ const METHODS = [
 ];
 
 /**
- * The `puter.teams` module. The public surface reads teams and keeps the app's
- * own config for one; team administration — creating teams,
- * provisioning and suspending accounts — only an account's own session can
- * call, and `reportActivity` is limited to apps the deployment allows, so those
- * methods are omitted from the public types below.
+ * The `puter.teams` module. The public surface reads teams, keeps the app's
+ * own config for one, and manages members from an app the deployment allows
+ * once the team's owner turns that on. The rest of team administration
+ * (creating teams, provisioning accounts, credentials, settings) only an
+ * account's own session can call, and `reportActivity` is limited to apps the
+ * deployment allows, so those methods are omitted from the public types below.
  *
  * Every method takes a team `uid`, never a handle: a handle is a mutable
  * label that deleting the team releases, so a stored one can later resolve
@@ -151,17 +152,17 @@ export class TeamsModule extends PuterModule {
 /**
  * The public face of the module: derived from the class, with the internal
  * `puter` handle and queue, the legacy `authToken` accessor, and every method
- * most callers can't use omitted. `list`, `listMembers`, `listDirectory`,
- * `getDirectoryEntry`, `listSubteams`, `getSubteam`, `listSubteamMembers`, and
- * the `AppConfig` and deprecated `AppData` methods are what remains.
+ * most callers can't use omitted. `list`, `get`, `listMembers`,
+ * `listDirectory`, `getDirectoryEntry`, `listSubteams`, `getSubteam`,
+ * `listSubteamMembers`, the member management methods an allowed app can
+ * call, and the `AppConfig` and deprecated `AppData` methods are what remains.
  *
  * @typedef {import('../../lib/types.js').OmitMembers<
  *     typeof TeamsModule,
  *     'puter' | 'authToken' | 'activityQueue'
- *     | 'create' | 'get' | 'update' | 'delete'
+ *     | 'create' | 'update' | 'delete'
  *     | 'createMember' | 'resendActivation'
- *     | 'disableMember' | 'enableMember' | 'resetPassword' | 'resetTwoFactor'
- *     | 'deleteMemberAccount' | 'setMemberRole'
+ *     | 'resetPassword' | 'resetTwoFactor'
  *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
  *     | 'listActivityLog' | 'placeAuditHold' | 'releaseAuditHold' | 'getAuditSettings' | 'setAuditSettings'
  *     | 'listPolicies' | 'setPolicy' | 'clearPolicy' | 'getMemberPolicy'

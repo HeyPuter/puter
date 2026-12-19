@@ -9,6 +9,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 18, 2026
 
 - Added [`puter.teams.listSubteams()`](/Teams/listSubteams/), [`puter.teams.getSubteam()`](/Teams/getSubteam/), and [`puter.teams.listSubteamMembers()`](/Teams/listSubteamMembers/). A subteam is a named group of a team's members. An app gets the subteams the user is in and their members, once the team's directory is open to apps.
+- Added a way for an app Puter allows to manage a team's members for the team owner or an admin, once the owner turns it on. [`puter.teams.get()`](/Teams/get/), [`puter.teams.listMembers()`](/Teams/listMembers/), [`puter.teams.disableMember()`](/Teams/disableMember/), [`puter.teams.enableMember()`](/Teams/enableMember/), [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) and [`puter.teams.setMemberRole()`](/Teams/setMemberRole/) work from such an app, the [`Team`](/Objects/team/) object has `appsManageEnabled` for the owner and admins, and calls reject with `app_management_disabled` while the owner hasn't turned it on. See [Manage members from an app](/Teams/appManagement/).
 
 ## December 17, 2026
 
