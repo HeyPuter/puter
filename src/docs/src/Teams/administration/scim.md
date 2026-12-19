@@ -18,12 +18,13 @@ Owner only, session only. A team has at most two keys, so one can be replaced wi
 
 | Route | Does |
 | -- | -- |
-| `POST /teams/:uid/scim/tokens` | Creates a key. The answer has `token`, shown once, and `uid`, `lastFour`, `createdAt` and `lastUsedAt`. |
+| `POST /teams/:uid/scim/tokens` | Creates a key. The body can be `{ "assignsRoles": true }`, see [Roles](#roles). The answer has `token`, shown once, and `uid`, `lastFour`, `createdAt`, `lastUsedAt` and `assignsRoles`. |
 | `GET /teams/:uid/scim/tokens` | Lists keys without their secret, with the `baseUrl`. |
 | `DELETE /teams/:uid/scim/tokens/:id` | Revokes a key. `:id` is the key's `uid`. |
 
 | Status | `code` | Meaning |
 | -- | -- | -- |
+| 400 | `bad_request` | `assignsRoles` isn't `true` or `false`. |
 | 403 | `not_the_team_owner` | The caller isn't the owner. |
 | 404 | `not_found` | No such key. |
 | 409 | `team_domain_required` | The team has no assigned domain. |
@@ -61,6 +62,7 @@ A directory sees the team's own accounts only. The owner and accounts outside th
 | `active` | `false` suspends the account and `true` restores it. |
 | `externalId`, `displayName`, `name` | Stored and returned as sent, but only the `formatted`, `givenName` and `familyName` parts of `name`. An empty value clears the attribute. Puter doesn't show them. |
 | `groups` | Read only. The directory's groups the user is in. |
+| `roles` | The account's team role, see [Roles](#roles). |
 
 The address has to be on one of the team's domains. Puter picks the username and never changes it. Other attributes, `password` included, are ignored.
 
@@ -74,6 +76,19 @@ The address has to be on one of the team's domains. Puter picks the username and
 - The team's seat limit and the owner's verification (`403`) and the limit on new accounts (`429`) apply as they do to the owner.
 
 Users can be filtered with `eq` on `userName`, `externalId`, `id` and `emails.value`. The email filter also accepts `emails`, `emails[type eq "work"]` and `emails[type eq "work"].value`.
+
+## Roles
+
+A user's `roles` is its team role: `[{ "value": "admin", "display": "Admin", "primary": true }]` for an admin, and absent for an ordinary member. Every key can read it. Only a key the owner created with `assignsRoles: true` can change it. The setting is fixed when the key is created: to change it, create the team's other key with the setting you want, move the provider to it and revoke the old one.
+
+- `admin` is the only value, compared ignoring case. `primary`, `display` and `type` are ignored. Any other value, or an entry without `value`, is `400` `invalidValue`.
+- `POST` and `PUT` set the role from `roles`. `[]` or `null` removes it. Leaving `roles` out keeps the current role, so a provider that doesn't manage roles never removes one.
+- `PATCH` takes `add`, `replace` and `remove` of `roles` with a list, an object or the string `"admin"`. `remove` without a value removes the role, with a value only what it names. The paths `roles[value eq "admin"]` and `roles[primary eq true]` (as in `roles[primary eq "True"].value`) are accepted; other filters are `400` `invalidPath`. Paths such as `roles.display` change nothing.
+- A key without `assignsRoles` that asks for a different role than the account has gets `403`, and nothing else in the request is applied. Sending the role the account already has is not a change.
+- The role is checked before anything is written, except turning the account off, which still comes first. `active: false` removes the role whatever `roles` says in the same request.
+- An account that is turned off can't be made an admin (`400` `invalidValue`). A request that turns an account on and makes it an admin does both: the account is turned on, then given the role.
+- While the owner is suspended, the role can be removed but not given (`403`).
+- Role changes follow the same rules as the owner's, and appear in the activity log as "Directory sync".
 
 ## Groups
 
@@ -101,7 +116,7 @@ Errors use the SCIM error schema, `urn:ietf:params:scim:api:messages:2.0:Error`,
 | -- | -- |
 | 400 | A body, filter or path isn't valid. |
 | 401 | The key is missing or wrong. |
-| 403 | The seat limit, the group or group-membership limit, a Puter suspension, an owner who doesn't meet the account-creation requirements, or a suspended owner. |
+| 403 | The seat limit, the group or group-membership limit, a Puter suspension, an owner who doesn't meet the account-creation requirements, a suspended owner, or a role change with a key that can't make one. |
 | 404 | No such user or group, or it isn't one the directory sees. |
 | 409 | The address or `externalId` is already used, or a group name or `externalId` is taken (`uniqueness`). |
 | 413 | A body is over its limit. |
