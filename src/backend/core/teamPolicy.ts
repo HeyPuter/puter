@@ -23,6 +23,7 @@ import { HttpError, isHttpError } from './http/HttpError';
 import './http/expressAugmentation';
 import { TEAM_FEATURES, type TeamFeature } from './teamFeatures';
 import type {
+    PolicySubject,
     TeamPolicy,
     TeamPolicyStoreContract,
     TeamStanding,
@@ -75,17 +76,39 @@ const unavailable = (cause: unknown) =>
         { legacyCode: 'team_policy_unavailable', cause },
     );
 
-/** An account's standing and the policy it is held to, null for no seat. */
+/**
+ * Whose policy holds an account: the team it is a seat of, else the oldest live
+ * team it owns. Null for an account that is neither.
+ */
+export const policySubjectOf = (
+    userId: number,
+    { seat, owns }: TeamStanding,
+): PolicySubject | null => {
+    if (seat) return seat;
+    const teamUid = owns?.[0];
+    return teamUid
+        ? { team_uid: teamUid, user_id: userId, role: 'owner' }
+        : null;
+};
+
+/** An account's standing and the policy it is held to, null for none. */
 export interface TeamLimits extends TeamStanding {
+    /** The team `policy` is from. */
+    teamUid: string | null;
     policy: TeamPolicy | null;
 }
 
-const NO_LIMITS: TeamLimits = { seat: null, requires2fa: false, policy: null };
+const NO_LIMITS: TeamLimits = {
+    seat: null,
+    requires2fa: false,
+    teamUid: null,
+    policy: null,
+};
 
 /**
- * What a team lets this account do, nothing for an account that isn't a seat. A
- * policy that can't be read is a 503, never an unlimited account. `known` is
- * the standing, where the caller already read it.
+ * What a team lets this account do, nothing for an account that is neither a
+ * seat nor an owner. A policy that can't be read is a 503, never an unlimited
+ * account. `known` is the standing, where the caller already read it.
  */
 export const readTeamLimits = async (
     userId: number | undefined,
@@ -95,14 +118,14 @@ export const readTeamLimits = async (
     if (!stores.teamPolicies?.enabled || !stores.team) return NO_LIMITS;
     if (typeof userId !== 'number') return NO_LIMITS;
     try {
-        const { seat, requires2fa } =
-            known ?? (await readTeamStanding(userId, stores.team));
-        if (!seat) return { seat, requires2fa, policy: null };
+        const standing = known ?? (await readTeamStanding(userId, stores.team));
+        const subject = policySubjectOf(userId, standing);
+        if (!subject) return { ...standing, teamUid: null, policy: null };
         const read = alreadyRead();
         const policy =
             read?.get(userId)?.policy ??
-            (await stores.teamPolicies.effectiveFor(seat));
-        const limits = { seat, requires2fa, policy };
+            (await stores.teamPolicies.effectiveFor(subject));
+        const limits = { ...standing, teamUid: subject.team_uid, policy };
         read?.set(userId, limits);
         return limits;
     } catch (err) {
@@ -148,8 +171,8 @@ export const assertTeamSharing = async (
     audience: ShareAudience,
     stores: TeamPolicyStores & { team?: Pick<TeamStoreContract, 'isMember'> },
 ): Promise<void> => {
-    const { seat, policy } = await limitsOf(actor, stores);
-    if (!seat || !policy) return;
+    const { teamUid, policy } = await limitsOf(actor, stores);
+    if (!teamUid || !policy) return;
     if (policy.sharing === 'off')
         throw featureDisabled('sharing', 'Your team has turned off sharing.');
     if (audience.kind === 'link' && !policy.publicLinks)
@@ -159,7 +182,6 @@ export const assertTeamSharing = async (
         );
     if (policy.sharing === 'on') return;
 
-    const teamUid = seat.team_uid;
     if (audience.kind === 'team' && audience.teamUid === teamUid) return;
     if (
         audience.kind === 'user' &&

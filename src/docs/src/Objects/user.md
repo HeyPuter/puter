@@ -61,7 +61,7 @@ A boolean value indicating whether the user is subscribed.
 
 #### `teamPolicy` (Object)
 
-What the user's team lets this account do. Only accounts that a team created have it. For any other account it's missing and nothing is limited. Use it to hide the parts of your app that the user can't use.
+What the user's team lets this account do. Accounts that a team created have it, and so does a team's owner, who is held to what the team sets for everyone. For any other account it's missing and nothing is limited. Use it to hide the parts of your app that the user can't use.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
