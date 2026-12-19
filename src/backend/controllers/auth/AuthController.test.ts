@@ -13042,6 +13042,60 @@ describe('AuthController password replaced during a sign-in', () => {
         expect(isCompleteLoginResponse(res.body)).toBe(true);
     });
 
+    const challengeFor = (user: Parameters<typeof passwordChallenge>[0]) =>
+        server.services.token.sign(
+            'otp',
+            { ...passwordChallenge(user), jti: uuidv4() },
+            { expiresIn: '5m' },
+        );
+
+    it('keeps the last recovery code when the final password check fails to run', async () => {
+        const { user, plain, token, codesLeft } = await recoveryLogin();
+        const before = await codesLeft();
+        const store = server.stores.user;
+        const original = store.passwordFromPrimary.bind(store);
+        vi.spyOn(store, 'passwordFromPrimary')
+            .mockImplementationOnce(original)
+            .mockRejectedValueOnce(new Error('primary down'));
+        try {
+            await expect(
+                controller.handleLoginRecoveryCode(
+                    makeReq({ token, code: plain }),
+                    makeRes(),
+                ),
+            ).rejects.toThrow('primary down');
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(await codesLeft()).toBe(before);
+        const res = makeRes();
+        await controller.handleLoginRecoveryCode(
+            makeReq({ token: challengeFor(user), code: plain }),
+            res,
+        );
+        expect(isCompleteLoginResponse(res.body)).toBe(true);
+        expect(await codesLeft()).toBe('');
+    });
+
+    it('signs in only one of two requests redeeming the same code at once', async () => {
+        const { user, plain, token, codesLeft } = await recoveryLogin();
+        const responses = [makeRes(), makeRes()];
+        await Promise.all([
+            controller.handleLoginRecoveryCode(
+                makeReq({ token, code: plain }),
+                responses[0],
+            ),
+            controller.handleLoginRecoveryCode(
+                makeReq({ token: challengeFor(user), code: plain }),
+                responses[1],
+            ),
+        ]);
+        const bodies = responses.map((r) => r.body);
+        expect(bodies.filter((b) => isCompleteLoginResponse(b))).toHaveLength(1);
+        expect(bodies).toContainEqual({ proceed: false });
+        expect(await codesLeft()).toBe('');
+    });
+
     it.each([
         ['a password challenge without its password', { origin: 'password' }],
         ['an unmarked challenge without a password', {}],

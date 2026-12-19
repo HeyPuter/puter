@@ -939,11 +939,9 @@ if (window.opener) {
             user,
             async () => {
                 if (!codes.includes(hashed)) return false;
-                // Before the code is spent: a sign-in that can't finish keeps it.
                 await this.#assertPasswordUnchanged(user, decoded.pwf);
                 await this.#consumeOtpLoginToken(token);
-                // A code another request redeemed first counts as a wrong one.
-                return this.stores.user.consumeOtpRecoveryCode(user.id, hashed);
+                return true;
             },
         );
         if (!right) {
@@ -954,15 +952,38 @@ if (window.opener) {
 
         await this.#enforceAuthIdMatch(req, user, decoded.auth_id ?? null);
 
-        await this.#completeLogin(
-            req,
-            res,
-            user,
-            'recovery_code',
-            decoded.oidcContinuation,
-            {},
-            { passwordFingerprint: decoded.pwf },
-        );
+        // Spent only by a sign-in that is kept. A code another request
+        // redeemed first counts as a wrong one.
+        let spent = false;
+        try {
+            await this.#completeLogin(
+                req,
+                res,
+                user,
+                'recovery_code',
+                decoded.oidcContinuation,
+                {},
+                {
+                    passwordFingerprint: decoded.pwf,
+                    beforeKeep: async () => {
+                        if (
+                            await this.stores.user.consumeOtpRecoveryCode(
+                                user.id,
+                                hashed,
+                            )
+                        )
+                            return;
+                        spent = true;
+                        throw new HttpError(401, 'Invalid recovery code.', {
+                            legacyCode: 'unauthorized',
+                        });
+                    },
+                },
+            );
+        } catch (e) {
+            if (!spent) throw e;
+            res.json({ proceed: false });
+        }
     }
 
     /** 401 when the password a challenge's first leg verified has changed. */
@@ -5517,7 +5538,13 @@ if (window.opener) {
         method: SignInInput['method'],
         oidcContinuation?: unknown,
         extra: { confirmation_email_sent?: boolean } = {},
-        { passwordFingerprint }: { passwordFingerprint?: string } = {},
+        {
+            passwordFingerprint,
+            beforeKeep,
+        }: {
+            passwordFingerprint?: string;
+            beforeKeep?: () => Promise<void>;
+        } = {},
     ): Promise<void> {
         const redirectUrl =
             oidcContinuation === undefined
@@ -5551,6 +5578,7 @@ if (window.opener) {
                     oidcContinuation as OidcLoginContinuation | undefined
                 )?.provider,
                 passwordFingerprint,
+                beforeKeep,
             },
         );
 

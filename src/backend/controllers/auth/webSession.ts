@@ -81,9 +81,15 @@ export async function startWebSession(
         oidcProvider = null,
         standing,
         passwordFingerprint,
+        beforeKeep,
     }: Pick<SignInInput, 'oidcProvider' | 'standing'> & {
         /** The password hash the sign-in verified, by `credentialFingerprint`. */
         passwordFingerprint?: string;
+        /**
+         * Runs once the new session passed every check, before its cookie is
+         * set. A throw revokes the session.
+         */
+        beforeKeep?: () => Promise<void>;
     } = {},
 ): Promise<SignInResult> {
     // A temporary account has no credential to guard or address to notify.
@@ -175,6 +181,14 @@ export async function startWebSession(
                         legacyCode: 'conflict',
                         code: 'signin_retry',
                     });
+                }
+            }
+            if (beforeKeep) {
+                try {
+                    await beforeKeep();
+                } catch (e) {
+                    await deps.auth.revokeSession(String(session.uuid));
+                    throw e;
                 }
             }
             res.cookie(deps.config.cookie_name ?? 'puter_token', token, {
