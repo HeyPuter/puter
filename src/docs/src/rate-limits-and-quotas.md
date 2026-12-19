@@ -748,8 +748,10 @@ Available only where the deployment has teams turned on; elsewhere `puter.teams`
 | App config reads                           | 30/min |
 | App config changes                         | 10/min, 100/day |
 | Config one app keeps for a team            | 8 KB |
+| Subteams per team                          | 500 |
+| Subteams of one team an account can be in  | 100 |
 
-The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too. Changes an app makes for a user, as described in [Manage members from an app](/Teams/appManagement/), also count against the budget for team changes made by apps, which is per user and shared by every app.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. Subteam reads and changes spend them too. The app config budgets are per user across every team and app, and `getAppData()`, `setAppData()` and `deleteAppData()` spend them too. Changes an app makes for a user, as described in [Manage members from an app](/Teams/appManagement/), also count against the budget for team changes made by apps, which is per user and shared by every app.
 
 | App config call              | Cost                       | Charged to |
 | ---------------------------- | -------------------------- | ---------- |
@@ -764,6 +766,7 @@ A read costs the same whether or not it's served from cache. A save that changes
 - **Deployment config.** `max_seats_per_team_free` and `max_seats_per_team_paid` set the two seat limits; a plan registered with `teamSeatCap` uses its own instead. `max_seats_per_team` sets one flat limit that overrides all of them. `max_teams_per_user` sets the team limit. These apply to every team on the deployment.
 - **Password resets.** A reset returns a temporary password once, valid for 24 hours. Until the member sets their own password, every request except signing in fails with `password_change_required`.
 - **Required 2FA.** A team can require two-factor authentication for the accounts it created, its admins and its owner (not for other members who joined with their own accounts). Until one of them sets it up, every request except signing in and setting up 2FA fails with `two_factor_required`. The owner, and the admin turning this on, need 2FA first. The owner or an admin can clear a member's second factor if they lose their device; the reset is logged and the member is emailed.
+- **Subteams.** Over the subteam limit, creating one fails with `subteam_limit_reached` and the limit in `fields.limit`; adding an account that is already in 100 of the team's subteams fails with the same code. Subteams are available only where the server has them; elsewhere the subteam methods reject with `not_found`.
 - **Deleting a team** frees the owner's team slot but not the seats. Its accounts are disabled, not removed, and keep their files and usernames.
 - **Deleting a seat** requires disabling it first (`account_must_be_disabled_first` otherwise). Deletion is permanent, with no restore window: files, username and credentials are all removed. Disabled accounts are never deleted automatically.
 - **No sharing policy.** A team is configured only by its name, its handle, and whether its directory is open to apps. Members share like any other account.
