@@ -214,7 +214,7 @@
  * @property {'team' | 'directory'} managedBy `directory` for one the team's directory sync made: its name and
  * members change there, and only its description and settings can change through `puter.teams`.
  * @property {string | null} description
- * @property {string | null} [externalId] The identity provider's id for the group. Sent to the team's owner and admins only.
+ * @property {string | null} [externalId] The identity provider's id for the group. Sent to the team's owner and admins, in their own session, only.
  * @property {number} memberCount How many accounts it holds, of those the caller can see.
  * @property {number} version Goes up with every change to the subteam, its members included.
  * @property {number} createdAt When it was made, in epoch milliseconds.
@@ -235,7 +235,7 @@
  * may only pass their own.
  * @property {string} [name] Subteams with this name, ignoring case.
  * @property {string} [namePrefix] Subteams whose name starts with this, compared like `name`. Not with `name`.
- * @property {string} [externalId] The subteam with this identity provider id. The team's owner and admins only.
+ * @property {string} [externalId] The subteam with this identity provider id. The team's owner and admins, in their own session, only.
  */
 
 /**
@@ -245,8 +245,8 @@
  * @property {string} uuid The account's identifier.
  * @property {string} username
  * @property {number} addedAt When it was added to the subteam, in epoch milliseconds.
- * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins only.
- * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins only.
+ * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins, in their own session, only.
+ * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins, in their own session, only.
  */
 
 /**
