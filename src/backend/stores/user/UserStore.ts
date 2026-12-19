@@ -814,29 +814,6 @@ export class UserStore extends PuterStore {
     }
 
     /**
-     * Remove an address the account never confirmed. Guarded so an address
-     * confirmed in between stays, and with `email` so one changed in between
-     * stays too. Returns false when nothing was removed. The demand goes too:
-     * it names the address, and outlives it otherwise.
-     */
-    async clearUnconfirmedEmail(
-        userId: number,
-        email?: string,
-    ): Promise<boolean> {
-        const unconfirmed =
-            '`email` IS NOT NULL AND `email_confirmed` = ' +
-            this.clients.db.booleanLiteral(false);
-        return this.#write(
-            userId,
-            CLEARED_EMAIL,
-            email === undefined
-                ? unconfirmed
-                : `${unconfirmed} AND (\`email\` = ? OR \`clean_email\` = ?)`,
-            email === undefined ? [] : [email, cleanEmail(email)],
-        );
-    }
-
-    /**
      * Clears `email` off the accounts in `releaseIds` that never confirmed it
      * and writes `patch` to `userId`, in one transaction: a write the database
      * refuses (the owned-email index, a taken username) takes the address off

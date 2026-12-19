@@ -274,9 +274,13 @@ describe('UserStore', () => {
         );
         expect(holders.map((row) => row.id)).toEqual([loser.id]);
         expect(
-            await server.stores.user.clearUnconfirmedEmail(loser.id, shared),
+            await server.stores.user.confirmEmailIfCurrent(
+                winner.id,
+                shared,
+                {},
+                [loser.id],
+            ),
         ).toBe(true);
-        await server.stores.user.update(winner.id, { email_confirmed: true });
 
         const strippedLoser = await server.stores.user.getById(loser.id);
         expect(strippedLoser?.email).toBeNull();
@@ -1478,64 +1482,6 @@ describe('UserStore batched and uncached lookups', () => {
         ).toBe(false);
     });
 
-    it('clearUnconfirmedEmail removes an unconfirmed address and its demand', async () => {
-        const user = await makeUser();
-        await server.stores.user.update(user.id, {
-            requires_email_confirmation: true,
-            email_confirm_code: '123456',
-            email_confirm_token: 'tok',
-        });
-
-        expect(await server.stores.user.clearUnconfirmedEmail(user.id)).toBe(
-            true,
-        );
-
-        const row = await server.stores.user.getById(user.id, { force: true });
-        expect(row).toMatchObject({
-            email: null,
-            clean_email: null,
-            requires_email_confirmation: false,
-            email_confirm_code: null,
-            email_confirm_token: null,
-        });
-        expect(await server.stores.user.getByEmail(user.email!)).toBeNull();
-    });
-
-    it('clearUnconfirmedEmail leaves a confirmed address, and an account with none', async () => {
-        const confirmed = await makeUser();
-        await server.stores.user.update(confirmed.id, {
-            email_confirmed: true,
-        });
-        expect(
-            await server.stores.user.clearUnconfirmedEmail(confirmed.id),
-        ).toBe(false);
-        expect(
-            (await server.stores.user.getById(confirmed.id, { force: true }))
-                ?.email,
-        ).toBe(confirmed.email);
-
-        const noEmail = await makeUser({ email: null });
-        expect(await server.stores.user.clearUnconfirmedEmail(noEmail.id)).toBe(
-            false,
-        );
-    });
-
-    it('clearUnconfirmedEmail with an address leaves one that changed meanwhile', async () => {
-        const user = await makeUser();
-        expect(
-            await server.stores.user.clearUnconfirmedEmail(
-                user.id,
-                'someone-else@test.local',
-            ),
-        ).toBe(false);
-        expect(
-            await server.stores.user.clearUnconfirmedEmail(
-                user.id,
-                user.email!,
-            ),
-        ).toBe(true);
-    });
-
     it('confirmEmailIfCurrent confirms only the address it was given, with the patch', async () => {
         const user = await makeUser({ password: 'hashed' });
         expect(
@@ -1870,9 +1816,6 @@ describe('UserStore address lookups under a folding collation', () => {
             expect(
                 await server.stores.user.listEmailHolders(typed, taker.id),
             ).toEqual([]);
-            expect(
-                await server.stores.user.clearUnconfirmedEmail(twin.id, typed),
-            ).toBe(false);
         } finally {
             restore();
         }
