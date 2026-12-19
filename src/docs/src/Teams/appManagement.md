@@ -19,7 +19,7 @@ Both of these must be true:
 
 When the owner turns it off, or the user stops being the owner or an admin, your app's next change is refused: changes are checked against the latest value. Reads are served from copies that can lag behind, so for a while a read can still show the team as before. There is no fixed limit on how long; it is usually seconds.
 
-To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't.
+To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own: combined with another attribute the call rejects with `bad_request`.
 
 ## What your app can do
 
