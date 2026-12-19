@@ -51,6 +51,8 @@
  * @property {string | null} [handle] A new handle, or `null` to release the current one.
  * @property {boolean} [directoryEnabled] Whether apps acting for a member may read the member list.
  * Off by default; turning it on is recorded in the team's audit log.
+ * @property {boolean} [require2fa] Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
+ * The caller and the team's owner need 2FA on their own accounts first.
  */
 
 /**

@@ -20,7 +20,7 @@ These routes are read by any member of the team, and by apps for the member they
 | `GET /teams/:uid/subteams/:subteamUid` | [`getSubteam()`](/Teams/getSubteam/) |
 | `GET /teams/:uid/subteams/:subteamUid/members` | [`listSubteamMembers()`](/Teams/listSubteamMembers/) |
 
-The owner and admins see every group and each member's `disabled` and `passwordPending`. A member sees the groups they are in. `GET /teams/:uid/subteams` also takes `member=<account uuid>`, `name` and, for the owner and admins, `externalId`.
+An owner's or admin's own session sees every group and each member's `disabled` and `passwordPending`. Members and apps see only the groups the member is in. `GET /teams/:uid/subteams` also takes `name`, and `member=<account uuid>`, which a member can only set to their own uuid. Only the owner and admins can filter by `externalId`.
 
 ## Create, rename and delete
 
@@ -38,7 +38,7 @@ curl -X POST https://api.puter.com/teams/$TEAM/subteams \
   -d '{ "name": "Support", "description": "Customer support" }'
 ```
 
-`name` is 1 to 256 characters and `description` up to 500. Both are trimmed, and control characters and bidirectional overrides are refused with `400` `bad_request`. Two groups made in the team can share a name. Deleting a group deletes its membership and its policy, and leaves the accounts alone.
+`name` is 1 to 256 characters and `description` up to 500. Both are trimmed and normalized. A description can have line breaks and tabs, and other control characters and bidirectional overrides are refused with `400` `bad_request`. Two groups made in the team can share a name. Deleting a group deletes its membership and its policy, and leaves the accounts alone.
 
 A group that a team's identity provider made through [SCIM](/Teams/administration/scim/) has `managedBy: "directory"`. Its name, members and deletion belong to the provider, and changing them fails with `409` `subteam_managed_by_directory`. Its description and policy can still change.
 
@@ -52,7 +52,7 @@ Owner or admin, session only. Only accounts that are in the team can be added, t
 | `DELETE /teams/:uid/subteams/:subteamUid/members/:userUuid` | Removes an account. |
 | `POST /teams/:uid/subteams/:subteamUid/members/batch` | Adds and removes up to 100 accounts. |
 
-The single-account routes answer with one result and the batch with `{ "results": [...] }`, in the order sent:
+The single-account routes answer with one result and the batch with `{ "results": [...] }`, one for each distinct uuid, additions first and then removals:
 
 ```sh
 curl -X POST https://api.puter.com/teams/$TEAM/subteams/$GROUP/members/batch \
@@ -68,7 +68,7 @@ curl -X POST https://api.puter.com/teams/$TEAM/subteams/$GROUP/members/batch \
 ] }
 ```
 
-`status` is `added`, `already_member`, `removed`, `not_member` or `refused`. A refusal has a `code` of `not_a_team_member` or `subteam_limit_reached`. The batch applies what it can. A batch that names something that isn't an account uuid, or more than 100 accounts, is a `400` `bad_request` and changes nothing. For the single-account routes, a refusal is an error instead of a result, `404` `not_a_team_member` or `409` `subteam_limit_reached`.
+`status` is `added`, `already_member`, `removed`, `not_member` or `refused`. A refusal has a `code` of `not_a_team_member` or `subteam_limit_reached`. The batch applies what it can. A batch that names something that isn't an account uuid, names more than 100 accounts, or lists a uuid in both `add` and `remove` is a `400` `bad_request` and changes nothing. Removing an account that isn't in the group is `not_member`. For the single-account routes, a refusal is an error instead of a result, `404` `not_a_team_member` or `409` `subteam_limit_reached`.
 
 ## Limits and errors
 
@@ -84,7 +84,7 @@ curl -X POST https://api.puter.com/teams/$TEAM/subteams/$GROUP/members/batch \
 | 403 | `not_a_team_admin` | The caller is not the owner or an admin. |
 | 404 | `team_not_found` | The team doesn't exist, or the caller isn't on it. |
 | 404 | `subteam_not_found` | The group doesn't exist in this team, or a member isn't in it. |
-| 404 | `not_a_team_member` | The account isn't a member of the team. |
+| 404 | `not_a_team_member` | An account to add isn't a member of the team. |
 | 409 | `subteam_limit_reached` | A group or account limit is reached. `limit` has the number. |
 | 409 | `subteam_managed_by_directory` | The group belongs to the identity provider. |
 | 409 | `conflict` | Other changes were in progress. Retry. |

@@ -21,13 +21,13 @@ Policies apply to the team's seats, admins included. The owner and accounts outs
 
 A policy is set in layers: for the whole team, for a role (`admin` or `member`), for a [group](/Teams/administration/groups/), or for one account. Each key takes the first value found in the account's layer, then its groups', then its role's, then the team's, and otherwise it's allowed. `apps` is taken whole from one layer. An account in several groups gets the most permissive value of each key across them.
 
-Group layers cover the seats that aren't admins. Only the owner can change what admins may do, meaning the `admin` role layer and the layer of an admin's account.
+Group layers cover the seats that aren't admins. Only the owner can change the `admin` role layer and the layer of an admin's account. An admin can change the team layer, which applies to admins too unless a more specific layer overrides it.
 
-Existing shares, sites, workers and API tokens keep working when a feature is turned off. Calls that need a disabled feature fail with `403` `team_feature_disabled` (with `feature`), and a blocked app with `403` `team_app_not_allowed`.
+Existing shares, sites, workers and API tokens keep working when a feature is turned off. Public folders are the exception. They close to other people while `sharing` isn't `on` or `publicLinks` is `false`. Calls that need a disabled feature fail with `403` `team_feature_disabled` (with `feature`), and a blocked app with `403` `team_app_not_allowed`.
 
 ## Read policies
 
-`GET /teams/:uid/policies` lists the layers that are set for the team, its roles and its accounts (not groups), with `limit`, `cursor` and `includeTotal`:
+`GET /teams/:uid/policies` lists the layers that are set for the team, its roles and its accounts (not groups), with `limit` (default 100), `cursor` and `includeTotal`:
 
 ```json
 {
@@ -66,7 +66,7 @@ curl -X PUT https://api.puter.com/teams/$TEAM/policies/role/member \
 
 The answer is the layer after the change, in the shape above. To change only what you read, send the `updatedAt` you read as `ifUpdatedAt` (`null` for a layer that wasn't set). A layer that changed since fails with `409` `team_policy_conflict`.
 
-Changes reach other regions within seconds. Each is recorded in the activity log as `policy_changed`.
+A change can take a short time to apply everywhere. Each is recorded in the activity log as `policy_changed`.
 
 | Status | `code` | Meaning |
 | -- | -- | -- |
@@ -83,20 +83,20 @@ Changes reach other regions within seconds. Each is recorded in the activity log
 ```json
 {
   "items": [
-    { "domain": "acme.example", "provider": "<provider id>", "providerLabel": "<provider name>", "requireSso": true, "autoCreate": false, "maxSeats": null }
+    { "domain": "acme.example", "provider": "microsoft", "providerLabel": "<provider name>", "requireSso": true, "autoCreate": false, "maxSeats": null }
   ],
   "canAutoCreate": true,
   "seatLimit": 40
 }
 ```
 
-`provider` and `requireSso` are read only here. When `requireSso` is `true`, accounts with a confirmed address on the domain sign in with the provider and not with a password.
+`provider` is a provider id such as `google`, `microsoft`, `apple` or `oidc:<name>`. It and `requireSso` are read only here. When `requireSso` is `true`, accounts with a confirmed address on the domain, and the team's own seats with an address on it, sign in with the provider and not with a password. The team's owner is exempt.
 
 `PUT /teams/:uid/domains/:domain` changes whether a first single sign-on from the domain creates an account in the team:
 
 | Field | Meaning |
 | -- | -- |
-| `autoCreate` | `true` to create an account for a person who signs in with the provider for the first time. It needs a paid plan, otherwise `403` `team_domain_plan_required`. |
-| `maxSeats` | The number of accounts at which this stops, 1 up to the team's seat limit, or `null` for the limit. Otherwise `400` `bad_request`. |
+| `autoCreate` | `true` to create an account for a person who signs in with the provider for the first time. It needs an owner with a paid or corporate plan, otherwise `403` `team_domain_plan_required`, and an owner who can create accounts, see the errors of [Create an account](/Teams/administration/accounts/#create-an-account). |
+| `maxSeats` | The number of accounts at which this stops, 1 up to the team's seat limit, or `null` for the limit. Otherwise `400` `bad_request`, or `503` `service_unavailable` if the seat limit can't be read. |
 
 The answer is the domain, as listed above. An unknown domain is `404` `not_found`.

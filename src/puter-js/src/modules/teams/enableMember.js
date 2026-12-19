@@ -1,8 +1,8 @@
 import { req, requireSegment } from './lib/req.js';
 
 /**
- * Restores an account previously suspended with `disableMember()`. Owner
- * account only.
+ * Restores an account previously suspended with `disableMember()`. The
+ * team's owner or an admin only, and an admin only for ordinary members.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
