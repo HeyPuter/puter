@@ -13,6 +13,7 @@ export const Resource = Object.freeze({
     BACKGROUND_EVENTS: 'backgroundEvents',
     PUSH_NOTIFICATIONS: 'pushNotifications',
     KV_SHARE: 'kvShare',
+    TEAM_MEMBERS: 'teamMembers',
 });
 
 /** An access level. `WRITE` includes `READ`. */

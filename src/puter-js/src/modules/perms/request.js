@@ -18,12 +18,14 @@ import {
     fsPermission,
     PUSH_NOTIFICATIONS_PERMISSION,
     subdomainsPermission,
+    teamMembersPermission,
 } from './lib/permissionStrings.js';
 import {
     assertAccess,
     assertCreateKind,
     assertFolderName,
     assertKnownFields,
+    assertTeamUid,
     invalidArgument,
 } from './lib/validate.js';
 import { requestPermissions } from './permissions.js';
@@ -264,6 +266,15 @@ const RESOURCES = Object.assign(Object.create(null), {
         permissions: async ({ ctx, details }) => [
             subdomainsPermission((await ctx.whoami()).uuid, accessOf(details)),
         ],
+        check: async ({ permissions, holds }) => holds(permissions),
+        resolve: async (_query, held) => held,
+    },
+
+    teamMembers: {
+        permissions: async ({ details }) => {
+            assertKnownFields(details, ['team']);
+            return [teamMembersPermission(assertTeamUid(details.team))];
+        },
         check: async ({ permissions, holds }) => holds(permissions),
         resolve: async (_query, held) => held,
     },
@@ -591,6 +602,12 @@ const entriesOf = (resource, details) => {
  */
 /**
  * @overload
+ * @param {'teamMembers'} resource
+ * @param {import('./types.js').PermsTeamMembersRequest} details
+ * @returns {Promise<boolean>}
+ */
+/**
+ * @overload
  * @deprecated Use the resource the permission string names, such as `'fs'`.
  * @param {'permission'} resource
  * @param {import('./types.js').PermsPermissionRequest} details
@@ -681,6 +698,12 @@ export async function request(resource, details) {
  * @overload
  * @param {'kvShare'} resource
  * @param {import('./types.js').PermsKvShareRequest} details
+ * @returns {Promise<boolean>}
+ */
+/**
+ * @overload
+ * @param {'teamMembers'} resource
+ * @param {import('./types.js').PermsTeamMembersRequest} details
  * @returns {Promise<boolean>}
  */
 /**

@@ -385,6 +385,40 @@ describe('perms request(resource, details)', () => {
         });
     });
 
+    // -- Team members --
+
+    it('asks to manage one team`s members, by its uid', async () => {
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        const mod = makeModule({ requestPermission: () => true });
+
+        expect(await request.call(mod, 'teamMembers', { team })).toBe(true);
+        expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
+            permission: `team-members:${team}:manage`,
+        });
+
+        mockReq.mockClear();
+        await check.call(mod, [{ resource: 'teamMembers', team }]);
+        expect(mockReq).toHaveBeenLastCalledWith(mod.puter, CHECK_ROUTE, {
+            permissions: [`team-members:${team}:manage`],
+        });
+    });
+
+    it('rejects a team that is not a lowercase uid, and unknown fields', async () => {
+        const mod = makeModule({ requestPermission: () => true });
+        for ( const details of [
+            {},
+            { team: 'my-team' },
+            { team: '4E8A1C2B-3D5F-4A6B-9C7D-8E9F0A1B2C3D' },
+            { team: { uid: '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d' } },
+            { team: '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d', access: 'write' },
+        ] ) {
+            await expect(
+                request.call(mod, 'teamMembers', details),
+            ).rejects.toMatchObject({ code: 'invalid_argument' });
+        }
+        expect(mod.puter.ui.requestPermission).not.toHaveBeenCalled();
+    });
+
     it('returns the email already on file without prompting', async () => {
         const mod = makeModule({
             whoami: { ...WHOAMI, email: 'alice@example.com' },

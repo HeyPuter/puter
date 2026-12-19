@@ -32,6 +32,10 @@ export const fsPermission = (pathOrUid, access) =>
 export const appRootDirPermission = (appUid, access) =>
     `app-root-dir:${appUid}:${access}`;
 
+/** @param {string} teamUid */
+export const teamMembersPermission = (teamUid) =>
+    `team-members:${teamUid}:manage`;
+
 export const BACKGROUND_EVENTS_PERMISSION = 'events:background';
 
 export const PUSH_NOTIFICATIONS_PERMISSION = 'notifications:push';

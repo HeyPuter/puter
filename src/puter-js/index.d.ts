@@ -332,6 +332,7 @@ export type {
     PermsPermissionRequest,
     PermsRequestDetails,
     PermsResource,
+    PermsTeamMembersRequest,
 } from './types/modules/perms/types.js';
 
 // -- puter.teams --
