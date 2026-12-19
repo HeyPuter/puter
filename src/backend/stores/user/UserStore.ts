@@ -793,24 +793,24 @@ export class UserStore extends PuterStore {
      * that — the row already existed, so nothing is inserted and no address
      * changes hands.
      *
-     * Returns false when someone claimed the row in between, which the caller
-     * reports as a duplicate address.
+     * Returns false when someone claimed the row in between, or it no longer
+     * holds `email`, which the caller reports as a duplicate address.
+     * `releaseIds` lose the address in the same transaction.
      */
     async claimPlaceholder(
         userId: number,
+        email: string,
         patch: Record<string, unknown>,
-        release: { email: string; ids: number[] } = { email: '', ids: [] },
+        releaseIds: number[] = [],
     ): Promise<boolean> {
         const unclaimed =
             '`password` IS NULL AND `email_confirmed` = ' +
-            this.clients.db.booleanLiteral(false);
-        return this.takeEmail(
-            release.email,
-            release.ids,
-            userId,
-            patch,
-            unclaimed,
-        );
+            this.clients.db.booleanLiteral(false) +
+            ' AND (`email` = ? OR `clean_email` = ?)';
+        return this.takeEmail(email, releaseIds, userId, patch, unclaimed, [
+            email,
+            cleanEmail(email),
+        ]);
     }
 
     /**

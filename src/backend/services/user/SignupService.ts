@@ -520,6 +520,7 @@ export class SignupService extends PuterService {
             try {
                 claimed = await this.stores.user.claimPlaceholder(
                     pseudoUser.id,
+                    release.email,
                     {
                         username: body.username,
                         password: passwordHash,
@@ -537,7 +538,7 @@ export class SignupService extends PuterService {
                         requires_card_verification:
                             gate.requiresCardVerification ? 1 : 0,
                     },
-                    release,
+                    release.ids,
                 );
             } catch (e) {
                 if (

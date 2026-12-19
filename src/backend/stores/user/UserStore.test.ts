@@ -384,7 +384,7 @@ describe('UserStore', () => {
         // the unique index has nothing to catch. Only the guard stops the
         // second write from overwriting the first.
         const claim = (username: string) =>
-            server.stores.user.claimPlaceholder(placeholder.id, {
+            server.stores.user.claimPlaceholder(placeholder.id, email, {
                 username,
                 password: `hash-${username}`,
                 uuid: uuidv4(),
@@ -401,6 +401,56 @@ describe('UserStore', () => {
         });
         expect(fresh?.username).toBe('winner');
         expect(fresh?.password).toBe('hash-winner');
+    });
+
+    it('claims no placeholder that lost its address, with or without rows to release', async () => {
+        const rand = () => Math.random().toString(36).slice(2, 10);
+        for (const releasing of [false, true]) {
+            const email = `lost-${rand()}@test.local`;
+            const placeholder = await server.stores.user.create({
+                username: `ul-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email,
+                clean_email: email,
+            });
+            const rival = releasing
+                ? await server.stores.user.create({
+                      username: `ur-${rand()}`,
+                      uuid: uuidv4(),
+                      password: null,
+                      email,
+                      clean_email: email,
+                  })
+                : null;
+            // Another acquisition took the address off the placeholder.
+            await server.stores.user.update(placeholder.id, {
+                email: null,
+                clean_email: null,
+            });
+            expect(
+                await server.stores.user.claimPlaceholder(
+                    placeholder.id,
+                    email,
+                    {
+                        username: `un-${rand()}`,
+                        password: 'hashed',
+                        uuid: uuidv4(),
+                    },
+                    rival ? [rival.id] : [],
+                ),
+            ).toBe(false);
+            const fresh = await server.stores.user.getById(placeholder.id, {
+                force: true,
+            });
+            expect(fresh?.password).toBeNull();
+            if (rival) {
+                expect(
+                    (await server.stores.user.getById(rival.id, { force: true }))
+                        ?.email,
+                ).toBe(email);
+            }
+        }
     });
 
     it('retires the placeholder username once the claim converts the row', async () => {
@@ -420,7 +470,7 @@ describe('UserStore', () => {
         );
 
         expect(
-            await server.stores.user.claimPlaceholder(placeholder.id, {
+            await server.stores.user.claimPlaceholder(placeholder.id, email, {
                 username: newName,
                 password: 'hashed',
                 uuid: uuidv4(),
