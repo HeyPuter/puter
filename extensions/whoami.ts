@@ -55,19 +55,26 @@ const readStanding = async (
 };
 
 /**
- * What the account's team lets it do; undefined for no seat or a failed read.
- * An app learns which features are off, not which apps the team picked.
+ * What the account's team lets it do, and which team that is; undefined for no
+ * seat or owner, or a failed read. An app learns which features are off, not
+ * which apps the team picked or which team it is.
  */
 const readOwnPolicy = async (
     userId: number,
     isUser: boolean,
-): Promise<Partial<TeamPolicy> | undefined> => {
+): Promise<
+    { policy: Partial<TeamPolicy>; teamUid: string | null } | undefined
+> => {
     try {
         // Not the imported `stores`, where an absent store looks present.
-        const { policy } = await readTeamLimits(userId, storesContainers);
-        if (!policy || isUser) return policy ?? undefined;
+        const { policy, teamUid } = await readTeamLimits(
+            userId,
+            storesContainers,
+        );
+        if (!policy) return undefined;
+        if (isUser) return { policy, teamUid };
         const { apps: _, ...features } = policy;
-        return features;
+        return { policy: features, teamUid: null };
     } catch (error) {
         console.warn('[whoami] team policy lookup failed:', error);
         return undefined;
@@ -145,8 +152,12 @@ export const handleWhoami = async (
         const senderEmail = senderEmailOf(user, standing?.seat ?? null);
         if (senderEmail) details.senderEmail = senderEmail;
     }
-    const teamPolicy = await readOwnPolicy(user.id, isUser);
-    if (teamPolicy) details.teamPolicy = teamPolicy;
+    const own = await readOwnPolicy(user.id, isUser);
+    if (own) {
+        details.teamPolicy = own.policy;
+        // `team` is the seat's team; an owner's policy names its team here.
+        if (own.teamUid) details.teamPolicyTeamUid = own.teamUid;
+    }
     details.human_readable_age = user.timestamp
         ? timeago.format(new Date(user.timestamp as string))
         : null;
