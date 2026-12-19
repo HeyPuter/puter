@@ -999,6 +999,7 @@ const en = {
         'perm_events_background': 'run in the background when your files or data change, even while it is closed, with those runs billed to your account',
         'perm_notifications_push': 'send notifications to your devices, even while it is closed',
         'perm_custom_domains_manage': 'add, move and remove the custom domains on your account, including ones that cost money',
+        'perm_team_members_manage': "act as you in the team {{team}}: read its member list, including usernames and email addresses, and manage its members. The team's owner can turn off app management, and you can withdraw this later",
         'perm_dialog_wants_to': 'wants permission to',
         'perm_dialog_footnote': 'You can change this anytime in Settings.',
         'perm_dialog_error': 'Something went wrong. Please try again.',

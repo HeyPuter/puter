@@ -566,6 +566,48 @@ describe('UIPermissionDialog permission descriptions', () => {
     });
 });
 
+describe('UIPermissionDialog team members description', () => {
+    const TEAM = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+    const stubTeam = (get) => {
+        globalThis.puter = { teams: { get: vi.fn(get) } };
+    };
+
+    it('names the team for its owner or an admin', async () => {
+        for ( const role of ['owner', 'admin'] ) {
+            stubTeam(async () => ({ uid: TEAM, name: 'R&D', role }));
+            const d = await get_permission_description(`team-members:${TEAM}:manage`);
+            expect(d.html).toBe('perm_team_members_manage(team=R&D)');
+            expect(d.icon).toBe('users');
+            expect(puter.teams.get).toHaveBeenCalledWith(TEAM);
+        }
+    });
+
+    it('refuses for an ordinary member or a team that can`t be read', async () => {
+        stubTeam(async () => ({ uid: TEAM, name: 'R&D', role: 'member' }));
+        expect(await get_permission_description(`team-members:${TEAM}:manage`)).toBeNull();
+        stubTeam(async () => {
+            throw Object.assign(new Error('not found'), { code: 'not_found' });
+        });
+        expect(await get_permission_description(`team-members:${TEAM}:manage`)).toBeNull();
+    });
+
+    it('refuses other shapes without a lookup', async () => {
+        stubTeam(async () => ({ uid: TEAM, name: 'R&D', role: 'owner' }));
+        for ( const permission of [
+            'team-members',
+            `team-members:${TEAM}`,
+            `team-members:${TEAM}:read`,
+            `team-members:${TEAM}:manage:extra`,
+            'team-members:my-team:manage',
+            `team-members:${TEAM.toUpperCase()}:manage`,
+            `manage:team-members:${TEAM}`,
+        ] ) {
+            expect(await get_permission_description(permission)).toBeNull();
+        }
+        expect(puter.teams.get).not.toHaveBeenCalled();
+    });
+});
+
 describe('UIPermissionDialog push notification description', () => {
     it('describes the push permission under its own wording', async () => {
         const d = await get_permission_description('notifications:push');
