@@ -1368,6 +1368,19 @@ export type EventMap = {
         permission: string | null;
     };
 
+    /**
+     * A user granted an app a permission. Local, like `permission.revoked`, and
+     * emitted only when a row was written.
+     */
+    'permission.granted': {
+        /** Who granted it. */
+        holderUserId: number;
+        /** The app it was granted to. */
+        appUid: string;
+        /** The grant string as stored. */
+        permission: string;
+    };
+
     // ---- Extension hooks / misc ----
     'puter.gui.addons': {
         prependHeadContent?: string[];

@@ -550,6 +550,33 @@ describe('PermissionService (integration)', () => {
             expect(has).toBeTruthy();
         });
 
+        it('announces a written grant once, and not a redundant one', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const permission = `zztest:gan-${uuidv4()}:ii:read`;
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                for (let i = 0; i < 2; i++) {
+                    await runWithContext({ actor }, () =>
+                        permService.grantUserAppPermission(
+                            actor,
+                            app.uid,
+                            permission,
+                        ),
+                    );
+                }
+                expect(
+                    emit.mock.calls
+                        .filter(([key]) => key === 'permission.granted')
+                        .map(([, data]) => data),
+                ).toEqual([
+                    { holderUserId: user.id, appUid: app.uid, permission },
+                ]);
+            } finally {
+                emit.mockRestore();
+            }
+        });
+
         it('lets the user`s own grant clear a narrower `via`, and never the reverse', async () => {
             const { user, actor } = await makeUserActor();
             const app = await makeApp(user.id);

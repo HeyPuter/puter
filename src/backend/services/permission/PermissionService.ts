@@ -1718,6 +1718,7 @@ export class PermissionService extends PuterService {
         // Bump the app-under-user cache generation so the grant takes
         // effect on the next check rather than after the cache TTL.
         await this.#bumpAppUnderUserCacheGeneration(actor.user.uuid!, app.uid);
+        this.#announceGranted(userId, app.uid, permission);
     }
 
     async revokeUserAppPermission(
@@ -1983,6 +1984,26 @@ export class PermissionService extends PuterService {
             );
         } catch (err) {
             console.warn('[PermissionService] revoke announce failed:', err);
+        }
+    }
+
+    /**
+     * Fire-and-forget, like `#announceRevoked`: a listener can't fail the
+     * grant.
+     */
+    #announceGranted(
+        holderUserId: number,
+        appUid: string,
+        permission: string,
+    ): void {
+        try {
+            this.clients.event.emit(
+                'permission.granted',
+                { holderUserId, appUid, permission },
+                {},
+            );
+        } catch (err) {
+            console.warn('[PermissionService] grant announce failed:', err);
         }
     }
 
