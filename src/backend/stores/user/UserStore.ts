@@ -185,9 +185,6 @@ const CLEARED_EMAIL: Readonly<Record<string, boolean | null>> = {
     email_confirm_token: null,
 };
 
-/** Tries at a release batch the database rolled back on a lock conflict. */
-const LOCK_CONFLICT_TRIES = 3;
-
 /** Distinct ids, ascending: the order every release batch locks rows in. */
 const lockOrder = (ids: number[]): number[] =>
     [...new Set(ids.map(Number))].sort((a, b) => a - b);
@@ -937,24 +934,19 @@ export class UserStore extends PuterStore {
     }
 
     /**
-     * `batchWrite`, sent again while the database answers a deadlock or lock
-     * wait; the batch is rolled back whole either way. Still refused after
-     * `LOCK_CONFLICT_TRIES`, it answers as an address that changed meanwhile.
+     * `batchWrite` with its lock conflicts retried; one that persists answers
+     * as an address that changed meanwhile.
      */
     async #batchWriteRetrying(entries: BatchEntry[]): Promise<WriteResult[]> {
-        for (let tries = 1; ; tries++) {
-            try {
-                return await this.clients.db.batchWrite(entries);
-            } catch (e) {
-                if (!isRolledBackError(e)) throw e;
-                if (tries >= LOCK_CONFLICT_TRIES) {
-                    throw new HttpError(
-                        409,
-                        'The email address changed. Try again.',
-                        { legacyCode: 'conflict' },
-                    );
-                }
-            }
+        try {
+            return await this.clients.db.batchWrite(entries, {
+                retryLockConflicts: true,
+            });
+        } catch (e) {
+            if (!isRolledBackError(e)) throw e;
+            throw new HttpError(409, 'The email address changed. Try again.', {
+                legacyCode: 'conflict',
+            });
         }
     }
 

@@ -28,6 +28,7 @@ import {
 } from './DatabaseClient';
 import { assertBindableParams } from './bindableParams.js';
 import { preparePostgresSql } from './preparePostgresSql.js';
+import { retryLockConflicts } from './retriableErrors.js';
 import { splitPostgresStatements } from './splitPostgresStatements.js';
 import type { IConfig } from '../../types';
 
@@ -244,10 +245,14 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
     }))
     override async batchWrite(
         entries: BatchEntry[],
-        _options: BatchWriteOptions = {},
+        { retryLockConflicts: retry = false }: BatchWriteOptions = {},
     ): Promise<WriteResult[]> {
         if (entries.length === 0) return [];
+        const once = () => this.#batchWriteOnce(entries);
+        return retry ? retryLockConflicts(once) : once();
+    }
 
+    async #batchWriteOnce(entries: BatchEntry[]): Promise<WriteResult[]> {
         const conn = await this.primaryPool.connect();
         try {
             await conn.query('BEGIN');

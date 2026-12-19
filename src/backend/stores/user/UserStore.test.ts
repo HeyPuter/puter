@@ -798,7 +798,7 @@ describe('UserStore', () => {
                 errno: 1213,
             });
 
-        it('takeEmail sends the batch again after a deadlock', async () => {
+        it('takeEmail has the client retry its batch on lock conflicts', async () => {
             const email = `take-${rand()}@test.local`;
             const rival = await unconfirmedHolder(email);
             const taker = await server.stores.user.create({
@@ -808,9 +808,7 @@ describe('UserStore', () => {
                 email: null,
             });
             const db = server.clients.db;
-            const spy = vi
-                .spyOn(db, 'batchWrite')
-                .mockRejectedValueOnce(deadlock());
+            const spy = vi.spyOn(db, 'batchWrite');
             try {
                 expect(
                     await server.stores.user.takeEmail(
@@ -820,7 +818,10 @@ describe('UserStore', () => {
                         { email, clean_email: cleanEmail(email) },
                     ),
                 ).toBe(true);
-                expect(spy).toHaveBeenCalledTimes(2);
+                expect(spy).toHaveBeenCalledTimes(1);
+                expect(spy.mock.calls[0]![1]).toEqual({
+                    retryLockConflicts: true,
+                });
             } finally {
                 spy.mockRestore();
             }
@@ -828,7 +829,7 @@ describe('UserStore', () => {
             expect(await emailOf(taker.id)).toBe(email);
         });
 
-        it('takeEmail answers 409 when the deadlock keeps coming back', async () => {
+        it('takeEmail answers 409 for a lock conflict the retries did not clear', async () => {
             const email = `take-${rand()}@test.local`;
             const rival = await unconfirmedHolder(email);
             const taker = await server.stores.user.create({
@@ -853,7 +854,7 @@ describe('UserStore', () => {
                     statusCode: 409,
                     legacyCode: 'conflict',
                 });
-                expect(spy).toHaveBeenCalledTimes(3);
+                expect(spy).toHaveBeenCalledTimes(1);
             } finally {
                 spy.mockRestore();
             }
