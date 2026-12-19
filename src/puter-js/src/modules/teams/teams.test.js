@@ -754,6 +754,260 @@ describe('activity log', () => {
     });
 });
 
+describe('subteams', () => {
+    const SUBTEAM = {
+        uid: 's-1',
+        name: 'Design',
+        managedBy: 'team',
+        description: null,
+        memberCount: 2,
+        version: 3,
+        createdAt: 1000,
+        updatedAt: 2000,
+    };
+    const refusal = code => () => {
+        throw Object.assign(new Error(code), { code });
+    };
+
+    it('lists subteams, keeping only the known fields', async () => {
+        routes({ 'GET /teams/t-1/subteams': { items: [{ ...SUBTEAM, extra: 'dropped' }] } });
+        await expect(teams.listSubteams('t-1')).resolves.toEqual([SUBTEAM]);
+        expect(call().query).toMatchObject({ cursor: null });
+    });
+
+    it('keeps externalId where the server sent it, null included', async () => {
+        routes({ 'GET /teams/t-1/subteams': { items: [
+            { ...SUBTEAM, externalId: 'grp-1' },
+            { ...SUBTEAM, uid: 's-2', externalId: null },
+            { ...SUBTEAM, uid: 's-3' },
+        ] } });
+        const [a, b, c] = await teams.listSubteams('t-1');
+        expect(a.externalId).toBe('grp-1');
+        expect(b.externalId).toBeNull();
+        expect('externalId' in c).toBe(false);
+    });
+
+    it('sends the filters under their query names with every page', async () => {
+        routes({
+            'GET /teams/t-1/subteams': ({ query }) => (query.cursor === 'c-2'
+                ? { items: [{ ...SUBTEAM, uid: 's-2' }] }
+                : { items: [SUBTEAM], cursor: 'c-2' }),
+        });
+        const result = await teams.listSubteams('t-1', { userUuid: 'u-1', name: 'design', externalId: 'grp-1' });
+        expect(result.map(s => s.uid)).toEqual(['s-1', 's-2']);
+        for ( const [, , , { query }] of mockReq.mock.calls )
+            expect(query).toMatchObject({ member: 'u-1', name: 'design', externalId: 'grp-1' });
+        expect('userUuid' in call().query).toBe(false);
+    });
+
+    it('returns the page envelope with a cursor or a total', async () => {
+        routes({ 'GET /teams/t-1/subteams': { items: [SUBTEAM], cursor: 'c-2', total: 7 } });
+        await expect(teams.listSubteams('t-1', { includeTotal: true, limit: 1 }))
+            .resolves.toEqual({ items: [SUBTEAM], cursor: 'c-2', total: 7 });
+        expect(call().query).toEqual({ limit: 1, search: undefined, includeTotal: true });
+    });
+
+    it('streams pages under `stream: true`', async () => {
+        routes({ 'GET /teams/t-1/subteams': { items: [SUBTEAM] } });
+        const seen = [];
+        for await ( const page of teams.listSubteams('t-1', { stream: true, name: 'x' }) ) seen.push(page.items);
+        expect(seen).toEqual([[SUBTEAM]]);
+        expect(call().query.name).toBe('x');
+    });
+
+    it('refuses a bad filter, an offset or a blank team without making a request', () => {
+        for ( const options of [{ userUuid: '' }, { name: 5 }, { externalId: null }, { offset: 1 }] )
+            expect(() => teams.listSubteams('t-1', options)).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(() => teams.listSubteams('')).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('gets one subteam, encoding both uids', async () => {
+        routes({ 'GET /teams/t%2F1/subteams/s%2F1': SUBTEAM });
+        await expect(teams.getSubteam('t/1', 's/1')).resolves.toEqual(SUBTEAM);
+        expect(call().method).toBe('GET');
+    });
+
+    it('passes the not-found through', async () => {
+        routes({ 'GET /teams/t-1/subteams/s-1': refusal('subteam_not_found') });
+        await expect(teams.getSubteam('t-1', 's-1')).rejects.toMatchObject({ code: 'subteam_not_found' });
+    });
+
+    it.each(['', '..', undefined])('refuses the subteam uid %j without making a request', async (subteamUid) => {
+        await expect(teams.getSubteam('t-1', subteamUid)).rejects.toMatchObject({ code: 'invalid_request' });
+        await expect(teams.deleteSubteam('t-1', subteamUid)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('creates a subteam, sending only name and description', async () => {
+        routes({ 'POST /teams/t-1/subteams': { ...SUBTEAM, description: 'Makers' } });
+        await expect(teams.createSubteam('t-1', { name: 'Design', description: 'Makers', externalId: 'x' }))
+            .resolves.toEqual({ ...SUBTEAM, description: 'Makers' });
+        expect(call().body).toEqual({ name: 'Design', description: 'Makers' });
+        await teams.createSubteam('t-1', { name: 'Design' });
+        expect(call(1).body).toEqual({ name: 'Design' });
+    });
+
+    it('passes the team limit through', async () => {
+        routes({ 'POST /teams/t-1/subteams': refusal('subteam_limit_reached') });
+        await expect(teams.createSubteam('t-1', { name: 'Design' })).rejects.toMatchObject({ code: 'subteam_limit_reached' });
+    });
+
+    it.each([undefined, null, 'Design', {}, { name: '  ' }, { name: 'D', description: 5 }])(
+        'refuses to create from %j without making a request',
+        async (options) => {
+            await expect(teams.createSubteam('t-1', options)).rejects.toMatchObject({ code: 'invalid_request' });
+            expect(mockReq).not.toHaveBeenCalled();
+        },
+    );
+
+    it('renames a subteam and clears its description with PATCH', async () => {
+        routes({ 'PATCH /teams/t-1/subteams/s-1': ({ body }) => ({ ...SUBTEAM, ...body }) });
+        await expect(teams.updateSubteam('t-1', 's-1', { name: 'Ops' })).resolves.toMatchObject({ name: 'Ops' });
+        await expect(teams.updateSubteam('t-1', 's-1', { description: null })).resolves.toMatchObject({ description: null });
+        expect([call(0).body, call(1).body]).toEqual([{ name: 'Ops' }, { description: null }]);
+    });
+
+    it('passes the directory refusal through', async () => {
+        routes({
+            'PATCH /teams/t-1/subteams/s-1': refusal('subteam_managed_by_directory'),
+            'DELETE /teams/t-1/subteams/s-1': refusal('subteam_managed_by_directory'),
+            'PUT /teams/t-1/subteams/s-1/members/u-1': refusal('subteam_managed_by_directory'),
+            'POST /teams/t-1/subteams/s-1/members/batch': refusal('subteam_managed_by_directory'),
+        });
+        const code = 'subteam_managed_by_directory';
+        await expect(teams.updateSubteam('t-1', 's-1', { name: 'Ops' })).rejects.toMatchObject({ code });
+        await expect(teams.deleteSubteam('t-1', 's-1')).rejects.toMatchObject({ code });
+        await expect(teams.addSubteamMember('t-1', 's-1', 'u-1')).rejects.toMatchObject({ code });
+        await expect(teams.changeSubteamMembers('t-1', 's-1', { add: ['u-1'] })).rejects.toMatchObject({ code });
+    });
+
+    it.each([{}, { name: '' }, { description: 1 }, null])('refuses the update %j without making a request', async (attributes) => {
+        await expect(teams.updateSubteam('t-1', 's-1', attributes)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('deletes a subteam', async () => {
+        routes({ 'DELETE /teams/t-1/subteams/s-1': { success: true } });
+        await expect(teams.deleteSubteam('t-1', 's-1')).resolves.toBeUndefined();
+    });
+
+    it('lists members, with the manager-only fields where sent', async () => {
+        routes({ 'GET /teams/t-1/subteams/s-1/members': { items: [
+            { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true },
+            { uuid: 'u-2', username: 'bob', addedAt: 6, extra: 1 },
+        ], cursor: 'c-2' } });
+        await expect(teams.listSubteamMembers('t-1', 's-1', { cursor: null })).resolves.toEqual({
+            cursor: 'c-2',
+            items: [
+                { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true },
+                { uuid: 'u-2', username: 'bob', addedAt: 6 },
+            ],
+        });
+    });
+
+    it('follows the cursor for a plain member list', async () => {
+        routes({
+            'GET /teams/t-1/subteams/s-1/members': ({ query }) => (query.cursor
+                ? { items: [{ uuid: 'u-2', username: 'bob', addedAt: 6 }] }
+                : { items: [{ uuid: 'u-1', username: 'ann', addedAt: 5 }], cursor: 'c-2' }),
+        });
+        const members = await teams.listSubteamMembers('t-1', 's-1');
+        expect(members.map(m => m.username)).toEqual(['ann', 'bob']);
+        expect(mockReq).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses an offset or a blank subteam for members without making a request', () => {
+        expect(() => teams.listSubteamMembers('t-1', 's-1', { offset: 1 })).toThrow(/offset/);
+        expect(() => teams.listSubteamMembers('t-1', '')).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('adds and removes one account', async () => {
+        routes({
+            'PUT /teams/t-1/subteams/s-1/members/u-1': { userUuid: 'u-1', op: 'add', status: 'added' },
+            'DELETE /teams/t-1/subteams/s-1/members/u-1': { userUuid: 'u-1', op: 'remove', status: 'not_member' },
+        });
+        await expect(teams.addSubteamMember('t-1', 's-1', 'u-1'))
+            .resolves.toEqual({ userUuid: 'u-1', op: 'add', status: 'added' });
+        await expect(teams.removeSubteamMember('t-1', 's-1', 'u-1'))
+            .resolves.toEqual({ userUuid: 'u-1', op: 'remove', status: 'not_member' });
+        expect(call(0).body).toBeUndefined();
+    });
+
+    it.each(['not_a_team_member', 'subteam_limit_reached'])('passes the %s refusal of one account through', async (code) => {
+        routes({ 'PUT /teams/t-1/subteams/s-1/members/u-1': refusal(code) });
+        await expect(teams.addSubteamMember('t-1', 's-1', 'u-1')).rejects.toMatchObject({ code });
+    });
+
+    it('refuses a blank account without making a request', async () => {
+        await expect(teams.addSubteamMember('t-1', 's-1', '')).rejects.toMatchObject({ code: 'invalid_request' });
+        await expect(teams.removeSubteamMember('t-1', 's-1', ' ')).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('changes many accounts and resolves a result for each', async () => {
+        const results = [
+            { userUuid: 'u-1', op: 'add', status: 'added' },
+            { userUuid: 'u-2', op: 'add', status: 'refused', code: 'subteam_limit_reached' },
+            { userUuid: 'u-3', op: 'remove', status: 'removed' },
+        ];
+        routes({ 'POST /teams/t-1/subteams/s-1/members/batch': { results } });
+        await expect(teams.changeSubteamMembers('t-1', 's-1', { add: ['u-1', 'u-2'], remove: ['u-3'] }))
+            .resolves.toEqual(results);
+        expect(call().body).toEqual({ add: ['u-1', 'u-2'], remove: ['u-3'] });
+    });
+
+    it('sends only the side that was given', async () => {
+        routes({ 'POST /teams/t-1/subteams/s-1/members/batch': { results: [] } });
+        await teams.changeSubteamMembers('t-1', 's-1', { remove: ['u-3'] });
+        expect(call().body).toEqual({ remove: ['u-3'] });
+    });
+
+    it('takes 100 accounts in a call', async () => {
+        routes({ 'POST /teams/t-1/subteams/s-1/members/batch': { results: [] } });
+        const uuids = Array.from({ length: 100 }, (_, i) => `u-${i}`);
+        await teams.changeSubteamMembers('t-1', 's-1', { add: uuids.slice(0, 60), remove: uuids.slice(60) });
+        expect(mockReq).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        undefined,
+        ['u-1'],
+        {},
+        { add: [] },
+        { add: 'u-1' },
+        { add: [''] },
+        { remove: [1] },
+        { add: ['u-1'], remove: ['u-1'] },
+        { add: Array.from({ length: 101 }, (_, i) => `u-${i}`) },
+    ])('refuses the change %j without making a request', async (change) => {
+        await expect(teams.changeSubteamMembers('t-1', 's-1', change)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('reads, sets and clears a subteam`s settings', async () => {
+        const layer = { scope: 'subteam', scopeId: 's-1', username: null, policy: { ai: false }, updatedAt: 9 };
+        routes({
+            'GET /teams/t-1/subteams/s-1/policies': { ...layer, apps: [] },
+            'PUT /teams/t-1/subteams/s-1/policies': layer,
+            'DELETE /teams/t-1/subteams/s-1/policies': { ...layer, policy: {}, updatedAt: null },
+        });
+        await expect(teams.getSubteamPolicy('t-1', 's-1')).resolves.toEqual({ ...layer, apps: [] });
+        await expect(teams.setPolicy('t-1', { subteamUid: 's-1' }, { ai: false }, { ifUpdatedAt: null }))
+            .resolves.toEqual(layer);
+        await expect(teams.clearPolicy('t-1', { subteamUid: 's-1' }, { ifUpdatedAt: 9 })).resolves.toBeUndefined();
+        expect(call(1).body).toEqual({ policy: { ai: false }, ifUpdatedAt: null });
+        expect(call(2).body).toEqual({ ifUpdatedAt: 9 });
+    });
+
+    it('refuses a blank subteam for settings without making a request', async () => {
+        await expect(teams.getSubteamPolicy('t-1', '')).rejects.toMatchObject({ code: 'invalid_request' });
+        await expect(teams.setPolicy('t-1', { subteamUid: '' }, {})).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+});
+
 describe('binding', () => {
     it('keeps `this` when a method is destructured off the module', async () => {
         routes({ 'GET /teams': { items: [TEAM_ROW] }, 'POST /teams': TEAM_ROW });

@@ -1,0 +1,20 @@
+---
+title: TeamSubteamMember
+description: The TeamSubteamMember object containing information about a member of a subteam.
+---
+
+The `TeamSubteamMember` object contains information about a member of a subteam, returned by [`puter.teams.listSubteamMembers()`](/Teams/listSubteamMembers/).
+
+## Attributes
+
+#### `uuid` (String)
+
+The member's unique account identifier. Unlike the username, it never changes.
+
+#### `username` (String)
+
+The member's Puter username.
+
+#### `addedAt` (Number)
+
+When the member was added to the subteam, in milliseconds since the epoch.
