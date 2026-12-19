@@ -8,7 +8,7 @@ Get the members of a subteam.
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-The current user must be a member of the team and of the subteam, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams). Like [`puter.teams.listDirectory()`](/Teams/listDirectory/), the list your app gets leaves out suspended accounts and accounts that haven't set their password yet. Called from the user's own session, the team owner and admins can list the members of any subteam, and get every member.
+The current user must be a member of the team, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams). The user can list the members of a subteam they are in; the team owner and admins can list those of any subteam. Like [`puter.teams.listDirectory()`](/Teams/listDirectory/), the list your app gets leaves out suspended accounts and accounts that haven't set their password yet. Called from the user's own session, the team owner and admins get every member, with `disabled` and `passwordPending`.
 
 ## Syntax
 
