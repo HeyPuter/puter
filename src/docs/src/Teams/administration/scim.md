@@ -1,0 +1,114 @@
+---
+title: SCIM directory sync
+description: Keep a team's accounts and groups in sync with an identity provider using SCIM 2.0.
+platforms: [websites, apps, nodejs, workers]
+---
+
+A team's identity provider, such as Microsoft Entra ID or Okta, can create, update and turn off the team's accounts and fill its groups through SCIM 2.0. For the other routes, see the [Team administration API](/Teams/administration/).
+
+<div class="info">The Teams API is in beta. Routes, fields and limits may change between releases.</div>
+
+## Set up
+
+The team needs an email domain that Puter has assigned to it, see [Domains and single sign-on](/Teams/administration/policies/#domains-and-single-sign-on). The owner then creates a key. The base URL for the provider is the API origin followed by `/scim/v2`, for example `https://api.puter.com/scim/v2`. Send the key as `Authorization: Bearer <key>`.
+
+### Keys
+
+Owner only, session only. A team has at most two keys, so one can be replaced without a gap.
+
+| Route | Does |
+| -- | -- |
+| `POST /teams/:uid/scim/tokens` | Creates a key. The answer has `token`, shown once, and `uid`, `lastFour`, `createdAt` and `lastUsedAt`. |
+| `GET /teams/:uid/scim/tokens` | Lists keys without their secret, with the `baseUrl`. |
+| `DELETE /teams/:uid/scim/tokens/:id` | Revokes a key. `:id` is the key's `uid`. |
+
+| Status | `code` | Meaning |
+| -- | -- | -- |
+| 403 | `not_the_team_owner` | The caller isn't the owner. |
+| 404 | `not_found` | No such key. |
+| 409 | `team_domain_required` | The team has no assigned domain. |
+| 409 | `scim_token_limit_reached` | The team has two keys. Revoke one first. |
+
+Key changes are recorded in the activity log.
+
+## Endpoints
+
+| Route | Does |
+| -- | -- |
+| `GET /ServiceProviderConfig`, `/ResourceTypes`, `/ResourceTypes/:id`, `/Schemas`, `/Schemas/:id` | Discovery. |
+| `GET /Users`, `POST /Users` | List and create users. |
+| `GET`, `PUT`, `PATCH`, `DELETE /Users/:id` | Read, replace, change and remove a user. |
+| `GET /Groups`, `POST /Groups` | List and create groups. |
+| `GET`, `PUT`, `PATCH`, `DELETE /Groups/:id` | Read, replace, change and delete a group. |
+
+All paths are under `/scim/v2`. Bodies are `application/scim+json` or `application/json`, up to 256 KB for users and 2 MB for groups. Lists take `startIndex`, `count` (up to 200, default 100) and `filter`. Responses are `application/scim+json`.
+
+```sh
+curl https://api.puter.com/scim/v2/Users?filter='userName eq "alice@acme.example"' \
+  -H "Authorization: Bearer $SCIM_KEY"
+```
+
+## Users
+
+A directory sees the team's own accounts only. The owner and accounts outside the team answer `404`.
+
+| SCIM | Puter account |
+| -- | -- |
+| `id` | The account's uuid. |
+| `userName` | Stored as sent. |
+| `emails` (work, otherwise primary) | The account's email, treated as confirmed. Without one, `userName` has to be the address. |
+| `active` | `false` suspends the account and `true` restores it. |
+| `externalId`, `displayName`, `name` | Stored and returned as sent. Puter doesn't show them. |
+| `groups` | Read only. The directory's groups the user is in. |
+
+The address has to be on one of the team's domains. Puter picks the username and never changes it. Other attributes, `password` included, are ignored.
+
+- `POST /Users` answers `201` with a `Location` header. If the team already has the account, it is linked instead of created twice, and a provider can also find it with a `userName` filter.
+- `PUT` replaces the user and `PATCH` takes `add`, `replace` and `remove` operations, with or without a `path`, including `name.givenName` and `emails[type eq "work"].value`.
+- A request that turns an account off does so first, even if the rest of the request is refused.
+- `DELETE` answers `204`. It suspends the account and hides it from the directory, and keeps its files and its place in the team's account limit. Creating the address again restores it. Only the owner can delete an account for good, from the [account routes](/Teams/administration/accounts/#delete-an-account).
+- A user that has an `externalId` isn't taken over by a create with another one (`409`).
+- An account that Puter suspended stays suspended (`403`), and while the owner is suspended, accounts can be turned off but not created or restored.
+- The team's seat limit and the owner's verification (`403`) and the limit on new accounts (`429`) apply as they do to the owner.
+
+Users can be filtered with `eq` on `userName`, `externalId`, `id` and `emails.value`.
+
+## Groups
+
+A SCIM group is one of the team's [groups](/Teams/administration/groups/). The directory sees only the groups it made. A group made in the Teams dashboard is not listed, answers `404`, and can't be taken over by sending its name or id.
+
+| SCIM | Puter group |
+| -- | -- |
+| `id` | The group's `uid`. |
+| `displayName` | Its name. Unique among the directory's groups, compared ignoring case (`409` `uniqueness`). |
+| `externalId` | Stored as sent and compared exactly. Unique per team (`409` `uniqueness`). |
+| `members` | The group's members that are users here, by user `id`. Adding anyone else is a `400` that names them. |
+
+- `POST`, `PUT` and `PATCH` apply fully or not at all. `PATCH` answers `204` and takes `add`, `remove` and `replace` of `members`, `displayName` and `externalId`, in the forms Entra ID and Okta send. Removing a member the group doesn't have, or adding one it has, isn't an error.
+- `DELETE` deletes the group and its policy, and leaves its users.
+- Lists can be filtered with `eq` on `displayName`, `externalId` and `id`. `excludedAttributes=members` leaves the members out.
+- A request names at most 10,000 members, a `PATCH` has at most 1,000 operations and 20,000 members in total, and a team has at most 500 groups and an account can be in 100 of them.
+- Group writes share a budget for each key. Past it the call fails with `429` and `Retry-After`.
+- In the Teams dashboard, the description and policy of a directory group can be changed, but not its name or members.
+
+## Errors and limits
+
+Errors use the SCIM error schema, `urn:ietf:params:scim:api:messages:2.0:Error`, with `status`, `detail` and, where it applies, `scimType` (`invalidFilter`, `invalidPath`, `invalidSyntax`, `invalidValue`, `noTarget` or `uniqueness`).
+
+| Status | Meaning |
+| -- | -- |
+| 400 | A body, filter or path isn't valid. |
+| 401 | The key is missing or wrong. |
+| 403 | The seat limit, a Puter suspension, an unverified owner or a suspended owner. |
+| 404 | No such user or group, or it isn't one the directory sees. |
+| 409 | The address or `externalId` is already used, or a group name or `externalId` is taken (`uniqueness`). |
+| 413 | A body is over its limit. |
+| 415 | A body that isn't `application/scim+json` or `application/json`. |
+| 429 | A rate limit was exceeded. See `Retry-After`. |
+| 503 | Changes to the team are made one at a time and a request waited too long, or groups can't be used right now. See `Retry-After`. |
+
+A key allows 500 requests in 10 seconds. Changes appear in the team's activity log as "Directory sync".
+
+## Not supported
+
+Bulk, sorting, ETags, password changes, `attributes` on users, nested groups, and filters other than the ones above, or with an operator other than `eq`.

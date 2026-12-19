@@ -110,6 +110,10 @@ With this API, your app can get the team the user currently belongs to, list the
 - **[`puter.teams.setAppConfig()`](/Teams/setAppConfig/)** - Save your app's config for a team
 - **[`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/)** - Delete your app's config for a team
 
+## Administration
+
+To create and manage a team's accounts, roles, groups and policies from code, or to sync them from an identity provider, see the [Team administration API](/Teams/administration/).
+
 ## Examples
 
 You can see various Puter.js Teams features in action from the following examples:
