@@ -189,6 +189,17 @@ const LOCK_CONFLICT_TRIES = 3;
 const lockOrder = (ids: number[]): number[] =>
     [...new Set(ids.map(Number))].sort((a, b) => a - b);
 
+/**
+ * What removing an account's password writes: the forced change and recovery go
+ * too.
+ */
+const WITHOUT_PASSWORD: Readonly<Record<string, number | null>> = {
+    password: null,
+    requires_password_change: 0,
+    temp_password_expires_at: null,
+    pass_recovery_token: null,
+};
+
 const SUSPENSION_COLUMNS = ['suspended', 'suspended_at', 'suspended_reason'];
 const NOT_PENDING_DELETION = `(\`suspended_reason\` IS NULL OR \`suspended_reason\` <> '${PENDING_DELETION_REASON}')`;
 
@@ -807,7 +818,7 @@ export class UserStore extends PuterStore {
             '`password` IS NULL AND `email_confirmed` = ' +
             this.clients.db.booleanLiteral(false) +
             ' AND (`email` = ? OR `clean_email` = ?)';
-        return this.takeEmail(email, releaseIds, userId, patch, unclaimed, [
+        return this.#takeEmail(email, releaseIds, userId, patch, unclaimed, [
             email,
             cleanEmail(email),
         ]);
@@ -817,10 +828,30 @@ export class UserStore extends PuterStore {
      * Clears `email` off the accounts in `releaseIds` that never confirmed it
      * and writes `patch` to `userId`, in one transaction: a write the database
      * refuses (the owned-email index, a taken username) takes the address off
-     * nobody. With `guard`, each clear also requires it of `userId`; false when
-     * it matched no row.
+     * nobody. With `onlyIfNoEmail`, nothing is written unless `userId` has no
+     * address; false then.
      */
     async takeEmail(
+        email: string,
+        releaseIds: number[],
+        userId: number,
+        patch: Record<string, unknown>,
+        { onlyIfNoEmail = false }: { onlyIfNoEmail?: boolean } = {},
+    ): Promise<boolean> {
+        return this.#takeEmail(
+            email,
+            releaseIds,
+            userId,
+            patch,
+            onlyIfNoEmail ? '`email` IS NULL' : undefined,
+        );
+    }
+
+    /**
+     * `takeEmail`, with `guard` required of `userId` by the write and each
+     * clear.
+     */
+    async #takeEmail(
         email: string,
         releaseIds: number[],
         userId: number,
@@ -939,21 +970,23 @@ export class UserStore extends PuterStore {
 
     /**
      * Confirm `email` on the account while it is still the account's address;
-     * `patch` goes in the same write, and `releaseIds` lose the address in its
-     * transaction. False when the address changed.
+     * `releaseIds` lose the address in its transaction, and `dropPassword`
+     * removes the password in the same write. False when the address changed.
      */
     async confirmEmailIfCurrent(
         userId: number,
         email: string,
-        patch: Record<string, unknown> = {},
-        releaseIds: number[] = [],
+        {
+            dropPassword = false,
+            releaseIds = [],
+        }: { dropPassword?: boolean; releaseIds?: number[] } = {},
     ): Promise<boolean> {
-        return this.takeEmail(
+        return this.#takeEmail(
             email,
             releaseIds,
             userId,
             {
-                ...patch,
+                ...(dropPassword ? WITHOUT_PASSWORD : {}),
                 email_confirmed: true,
                 requires_email_confirmation: false,
                 email_confirm_code: null,

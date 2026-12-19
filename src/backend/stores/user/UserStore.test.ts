@@ -277,8 +277,7 @@ describe('UserStore', () => {
             await server.stores.user.confirmEmailIfCurrent(
                 winner.id,
                 shared,
-                {},
-                [loser.id],
+                { releaseIds: [loser.id] },
             ),
         ).toBe(true);
 
@@ -647,6 +646,28 @@ describe('UserStore', () => {
             expect(await emailOf(taker.id)).toBeNull();
         });
 
+        it('takeEmail with onlyIfNoEmail writes nothing to a taker that has an address', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: `own-${rand()}@test.local`,
+            });
+            expect(
+                await server.stores.user.takeEmail(
+                    email,
+                    [rival.id],
+                    taker.id,
+                    { email, clean_email: cleanEmail(email) },
+                    { onlyIfNoEmail: true },
+                ),
+            ).toBe(false);
+            expect(await emailOf(rival.id)).toBe(email);
+            expect(await emailOf(taker.id)).toBe(taker.email);
+        });
+
         it('confirmEmailIfCurrent leaves the rival its address when the taker moved on', async () => {
             const email = `take-${rand()}@test.local`;
             const rival = await unconfirmedHolder(email);
@@ -660,8 +681,7 @@ describe('UserStore', () => {
                 await server.stores.user.confirmEmailIfCurrent(
                     taker.id,
                     email,
-                    {},
-                    [rival.id],
+                    { releaseIds: [rival.id] },
                 ),
             ).toBe(false);
             expect(await emailOf(rival.id)).toBe(email);
@@ -700,8 +720,7 @@ describe('UserStore', () => {
                     await server.stores.user.confirmEmailIfCurrent(
                         taker.id,
                         email,
-                        {},
-                        [rival.id],
+                        { releaseIds: [rival.id] },
                     ),
                 ).toBe(false);
                 const [entries] = spy.mock.calls[0]!;
@@ -1482,13 +1501,13 @@ describe('UserStore batched and uncached lookups', () => {
         ).toBe(false);
     });
 
-    it('confirmEmailIfCurrent confirms only the address it was given, with the patch', async () => {
+    it('confirmEmailIfCurrent confirms only the address it was given, dropping the password', async () => {
         const user = await makeUser({ password: 'hashed' });
         expect(
             await server.stores.user.confirmEmailIfCurrent(
                 user.id,
                 'moved@test.local',
-                { password: null },
+                { dropPassword: true },
             ),
         ).toBe(false);
         expect(
@@ -1499,7 +1518,7 @@ describe('UserStore batched and uncached lookups', () => {
             await server.stores.user.confirmEmailIfCurrent(
                 user.id,
                 user.email!,
-                { password: null },
+                { dropPassword: true },
             ),
         ).toBe(true);
         expect(

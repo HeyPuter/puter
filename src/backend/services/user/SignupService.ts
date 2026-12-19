@@ -50,14 +50,6 @@ import {
 } from '../../util/userProvisioning.js';
 import { PuterService } from '../types.js';
 
-/** Takes every password credential off an account, pending reset links included. */
-export const WITHOUT_PASSWORD: Readonly<Record<string, number | null>> = {
-    password: null,
-    requires_password_change: 0,
-    temp_password_expires_at: null,
-    pass_recovery_token: null,
-};
-
 const emailTaken = () =>
     new HttpError(
         400,
@@ -900,8 +892,10 @@ export class SignupService extends PuterService {
             confirmed = await this.stores.user.confirmEmailIfCurrent(
                 user.id,
                 email,
-                dropPassword ? WITHOUT_PASSWORD : {},
-                [...release, ...claimable].map(({ id }) => id),
+                {
+                    dropPassword,
+                    releaseIds: [...release, ...claimable].map(({ id }) => id),
+                },
             );
         } catch (e) {
             // An owner the checks above don't strip, such as a variant
