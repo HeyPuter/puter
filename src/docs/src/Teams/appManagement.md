@@ -14,10 +14,12 @@ A team owner can let apps manage the team's members, so the team's people are ma
 
 Both of these must be true:
 
-- **Your app is allowed to manage teams.** Puter keeps the list of apps that can. Other apps get `forbidden`.
+- **Your app is allowed to manage the team.** Puter keeps a list of apps that can manage teams. Any other app asks the user with [`puter.perms.request()`](/Perms/request/) and the `'teamMembers'` resource, once per team. Only the team owner or an admin can allow it, and they can withdraw it later. Until they do, your app gets `app_management_consent_required`.
 - **The team owner lets apps manage the team.** It's off by default, and only the owner can turn it on or off, from their own Puter account. An app can't change it. While it's off, the owner and admins get `app_management_disabled` from your app, so you can ask them to turn it on.
 
 When the owner turns it off, or the user stops being the owner or an admin, your app's next change is refused: changes are checked against the latest value. Reads are served from copies that can lag behind, so for a while a read can still show the team as before. There is no fixed limit on how long; it is usually seconds.
+
+An app that isn't on Puter's list can get fewer of the methods below than one that is, and tighter rate limits.
 
 To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own: combined with another attribute the call rejects with `bad_request`.
 
@@ -50,12 +52,25 @@ Only your app, running for the user in their browser, can manage members. Its to
 | Code | Meaning |
 | -- | -- |
 | `forbidden` | Your app can't manage teams, its token didn't come from the user opening it, the call came from a worker or an access token, the user isn't on the team or is neither its owner nor an admin, or the method isn't one an app can call. |
+| `app_management_consent_required` | Your app isn't on Puter's list, and the user hasn't allowed it to manage this team. Ask with [`puter.perms.request()`](/Perms/request/). |
 | `app_management_disabled` | The user is the team owner or an admin, but the owner hasn't let apps manage the team. |
 | `not_the_team_owner` | The method, or the account it acts on, needs the owner. |
 | `app_management_unavailable` | Puter can't take changes from apps yet. Try again later. |
 | `too_many_requests` | Your app's changes went over their rate limit. Changes from apps have their own limit per user, shared by every app. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
 ## Examples
+
+### Ask the user to let your app manage a team
+
+```js
+const [team] = await puter.teams.list();
+
+const allowed = await puter.perms.request('teamMembers', { team: team.uid });
+if (allowed) {
+    const members = await puter.teams.listMembers(team.uid);
+    puter.print(`${members.length} members`);
+}
+```
 
 ### Disable a member, or ask for the setting
 

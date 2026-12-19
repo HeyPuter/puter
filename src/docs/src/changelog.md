@@ -4,6 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 19, 2026
 
+- Added the `'teamMembers'` resource to [`puter.perms.request()`](/Perms/request/) and [`puter.perms.check()`](/Perms/check/). An app that isn't on Puter's list of apps that manage teams asks the team owner or an admin for consent per team, and gets `app_management_consent_required` until they allow it. See [Manage members from an app](/Teams/appManagement/).
 - Changed the `teamPolicy` field of the [`User`](/Objects/user/) object so a team's owner has it too. The owner is held to what the team sets for everyone, so calls the team turned off reject with `team_feature_disabled` for the owner as well.
 
 ## December 18, 2026
