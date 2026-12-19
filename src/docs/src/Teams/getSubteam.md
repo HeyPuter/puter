@@ -8,7 +8,7 @@ Get one subteam of a team.
 
 <div class="info">The Teams API is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
-The current user must be a member of the team and of the subteam, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams). Called from the user's own session, the team owner and admins can get any subteam of the team.
+The current user must be a member of the team, and the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams). The user gets a subteam they are in; the team owner and admins can get any subteam of the team.
 
 ## Syntax
 

@@ -30,9 +30,9 @@ import { subteamRoute } from './lib/subteams.js';
 /**
  * The accounts in a subteam. The team's owner and admins may read any
  * subteam's, and get `disabled` and `passwordPending` for each; anyone else
- * only those of a subteam they are in. An app acting for a member reads them
- * once the team's directory is open to apps, without suspended accounts or
- * ones that haven't set their password.
+ * only those of a subteam they are in. An app reads the same once the team's
+ * directory is open to apps, without suspended accounts, ones that haven't
+ * set their password, or `disabled` and `passwordPending`.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid

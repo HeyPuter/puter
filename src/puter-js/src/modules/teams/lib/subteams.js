@@ -97,7 +97,7 @@ export function subteamMemberChange (change) {
  * @returns {Record<string, string>}
  */
 export function subteamFilter (options) {
-    const { userUuid, name, externalId } = /** @type {Record<string, unknown>} */ (
+    const { userUuid, name, namePrefix, externalId } = /** @type {Record<string, unknown>} */ (
         typeof options === 'object' && options !== null ? options : {}
     );
     /** @type {Record<string, string>} */
@@ -105,6 +105,7 @@ export function subteamFilter (options) {
     for ( const [field, key, value] of /** @type {const} */ ([
         ['userUuid', 'member', userUuid],
         ['name', 'name', name],
+        ['namePrefix', 'namePrefix', namePrefix],
         ['externalId', 'externalId', externalId],
     ]) ) {
         if ( value === undefined ) continue;
@@ -112,6 +113,9 @@ export function subteamFilter (options) {
             throw new PuterJSError(`\`${field}\` must be a non-empty string`, 'invalid_request');
         }
         query[key] = value;
+    }
+    if ( query.name !== undefined && query.namePrefix !== undefined ) {
+        throw new PuterJSError('Pass `name` or `namePrefix`, not both', 'invalid_request');
     }
     return query;
 }

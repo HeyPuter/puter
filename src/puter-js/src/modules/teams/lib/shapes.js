@@ -119,6 +119,7 @@ export function toSubteamMemberResult (row) {
         ...(typeof row.code === 'string'
             ? { code: /** @type {import('../types.js').TeamSubteamMemberResult['code']} */ (row.code) }
             : {}),
+        ...(typeof row.limit === 'number' ? { limit: row.limit } : {}),
     };
 }
 
