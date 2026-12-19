@@ -17,12 +17,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { LayerInstances } from '../../types';
-import type { puterServices } from '../index';
 import type { EventMap } from '../../clients/event/types';
+import type { TeamStanding } from '../../core/teams.js';
 import type { UserRow } from '../../stores/user/UserStore';
 import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
-import { PuterService, type IExtensionServiceInstances } from '../types';
+import { PuterService } from '../types';
+import type { EmailHolderAnswer } from '../user/SignupService.js';
 import { cleanEmail, isStorableEmail } from '../../util/email.js';
 import { withoutSecrets } from '../../util/userDetails.js';
 import { generateUsername } from '../../util/username.js';
@@ -53,6 +53,8 @@ const MICROSOFT_SCOPES = 'openid email profile';
 // admin-editable and only attested via the opt-in `xms_edov` claim.
 const MICROSOFT_CONSUMER_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad';
 const STATE_EXPIRY_SEC = 600; // 10 minutes
+/** A resolution that failed on a check that could not run; worth retrying. */
+export const SIGN_IN_UNAVAILABLE = 'sign_in_unavailable';
 const VALID_OIDC_FLOWS = ['login', 'signup', 'revalidate'] as const;
 
 interface ProviderConfig {
@@ -95,10 +97,6 @@ interface OIDCUserInfo {
  * ... }`
  */
 export class OIDCService extends PuterService {
-    // Includes optional services an extension registers (team seats).
-    declare protected services: LayerInstances<typeof puterServices> &
-        IExtensionServiceInstances;
-
     #discoveryCache: Map<string, Record<string, string>> = new Map();
     #discoveryInFlight: Map<string, Promise<Record<string, string> | null>> =
         new Map();
@@ -394,8 +392,8 @@ export class OIDCService extends PuterService {
      * 3. Email matches an account whose email is UNCONFIRMED → refuse. We don't
      *    know who owns an unconfirmed address, so linking would let whoever
      *    controls the OIDC identity hijack a pending signup. The exception is a
-     *    team seat's address with a provider-verified email: the seat gives it
-     *    up and step 4 runs.
+     *    provider-verified email whose holders all release it
+     *    (`SignupService.holderAnswer`): they lose it and step 4 runs.
      * 4. Otherwise create a new user and link.
      *
      * Step 2 also requires `email_verified !== false` on the OIDC side,
@@ -415,10 +413,16 @@ export class OIDCService extends PuterService {
               user: UserRow;
               /** Created by this callback, so its sign-in is the signup's. */
               created?: boolean;
+              /** The account's team standing, when this read it. */
+              standing?: TeamStanding;
           }
     > {
         // 1. Existing provider/sub link.
-        const linked = await this.findUserByProviderSub(provider, userinfo.sub);
+        const { linked, standing } = await this.#confirmedLink(
+            provider,
+            userinfo,
+            await this.findUserByProviderSub(provider, userinfo.sub),
+        );
         const decision = await this.#validateAccount(
             provider,
             userinfo,
@@ -430,9 +434,10 @@ export class OIDCService extends PuterService {
                 code: decision.code ?? undefined,
             };
         }
-        if (linked) return { user: linked };
+        if (linked) return { user: linked, standing };
 
         // 2/3. Email match branch.
+        let release: UserRow[] = [];
         const claimedEmail =
             typeof userinfo.email === 'string' ? userinfo.email : null;
         if (claimedEmail) {
@@ -442,21 +447,32 @@ export class OIDCService extends PuterService {
             const byEmail = await this.findUserByEmail(claimedEmail, {
                 force: attempt > 0 || decision.accounts_changed,
             });
-            // A seat's unconfirmed address was typed by its team; an inbox the
-            // provider verified takes it back and signs up fresh.
-            const releasedFromSeat =
-                byEmail !== null &&
-                !byEmail.email_confirmed &&
-                userinfo.email_verified === true &&
-                (await this.services.team?.releaseUnconfirmedSeatEmail(
-                    byEmail.id,
-                ));
-            if (byEmail && !releasedFromSeat) {
-                if (!byEmail.email_confirmed) {
+            if (byEmail && !byEmail.email_confirmed) {
+                let holders: Record<EmailHolderAnswer, UserRow[]>;
+                try {
+                    holders =
+                        await this.services.signup.emailHolders(claimedEmail);
+                } catch (e) {
+                    if (!(e instanceof HttpError)) throw e;
+                    // A check that could not run is worth trying again.
+                    return e.statusCode === 503
+                        ? { error: e.message, code: SIGN_IN_UNAVAILABLE }
+                        : { error: e.message };
+                }
+                // Only a verified inbox takes an address, and only from
+                // holders that all release it.
+                const takes =
+                    userinfo.email_verified === true &&
+                    holders.release.length > 0 &&
+                    holders.held.length === 0 &&
+                    holders.claimable.length === 0;
+                if (!takes) {
                     return {
                         error: 'An account with this email exists but the email is not yet confirmed. Please sign in with your password to confirm it first.',
                     };
                 }
+                release = holders.release;
+            } else if (byEmail) {
                 const outcome = await this.linkProviderToUser(
                     byEmail.id,
                     provider,
@@ -476,7 +492,7 @@ export class OIDCService extends PuterService {
             provider,
             userinfo as { sub: string; email?: string },
             signup.referrer ?? null,
-            { bonusCode: signup.bonusCode ?? null },
+            { bonusCode: signup.bonusCode ?? null, release },
         );
         // A concurrent callback (a second tab, a provider retry) created the
         // account between step 2 and the insert. Nothing went wrong for the
@@ -498,6 +514,41 @@ export class OIDCService extends PuterService {
             };
         }
         return { user: outcome.user, created: true };
+    }
+
+    /**
+     * `found`, the account the replica links to the identity, unless it is a
+     * team's seat whose link the primary no longer has, or whose confirmed
+     * address is no longer the one claimed: a directory may have moved the
+     * seat. Such an identity counts as not linked. Other accounts keep the
+     * replica's answer.
+     */
+    async #confirmedLink(
+        provider: string,
+        userinfo: { sub: string; email?: unknown },
+        found: UserRow | null,
+    ): Promise<{ linked: UserRow | null; standing?: TeamStanding }> {
+        if (!found || !this.stores.team) return { linked: found };
+        let standing: TeamStanding | undefined;
+        try {
+            standing = await this.stores.team.standingOf(found.id);
+            if (!standing.seat) return { linked: found, standing };
+        } catch (e) {
+            // Unknown standing is checked as a seat would be.
+            console.warn('[oidc] seat lookup failed:', e);
+        }
+        const email = typeof userinfo.email === 'string' ? userinfo.email : '';
+        const link =
+            email === ''
+                ? null
+                : await this.stores.oidc.getLinkHoldingAddress(
+                      provider,
+                      userinfo.sub,
+                      email,
+                  );
+        return link?.userId === found.id && link.holdsAddress
+            ? { linked: found, standing }
+            : { linked: null };
     }
 
     /** Asks `oidc.account.validate` listeners about an identity. */
@@ -609,7 +660,23 @@ export class OIDCService extends PuterService {
             };
         }
 
-        await this.stores.oidc.link(userId, providerId, claims.sub, null);
+        // Only while the account still has the address the provider vouched
+        // for: one retargeted meanwhile gets no link from its old address.
+        const email = typeof claims.email === 'string' ? claims.email : '';
+        const linked =
+            email !== '' &&
+            (await this.stores.oidc.linkWhileAddress(
+                userId,
+                providerId,
+                claims.sub,
+                email,
+            ));
+        if (!linked) {
+            return {
+                success: false,
+                error: 'The account email changed. Try signing in again.',
+            };
+        }
         return { success: true };
     }
 
@@ -627,7 +694,14 @@ export class OIDCService extends PuterService {
         providerId: string,
         claims: OIDCUserInfo,
         referrer?: string | null,
-        { bonusCode = null }: { bonusCode?: string | null } = {},
+        {
+            bonusCode = null,
+            release = [],
+        }: {
+            bonusCode?: string | null;
+            /** Holders whose unconfirmed copy of the address this takes. */
+            release?: UserRow[];
+        } = {},
     ): Promise<{
         success: boolean;
         user?: UserRow;
@@ -725,8 +799,13 @@ export class OIDCService extends PuterService {
         // validate hook and the blocklist checks above sit in between — long
         // enough for a second callback (another tab, a provider retry) to have
         // created the account. Re-check against the primary, and let the unique
-        // index catch anything still in flight.
-        if (await this.stores.user.findEmailOwner(email, { force: true })) {
+        // index catch anything still in flight. The holders that release the
+        // address lose it in the insert's transaction.
+        const releaseIds = release.map(({ id }) => id);
+        const owner = await this.stores.user.findEmailOwner(email, {
+            force: true,
+        });
+        if (owner && !releaseIds.includes(owner.id)) {
             return { success: false, raced: true };
         }
 
@@ -779,6 +858,7 @@ export class OIDCService extends PuterService {
                     referrer: referrer ?? null,
                 },
                 this.config.default_user_group,
+                { release: { email, ids: releaseIds } },
             );
         } catch (e) {
             if (!isOwnedEmailConflict(e)) throw e;

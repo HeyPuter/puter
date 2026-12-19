@@ -153,8 +153,9 @@ export async function provisionUser(
     },
     fields: Parameters<UserStore['create']>[0],
     group: string | null | undefined,
+    options: Parameters<UserStore['create']>[1] = {},
 ): Promise<UserRow> {
-    const created = await deps.userStore.create(fields);
+    const created = await deps.userStore.create(fields, options);
     const joinGroup = async () => {
         if (!group) return;
         try {

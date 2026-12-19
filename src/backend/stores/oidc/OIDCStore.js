@@ -20,6 +20,8 @@
 import { PuterStore } from '../types';
 import { HttpError } from '../../core/http/HttpError.js';
 import { isUniqueViolation } from '../../util/dbError.js';
+import { cleanEmail } from '../../util/email.js';
+import { fitsUserEmail } from '../user/UserStore.js';
 
 /**
  * CRUD over the `user_oidc_providers` table.
@@ -49,11 +51,12 @@ export class OIDCStore extends PuterStore {
         return rows[0] ?? null;
     }
 
-    async listByUserId(userId) {
-        return this.clients.db.read(
-            'SELECT * FROM `user_oidc_providers` WHERE `user_id` = ?',
-            [userId],
-        );
+    /** Pass `primary` when a link may have just been made or removed. */
+    async listByUserId(userId, { primary = false } = {}) {
+        const sql = 'SELECT * FROM `user_oidc_providers` WHERE `user_id` = ?';
+        return primary
+            ? this.clients.db.pread(sql, [userId])
+            : this.clients.db.read(sql, [userId]);
     }
 
     // -- Writes -------------------------------------------------------
@@ -92,6 +95,88 @@ export class OIDCStore extends PuterStore {
                 { legacyCode: 'conflict' },
             );
         }
+    }
+
+    /**
+     * The account linked to `provider`/`providerSub` on the primary, and
+     * whether it still has `email` (raw or canonical) confirmed. Null when
+     * nothing is linked.
+     *
+     * @returns {Promise<{ userId: number; holdsAddress: boolean } | null>}
+     */
+    async getLinkHoldingAddress(provider, providerSub, email) {
+        if (typeof providerSub !== 'string' && typeof providerSub !== 'number')
+            return null;
+        // MySQL fails a comparison with a value the column can't hold.
+        if (typeof email !== 'string' || !fitsUserEmail(email)) return null;
+        const { db } = this.clients;
+        const [row] = await db.pread(
+            'SELECT o.`user_id`, CASE WHEN u.`email_confirmed` = ' +
+                db.booleanLiteral(true) +
+                ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?) THEN 1 ELSE 0 END AS `holds` ' +
+                'FROM `user_oidc_providers` o LEFT JOIN `user` u ON u.`id` = o.`user_id` ' +
+                'WHERE o.`provider` = ? AND o.`provider_sub` = ? ORDER BY o.`id` ASC LIMIT 1',
+            [
+                email.toLowerCase(),
+                cleanEmail(email),
+                provider,
+                String(providerSub),
+            ],
+        );
+        if (!row) return null;
+        return {
+            userId: Number(row.user_id),
+            holdsAddress: Number(row.holds) === 1,
+        };
+    }
+
+    /**
+     * `link`, only while the account has `email` (raw or canonical) confirmed,
+     * in the insert itself: an address changed in between links nothing.
+     * Returns whether the link exists now; throws 409 when the identity is
+     * another account's.
+     */
+    async linkWhileAddress(userId, provider, providerSub, email) {
+        if (typeof email !== 'string' || !fitsUserEmail(email)) return false;
+        const { db } = this.clients;
+        // A link that goes between the failed insert and the read is tried
+        // once more, guarded as before; nothing here inserts unguarded.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const inserted = await db.write(
+                    'INSERT INTO `user_oidc_providers` (`user_id`, `provider`, `provider_sub`, `refresh_token`) ' +
+                        'SELECT ?, ?, ?, NULL FROM `user` u WHERE u.`id` = ? AND u.`email_confirmed` = ' +
+                        db.booleanLiteral(true) +
+                        ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?)',
+                    [
+                        userId,
+                        provider,
+                        String(providerSub),
+                        userId,
+                        email.toLowerCase(),
+                        cleanEmail(email),
+                    ],
+                );
+                return inserted.anyRowsAffected;
+            } catch (e) {
+                if (!isUniqueViolation(e)) throw e;
+            }
+            const existing = await this.getLinkHoldingAddress(
+                provider,
+                providerSub,
+                email,
+            );
+            if (!existing) continue;
+            if (existing.userId !== Number(userId)) {
+                throw new HttpError(
+                    409,
+                    `This ${provider} identity is already linked to another account`,
+                    { legacyCode: 'conflict' },
+                );
+            }
+            return existing.holdsAddress;
+        }
+        return false;
     }
 
     async unlinkAllByUserId(userId) {

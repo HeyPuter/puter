@@ -32,6 +32,7 @@ import {
 import type { EventMap } from '../../clients/event/types.js';
 import { PuterServer } from '../../server.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { credentialExposureKey } from './SignInService.js';
@@ -421,5 +422,42 @@ describe('sign-in exemptions', () => {
         });
         expect(seen!.dormant_days).toBeGreaterThanOrEqual(399);
         expect(deferred).toHaveLength(0);
+    });
+
+    it('takes a standing the caller already read instead of reading it again', async () => {
+        const user = await newUser({} as never);
+        const uninstall = installSeatStub(server as never, [user.id]);
+        const team = (
+            server.stores as unknown as {
+                team: { standingOf: (id: number) => Promise<unknown> };
+            }
+        ).team;
+        const standing = await team.standingOf(user.id);
+        const standingOf = vi.spyOn(team, 'standingOf');
+        let seen: EventMap['puter.signin.validate'] | undefined;
+        const listener = async (_key: string, data: unknown) => {
+            const event = data as EventMap['puter.signin.validate'];
+            if (event.user.uuid === user.uuid) seen = { ...event };
+        };
+        server.clients.event.on('puter.signin.validate', listener);
+        try {
+            await server.services.signIn.signIn({
+                req: fakeReq(),
+                user,
+                method: 'oidc',
+                standing: standing as never,
+                device: Promise.resolve(null),
+                openSession: async () => ({
+                    sessionUuid: uuidv4(),
+                    guiToken: 'gui',
+                }),
+                afterResponse: () => {},
+            });
+        } finally {
+            server.clients.event.off('puter.signin.validate', listener);
+            uninstall();
+        }
+        expect(seen?.account.is_org_seat).toBe(true);
+        expect(standingOf).not.toHaveBeenCalled();
     });
 });
