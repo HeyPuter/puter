@@ -2,7 +2,7 @@ import { policyRoute } from './lib/policyRoute.js';
 import { req } from './lib/req.js';
 
 /**
- * Removes every setting made for a team, a role or an account. The team's
+ * Removes every setting made for a team, a role, a subteam or an account. The team's
  * owner and admins only, and only the owner for admins. `ifUpdatedAt` works as
  * in `setPolicy()`.
  *
