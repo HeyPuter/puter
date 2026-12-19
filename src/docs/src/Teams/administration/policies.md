@@ -10,7 +10,7 @@ A policy turns features off for a team's accounts and chooses which apps they ca
 
 ## What a policy holds
 
-Policies apply to the team's seats, admins included. The owner and accounts outside the team are never limited.
+Policies apply to the team's seats, admins included, and to the team's owner. The owner is held to the team layer only, not to a role's or a group's layer. Accounts outside the team are never limited.
 
 | Key | Values |
 | -- | -- |
