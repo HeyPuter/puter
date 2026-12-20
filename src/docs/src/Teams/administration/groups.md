@@ -44,7 +44,7 @@ A group that a team's identity provider made through [SCIM](/Teams/administratio
 
 ## Change members
 
-Owner or admin, session only. Only accounts that are in the team can be added, the owner and admins included.
+Owner or admin, session only, or an admin of the group ([below](#group-admins)). Only accounts that are in the team can be added, the owner and admins included.
 
 | Route | Does |
 | -- | -- |
@@ -70,6 +70,25 @@ curl -X POST https://api.puter.com/teams/$TEAM/subteams/$GROUP/members/batch \
 
 `status` is `added`, `already_member`, `removed`, `not_member` or `refused`. A refusal has a `code` of `not_a_team_member` or `subteam_limit_reached`. The batch applies what it can. A batch that names something that isn't an account uuid, names more than 100 accounts, or lists a uuid in both `add` and `remove` is a `400` `bad_request` and changes nothing. Removing an account that isn't in the group is `not_member`. For the single-account routes, a refusal is an error instead of a result, `404` `not_a_team_member` or `409` `subteam_limit_reached`.
 
+## Group admins
+
+The owner or an admin can make a group's member its admin, directory groups included:
+
+| Route | Body | Answer |
+| -- | -- | -- |
+| `PATCH /teams/:uid/subteams/:subteamUid/members/:userUuid` | `{ "role": "admin" }` or `{ "role": null }` | `{ "userUuid": "…", "role": "admin" }` |
+
+`puter.teams.setSubteamMemberRole(uid, subteamUid, userUuid, role)` calls it. An account that isn't in the group is `404` `not_a_subteam_member`. The role ends when the account leaves the group or the team.
+
+A group admin who isn't a team admin, in its own session:
+
+- adds and removes accounts of its group with the [member routes](#change-members). It can't add or remove the owner, a team admin or another admin of the group, which is `403` `not_a_team_admin` (a refused result in a batch). It can remove itself. It can't change the members of a directory group.
+- reads and narrows its group's [policy](/Teams/administration/policies/).
+- picks accounts with `GET /teams/:uid/subteams/:subteamUid/candidates`, which the owner and admins can read too. It takes `limit`, `cursor`, `includeTotal` and `search` (by username) and answers the team's accounts as `{ "uuid", "username", "role", "inSubteam" }`, with `role` the team role (`owner`, `admin` or `member`). `puter.teams.listSubteamCandidates(uid, subteamUid, options)` returns the same.
+- can't make, rename or delete a group, change a role, or reach another group.
+
+A session's member rows carry `role` (`"admin"` or `null`), and a group list by member (`member=`) carries `memberRole` on each group. Apps get neither.
+
 ## Limits and errors
 
 | Limit | Value |
@@ -81,9 +100,10 @@ curl -X POST https://api.puter.com/teams/$TEAM/subteams/$GROUP/members/batch \
 | Status | `code` | Meaning |
 | -- | -- | -- |
 | 400 | `bad_request` | A field isn't valid, or `externalId` was sent. It is set only by directory sync. |
-| 403 | `not_a_team_admin` | The caller is not the owner or an admin. |
+| 403 | `not_a_team_admin` | The caller is not the owner or an admin, or is a group admin doing more than managing its group's members. |
 | 404 | `team_not_found` | The team doesn't exist, or the caller isn't on it. |
 | 404 | `subteam_not_found` | The group doesn't exist in this team, or a member isn't in it. |
+| 404 | `not_a_subteam_member` | A role was set for an account that isn't in the group. |
 | 404 | `not_a_team_member` | An account to add isn't a member of the team. |
 | 409 | `subteam_limit_reached` | A group or account limit is reached. `limit` has the number. |
 | 409 | `subteam_managed_by_directory` | The group belongs to the identity provider. |

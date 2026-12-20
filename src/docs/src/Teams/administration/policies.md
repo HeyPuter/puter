@@ -10,7 +10,7 @@ A policy turns features off for a team's accounts and chooses which apps they ca
 
 ## What a policy holds
 
-Policies apply to the team's seats, admins included, and to the team's owner. The owner is held to the team layer only, not to a role's or a group's layer. Accounts outside the team are never limited.
+Policies apply to the team's seats, admins included, and to the team's owner. All of them are held to the same layers, in the same order. Accounts outside the team are never limited.
 
 | Key | Values |
 | -- | -- |
@@ -19,9 +19,13 @@ Policies apply to the team's seats, admins included, and to the team's owner. Th
 | `publicLinks` | `true` or `false` |
 | `apps` | `{ "mode": "all", "uids": [] }`, `{ "mode": "allow", "uids": [...] }` to let only the listed apps run, or `{ "mode": "block", "uids": [...] }` to let every app except them. At most 500 uids. |
 
-A policy is set in layers: for the whole team, for a role (`admin` or `member`), for a [group](/Teams/administration/groups/), or for one account. Each key takes the first value found in the account's layer, then its groups', then its role's, then the team's, and otherwise it's allowed. `apps` is taken whole from one layer. An account in several groups gets the most permissive value of each key across them.
+A policy is set in layers: for the whole team, for a role (`admin` or `member`), for a [group](/Teams/administration/groups/), or for one account. Each key takes the first value found in the account's layer, then its groups', then its role's, then the team's, and otherwise it's allowed. The owner has no role, so no role's layer holds it. `apps` is taken whole from one layer. An account in several groups gets the most permissive value of each key across them.
 
-Group layers cover the seats that aren't admins. Only the owner can change the `admin` role layer and the layer of an admin's account. An admin can change the team layer, which applies to admins too unless a more specific layer overrides it.
+A group's layer covers everyone in the group: members, admins and the owner. Only the owner can change the `admin` role layer and the layer of an admin's account. An admin can change the team layer, which applies to admins too unless a more specific layer overrides it.
+
+A layer the owner set on an admin is locked: the admin can't change or clear it, and a `PUT` or `DELETE` fails with `403` `team_policy_locked`. The owner clearing it unlocks it.
+
+An admin of a group (see [Groups](/Teams/administration/groups/#group-admins)) can read, set and clear that group's layer, but only narrower than the team's: each key must allow nothing the team's layer doesn't. Otherwise the change fails with `403` `team_policy_exceeds_team` and the `key`. A group's layer a group admin set is narrowed to the role's and the team's values when an account's policy is resolved, so a rule the team tightens later still holds.
 
 Existing shares, sites, workers and API tokens keep working when a feature is turned off. Public folders are the exception. They close to other people while `sharing` isn't `on` or `publicLinks` is `false`. Calls that need a disabled feature fail with `403` `team_feature_disabled` (with `feature`), and a blocked app with `403` `team_app_not_allowed`.
 
@@ -45,11 +49,11 @@ Existing shares, sites, workers and API tokens keep working when a feature is tu
 { "policy": { "ai": false, "…": "…" }, "sources": { "ai": "team", "email": "default" }, "updatedAt": null, "apps": [] }
 ```
 
-A group's layer is at `GET /teams/:uid/subteams/:subteamUid/policies`.
+A layer of an account carries `setByOwner` (the owner set it last) and `locked` (the owner set it on an admin). A group's layer is at `GET /teams/:uid/subteams/:subteamUid/policies`, with `setBySubteamAdmin` (a group admin set it last) and `teamAllows`, the most a group admin may set.
 
 ## Change policies
 
-Owner or admin, session only. The body is `{ "policy": { ... } }`. A `PUT` replaces the whole layer, and a `DELETE` clears it.
+Owner or admin, session only; a group's admins may also change their group's layer. The body is `{ "policy": { ... } }`. A `PUT` replaces the whole layer, and a `DELETE` clears it.
 
 | Layer | Route |
 | -- | -- |
@@ -72,6 +76,8 @@ A change can take a short time to apply everywhere. Each is recorded in the acti
 | -- | -- | -- |
 | 400 | `bad_request` | An unknown key or value, an app that doesn't exist, or a layer that isn't named correctly. |
 | 403 | `not_the_team_owner` | Only the owner can change what admins may do. |
+| 403 | `team_policy_locked` | The owner set this layer on the admin, so only the owner changes it. |
+| 403 | `team_policy_exceeds_team` | A group admin sent a key that allows more than the team's layer. `key` names it. |
 | 404 | `not_an_org_account` | The uuid isn't an account of this team. |
 | 409 | `team_policy_conflict` | `ifUpdatedAt` is out of date. |
 | 503 | `team_policy_unavailable` | The policy of an account can't be read, so the account is refused instead of left unlimited. |

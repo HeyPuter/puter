@@ -18,3 +18,7 @@ The member's Puter username.
 #### `addedAt` (Number)
 
 When the member was added to the subteam, in milliseconds since the epoch.
+
+#### `role` (String)
+
+`'admin'` if the account is an admin of the subteam, otherwise `null`. Sent in a user's own session only.

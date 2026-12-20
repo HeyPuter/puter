@@ -23,6 +23,10 @@ The subteam's name, 1 to 256 characters. Two subteams of a team can have the sam
 
 The subteam's description, up to 500 characters, or `null` if it has none.
 
+#### `memberRole` (String)
+
+When the subteams of one account are listed in a user's own session: `'admin'` if that account is an admin of the subteam, otherwise `null`. Missing from other lists.
+
 #### `memberCount` (Number)
 
 How many accounts are in the subteam. For an app, suspended accounts and accounts that haven't set their password yet aren't counted, as [`puter.teams.listSubteamMembers()`](/Teams/listSubteamMembers/) leaves them out.
