@@ -1053,12 +1053,18 @@ describe('MeteringBufferStore', () => {
         it('reads the store again once a base cached by a read expires', async () => {
             await kv.incr({ key, pathAndAmountMap: { total: 3 } });
             expect(await readTotal()).toBe(3);
+            // Another deployment's write, which the cached base hides.
+            await kv.incr({ key, pathAndAmountMap: { total: 4 } });
+            expect(await readTotal()).toBe(3);
             vi.useFakeTimers({ toFake: ['Date'] });
+            const get = vi.spyOn(kv, 'get');
             try {
                 vi.setSystemTime(Date.now() + BASE_TTL_MS + 1_000);
-                await kv.incr({ key, pathAndAmountMap: { total: 4 } });
                 expect(await readTotal()).toBe(7);
+                expect(await readTotal()).toBe(7);
+                expect(get).toHaveBeenCalledTimes(1);
             } finally {
+                get.mockRestore();
                 vi.useRealTimers();
             }
         });
