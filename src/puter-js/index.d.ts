@@ -351,6 +351,7 @@ export type {
     TeamActivityExportTest,
     TeamActivityFilter,
     TeamActivityRecord,
+    TeamOwnActivityRecord,
     TeamActivitySettings,
     TeamActivitySettingsChange,
     TeamActivitySettingsResult,

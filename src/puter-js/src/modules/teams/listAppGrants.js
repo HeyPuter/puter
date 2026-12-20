@@ -8,7 +8,7 @@ import { mapListResult, toAppGrant } from './lib/shapes.js';
 /**
  * @overload
  * @param {string} uid
- * @param {import('./types.js').TeamStreamOptions & { all: true }} options
+ * @param {import('./types.js').TeamStreamOptions & { all?: boolean }} options
  * @returns {AsyncIterableIterator<TeamAppGrantPage>}
  */
 /**

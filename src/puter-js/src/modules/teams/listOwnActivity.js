@@ -1,8 +1,8 @@
 import { listRoute } from './lib/listRoute.js';
 import { requireSegment } from './lib/req.js';
 
-/** @typedef {import('./types.js').TeamActivityRecord} TeamActivityRecord */
-/** @typedef {import('../../lib/types.js').ListPage<TeamActivityRecord>} TeamActivityPage */
+/** @typedef {import('./types.js').TeamOwnActivityRecord} TeamOwnActivityRecord */
+/** @typedef {import('../../lib/types.js').ListPage<TeamOwnActivityRecord>} TeamActivityPage */
 
 /**
  * @overload
@@ -19,7 +19,7 @@ import { requireSegment } from './lib/req.js';
 /**
  * Returns the caller's own records in a team's activity log, newest first:
  * what they did and what was done to their account, in the `team` and `auth`
- * categories. Any member may call it.
+ * categories, without `ref` and `held`. Any member may call it.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid

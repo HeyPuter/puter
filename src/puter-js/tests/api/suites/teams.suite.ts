@@ -380,15 +380,31 @@ export default suite('teams', needsTeams({
         );
     },
 
-    'listOwnActivity is scoped to the caller': async (t) => {
+    'listOwnActivity lists what the caller did and what was done to them': async (t) => {
         const team = await makeTeam(t, 'ownactivity');
         const username = `tso${tag()}`;
         await t.puter.teams.createMember(team.uid, { username });
+        const me = t.env.users.user.username;
 
-        const mine = (await t.puter.teams.listOwnActivity(team.uid)) as Page<{ targetUsername: string | null }>;
+        // Records between two other accounts need a third session; the
+        // server's own tests cover that exclusion.
+        const mine = (await t.puter.teams.listOwnActivity(team.uid, { limit: 200 })) as Page<{
+            username: string | null;
+            targetUsername: string | null;
+            ref?: unknown;
+            held?: unknown;
+        }>;
         t.assert.ok(
-            mine.items.every((e) => e.targetUsername !== username),
-            "another account's records should not be in the caller's own",
+            mine.items.some((e) => e.username === me && e.targetUsername === username),
+            "the caller's provisioning of the account should be in their own records",
+        );
+        t.assert.ok(
+            mine.items.every((e) => e.username === me || e.targetUsername === me),
+            'every record should have the caller as the actor or the target',
+        );
+        t.assert.ok(
+            mine.items.every((e) => !('ref' in e) && !('held' in e)),
+            'own records should carry no ref or held',
         );
     },
 

@@ -20,6 +20,9 @@ import { toMember } from './lib/shapes.js';
  * to manage teams, for the team's owner or an admin, once the owner turns
  * `appsManageEnabled` on, and never for `email`.
  *
+ * Change one kind of thing per call: the server may refuse `role` together
+ * with `disabled` or `email`.
+ *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
  * @param {string} userUuid

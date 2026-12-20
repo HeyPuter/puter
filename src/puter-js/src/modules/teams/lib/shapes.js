@@ -30,21 +30,25 @@ const toMs = (value) => {
  * @returns {Team}
  */
 export function toTeam (row) {
-    const seats = row.seats;
-    const appsManageEnabled = row.appsManageEnabled;
-    return {
-        uid: /** @type {string} */ (row.uid),
-        name: /** @type {string | null} */ (row.name ?? null),
-        handle: /** @type {string | null} */ (row.handle ?? null),
-        role: /** @type {import('../types.js').TeamMemberRole} */ (row.role),
-        createdAt: /** @type {number} */ (toMs(field(row, 'createdAt', 'created_at'))),
-        directoryEnabled: field(row, 'directoryEnabled', 'directory_enabled') === true,
-        require2fa: field(row, 'require2fa', 'require_2fa') === true,
-        features: /** @type {import('../types.js').TeamFeatures} */ (row.features ?? {}),
+    /** @type {Record<string, unknown>} */
+    const team = {
+        uid: row.uid,
+        name: row.name ?? null,
+        handle: row.handle ?? null,
+        role: row.role,
+        createdAt: toMs(field(row, 'createdAt', 'created_at')) ?? undefined,
+        directoryEnabled: field(row, 'directoryEnabled', 'directory_enabled'),
+        require2fa: field(row, 'require2fa', 'require_2fa'),
+        features: row.features ?? undefined,
         // For the team's owner and admins.
-        ...(typeof appsManageEnabled === 'boolean' ? { appsManageEnabled } : {}),
-        ...(seats ? { seats: /** @type {import('../types.js').TeamSeats} */ (seats) } : {}),
+        appsManageEnabled: row.appsManageEnabled,
+        seats: row.seats ?? undefined,
     };
+    // A field the server left out stays out.
+    for ( const key of Object.keys(team) ) {
+        if ( team[key] === undefined ) delete team[key];
+    }
+    return /** @type {Team} */ (/** @type {unknown} */ (team));
 }
 
 /**

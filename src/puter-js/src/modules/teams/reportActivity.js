@@ -13,8 +13,8 @@ const PAGE_ENVS = new Set(['web', 'app', 'gui']);
  * @returns {Promise<void>}
  */
 /**
- * @overload
  * @deprecated Pass the team's `uid` first.
+ * @overload
  * @param {TeamActivityEvent | TeamActivityEvent[]} events
  * @returns {Promise<void>}
  */

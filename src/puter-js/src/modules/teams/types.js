@@ -21,7 +21,8 @@
  * @property {boolean} directoryEnabled Whether apps acting for a member may read the member list
  * through `Teams.listDirectory()`. Off unless the owner or an admin turns it on.
  * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
- * @property {TeamFeatures} features Which of the team's features it can use.
+ * @property {TeamFeatures} [features] Which of the team's features it can use. A server
+ *     without feature reporting leaves it out.
  * @property {boolean} [appsManageEnabled] Whether the team's owner lets apps Puter allows manage
  * the team's members. For the team's owner and admins only.
  * @property {TeamSeats} [seats] For the team's owner and admins only.
@@ -393,6 +394,13 @@
  * @property {string | null} userAgent
  * @property {Record<string, unknown> | null} details
  * @property {boolean} held Whether the record is on hold.
+ */
+
+/**
+ * One of the caller's own records, from `listOwnActivity()`. It has no `ref`
+ * or `held`.
+ *
+ * @typedef {Omit<TeamActivityRecord, 'ref' | 'held'>} TeamOwnActivityRecord
  */
 
 /**

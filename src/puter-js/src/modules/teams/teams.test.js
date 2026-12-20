@@ -125,8 +125,15 @@ describe('teams', () => {
             createdAt: Date.parse('2026-01-01T00:00:00Z'),
             directoryEnabled: true,
             require2fa: true,
-            features: {},
         });
+    });
+
+    it('leaves out fields the server did not send', async () => {
+        routes({ 'GET /teams/t-1': { uid: 't-1', name: 'Acme', handle: null, role: 'member' } });
+        const team = await teams.get('t-1');
+        for ( const key of ['createdAt', 'directoryEnabled', 'require2fa', 'features', 'appsManageEnabled', 'seats'] ) {
+            expect(team).not.toHaveProperty(key);
+        }
     });
 
     it('prefers the camelCase key when both are sent', async () => {
@@ -329,6 +336,11 @@ describe('members', () => {
         expect(mockReq).not.toHaveBeenCalled();
     });
 
+    it('sends a non-UUID member identifier as given', async () => {
+        routes({ 'PATCH /teams/t-1/members/alice': MEMBER_ROW });
+        await expect(teams.disableMember('t-1', 'alice')).resolves.toEqual(MEMBER_ROW);
+    });
+
     it('updates a member with PATCH and resolves the member', async () => {
         routes({ 'PATCH /teams/t-1/members/u-1': ({ body }) => ({ ...MEMBER_ROW, ...body }) });
         await expect(teams.updateMember('t-1', 'u-1', { role: 'admin', disabled: false }))
@@ -341,6 +353,7 @@ describe('members', () => {
         ['enableMember', [], { disabled: false }],
         ['setMemberRole', ['admin'], { role: 'admin' }],
         ['setMemberRole', ['member'], { role: 'member' }],
+        ['setMemberRole', [null], { role: 'member' }],
         ['updateMemberEmail', [' bob@example.com '], { email: 'bob@example.com' }],
     ])('%s sends the matching member change', async (method, args, body) => {
         routes({ 'PATCH /teams/t-1/members/u-1': MEMBER_ROW });
