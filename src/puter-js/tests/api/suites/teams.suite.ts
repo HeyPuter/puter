@@ -485,14 +485,22 @@ export default suite('teams', needsTeams({
             const { teams } = t.puter;
             const team = await makeTeam(t, 'app-manage');
             t.assert.equal((await teams.get(team.uid)).appsManageEnabled, false);
+            await runAsApp(async () => {
+                t.assert.equal(await codeOf(() => teams.get(team.uid)), 'app_management_disabled');
+            });
             const on = await teams.update(team.uid, { appsManageEnabled: true });
             t.assert.equal(on.appsManageEnabled, true);
 
             await runAsApp(async () => {
-                t.assert.equal(await codeOf(() => teams.get(team.uid)), 'forbidden');
+                // The owner hasn't granted this app the team; consent would allow reads.
+                t.assert.equal(
+                    await codeOf(() => teams.get(team.uid)),
+                    'app_management_consent_required',
+                );
+                // Consent never covers disabling a member.
                 t.assert.equal(
                     await codeOf(() => teams.disableMember(team.uid, t.env.users.other.username)),
-                    'forbidden',
+                    'app_action_not_allowed',
                 );
                 t.assert.equal(
                     await codeOf(() => teams.update(team.uid, { appsManageEnabled: false })),
