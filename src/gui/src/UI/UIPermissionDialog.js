@@ -628,7 +628,7 @@ export function team_picker_html (teams) {
         h += '<span class="perm-dialog-team-label">';
         h += `<span class="perm-dialog-team-name">${html_encode(team.name)}</span>`;
         if ( team.handle ) h += ` <span class="perm-dialog-team-handle">@${html_encode(team.handle)}</span>`;
-        if ( team.apps_off ) h += `<span class="perm-dialog-team-note">${i18n('perm_team_apps_off')}</span>`;
+        if ( team.apps_off ) h += apps_off_note_html();
         h += '</span>';
         h += '</label>';
     }
@@ -1145,11 +1145,24 @@ export async function get_team_members_description (parts) {
         return null;
     }
     if ( team?.role !== 'owner' && team?.role !== 'admin' ) return null;
-    return {
-        html: i18n('perm_team_members_manage', { team: team_label(team) }),
-        icon: 'users',
-    };
+    return { html: team_members_html(team), icon: 'users' };
 }
+
+const apps_off_note_html = () =>
+    `<span class="perm-dialog-team-note">${i18n('perm_team_apps_off')}</span>`;
+
+/**
+ * Names one team in a team-members description, with its handle beside the
+ * name, and notes when its owner has app management turned off.
+ */
+const team_members_html = (team) => {
+    const label = team.name && team.handle
+        ? `${team_label(team)} (@${team.handle})`
+        : team_label(team);
+    let h = i18n('perm_team_members_manage', { team: label });
+    if ( team.appsManageEnabled === false ) h += apps_off_note_html();
+    return h;
+};
 
 /**
  * Describes a team pick, offering only the teams the user owns or administers
@@ -1172,20 +1185,28 @@ export async function get_team_members_pick_description () {
     if ( managed.length === 0 ) return null;
     if ( managed.length === 1 ) {
         return {
-            html: i18n('perm_team_members_manage', { team: team_label(managed[0]) }),
+            html: team_members_html(managed[0]),
             icon: 'users',
             permission: team_members_permission(managed[0].uid),
         };
     }
+    const offered = managed.map(team => ({
+        uid: team.uid,
+        name: team_label(team),
+        handle: team.name && team.handle ? team.handle : null,
+        apps_off: team.appsManageEnabled === false,
+    }));
+    // Teams that would still read the same get the start of their uid.
+    const shown = offered.map(team => `${team.name}\n${team.handle ?? ''}`);
+    for ( const [i, team] of offered.entries() ) {
+        if ( shown.indexOf(shown[i]) !== shown.lastIndexOf(shown[i]) ) {
+            team.name = `${team.name} (${team.uid.slice(0, 8)})`;
+        }
+    }
     return {
         html: i18n('perm_team_members_manage_pick'),
         icon: 'users',
-        teams: managed.map(team => ({
-            uid: team.uid,
-            name: team_label(team),
-            handle: team.name && team.handle ? team.handle : null,
-            apps_off: team.appsManageEnabled === false,
-        })),
+        teams: offered,
     };
 }
 
