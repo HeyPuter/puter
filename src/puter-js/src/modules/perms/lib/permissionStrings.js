@@ -36,6 +36,22 @@ export const appRootDirPermission = (appUid, access) =>
 export const teamMembersPermission = (teamUid) =>
     `team-members:${teamUid}:manage`;
 
+/**
+ * Asks the desktop to let the user pick one of the teams they own or
+ * administer. Never granted as written: the desktop grants the picked team's
+ * `team-members:<teamUid>:manage` in its place.
+ */
+export const TEAM_MEMBERS_PICK_PERMISSION = 'team-members:pick:manage';
+
+/**
+ * The team uid in a granted `team-members:<teamUid>:manage`, or undefined.
+ *
+ * @param {string} permission
+ * @returns {string | undefined}
+ */
+export const teamUidOfMembersPermission = (permission) =>
+    /^team-members:([0-9a-f-]{36}):manage$/.exec(permission)?.[1];
+
 export const BACKGROUND_EVENTS_PERMISSION = 'events:background';
 
 export const PUSH_NOTIFICATIONS_PERMISSION = 'notifications:push';

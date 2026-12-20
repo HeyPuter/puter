@@ -86,7 +86,9 @@
  * is asked.
  *
  * @typedef {Object} PermsTeamMembersRequest
- * @property {string} team - The team's uid.
+ * @property {string} [team] - The team's uid. Leave it out to let the user pick
+ *   one of the teams they own or administer; `request` then resolves to the
+ *   picked team's uid. `check` needs it.
  */
 
 /**

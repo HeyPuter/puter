@@ -14,7 +14,7 @@ A team owner can let apps manage the team's members, so the team's people are ma
 
 Both of these must be true:
 
-- **Your app is allowed to manage the team.** Puter keeps a list of apps that can manage teams. Any other app asks the user with [`puter.perms.request()`](/Perms/request/) and the `'teamMembers'` resource, once per team. Only the team owner or an admin can allow it, and they can withdraw it later. Until they do, your app gets `app_management_consent_required`.
+- **Your app is allowed to manage the team.** Puter keeps a list of apps that can manage teams. Any other app asks the user with [`puter.perms.request()`](/Perms/request/) and the `'teamMembers'` resource, once per team. Without a `team`, the user picks one of the teams they own or administer in the prompt, and the call resolves to its uid. Only the team owner or an admin can allow it, and they can withdraw it later. Until they do, your app gets `app_management_consent_required`.
 - **The team owner lets apps manage the team.** It's off by default, and only the owner can turn it on or off, from their own Puter account. An app can't change it. While it's off, the owner and admins get `app_management_disabled` from your app, so you can ask them to turn it on.
 
 When the owner turns it off, or the user stops being the owner or an admin, your app's next change is refused: changes are checked against the latest value. Reads are served from copies that can lag behind, so for a while a read can still show the team as before. There is no fixed limit on how long; it is usually seconds.
@@ -62,12 +62,13 @@ Only your app, running for the user in their browser, can manage members. Its to
 
 ### Ask the user to let your app manage a team
 
-```js
-const [team] = await puter.teams.list();
+The user picks the team in the prompt. Save its uid, and pass it as `team` the next time you ask, so a grant the user already gave doesn't prompt again.
 
-const allowed = await puter.perms.request('teamMembers', { team: team.uid });
-if (allowed) {
-    const members = await puter.teams.listMembers(team.uid);
+```js
+const teamUid = await puter.perms.request('teamMembers');
+if (teamUid) {
+    await puter.kv.set('teamUid', teamUid);
+    const members = await puter.teams.listMembers(teamUid);
     puter.print(`${members.length} members`);
 }
 ```
@@ -75,10 +76,10 @@ if (allowed) {
 ### Disable a member, or ask for the setting
 
 ```js
-const [team] = await puter.teams.list();
+const teamUid = await puter.kv.get('teamUid');
 
 try {
-    await puter.teams.disableMember(team.uid, 'alice');
+    await puter.teams.disableMember(teamUid, 'alice');
 } catch (err) {
     if (err.code !== 'app_management_disabled') throw err;
     puter.print('Ask the team owner to let apps manage the team.');

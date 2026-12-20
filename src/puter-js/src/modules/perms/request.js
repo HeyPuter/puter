@@ -18,7 +18,9 @@ import {
     fsPermission,
     PUSH_NOTIFICATIONS_PERMISSION,
     subdomainsPermission,
+    TEAM_MEMBERS_PICK_PERMISSION,
     teamMembersPermission,
+    teamUidOfMembersPermission,
 } from './lib/permissionStrings.js';
 import {
     assertAccess,
@@ -141,9 +143,11 @@ const leftToDesktop = ({ ctx, permissions, prompt }) =>
  *         ctx: PermsContext;
  *         details: Record<string, unknown>;
  *         scratch: Record<string, unknown>;
+ *         granted: string[];
  *     },
  *     held: boolean,
- * ) => Promise<unknown>} resolve
+ * ) => Promise<unknown>} resolve - `granted` is what this call's prompt
+ *   granted, empty when nothing was asked.
  * @property {boolean} [pooled]
  */
 
@@ -273,10 +277,22 @@ const RESOURCES = Object.assign(Object.create(null), {
     teamMembers: {
         permissions: async ({ details }) => {
             assertKnownFields(details, ['team']);
+            // No team: the user picks one in the prompt.
+            if (details.team === undefined) {
+                return [TEAM_MEMBERS_PICK_PERMISSION];
+            }
             return [teamMembersPermission(assertTeamUid(details.team))];
         },
-        check: async ({ permissions, holds }) => holds(permissions),
-        resolve: async (_query, held) => held,
+        check: async ({ details, permissions, holds, prompt }) => {
+            if (details.team !== undefined) return holds(permissions);
+            if (!prompt) throw invalidArgument('`team` is required to check');
+            return false;
+        },
+        resolve: async ({ details, granted }, held) => {
+            if (!held) return undefined;
+            if (details.team !== undefined) return details.team;
+            return granted.map(teamUidOfMembersPermission).find(Boolean);
+        },
     },
 
     appData: {
@@ -475,10 +491,31 @@ async function runEntries(ctx, entries, prompt) {
     }
     const create = createValues[0];
 
+    // The picked team is found in what the prompt granted, so no other
+    // `team-members:` string may be granted beside it.
+    const flat = permissions.flat();
+    if (
+        flat.includes(TEAM_MEMBERS_PICK_PERMISSION) &&
+        flat.some(
+            (p) =>
+                p !== TEAM_MEMBERS_PICK_PERMISSION &&
+                p.startsWith('team-members:'),
+        )
+    ) {
+        throw invalidArgument(
+            'a request that lets the user pick a team cannot also name one',
+        );
+    }
+
     const holds = pooledHolds(
         ctx,
         entries.flatMap(({ resource }, i) =>
-            RESOURCES[resource].pooled === false ? [] : permissions[i],
+            RESOURCES[resource].pooled === false
+                ? []
+                : // Never held as written, so not worth asking about.
+                  permissions[i].filter(
+                      (p) => p !== TEAM_MEMBERS_PICK_PERMISSION,
+                  ),
         ),
     );
 
@@ -523,15 +560,21 @@ async function runEntries(ctx, entries, prompt) {
             ),
         ),
     ];
-    const granted =
+    const grantedPermissions =
         missing.length === 0
-            ? true
+            ? []
             : await requestPermissions(ctx.puter, missing, create);
+    const granted = grantedPermissions !== null;
 
     return await Promise.all(
         entries.map(({ resource, details }, i) =>
             RESOURCES[resource].resolve(
-                { ctx, details, scratch: scratch[i] },
+                {
+                    ctx,
+                    details,
+                    scratch: scratch[i],
+                    granted: grantedPermissions ?? [],
+                },
                 // An entry that named no permission asked nothing, so a grant
                 // covering the others says nothing about it.
                 !ungrantable[i] &&
@@ -603,8 +646,8 @@ const entriesOf = (resource, details) => {
 /**
  * @overload
  * @param {'teamMembers'} resource
- * @param {import('./types.js').PermsTeamMembersRequest} details
- * @returns {Promise<boolean>}
+ * @param {import('./types.js').PermsTeamMembersRequest} [details]
+ * @returns {Promise<string | undefined>}
  */
 /**
  * @overload
@@ -627,8 +670,8 @@ const entriesOf = (resource, details) => {
 /**
  * Ask the user for access, prompting only for what isn't already held. The
  * resource decides which details are taken and what resolves: `'folder'` gives
- * the path, `'email'` the address, `'appRootDir'` the directory, the rest a
- * boolean. Denied is always falsy. `puter.perms.Resource` and
+ * the path, `'email'` the address, `'appRootDir'` the directory,
+ * `'teamMembers'` the team's uid, the rest a boolean. Denied is always falsy. `puter.perms.Resource` and
  * `puter.perms.Access` name the accepted values.
  *
  *     await puter.perms.request(puter.perms.Resource.FS, {
@@ -703,7 +746,7 @@ export async function request(resource, details) {
 /**
  * @overload
  * @param {'teamMembers'} resource
- * @param {import('./types.js').PermsTeamMembersRequest} details
+ * @param {Required<import('./types.js').PermsTeamMembersRequest>} details
  * @returns {Promise<boolean>}
  */
 /**

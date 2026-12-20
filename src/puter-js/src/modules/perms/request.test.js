@@ -35,28 +35,39 @@ const routes = ({ held = {}, rootDir = [] } = {}) => {
     });
 };
 
-/** The real `request`/`check`, with the environment they reach through stubbed. */
+/**
+ * The real `request`/`check`, with the environment they reach through stubbed.
+ * The desktop grants what was asked, or `picked` when the user picked a team.
+ */
 const makeModule = ({
     whoami = WHOAMI,
     requestPermission = () => false,
+    picked,
     stat = denied,
     appsGet = async () => ({ uid: 'app-target' }),
     desktopAnswersPush = false,
-} = {}) => ({
-    puter: {
-        APIOrigin: 'https://api.test',
-        appID: SELF_UID,
-        auth: { whoami: vi.fn(async () => ({ ...whoami })) },
-        ui: {
-            requestPermission: vi.fn(requestPermission),
-            desktopAnswersPush_: () => desktopAnswersPush,
+} = {}) => {
+    const ui = {
+        requestPermission: vi.fn(requestPermission),
+        desktopAnswersPush_: () => desktopAnswersPush,
+    };
+    ui.requestPermissionGrant_ = async (options) => {
+        if (!(await ui.requestPermission(options))) return null;
+        return picked ?? options.permissions ?? [options.permission];
+    };
+    return {
+        puter: {
+            APIOrigin: 'https://api.test',
+            appID: SELF_UID,
+            auth: { whoami: vi.fn(async () => ({ ...whoami })) },
+            ui,
+            fs: { stat: vi.fn(stat) },
+            apps: { get: vi.fn(appsGet) },
         },
-        fs: { stat: vi.fn(stat) },
-        apps: { get: vi.fn(appsGet) },
-    },
-    request,
-    check,
-});
+        request,
+        check,
+    };
+};
 
 /** The calls the mocked helper made to one route. */
 const callsTo = (route) =>
@@ -387,11 +398,11 @@ describe('perms request(resource, details)', () => {
 
     // -- Team members --
 
-    it('asks to manage one team`s members, by its uid', async () => {
+    it('asks to manage one team`s members, by its uid, and resolves to it', async () => {
         const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
         const mod = makeModule({ requestPermission: () => true });
 
-        expect(await request.call(mod, 'teamMembers', { team })).toBe(true);
+        expect(await request.call(mod, 'teamMembers', { team })).toBe(team);
         expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
             permission: `team-members:${team}:manage`,
         });
@@ -403,10 +414,75 @@ describe('perms request(resource, details)', () => {
         });
     });
 
+    it('resolves undefined when the user denies a named team', async () => {
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        const mod = makeModule();
+        expect(await request.call(mod, 'teamMembers', { team })).toBeUndefined();
+    });
+
+    it('lets the user pick the team when none is named, and resolves to it', async () => {
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        for ( const details of [undefined, {}] ) {
+            const mod = makeModule({
+                requestPermission: () => true,
+                picked: [`team-members:${team}:manage`],
+            });
+            mockReq.mockClear();
+
+            expect(await request.call(mod, 'teamMembers', details)).toBe(team);
+            expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
+                permission: 'team-members:pick:manage',
+            });
+            // Nothing to check before asking: only the user knows the team.
+            expect(callsTo(CHECK_ROUTE)).toHaveLength(0);
+        }
+    });
+
+    it('resolves undefined when the user denies the pick', async () => {
+        const mod = makeModule();
+        expect(await request.call(mod, 'teamMembers')).toBeUndefined();
+    });
+
+    it('lets the user pick a team inside a batch, keeping the pick out of the check', async () => {
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        const mod = makeModule({
+            requestPermission: () => true,
+            picked: ['events:background', `team-members:${team}:manage`],
+        });
+
+        expect(await request.call(mod, [
+            { resource: 'backgroundEvents' },
+            { resource: 'teamMembers' },
+        ])).toEqual([true, team]);
+        expect(callsTo(CHECK_ROUTE)[0][2]).toEqual({ permissions: ['events:background'] });
+        expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
+            permissions: ['events:background', 'team-members:pick:manage'],
+        });
+    });
+
+    it('rejects a pick beside a named team, and a check without a team', async () => {
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        const mod = makeModule({ requestPermission: () => true });
+        for ( const batch of [
+            [{ resource: 'teamMembers' }, { resource: 'teamMembers', team }],
+            [
+                { resource: 'teamMembers' },
+                { resource: 'permission', permission: `team-members:${team}:manage` },
+            ],
+        ] ) {
+            await expect(request.call(mod, batch)).rejects.toMatchObject({
+                code: 'invalid_argument',
+            });
+        }
+        await expect(check.call(mod, 'teamMembers')).rejects.toMatchObject({
+            code: 'invalid_argument',
+        });
+        expect(mod.puter.ui.requestPermission).not.toHaveBeenCalled();
+    });
+
     it('rejects a team that is not a lowercase uid, and unknown fields', async () => {
         const mod = makeModule({ requestPermission: () => true });
         for ( const details of [
-            {},
             { team: 'my-team' },
             { team: '4E8A1C2B-3D5F-4A6B-9C7D-8E9F0A1B2C3D' },
             { team: { uid: '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d' } },

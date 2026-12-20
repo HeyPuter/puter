@@ -565,6 +565,8 @@ export default suite('perms', {
 
             for (const permission of [
                 'team-members:my-team:manage',
+                // The placeholder for a team the user picks, never granted as written.
+                'team-members:pick:manage',
                 `team-members:${team}`,
                 `team-members:${team}:manage:extra`,
             ]) {
@@ -580,6 +582,12 @@ export default suite('perms', {
             t.puter.perms.request('teamMembers', { team: 'my-team' }),
         )) as Error & { code?: string };
         t.assert.equal(error.code, 'invalid_argument');
+
+        // Only the user knows which team they'd pick, so a check needs one.
+        const checkError = (await t.assert.rejects(() =>
+            t.puter.perms.check('teamMembers'),
+        )) as Error & { code?: string };
+        t.assert.equal(checkError.code, 'invalid_argument');
     },
 
     // -- App root directory --
