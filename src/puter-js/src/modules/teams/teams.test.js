@@ -927,6 +927,93 @@ describe('subteams', () => {
         await expect(teams.deleteSubteam('t-1', 's-1')).resolves.toBeUndefined();
     });
 
+    it('passes a subteam admin role on members and a member role on subteams', async () => {
+        routes({
+            'GET /teams/t-1/subteams/s-1/members': { items: [
+                { uuid: 'u-1', username: 'ann', addedAt: 5, role: 'admin', teamRole: 'member' },
+                { uuid: 'u-2', username: 'bob', addedAt: 6, role: null, teamRole: 'owner' },
+                { uuid: 'u-3', username: 'cy', addedAt: 7 },
+            ] },
+            'GET /teams/t-1/subteams': { items: [{ ...SUBTEAM, memberRole: 'admin' }, SUBTEAM] },
+        });
+        const members = await teams.listSubteamMembers('t-1', 's-1');
+        expect(members.map(m => m.role)).toEqual(['admin', null, undefined]);
+        expect(members.map(m => m.teamRole)).toEqual(['member', 'owner', undefined]);
+        expect('teamRole' in members[2]).toBe(false);
+        const [mine, other] = await teams.listSubteams('t-1', { userUuid: 'u-1' });
+        expect(mine.memberRole).toBe('admin');
+        expect('memberRole' in other).toBe(false);
+    });
+
+    it('sets and clears a subteam member`s admin role', async () => {
+        routes({ 'PATCH /teams/t-1/subteams/s-1/members/u-1': ({ body }) => ({ userUuid: 'u-1', role: body.role }) });
+        await expect(teams.setSubteamMemberRole('t-1', 's-1', 'u-1', 'admin'))
+            .resolves.toEqual({ userUuid: 'u-1', role: 'admin' });
+        await expect(teams.setSubteamMemberRole('t-1', 's-1', 'u-1', null))
+            .resolves.toEqual({ userUuid: 'u-1', role: null });
+        expect(call(0).body).toEqual({ role: 'admin' });
+        expect(call(1).body).toEqual({ role: null });
+    });
+
+    it.each(['not_a_subteam_member', 'subteams_unavailable', 'not_a_team_admin'])('passes the %s refusal of a role change through', async (code) => {
+        routes({ 'PATCH /teams/t-1/subteams/s-1/members/u-1': refusal(code) });
+        await expect(teams.setSubteamMemberRole('t-1', 's-1', 'u-1', 'admin')).rejects.toMatchObject({ code });
+    });
+
+    it.each([
+        ['t-1', 's-1', '', 'admin'],
+        ['t-1', '', 'u-1', 'admin'],
+        ['', 's-1', 'u-1', 'admin'],
+        ['t-1', 's-1', 'u-1', 'owner'],
+        ['t-1', 's-1', 'u-1', undefined],
+        ['t-1', 's-1', 'u-1', 'member'],
+    ])('refuses the role change %j without making a request', async (...args) => {
+        await expect(teams.setSubteamMemberRole(...args)).rejects.toMatchObject({ code: 'invalid_request' });
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
+    it('lists the candidates for a subteam', async () => {
+        routes({ 'GET /teams/t-1/subteams/s-1/candidates': { items: [
+            { uuid: 'u-1', username: 'ann', role: 'admin', inSubteam: true, extra: 1 },
+            { uuid: 'u-2', username: 'bob', role: 'member', inSubteam: false },
+        ], cursor: 'c-2', total: 9 } });
+        await expect(teams.listSubteamCandidates('t-1', 's-1', { cursor: null, includeTotal: true, search: 'b', limit: 2 }))
+            .resolves.toEqual({
+                cursor: 'c-2',
+                total: 9,
+                items: [
+                    { uuid: 'u-1', username: 'ann', role: 'admin', inSubteam: true },
+                    { uuid: 'u-2', username: 'bob', role: 'member', inSubteam: false },
+                ],
+            });
+        expect(call().query).toEqual({ limit: 2, search: 'b', cursor: null, includeTotal: true });
+    });
+
+    it('follows the cursor for a plain candidate list', async () => {
+        routes({
+            'GET /teams/t-1/subteams/s-1/candidates': ({ query }) => (query.cursor
+                ? { items: [{ uuid: 'u-2', username: 'bob', role: 'member', inSubteam: false }] }
+                : { items: [{ uuid: 'u-1', username: 'ann', role: 'owner', inSubteam: true }], cursor: 'c-2' }),
+        });
+        const candidates = await teams.listSubteamCandidates('t-1', 's-1');
+        expect(candidates.map(c => c.username)).toEqual(['ann', 'bob']);
+        expect(mockReq).toHaveBeenCalledTimes(2);
+    });
+
+    it('streams candidate pages', async () => {
+        routes({ 'GET /teams/t-1/subteams/s-1/candidates': { items: [{ uuid: 'u-1', username: 'ann', role: 'member', inSubteam: false }] } });
+        const seen = [];
+        for await ( const page of teams.listSubteamCandidates('t-1', 's-1', { stream: true, search: 'a' }) ) seen.push(page.items);
+        expect(seen).toEqual([[{ uuid: 'u-1', username: 'ann', role: 'member', inSubteam: false }]]);
+        expect(call().query.search).toBe('a');
+    });
+
+    it('refuses an offset or a blank subteam for candidates without making a request', () => {
+        expect(() => teams.listSubteamCandidates('t-1', 's-1', { offset: 1 })).toThrow(/offset/);
+        expect(() => teams.listSubteamCandidates('t-1', '')).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+        expect(mockReq).not.toHaveBeenCalled();
+    });
+
     it('lists members, with the manager-only fields where sent', async () => {
         routes({ 'GET /teams/t-1/subteams/s-1/members': { items: [
             { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true },
@@ -1034,6 +1121,27 @@ describe('subteams', () => {
         await expect(teams.clearPolicy('t-1', { subteamUid: 's-1' }, { ifUpdatedAt: 9 })).resolves.toBeUndefined();
         expect(call(1).body).toEqual({ policy: { ai: false }, ifUpdatedAt: null });
         expect(call(2).body).toEqual({ ifUpdatedAt: 9 });
+    });
+
+    it('passes the fields that say who set a layer and what the team allows', async () => {
+        const layer = { scope: 'subteam', scopeId: 's-1', username: null, policy: { ai: false }, updatedAt: 9 };
+        const extra = { setBySubteamAdmin: true, managerKeys: ['apps'], teamAllows: { ai: true } };
+        const own = { scope: 'user', scopeId: 'u-1', username: 'ann', policy: {}, updatedAt: 1, setByOwner: true, locked: true };
+        routes({
+            'GET /teams/t-1/subteams/s-1/policies': { ...layer, ...extra, apps: [] },
+            'GET /teams/t-1/policies': { items: [own], apps: [] },
+        });
+        await expect(teams.getSubteamPolicy('t-1', 's-1')).resolves.toEqual({ ...layer, ...extra, apps: [] });
+        await expect(teams.listPolicies('t-1', { cursor: null })).resolves.toMatchObject({ items: [own] });
+    });
+
+    it.each(['team_policy_exceeds_team', 'team_policy_locked', 'team_policy_set_by_manager'])('passes the %s refusal of a policy change through', async (code) => {
+        routes({
+            'PUT /teams/t-1/subteams/s-1/policies': refusal(code),
+            'PUT /teams/t-1/policies/user/u-1': refusal(code),
+        });
+        await expect(teams.setPolicy('t-1', { subteamUid: 's-1' }, { ai: true })).rejects.toMatchObject({ code });
+        await expect(teams.setPolicy('t-1', { userUuid: 'u-1' }, { ai: true })).rejects.toMatchObject({ code });
     });
 
     it('refuses a blank subteam for settings without making a request', async () => {

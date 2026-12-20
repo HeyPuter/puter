@@ -28,6 +28,7 @@ import { listDirectory } from './listDirectory.js';
 import { listMembers } from './listMembers.js';
 import { listOwnAudit } from './listOwnAudit.js';
 import { listPolicies } from './listPolicies.js';
+import { listSubteamCandidates } from './listSubteamCandidates.js';
 import { listSubteamMembers } from './listSubteamMembers.js';
 import { listSubteams } from './listSubteams.js';
 import { placeAuditHold } from './placeAuditHold.js';
@@ -42,6 +43,7 @@ import { setAppData } from './setAppData.js';
 import { setAuditSettings } from './setAuditSettings.js';
 import { setMemberRole } from './setMemberRole.js';
 import { setPolicy } from './setPolicy.js';
+import { setSubteamMemberRole } from './setSubteamMemberRole.js';
 import { update } from './update.js';
 import { updateSubteam } from './updateSubteam.js';
 
@@ -61,6 +63,7 @@ const METHODS = [
     'listPolicies', 'setPolicy', 'clearPolicy', 'getMemberPolicy',
     'listSubteams', 'getSubteam', 'createSubteam', 'updateSubteam', 'deleteSubteam',
     'listSubteamMembers', 'addSubteamMember', 'removeSubteamMember', 'changeSubteamMembers', 'getSubteamPolicy',
+    'setSubteamMemberRole', 'listSubteamCandidates',
 ];
 
 /**
@@ -134,6 +137,8 @@ export class TeamsModule extends PuterModule {
     removeSubteamMember = removeSubteamMember;
     changeSubteamMembers = changeSubteamMembers;
     getSubteamPolicy = getSubteamPolicy;
+    setSubteamMemberRole = setSubteamMemberRole;
+    listSubteamCandidates = listSubteamCandidates;
 
     /** @param {Puter} puter */
     constructor (puter) {
@@ -168,6 +173,7 @@ export class TeamsModule extends PuterModule {
  *     | 'listPolicies' | 'setPolicy' | 'clearPolicy' | 'getMemberPolicy'
  *     | 'createSubteam' | 'updateSubteam' | 'deleteSubteam'
  *     | 'addSubteamMember' | 'removeSubteamMember' | 'changeSubteamMembers' | 'getSubteamPolicy'
+ *     | 'setSubteamMemberRole' | 'listSubteamCandidates'
  * >} TeamsConstructor
  */
 

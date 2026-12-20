@@ -65,7 +65,9 @@ The caller's email address must be confirmed. A caller that isn't signed in gets
 | Read the team's sign-in domains and SSO | `GET /teams/:uid/domains` | none | Owner, admin (session) | [Domains and single sign-on](/Teams/administration/policies/#domains-and-single-sign-on) |
 | Make, rename and delete groups | `/teams/:uid/subteams` | `createSubteam()`, `updateSubteam()`, `deleteSubteam()` | Owner, admin (session) | [Groups](/Teams/administration/groups/) |
 | Read groups and their members | `GET /teams/:uid/subteams` | [`listSubteams()`](/Teams/listSubteams/), [`getSubteam()`](/Teams/getSubteam/), [`listSubteamMembers()`](/Teams/listSubteamMembers/) | Member, app | [Groups](/Teams/administration/groups/#read-groups) |
-| Fill a group | `PUT`, `DELETE .../subteams/:subteamUid/members/:userUuid`, `POST .../members/batch` | `addSubteamMember()`, `removeSubteamMember()`, `changeSubteamMembers()` | Owner, admin (session) | [Groups](/Teams/administration/groups/#change-members) |
+| Make a group's member its admin | `PATCH .../subteams/:subteamUid/members/:userUuid` | `setSubteamMemberRole()` | Owner, admin (session) | [Group admins](/Teams/administration/groups/#group-admins) |
+| Pick accounts for a group | `GET .../subteams/:subteamUid/candidates` | `listSubteamCandidates()` | Owner, admin, group admin (session) | [Group admins](/Teams/administration/groups/#group-admins) |
+| Fill a group | `PUT`, `DELETE .../subteams/:subteamUid/members/:userUuid`, `POST .../members/batch` | `addSubteamMember()`, `removeSubteamMember()`, `changeSubteamMembers()` | Owner, admin, group admin (session) | [Groups](/Teams/administration/groups/#change-members) |
 | Limit features and apps | `/teams/:uid/policies` | `listPolicies()`, `setPolicy()`, `clearPolicy()`, `getMemberPolicy()` | Owner, admin (session) | [Policies](/Teams/administration/policies/) |
 | Sync accounts and groups from an identity provider | `/scim/v2` | none | SCIM key | [SCIM](/Teams/administration/scim/) |
 | Create and revoke SCIM keys | `/teams/:uid/scim/tokens` | none | Owner (session) | [SCIM](/Teams/administration/scim/#keys) |
