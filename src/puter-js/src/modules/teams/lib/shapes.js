@@ -110,6 +110,7 @@ export function toSubteamMember (row) {
         ...(typeof row.passwordPending === 'boolean' ? { passwordPending: row.passwordPending } : {}),
         // Sessions only.
         ...(row.role !== undefined ? { role: /** @type {'admin' | null} */ (row.role) } : {}),
+        ...(row.teamRole !== undefined ? { teamRole: /** @type {import('../types.js').TeamMemberRole} */ (row.teamRole) } : {}),
     };
 }
 

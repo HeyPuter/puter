@@ -4,7 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 19, 2026
 
-- Added the `role` field to [`TeamSubteamMember`](/Objects/teamsubteammember/) and `memberRole` to [`TeamSubteam`](/Objects/teamsubteam/), and `puter.teams.setSubteamMemberRole()` and `puter.teams.listSubteamCandidates()`, so a subteam can have admins who manage its members and narrow its settings. A team's settings now hold a subteam's admins and the team's owner as they do other accounts, and settings the owner set on an admin are `locked`. See [Groups](/Teams/administration/groups/#group-admins).
+- Added the `role` field to [`TeamSubteamMember`](/Objects/teamsubteammember/) and `memberRole` to [`TeamSubteam`](/Objects/teamsubteam/), and `puter.teams.setSubteamMemberRole()` and `puter.teams.listSubteamCandidates()`, so a subteam can have admins who manage its members and narrow the settings no manager set, and `teamRole` to its member rows. A subteam's settings carry `managerKeys`, the keys a subteam admin can't change (`team_policy_set_by_manager`). A team's settings now hold a subteam's admins and the team's owner as they do other accounts, and settings the owner set on an admin are `locked`. See [Groups](/Teams/administration/groups/#group-admins).
 - Changed the `teamPolicy` field of the [`User`](/Objects/user/) object so a team's owner has it too. The owner is held to what the team sets for everyone, so calls the team turned off reject with `team_feature_disabled` for the owner as well.
 
 ## December 18, 2026

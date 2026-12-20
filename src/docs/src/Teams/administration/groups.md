@@ -87,7 +87,9 @@ A group admin who isn't a team admin, in its own session:
 - picks accounts with `GET /teams/:uid/subteams/:subteamUid/candidates`, which the owner and admins can read too. It takes `limit`, `cursor`, `includeTotal` and `search` (by username) and answers the team's accounts as `{ "uuid", "username", "role", "inSubteam" }`, with `role` the team role (`owner`, `admin` or `member`). `puter.teams.listSubteamCandidates(uid, subteamUid, options)` returns the same.
 - can't make, rename or delete a group, change a role, or reach another group.
 
-A session's member rows carry `role` (`"admin"` or `null`), and a group list by member (`member=`) carries `memberRole` on each group. Apps get neither.
+A session's member rows carry `role` (`"admin"` or `null`) and `teamRole` (`owner`, `admin` or `member`), a group list by member (`member=`) carries `memberRole` on each group, and `GET /teams/:uid/subteams/:subteamUid` carries the caller's `memberRole`. Apps get none of these.
+
+A group admin can add ordinary members to its group, so if a team admin gave the group wider access than the team, the group admin decides who gets it.
 
 ## Limits and errors
 

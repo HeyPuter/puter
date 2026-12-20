@@ -212,9 +212,13 @@
  *
  * @typedef {TeamPolicyLayer & {
  *     apps: TeamPolicyApp[],
+ *     managerKeys?: string[],
  *     setBySubteamAdmin?: boolean,
  *     teamAllows?: TeamPolicy,
  * }} TeamSubteamPolicy
+ *
+ * `managerKeys` are the keys a manager set, which a subteam admin can't change. `setBySubteamAdmin`
+ * is true when a subteam admin set any key. Both come with the answers to `setPolicy()` and `clearPolicy()` on a subteam too.
  */
 
 /**
@@ -227,7 +231,7 @@
  * @property {'team' | 'directory'} managedBy `directory` for one the team's directory sync made: its name and
  * members change there, and only its description and settings can change through `puter.teams`.
  * @property {string | null} description
- * @property {'admin' | null} [memberRole] Listed for an account, in a session: what that account is in the subteam.
+ * @property {'admin' | null} [memberRole] What an account is in the subteam, in a session: listed for an account, and from `getSubteam()` the caller's.
  * @property {string | null} [externalId] The identity provider's id for the group. Sent to the team's owner and admins, in their own session, only.
  * @property {number} memberCount How many accounts it holds, of those the caller can see.
  * @property {number} version Goes up with every change to the subteam, its members included.
@@ -262,6 +266,7 @@
  * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins, in their own session, only.
  * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins, in their own session, only.
  * @property {'admin' | null} [role] What the account is in the subteam. Sent in a session only.
+ * @property {TeamMemberRole} [teamRole] What the account is in the team. Sent in a session only.
  */
 
 /**

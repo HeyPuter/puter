@@ -930,13 +930,16 @@ describe('subteams', () => {
     it('passes a subteam admin role on members and a member role on subteams', async () => {
         routes({
             'GET /teams/t-1/subteams/s-1/members': { items: [
-                { uuid: 'u-1', username: 'ann', addedAt: 5, role: 'admin' },
-                { uuid: 'u-2', username: 'bob', addedAt: 6, role: null },
+                { uuid: 'u-1', username: 'ann', addedAt: 5, role: 'admin', teamRole: 'member' },
+                { uuid: 'u-2', username: 'bob', addedAt: 6, role: null, teamRole: 'owner' },
+                { uuid: 'u-3', username: 'cy', addedAt: 7 },
             ] },
             'GET /teams/t-1/subteams': { items: [{ ...SUBTEAM, memberRole: 'admin' }, SUBTEAM] },
         });
         const members = await teams.listSubteamMembers('t-1', 's-1');
-        expect(members.map(m => m.role)).toEqual(['admin', null]);
+        expect(members.map(m => m.role)).toEqual(['admin', null, undefined]);
+        expect(members.map(m => m.teamRole)).toEqual(['member', 'owner', undefined]);
+        expect('teamRole' in members[2]).toBe(false);
         const [mine, other] = await teams.listSubteams('t-1', { userUuid: 'u-1' });
         expect(mine.memberRole).toBe('admin');
         expect('memberRole' in other).toBe(false);
@@ -1122,7 +1125,7 @@ describe('subteams', () => {
 
     it('passes the fields that say who set a layer and what the team allows', async () => {
         const layer = { scope: 'subteam', scopeId: 's-1', username: null, policy: { ai: false }, updatedAt: 9 };
-        const extra = { setBySubteamAdmin: true, teamAllows: { ai: true } };
+        const extra = { setBySubteamAdmin: true, managerKeys: ['apps'], teamAllows: { ai: true } };
         const own = { scope: 'user', scopeId: 'u-1', username: 'ann', policy: {}, updatedAt: 1, setByOwner: true, locked: true };
         routes({
             'GET /teams/t-1/subteams/s-1/policies': { ...layer, ...extra, apps: [] },
@@ -1132,7 +1135,7 @@ describe('subteams', () => {
         await expect(teams.listPolicies('t-1', { cursor: null })).resolves.toMatchObject({ items: [own] });
     });
 
-    it.each(['team_policy_exceeds_team', 'team_policy_locked'])('passes the %s refusal of a policy change through', async (code) => {
+    it.each(['team_policy_exceeds_team', 'team_policy_locked', 'team_policy_set_by_manager'])('passes the %s refusal of a policy change through', async (code) => {
         routes({
             'PUT /teams/t-1/subteams/s-1/policies': refusal(code),
             'PUT /teams/t-1/policies/user/u-1': refusal(code),

@@ -25,7 +25,7 @@ A group's layer covers everyone in the group: members, admins and the owner. Onl
 
 A layer the owner set on an admin is locked: the admin can't change or clear it, and a `PUT` or `DELETE` fails with `403` `team_policy_locked`. The owner clearing it unlocks it.
 
-An admin of a group (see [Groups](/Teams/administration/groups/#group-admins)) can read, set and clear that group's layer, but only narrower than the team's: each key must allow nothing the team's layer doesn't. Otherwise the change fails with `403` `team_policy_exceeds_team` and the `key`. A group's layer a group admin set is narrowed to the role's and the team's values when an account's policy is resolved, so a rule the team tightens later still holds.
+An admin of a group (see [Groups](/Teams/administration/groups/#group-admins)) can read that group's layer and set and clear the keys no manager set there, but only narrower than the team's: each key must allow nothing the team's layer doesn't. Otherwise the change fails with `403` `team_policy_exceeds_team` and the `key`. A key the owner or an admin set belongs to them: a group admin can't change it, and a change fails with `403` `team_policy_set_by_manager` and the `key`. When a group admin saves, the keys a manager set stay as they are, and its own `DELETE` clears only its own keys. A key a group admin set is narrowed to the role's and the team's values when an account's policy is resolved, so a rule the team tightens later still holds.
 
 Existing shares, sites, workers and API tokens keep working when a feature is turned off. Public folders are the exception. They close to other people while `sharing` isn't `on` or `publicLinks` is `false`. Calls that need a disabled feature fail with `403` `team_feature_disabled` (with `feature`), and a blocked app with `403` `team_app_not_allowed`.
 
@@ -49,7 +49,7 @@ Existing shares, sites, workers and API tokens keep working when a feature is tu
 { "policy": { "ai": false, "…": "…" }, "sources": { "ai": "team", "email": "default" }, "updatedAt": null, "apps": [] }
 ```
 
-A layer of an account carries `setByOwner` (the owner set it last) and `locked` (the owner set it on an admin). A group's layer is at `GET /teams/:uid/subteams/:subteamUid/policies`, with `setBySubteamAdmin` (a group admin set it last) and `teamAllows`, the most a group admin may set.
+A layer of an account carries `setByOwner` (the owner set it last) and `locked` (the owner set it on an admin). A group's layer is at `GET /teams/:uid/subteams/:subteamUid/policies`, with `managerKeys` (the keys a manager set), `setBySubteamAdmin` (a group admin set any key) and `teamAllows`, the most a group admin may set.
 
 ## Change policies
 
@@ -78,6 +78,7 @@ A change can take a short time to apply everywhere. Each is recorded in the acti
 | 403 | `not_the_team_owner` | Only the owner can change what admins may do. |
 | 403 | `team_policy_locked` | The owner set this layer on the admin, so only the owner changes it. |
 | 403 | `team_policy_exceeds_team` | A group admin sent a key that allows more than the team's layer. `key` names it. |
+| 403 | `team_policy_set_by_manager` | A group admin changed a key the owner or an admin set on the group. `key` names it. |
 | 404 | `not_an_org_account` | The uuid isn't an account of this team. |
 | 409 | `team_policy_conflict` | `ifUpdatedAt` is out of date. |
 | 503 | `team_policy_unavailable` | The policy of an account can't be read, so the account is refused instead of left unlimited. |

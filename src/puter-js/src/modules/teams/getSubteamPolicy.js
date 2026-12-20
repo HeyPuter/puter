@@ -4,8 +4,9 @@ import { subteamRoute } from './lib/subteams.js';
 /**
  * The settings made for a subteam, and the apps they name. The team's owner,
  * admins and that subteam's admins only. `teamAllows` is the most a subteam
- * admin may set, and `setBySubteamAdmin` says whether one set it last. Set and clear them with `setPolicy()` and `clearPolicy()`
- * and `{ subteamUid }`.
+ * admin may set, `managerKeys` the keys a manager set, which a subteam admin
+ * can't change, and `setBySubteamAdmin` whether a subteam admin set any key.
+ * Set and clear them with `setPolicy()` and `clearPolicy()` and `{ subteamUid }`.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid

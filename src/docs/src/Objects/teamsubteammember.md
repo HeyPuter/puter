@@ -22,3 +22,7 @@ When the member was added to the subteam, in milliseconds since the epoch.
 #### `role` (String)
 
 `'admin'` if the account is an admin of the subteam, otherwise `null`. Sent in a user's own session only.
+
+#### `teamRole` (String)
+
+What the account is in the team: `'owner'`, `'admin'` or `'member'`. Sent in a user's own session only.

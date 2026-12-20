@@ -25,7 +25,7 @@ The subteam's description, up to 500 characters, or `null` if it has none.
 
 #### `memberRole` (String)
 
-When the subteams of one account are listed in a user's own session: `'admin'` if that account is an admin of the subteam, otherwise `null`. Missing from other lists.
+In a user's own session, when the subteams of one account are listed, or from [`getSubteam()`](/Teams/getSubteam/): `'admin'` if that account (for `getSubteam()`, the caller) is an admin of the subteam, otherwise `null`. Missing elsewhere.
 
 #### `memberCount` (Number)
 

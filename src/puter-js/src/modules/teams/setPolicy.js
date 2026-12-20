@@ -7,9 +7,11 @@ import { req } from './lib/req.js';
  * then the team's, then allowed; an account in several subteams gets the most
  * permissive value they set. A subteam's settings hold its admins and the
  * owner too. The team's owner and admins only, and only the owner sets what
- * admins may do. A subteam's admin may set that subteam's settings, only
- * narrower than the team's: otherwise `team_policy_exceeds_team`. An admin
- * changing settings the owner set on it gets `team_policy_locked`.
+ * admins may do. A subteam's admin may set the keys of that subteam's settings
+ * that no manager set, only narrower than the team's: otherwise
+ * `team_policy_exceeds_team`. A key a manager set can't change:
+ * `team_policy_set_by_manager`, and the server keeps those keys when the admin
+ * saves. An admin changing settings the owner set on it gets `team_policy_locked`.
  * Pass `ifUpdatedAt` to keep a change someone else made since you read the
  * settings: the call rejects with `team_policy_conflict` instead.
  *
