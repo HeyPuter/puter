@@ -49,6 +49,7 @@ import {
     type PermissionImplicator,
     type PermissionRewriter,
     type ReadingNode,
+    type UserAppGrantValidator,
 } from './permissionUtil';
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -112,6 +113,7 @@ export class PermissionService extends PuterService {
     private readonly rewriters: PermissionRewriter[] = [];
     private readonly implicators: PermissionImplicator[] = [];
     private readonly exploders: PermissionExploder[] = [];
+    private readonly userAppGrantValidators: UserAppGrantValidator[] = [];
 
     // -- Extension hooks ----------------------------------------------
     //
@@ -129,6 +131,22 @@ export class PermissionService extends PuterService {
 
     registerExploder(exploder: PermissionExploder): void {
         this.exploders.push(exploder);
+    }
+
+    /** See {@link UserAppGrantValidator}. */
+    registerUserAppGrantValidator(validator: UserAppGrantValidator): void {
+        this.userAppGrantValidators.push(validator);
+    }
+
+    /** Runs the validators for `permission` (stored form); throws to refuse. */
+    async #validateUserAppGrant(
+        actor: Actor,
+        permission: string,
+    ): Promise<void> {
+        for (const validator of this.userAppGrantValidators) {
+            if (validator.matches(permission))
+                await validator.validate({ actor, permission });
+        }
     }
 
     // -- Rewrite / explode (pure-ish helpers) ------------------------
@@ -1639,6 +1657,7 @@ export class PermissionService extends PuterService {
         this.assertGrantableFsPermission(rewritten);
         await this.#assertReachableFsPath(actor, permission, rewritten);
         this.#assertFitsColumn(rewritten);
+        await this.#validateUserAppGrant(actor, rewritten);
     }
 
     /** `resolvedApp` is `appIdentifier`'s row when the caller already read it. */
@@ -1656,6 +1675,7 @@ export class PermissionService extends PuterService {
         this.assertGrantableFsPermission(permission);
         await this.#assertReachableFsPath(actor, askedFor, permission);
         this.#assertFitsColumn(permission);
+        await this.#validateUserAppGrant(actor, permission);
         const app = resolvedApp ?? (await this.#requireApp(appIdentifier));
         const userId = this.#requireUserId(actor);
 
@@ -1758,12 +1778,18 @@ export class PermissionService extends PuterService {
             removed = [rewritten];
         }
 
+        // Announced only for rows that were there, so a repeated revoke is
+        // silent.
+        const deleted: string[] = [];
         for (const removedPermission of removed) {
-            await this.stores.permission.deleteUserAppPerm(
-                userId,
-                app.id,
-                removedPermission,
-            );
+            if (
+                await this.stores.permission.deleteUserAppPerm(
+                    userId,
+                    app.id,
+                    removedPermission,
+                )
+            )
+                deleted.push(removedPermission);
             this.#audit(
                 this.stores.permission.auditUserAppPerm({
                     user_id: userId,
@@ -1781,7 +1807,7 @@ export class PermissionService extends PuterService {
                 app.uid,
             );
         }
-        for (const removedPermission of removed)
+        for (const removedPermission of deleted)
             this.#announceRevoked(userId, app.uid, removedPermission);
     }
 

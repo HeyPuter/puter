@@ -214,6 +214,19 @@ export interface PermissionImplicator {
     check: (input: ImplicatorCheckInput) => Promise<unknown> | unknown;
 }
 
+/**
+ * Refuses a user's grant to an app by throwing, before the row is written.
+ * Consulted only for the permissions `matches` accepts, in their stored form.
+ */
+export interface UserAppGrantValidator {
+    id?: string;
+    matches: (permission: string) => boolean;
+    validate: (input: {
+        actor: Actor;
+        permission: string;
+    }) => Promise<void> | void;
+}
+
 export interface PermissionExploder {
     id?: string;
     matches: (permission: string) => boolean;

@@ -577,6 +577,99 @@ describe('PermissionService (integration)', () => {
             }
         });
 
+        it('announces a revoke only when a row was removed', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const permission = `zztest:rvn-${uuidv4()}:ii:read`;
+            await runWithContext({ actor }, () =>
+                permService.grantUserAppPermission(actor, app.uid, permission),
+            );
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                for (let i = 0; i < 2; i++) {
+                    await runWithContext({ actor }, () =>
+                        permService.revokeUserAppPermission(
+                            actor,
+                            app.uid,
+                            permission,
+                        ),
+                    );
+                }
+                expect(
+                    emit.mock.calls
+                        .filter(([key]) => key === 'permission.revoked')
+                        .map(([, data]) => data),
+                ).toEqual([
+                    { holderUserId: user.id, appUid: app.uid, permission },
+                ]);
+            } finally {
+                emit.mockRestore();
+            }
+        });
+
+        it('lets a registered validator refuse a grant before anything is written', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const family = `zztest:val-${uuidv4()}`;
+            const refused = `${family}:ii:read`;
+            const seen: string[] = [];
+            permService.registerUserAppGrantValidator({
+                matches: (p) => p.startsWith(`${family}:`),
+                validate: ({ actor: a, permission }) => {
+                    seen.push(`${a.user?.uuid} ${permission}`);
+                    if (permission === refused)
+                        throw Object.assign(new Error('no'), {
+                            statusCode: 403,
+                        });
+                },
+            });
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                await expect(
+                    runWithContext({ actor }, () =>
+                        permService.assertUserAppPermissionWritable(
+                            actor,
+                            refused,
+                        ),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                await expect(
+                    runWithContext({ actor }, () =>
+                        permService.grantUserAppPermission(
+                            actor,
+                            app.uid,
+                            refused,
+                        ),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                expect(
+                    emit.mock.calls.some(([key]) => key === 'permission.granted'),
+                ).toBe(false);
+            } finally {
+                emit.mockRestore();
+            }
+            expect(
+                await server.stores.permission.hasUserAppPerm(
+                    user.id,
+                    app.id,
+                    refused,
+                ),
+            ).toBe(false);
+
+            const allowed = `${family}:ii:write`;
+            const other = `zztest:val-${uuidv4()}:ii:read`;
+            for (const p of [allowed, other]) {
+                await runWithContext({ actor }, () =>
+                    permService.grantUserAppPermission(actor, app.uid, p),
+                );
+            }
+            expect(seen).toEqual([
+                `${user.uuid} ${refused}`,
+                `${user.uuid} ${refused}`,
+                `${user.uuid} ${allowed}`,
+            ]);
+        });
+
         it('lets the user`s own grant clear a narrower `via`, and never the reverse', async () => {
             const { user, actor } = await makeUserActor();
             const app = await makeApp(user.id);
