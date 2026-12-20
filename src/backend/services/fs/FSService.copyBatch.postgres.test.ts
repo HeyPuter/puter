@@ -26,10 +26,10 @@ import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 
-// A copy writes a level's rows without parent_id and sets it with one
-// UPDATE ... FROM, which only Postgres runs; SQLite also declares no foreign
-// key on parent_id. Runs against a real server with PUTER_TEST_POSTGRES_URL
-// set, such as postgres://postgres:puter@127.0.0.1:5434/postgres.
+// A copy writes its rows without parent_id and sets it with one UPDATE ...
+// FROM. SQLite runs the same statement but declares no foreign key on
+// parent_id, so only Postgres checks it. Runs against a real server with
+// PUTER_TEST_POSTGRES_URL set, such as postgres://postgres:puter@127.0.0.1:5434/postgres.
 
 const POSTGRES_URL = process.env.PUTER_TEST_POSTGRES_URL;
 const POSTGRES_MIGRATIONS = fileURLToPath(

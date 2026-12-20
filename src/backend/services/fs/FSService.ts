@@ -414,12 +414,12 @@ const heldFromSession = (
     };
 };
 
-/** One entry a copy makes: `source` copied into `parent` as `name`. */
 /**
  * A copy's new parent: an entry, or one planned in the same copy with no `id`
  * yet.
  */
 type CopyParent = NonFileEntryInput['parent'];
+/** One entry a copy makes: `source` copied into `parent` as `name`. */
 type CopyItem = { source: FSEntry; parent: CopyParent; name: string };
 
 interface WriteTargetResolutionInput {
