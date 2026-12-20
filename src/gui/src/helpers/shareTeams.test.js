@@ -54,6 +54,16 @@ describe('teams_for_sharing', () => {
         await expect(teams_for_sharing()).resolves.toEqual([]);
     });
 
+    it('follows cursors to every page of teams', async () => {
+        const BETA = { uid: 'team-beta', name: 'Beta', handle: null };
+        const list = vi.fn(async ({ cursor } = {}) => (cursor === 'c1'
+            ? { items: [BETA] }
+            : { items: [ACME], cursor: 'c1' }));
+        globalThis.puter = { teams: { list } };
+        await expect(teams_for_sharing()).resolves.toEqual([ACME, BETA]);
+        expect(list).toHaveBeenLastCalledWith({ limit: 200, cursor: 'c1' });
+    });
+
     it('offers nothing when the user has no team', async () => {
         globalThis.puter = { teams: { list: vi.fn(async () => []) } };
         await expect(teams_for_sharing()).resolves.toEqual([]);

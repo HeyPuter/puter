@@ -32,6 +32,25 @@ export const list_items = (result) => {
 };
 
 /**
+ * Every team the signed-in user is on, following cursors. An older SDK
+ * answers one array with all of them.
+ *
+ * @returns {Promise<Team[]>}
+ */
+export const all_teams = async () => {
+    const limit = 200;
+    let result = await puter.teams.list({ limit });
+    if ( Array.isArray(result) ) return result;
+    const teams = list_items(result);
+    // Bounded, in case a server keeps answering a cursor.
+    for ( let page = 1; result?.cursor && page < 50; page++ ) {
+        result = await puter.teams.list({ limit, cursor: result.cursor });
+        teams.push(...list_items(result));
+    }
+    return /** @type {Team[]} */ (teams);
+};
+
+/**
  * The teams the signed-in user can share with, or none.
  *
  * Offers nothing unless `gui_params.teams_ui` is on, so the API can ship
@@ -44,7 +63,7 @@ export const list_items = (result) => {
 export const teams_for_sharing = async () => {
     if ( ! window.teams_ui ) return [];
     try {
-        return list_items(await puter.teams.list());
+        return await all_teams();
     } catch (e) {
         return [];
     }

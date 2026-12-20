@@ -641,6 +641,14 @@ describe('UIPermissionDialog team pick description', () => {
         expect(await get_permission_description(PICK)).toBeNull();
     });
 
+    it('finds a managed team on a later page', async () => {
+        stubTeams(async ({ cursor } = {}) => (cursor
+            ? { items: [{ uid: B, name: 'Sales', role: 'owner' }] }
+            : { items: [{ uid: A, name: 'R&D', role: 'member' }], cursor: 'c1' }));
+        const d = await get_permission_description(PICK);
+        expect(d.permission).toBe(`team-members:${B}:manage`);
+    });
+
     it('names the one team the user manages and grants it in place of the pick', async () => {
         stubTeams(async () => ({ items: [
             { uid: A, name: 'R&D', role: 'admin' },
