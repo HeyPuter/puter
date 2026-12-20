@@ -91,6 +91,8 @@ export function toSubteam (row) {
         version: /** @type {number} */ (row.version),
         createdAt: /** @type {number} */ (row.createdAt),
         updatedAt: /** @type {number} */ (row.updatedAt),
+        // Listed by member, in a session.
+        ...(row.memberRole !== undefined ? { memberRole: /** @type {'admin' | null} */ (row.memberRole) } : {}),
     };
 }
 
@@ -106,6 +108,21 @@ export function toSubteamMember (row) {
         // Managers only.
         ...(typeof row.disabled === 'boolean' ? { disabled: row.disabled } : {}),
         ...(typeof row.passwordPending === 'boolean' ? { passwordPending: row.passwordPending } : {}),
+        // Sessions only.
+        ...(row.role !== undefined ? { role: /** @type {'admin' | null} */ (row.role) } : {}),
+    };
+}
+
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {import('../types.js').TeamSubteamCandidate}
+ */
+export function toSubteamCandidate (row) {
+    return {
+        uuid: /** @type {string} */ (row.uuid),
+        username: /** @type {string} */ (row.username),
+        role: /** @type {import('../types.js').TeamMemberRole} */ (row.role),
+        inSubteam: row.inSubteam === true,
     };
 }
 

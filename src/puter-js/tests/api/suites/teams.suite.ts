@@ -435,6 +435,40 @@ export default suite('teams', needsTeams({
         t.assert.equal(((await teams.listPolicies(team.uid)) as unknown[]).length, 0);
     },
 
+    'a subteam admin role is set and the subteam\'s candidates are listed': async (t) => {
+        const team = await makeTeam(t, 'subadmin');
+        const username = `tsa${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; uuid: string }>;
+        const { uuid } = members.find((m) => m.username === username)!;
+        const subteam = (await t.puter.teams.createSubteam(team.uid, { name: 'Admins' })) as { uid: string };
+        const candidate = async () =>
+            ((await t.puter.teams.listSubteamCandidates(team.uid, subteam.uid, { search: username })) as Array<{
+                uuid: string; inSubteam: boolean;
+            }>).find((c) => c.uuid === uuid);
+
+        t.assert.equal((await candidate())?.inSubteam, false);
+        await t.puter.teams.addSubteamMember(team.uid, subteam.uid, uuid);
+        t.assert.equal((await candidate())?.inSubteam, true);
+        t.assert.deepEqual(
+            await t.puter.teams.setSubteamMemberRole(team.uid, subteam.uid, uuid, 'admin'),
+            { userUuid: uuid, role: 'admin' },
+        );
+        const row = ((await t.puter.teams.listSubteamMembers(team.uid, subteam.uid)) as Array<{ uuid: string; role?: string | null }>)
+            .find((m) => m.uuid === uuid);
+        t.assert.equal(row?.role, 'admin');
+        await t.puter.teams.setSubteamMemberRole(team.uid, subteam.uid, uuid, null);
+    },
+
+    'a subteam role for an account outside the subteam rejects': async (t) => {
+        const team = await makeTeam(t, 'subrole');
+        const subteam = (await t.puter.teams.createSubteam(team.uid, { name: 'Empty' })) as { uid: string };
+        await t.assert.rejects(
+            () => t.puter.teams.setSubteamMemberRole(team.uid, subteam.uid, 'not-a-member', 'admin'),
+            'an account outside the subteam should reject',
+        );
+    },
+
     'a policy with an unknown setting rejects': async (t) => {
         const team = await makeTeam(t, 'badpolicy');
         await t.assert.rejects(

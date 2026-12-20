@@ -181,6 +181,8 @@
  * @property {string | null} username The account's username. `null` for the team, roles and subteams.
  * @property {Partial<TeamPolicy>} policy Only the keys that are set.
  * @property {number | null} updatedAt When it last changed, in milliseconds. `null` once cleared.
+ * @property {boolean} [setByOwner] An account's settings: whether the team's owner set them last.
+ * @property {boolean} [locked] An admin's settings the owner set: only the owner changes them.
  */
 
 /**
@@ -208,7 +210,11 @@
 /**
  * A subteam's settings, from `Teams.getSubteamPolicy()`, with the apps they name.
  *
- * @typedef {TeamPolicyLayer & { apps: TeamPolicyApp[] }} TeamSubteamPolicy
+ * @typedef {TeamPolicyLayer & {
+ *     apps: TeamPolicyApp[],
+ *     setBySubteamAdmin?: boolean,
+ *     teamAllows?: TeamPolicy,
+ * }} TeamSubteamPolicy
  */
 
 /**
@@ -221,6 +227,7 @@
  * @property {'team' | 'directory'} managedBy `directory` for one the team's directory sync made: its name and
  * members change there, and only its description and settings can change through `puter.teams`.
  * @property {string | null} description
+ * @property {'admin' | null} [memberRole] Listed for an account, in a session: what that account is in the subteam.
  * @property {string | null} [externalId] The identity provider's id for the group. Sent to the team's owner and admins, in their own session, only.
  * @property {number} memberCount How many accounts it holds, of those the caller can see.
  * @property {number} version Goes up with every change to the subteam, its members included.
@@ -254,6 +261,25 @@
  * @property {number} addedAt When it was added to the subteam, in epoch milliseconds.
  * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins, in their own session, only.
  * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins, in their own session, only.
+ * @property {'admin' | null} [role] What the account is in the subteam. Sent in a session only.
+ */
+
+/**
+ * An account of the team, for picking a subteam's members.
+ *
+ * @typedef {Object} TeamSubteamCandidate
+ * @property {string} uuid
+ * @property {string} username
+ * @property {TeamMemberRole} role What the account is in the team.
+ * @property {boolean} inSubteam Whether it is already in the subteam.
+ */
+
+/**
+ * What `Teams.setSubteamMemberRole()` set.
+ *
+ * @typedef {Object} TeamSubteamMemberRoleResult
+ * @property {string} userUuid
+ * @property {'admin' | null} role
  */
 
 /**
