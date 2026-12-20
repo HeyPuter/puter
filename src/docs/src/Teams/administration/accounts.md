@@ -8,7 +8,7 @@ The routes that create a team, change its settings, and manage the accounts in i
 
 <div class="info">The Teams API is in beta. Routes, fields and limits may change between releases.</div>
 
-An account is a Puter account that the team creates and its owner pays for, called a seat. A seat belongs to the team's organization, and its owner and admins can disable, restore or delete it. People who joined the team with their own account are members too, but the team can't disable or delete their accounts. Accounts are addressed by `username` in these routes. The `uuid` in the member list is the stable id the group, policy and directory routes take.
+An account is a Puter account that the team creates and its owner pays for, called a seat. A seat belongs to the team's organization, and its owner and admins can disable, restore or delete it. Members whose accounts the team didn't create, such as the owner, are members too, but the team can't disable or delete their accounts. Accounts are addressed by `username` in these routes. The `uuid` in the member list is the stable id the group, policy and directory routes take.
 
 ## Teams
 
@@ -75,6 +75,8 @@ Turning `require_2fa` on takes effect on the next request of each affected accou
 `used` counts the team's accounts, disabled ones included. `limit` is the most the team may have, or `null` if it couldn't be read. The seat limit normally follows the owner's plan, unless the team has a fixed limit, and each seat's plan is decided separately. Nothing in the API sets either one, or reads the plan of a single account. See [Teams in Rate limits and quotas](/rate-limits-and-quotas/#teams) for the limits and the plans.
 
 When the limit is reached, creating an account fails with `409` `seat_limit_reached` and `limit` in the body. Lowering a limit disables no one. The newest seats over it lose their allowance until there is room.
+
+Each account on the team uses one seat, that is, one licence. The seat limit is the number of licences. Puter staff can set a team's limit and raise it.
 
 Per account, [List accounts](#list-accounts) shows its state: `disabled` and `password_pending`.
 

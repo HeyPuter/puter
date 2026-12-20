@@ -8,7 +8,7 @@ platforms: [websites, apps, nodejs, workers]
 
 The Teams API lets your app interact with the Puter Teams feature.
 
-Puter Teams lets an organization bring its members together. Any user can create a team and invite members. Each member keeps their own Puter account, but belongs to the team, so the owner can manage them and cover their paid plan in one place.
+Puter Teams lets an organization bring its members together. Any user can create a team. A team's accounts are created in it, by its owner or an admin, by a person's first single sign-on from one of the team's email domains, or by the organization's identity provider through SCIM. An existing account can't be invited into a team. The owner can manage the team's accounts and cover their paid plan in one place.
 
 With this API, your app can get the team the user currently belongs to, list the members of that team and their roles, see the subteams the user is in, and keep a small object of its own for the team. To use the Teams API, the team owner or an admin must enable the directory setting in the [Teams dashboard](https://puter.com/#teams).
 
