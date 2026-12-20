@@ -205,6 +205,32 @@ const entryAt = (user: TestUser, path: string) =>
         skipCache: true,
     });
 
+/** Every entry below `path`, each by its path relative to `path`, sorted. */
+const treeUnder = async (user: TestUser, path: string): Promise<string[]> =>
+    (await entriesUnder(user, path)).map((entry) => entry.relative).sort();
+
+const entriesUnder = async (user: TestUser, path: string) => {
+    const root = (await entryAt(user, path))!;
+    const found: Array<{ entry: FSEntry; parent: FSEntry; relative: string }> =
+        [];
+    let level = [root];
+    while (level.length > 0) {
+        const children = await server.stores.fsEntry.listChildrenOfParents(
+            level,
+            { limit: 1000 },
+        );
+        for (const entry of children) {
+            found.push({
+                entry,
+                parent: level.find((dir) => dir.uuid === entry.parentUid)!,
+                relative: entry.path.slice(root.path.length),
+            });
+        }
+        level = children.filter((entry) => entry.isDir);
+    }
+    return found;
+};
+
 const makeFolderPair = async (user: TestUser, name: string) => {
     const base = await fs.mkdir(user.userId, {
         path: `${user.home}/Documents/${name}`,
@@ -6605,25 +6631,6 @@ describe('FSService copies racing onto one destination', () => {
         }
     };
 
-    const treeUnder = async (path: string): Promise<string[]> => {
-        const root = (await entryAt(user, path))!;
-        const found: string[] = [];
-        let level = [root];
-        while (level.length > 0) {
-            const children = await server.stores.fsEntry.listChildrenOfParents(
-                level,
-                { limit: 1000 },
-            );
-            found.push(
-                ...children.map((entry) =>
-                    entry.path.slice(root.path.length),
-                ),
-            );
-            level = children.filter((entry) => entry.isDir);
-        }
-        return found.sort();
-    };
-
     it('runs two overwriting directory copies one after the other', async () => {
         await seedTree('race-src', 'new');
         await seedTree('race-dst/race-src', 'old');
@@ -6640,13 +6647,13 @@ describe('FSService copies racing onto one destination', () => {
         // Hold the first copy after it removed the old tree, where a second
         // one would find no destination and start writing its own.
         const store = server.stores.fsEntry;
-        const insert = store.createNonFileEntry.bind(store);
+        const insert = store.createNonFileEntries.bind(store);
         let reached = () => {};
         let release = () => {};
         const held = new Promise<void>((resolve) => (reached = resolve));
         const gate = new Promise<void>((resolve) => (release = resolve));
         const spy = vi
-            .spyOn(store, 'createNonFileEntry')
+            .spyOn(store, 'createNonFileEntries')
             .mockImplementation(async (...args: Parameters<typeof insert>) => {
                 if (spy.mock.calls.length === 1) {
                     reached();
@@ -6673,8 +6680,8 @@ describe('FSService copies racing onto one destination', () => {
             'fulfilled',
             'fulfilled',
         ]);
-        expect(await treeUnder('/Documents/race-dst/race-src')).toEqual(
-            await treeUnder('/Documents/race-src'),
+        expect(await treeUnder(user, '/Documents/race-dst/race-src')).toEqual(
+            await treeUnder(user, '/Documents/race-src'),
         );
         const leaf = await entryAt(
             user,
@@ -6743,13 +6750,13 @@ describe('FSService copies racing onto one destination', () => {
         const source = (await entryAt(user, '/Documents/gone-src'))!;
         const destinationParent = (await entryAt(user, '/Desktop'))!;
         const store = server.stores.fsEntry;
-        const insert = store.createNonFileEntry.bind(store);
+        const insert = store.createNonFileEntries.bind(store);
         let calls = 0;
         const spy = vi
-            .spyOn(store, 'createNonFileEntry')
+            .spyOn(store, 'createNonFileEntries')
             .mockImplementation(async (...args: Parameters<typeof insert>) => {
                 calls += 1;
-                // The first row is the copy's own root.
+                // The first call writes the copy's own root.
                 if (calls === 1) return insert(...args);
                 throw Object.assign(
                     new Error('Cannot add or update a child row'),
@@ -6767,6 +6774,126 @@ describe('FSService copies racing onto one destination', () => {
         }
         expect(refused.statusCode).toBe(409);
         expect(refused.legacyCode).toBe('conflict');
+    });
+});
+
+describe('FSService copy of a deep tree', () => {
+    const DEPTH = 100;
+    let user: TestUser;
+    let source: FSEntry;
+    beforeAll(async () => {
+        user = await makeUser();
+        const levels = Array.from({ length: DEPTH }, (_, i) => `d${i}`);
+        const root = `${user.home}/Documents/deep-src`;
+        await fs.mkdir(user.userId, {
+            path: `${root}/${levels.join('/')}`,
+            createMissingParents: true,
+        });
+        // A file at every level, the shape that costs most per level.
+        await Promise.all(
+            Array.from({ length: DEPTH + 1 }, async (_, depth) => {
+                const dir = [root, ...levels.slice(0, depth)].join('/');
+                await writeFile(
+                    user,
+                    `${dir}/f${depth}.txt`,
+                    `content ${depth}`,
+                );
+                if ([0, 1, 50, DEPTH].includes(depth)) {
+                    await fs.mkdir(user.userId, {
+                        path: `${dir}/side${depth}`,
+                    });
+                }
+            }),
+        );
+        await server.stores.fsEntry.createNonFileEntry({
+            parent: (await entryAt(
+                user,
+                `/Documents/deep-src/${levels.slice(0, 50).join('/')}`,
+            ))!,
+            name: 'link',
+            kind: 'symlink',
+            symlinkPath: `${root}/f0.txt`,
+        });
+        source = (await entryAt(user, '/Documents/deep-src'))!;
+    });
+
+    it('copies every level, with the files, folders and links beside them', async () => {
+        const destinationParent = (await entryAt(user, '/Desktop'))!;
+        await fs.copy(user.userId, { source, destinationParent });
+
+        expect(await treeUnder(user, '/Desktop/deep-src')).toEqual(
+            await treeUnder(user, '/Documents/deep-src'),
+        );
+        for (const { entry, parent } of await entriesUnder(
+            user,
+            '/Desktop/deep-src',
+        )) {
+            expect(entry.parentId).toBe(parent.id);
+        }
+        const deepest = await entryAt(
+            user,
+            `/Desktop/deep-src/${Array.from({ length: DEPTH }, (_, i) => `d${i}`).join('/')}/f${DEPTH}.txt`,
+        );
+        expect(await readBack(deepest!)).toBe(`content ${DEPTH}`);
+    });
+
+    it('writes the folders and files in a few statements, not one per level', async () => {
+        const destinationParent = (await entryAt(user, '/Documents'))!;
+        const { db } = server.clients;
+        const write = vi.spyOn(db, 'write');
+        const batchWrite = vi.spyOn(db, 'batchWrite');
+        try {
+            await fs.copy(user.userId, {
+                source,
+                destinationParent,
+                newName: 'deep-copy',
+            });
+            const inserts = [
+                ...write.mock.calls.map(([statement]) => statement),
+                ...batchWrite.mock.calls.flatMap(([entries]) =>
+                    entries.map((e) => e.statement),
+                ),
+            ].filter((statement) => /INSERT INTO fsentries/.test(statement));
+            // The root, then the rows and the files together.
+            expect(inserts.length).toBeLessThan(10);
+        } finally {
+            write.mockRestore();
+            batchWrite.mockRestore();
+        }
+        expect(await treeUnder(user, '/Documents/deep-copy')).toEqual(
+            await treeUnder(user, '/Documents/deep-src'),
+        );
+    });
+
+    it('refuses a copy whose descendants would pass the path cap', async () => {
+        const deep = `${user.home}/Documents/${Array.from({ length: 19 }, (_, i) => `${i}`.padEnd(200, 'p')).join('/')}`;
+        await fs.mkdir(user.userId, {
+            path: deep,
+            createMissingParents: true,
+        });
+        const destinationParent = (await server.stores.fsEntry.getEntryByPath(
+            deep,
+        ))!;
+        const room = 4096 - destinationParent.path.length;
+        expect(room).toBeGreaterThan(20);
+        await fs.mkdir(user.userId, {
+            path: `${user.home}/Documents/cap-src/${'n'.repeat(room)}`,
+            createMissingParents: true,
+        });
+        const capSource = (await entryAt(user, '/Documents/cap-src'))!;
+
+        const refused = await caught(() =>
+            fs.copy(user.userId, { source: capSource, destinationParent }),
+        );
+
+        expect(refused.statusCode).toBe(400);
+        // Only the source's own entry has that name.
+        expect(
+            await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE name = ? AND user_id = ?',
+                ['n'.repeat(room), user.userId],
+            ),
+        ).toHaveLength(1);
     });
 });
 
@@ -6902,6 +7029,51 @@ describe('FSService copy event dispatch', () => {
                 dispatched[0].ancestors.some((a) => a.uid === destination.uid),
             ).toBe(true);
         } finally {
+            restore();
+        }
+    });
+
+    it('leaves no rows and publishes nothing from a batch that fails to write', async () => {
+        await eventsFs.mkdir(user.userId, {
+            path: `${user.home}/Documents/cpfail/sub/deeper`,
+            createMissingParents: true,
+        });
+        await eventsWriteFile(`${user.home}/Documents/cpfail/sub/c.txt`, 'c');
+        const source = (await eventsEntryAt('/Documents/cpfail'))!;
+        const destination = (await eventsEntryAt('/Desktop'))!;
+        const { db } = eventsServer.clients;
+        const realBatchWrite = db.batchWrite.bind(db);
+        // The batch's statements run, then one fails inside the same
+        // transaction.
+        const batchWrite = vi
+            .spyOn(db, 'batchWrite')
+            .mockImplementationOnce((entries) =>
+                realBatchWrite([
+                    ...entries,
+                    { statement: 'INSERT INTO no_such_table VALUES (1)', values: [] },
+                ]),
+            );
+
+        const { dispatched, restore } = captureDispatches();
+        try {
+            await expect(
+                eventsFs.copy(user.userId, {
+                    source,
+                    destinationParent: destination,
+                    overwrite: false,
+                }),
+            ).rejects.toThrow(/no_such_table/);
+            expect(batchWrite).toHaveBeenCalled();
+            const root = (await eventsEntryAt('/Desktop/cpfail'))!;
+            expect(
+                await db.pread('SELECT id FROM fsentries WHERE parent_uid = ?', [
+                    root.uuid,
+                ]),
+            ).toEqual([]);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(dispatched.map((d) => d.path)).toEqual([root.path]);
+        } finally {
+            batchWrite.mockRestore();
             restore();
         }
     });
@@ -9436,7 +9608,7 @@ describe('FSService subtree paging', () => {
         expect(await readBack(leaf)).toBe('f');
     });
 
-    it('copies each level of files as one insert', async () => {
+    it('copies the files of every level as one insert', async () => {
         const { root } = await makeTree('level-cp');
         const destination = (await entryAt(user, '/Desktop'))!;
         const inserts = vi.spyOn(server.stores.fsEntry, 'batchCreateEntries');
@@ -9447,8 +9619,8 @@ describe('FSService subtree paging', () => {
                 destinationParent: destination,
                 newName: 'level-cp-copy',
             });
-            // Files sit at three depths: one insert each, not one per file.
-            expect(inserts).toHaveBeenCalledTimes(3);
+            // Files sit at three depths: one insert, not one per depth or file.
+            expect(inserts).toHaveBeenCalledTimes(1);
             expect(objects).toHaveBeenCalledTimes(6);
         } finally {
             inserts.mockRestore();

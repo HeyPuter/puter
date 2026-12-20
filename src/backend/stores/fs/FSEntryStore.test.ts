@@ -1818,6 +1818,86 @@ describe('FSEntryStore entry creation', () => {
     });
 });
 
+describe('FSEntryStore.createNonFileEntries', () => {
+    it('creates a chain whose parents are earlier inputs with no id yet', async () => {
+        const user = await makeUser();
+        const home = (await store.getEntryByPath(user.home))!;
+        const a = { uuid: uuidv4(), path: `${user.home}/a`, userId: user.userId };
+        const b = { uuid: uuidv4(), path: `${user.home}/a/b`, userId: user.userId };
+
+        const created = await store.createNonFileEntries([
+            { uuid: a.uuid, parent: home, name: 'a', kind: 'directory' },
+            { uuid: b.uuid, parent: a, name: 'b', kind: 'directory' },
+            { parent: b, name: 'link', kind: 'shortcut', shortcutTo: home.id },
+            { parent: a, name: 'empty.txt', kind: 'empty-file' },
+        ]);
+
+        expect(created.map((entry) => entry.path)).toEqual([
+            `${user.home}/a`,
+            `${user.home}/a/b`,
+            `${user.home}/a/b/link`,
+            `${user.home}/a/empty.txt`,
+        ]);
+        const [madeA, madeB, link, empty] = created;
+        expect(madeA!.parentId).toBe(home.id);
+        expect(madeB!.parentId).toBe(madeA!.id);
+        expect(link).toMatchObject({ parentId: madeB!.id, isShortcut: true });
+        expect(empty).toMatchObject({ parentId: madeA!.id, isDir: false });
+        const stored = await store.getEntriesByUuidsFromPrimary([
+            link!.uuid,
+        ]);
+        expect(stored[0]!.parentId).toBe(madeB!.id);
+        const cached = await server.clients.redis.get(
+            `prodfsv2:fsentry:path:any:${user.home}/a/b/link`,
+        );
+        expect(JSON.parse(cached!)).toMatchObject({
+            uuid: link!.uuid,
+            parentId: madeB!.id,
+        });
+    });
+
+    it('refuses an input whose parent is neither stored nor in the batch', async () => {
+        const user = await makeUser();
+        const home = (await store.getEntryByPath(user.home))!;
+        const nowhere = {
+            uuid: uuidv4(),
+            path: `${user.home}/nowhere`,
+            userId: user.userId,
+        };
+
+        const refused = await caught(() =>
+            store.createNonFileEntries([
+                { parent: home, name: 'kept-out', kind: 'directory' },
+                { parent: nowhere, name: 'orphan', kind: 'directory' },
+            ]),
+        );
+
+        expect(refused.statusCode).toBe(500);
+        expect(await store.getEntryByPath(`${user.home}/kept-out`)).toBeNull();
+        expect(
+            await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE name = ? AND user_id = ?',
+                ['orphan', user.userId],
+            ),
+        ).toEqual([]);
+    });
+
+    it('refuses a child past the path cap and writes none of the batch', async () => {
+        const user = await makeUser();
+        const home = (await store.getEntryByPath(user.home))!;
+
+        const refused = await caught(() =>
+            store.createNonFileEntries([
+                { parent: home, name: 'kept-out', kind: 'directory' },
+                { parent: home, name: 'x'.repeat(4096), kind: 'directory' },
+            ]),
+        );
+
+        expect(refused.statusCode).toBe(400);
+        expect(await store.getEntryByPath(`${user.home}/kept-out`)).toBeNull();
+    });
+});
+
 describe('FSEntryStore timestamps and updates', () => {
     it('touches only the requested timestamps, and all three by default', async () => {
         const user = await makeUser();

@@ -56,6 +56,7 @@ import {
     AncestorChain,
     FSEntry,
     FSEntryCreateInput,
+    NonFileEntryInput,
     FSEntrySubdomain,
     PendingUploadCreateInput,
     PendingUploadSession,
@@ -2982,131 +2983,166 @@ export class FSEntryStore extends PuterStore {
      * The row belongs to whoever owns `parent`, not to whoever created it, so a
      * shared subtree keeps one owner throughout.
      */
-    async createNonFileEntry(input: {
-        parent: FSEntry;
-        name: string;
-        kind: 'directory' | 'shortcut' | 'symlink' | 'empty-file';
-        shortcutTo?: number | null;
-        symlinkPath?: string | null;
-        associatedAppId?: number | null;
-        metadata?: string | null;
-        immutable?: boolean;
-        isPublic?: boolean | null;
-        thumbnail?: string | null;
-    }): Promise<FSEntry> {
-        const uuid = uuidv4();
+    async createNonFileEntry(input: NonFileEntryInput): Promise<FSEntry> {
+        const [entry] = await this.createNonFileEntries([input]);
+        return entry!;
+    }
+
+    /**
+     * Create directories, links and empty files, in input order. An input whose
+     * parent has no `id` yet, being another input, is written with no
+     * `parent_id`, and one UPDATE in the same transaction sets it from
+     * `parent_uid`, so a whole tree costs a few statements instead of one round
+     * trip per level.
+     */
+    async createNonFileEntries(
+        inputs: NonFileEntryInput[],
+    ): Promise<FSEntry[]> {
+        if (inputs.length === 0) return [];
+        const { db } = this.clients;
         const now = Math.floor(Date.now() / 1000);
-        const parentPath = this.#normalizePath(input.parent.path);
-        const path =
-            parentPath === '/'
-                ? `/${input.name}`
-                : `${parentPath}/${input.name}`;
+        const rows = inputs.map((input): FSEntryRow => {
+            const parentPath = this.#normalizePath(input.parent.path);
+            return {
+                id: 0,
+                uuid: input.uuid ?? uuidv4(),
+                user_id: input.parent.userId,
+                parent_id: input.parent.id ?? null,
+                parent_uid: input.parent.uuid,
+                name: input.name,
+                path: assertPathLength(
+                    parentPath === '/'
+                        ? `/${input.name}`
+                        : `${parentPath}/${input.name}`,
+                ),
+                is_dir: db.booleanValue(input.kind === 'directory'),
+                is_shortcut: db.booleanValue(input.kind === 'shortcut'),
+                shortcut_to: input.shortcutTo ?? null,
+                is_symlink: db.booleanValue(input.kind === 'symlink'),
+                symlink_path: input.symlinkPath ?? null,
+                associated_app_id: input.associatedAppId ?? null,
+                metadata: input.metadata ?? null,
+                thumbnail: input.thumbnail ?? null,
+                immutable: db.booleanValue(Boolean(input.immutable)),
+                is_public:
+                    input.isPublic === undefined || input.isPublic === null
+                        ? null
+                        : db.booleanValue(input.isPublic),
+                created: now,
+                modified: now,
+                accessed: now,
+                size: 0,
+                bucket: null,
+                bucket_region: null,
+                public_token: null,
+                file_request_token: null,
+                layout: null,
+                sort_by: null,
+                sort_order: null,
+                subdomains_agg: null,
+            } as unknown as FSEntryRow;
+        });
 
-        const isDir = this.clients.db.booleanValue(input.kind === 'directory');
-        const isShortcut = this.clients.db.booleanValue(
-            input.kind === 'shortcut',
+        const insert = (batch: FSEntryRow[]) => ({
+            statement: `INSERT INTO fsentries (
+                uuid, user_id, parent_id, parent_uid, name, path, is_dir,
+                is_shortcut, shortcut_to, is_symlink, symlink_path,
+                associated_app_id, metadata, thumbnail, immutable, is_public,
+                created, modified, accessed, size
+            ) VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+            values: batch.flatMap((row) => [
+                row.uuid,
+                row.user_id,
+                row.parent_id,
+                row.parent_uid,
+                row.name,
+                row.path,
+                row.is_dir,
+                row.is_shortcut,
+                row.shortcut_to,
+                row.is_symlink,
+                row.symlink_path,
+                row.associated_app_id,
+                row.metadata,
+                row.thumbnail,
+                row.immutable,
+                row.is_public,
+                row.created,
+                row.modified,
+                row.accessed,
+                row.size,
+            ]),
+        });
+
+        const [only] = rows;
+        if (rows.length === 1 && only!.parent_id !== null) {
+            const { statement, values } = insert(rows);
+            const written = await db.write(statement, values);
+            // The insert supplied every column; the rest take their schema
+            // default and a row this new has no subdomains. Reading it back
+            // would only return what we just sent, at the price of a primary
+            // round trip on a path app launches wait for.
+            const insertId = Number(written.insertId);
+            const entry = this.#mapFSEntryRow(
+                insertId
+                    ? { ...only!, id: insertId }
+                    : await this.#readCreatedEntryRow(only!.uuid),
+            );
+            await this.#writeEntryToCache(entry);
+            return [entry];
+        }
+
+        const unparented = rows
+            .filter((row) => row.parent_id === null)
+            .map((row) => row.uuid);
+        // The UPDATE below finds a parent only among this batch's rows.
+        const earlier = new Set<string>();
+        for (const row of rows) {
+            if (row.parent_id === null && !earlier.has(row.parent_uid!)) {
+                throw new HttpError(
+                    500,
+                    'A new entry names a parent that does not exist',
+                    { legacyCode: 'internal_error' },
+                );
+            }
+            earlier.add(row.uuid);
+        }
+        const statements = [
+            ...chunk(rows, BULK_QUERY_CHUNK_SIZE).map(insert),
+            ...chunk(unparented, BULK_QUERY_CHUNK_SIZE).map((uuids) => ({
+                statement: db.case({
+                    mysql: `UPDATE fsentries AS c JOIN fsentries AS p ON p.uuid = c.parent_uid
+                        SET c.parent_id = p.id
+                        WHERE c.uuid IN (${uuids.map(() => '?').join(', ')})`,
+                    otherwise: `UPDATE fsentries AS c SET parent_id = p.id
+                        FROM fsentries AS p
+                        WHERE p.uuid = c.parent_uid
+                          AND c.uuid IN (${uuids.map(() => '?').join(', ')})`,
+                }),
+                values: uuids,
+            })),
+        ];
+        if (statements.length === 1) {
+            await db.write(statements[0]!.statement, statements[0]!.values);
+        } else {
+            await db.batchWrite(statements);
+        }
+
+        const created = await this.getEntriesByUuidsFromPrimary(
+            rows.map((row) => row.uuid),
         );
-        const isSymlink = this.clients.db.booleanValue(
-            input.kind === 'symlink',
-        );
-
-        const isPublic =
-            input.isPublic === undefined || input.isPublic === null
-                ? null
-                : this.clients.db.booleanValue(input.isPublic);
-        const immutable = this.clients.db.booleanValue(
-            Boolean(input.immutable),
-        );
-
-        const written = await this.clients.db.write(
-            `INSERT INTO fsentries (
-                uuid,
-                user_id,
-                parent_id,
-                parent_uid,
-                name,
-                path,
-                is_dir,
-                is_shortcut,
-                shortcut_to,
-                is_symlink,
-                symlink_path,
-                associated_app_id,
-                metadata,
-                thumbnail,
-                immutable,
-                is_public,
-                created,
-                modified,
-                accessed,
-                size
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                uuid,
-                input.parent.userId,
-                input.parent.id,
-                input.parent.uuid,
-                input.name,
-                path,
-                isDir,
-                isShortcut,
-                input.shortcutTo ?? null,
-                isSymlink,
-                input.symlinkPath ?? null,
-                input.associatedAppId ?? null,
-                input.metadata ?? null,
-                input.thumbnail ?? null,
-                immutable,
-                isPublic,
-                now,
-                now,
-                now,
-                0,
-            ],
-        );
-
-        // The insert supplied every column; the rest take their schema default
-        // and a row this new has no subdomains. Reading it back would only
-        // return what we just sent, at the price of a primary round trip on a
-        // path app launches wait for.
-        const insertId = Number(written.insertId);
-        const row: FSEntryRow = insertId
-            ? ({
-                  id: insertId,
-                  uuid,
-                  user_id: input.parent.userId,
-                  parent_id: input.parent.id,
-                  parent_uid: input.parent.uuid,
-                  name: input.name,
-                  path,
-                  is_dir: isDir,
-                  is_shortcut: isShortcut,
-                  shortcut_to: input.shortcutTo ?? null,
-                  is_symlink: isSymlink,
-                  symlink_path: input.symlinkPath ?? null,
-                  associated_app_id: input.associatedAppId ?? null,
-                  metadata: input.metadata ?? null,
-                  thumbnail: input.thumbnail ?? null,
-                  immutable,
-                  is_public: isPublic,
-                  created: now,
-                  modified: now,
-                  accessed: now,
-                  size: 0,
-                  bucket: null,
-                  bucket_region: null,
-                  public_token: null,
-                  file_request_token: null,
-                  layout: null,
-                  sort_by: null,
-                  sort_order: null,
-                  subdomains_agg: null,
-              } as unknown as FSEntryRow)
-            : await this.#readCreatedEntryRow(uuid);
-
-        const entry = this.#mapFSEntryRow(row);
-        await this.#writeEntryToCache(entry);
-        return entry;
+        const byUuid = new Map(created.map((entry) => [entry.uuid, entry]));
+        const entries = rows.map((row) => {
+            const entry = byUuid.get(row.uuid);
+            if (!entry) {
+                throw new HttpError(500, 'Failed to read created entry', {
+                    legacyCode: 'internal_error',
+                });
+            }
+            return entry;
+        });
+        await this.#writeEntriesToCache(entries);
+        return entries;
     }
 
     /** Fallback for engines that report no insert id: the row we just wrote. */

@@ -101,6 +101,25 @@ export interface FSEntryCreateInput extends FSEntryWriteInput {
     replaceOnly?: boolean;
 }
 
+/**
+ * A directory, link or empty file to create. Its parent can be another input of
+ * the same call, which has no `id` yet.
+ */
+export interface NonFileEntryInput {
+    /** Made up when absent; a caller sets it to name the entry as a parent. */
+    uuid?: string;
+    parent: { id?: number; uuid: string; path: string; userId: number };
+    name: string;
+    kind: 'directory' | 'shortcut' | 'symlink' | 'empty-file';
+    shortcutTo?: number | null;
+    symlinkPath?: string | null;
+    associatedAppId?: number | null;
+    metadata?: string | null;
+    immutable?: boolean;
+    isPublic?: boolean | null;
+    thumbnail?: string | null;
+}
+
 export interface PendingUploadSession {
     id: number;
     sessionId: string;

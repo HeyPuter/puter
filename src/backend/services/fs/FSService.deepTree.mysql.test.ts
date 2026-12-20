@@ -20,7 +20,7 @@
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import { v4 as uuidv4 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
@@ -266,5 +266,86 @@ describe.skipIf(!MYSQL_PORT)('account teardown of a deep tree on MySQL', () => {
         // Account teardown finds it by owner and leaves nothing.
         await server.services.fs.removeAllForUser(user.id);
         expect(await entriesOf(user.id)).toBe(0);
+    });
+
+    it('copies a deep tree with every row linked to its parent by id', async () => {
+        const user = await deepUser();
+        const home = `/${user.username}`;
+        const fs = server.services.fs;
+        const store = server.stores.fsEntry;
+
+        const copy = await fs.copy(user.id, {
+            source: (await store.getEntryByPath(`${home}/Documents/d0`))!,
+            destinationParent: (await store.getEntryByPath(`${home}/Desktop`))!,
+        });
+
+        const rows = (await server.clients.db.pread(
+            `SELECT c.path, c.parent_uid, p.uuid AS parent_by_id
+             FROM fsentries c LEFT JOIN fsentries p ON p.id = c.parent_id
+             WHERE c.user_id = ? AND c.path LIKE ?`,
+            [user.id, `${copy.path}/%`],
+        )) as Array<{ path: string; parent_uid: string; parent_by_id: string }>;
+        // d1..d19 and the leaf.
+        expect(rows).toHaveLength(DEPTH);
+        for (const row of rows) expect(row.parent_by_id).toBe(row.parent_uid);
+    });
+
+    it('refuses the rows under a copied folder deleted mid-copy, and keeps none', async () => {
+        const user = await deepUser();
+        const home = `/${user.username}`;
+        const fs = server.services.fs;
+        const store = server.stores.fsEntry;
+        // Past one write's worth of entries, so the copy writes a later level
+        // in a second batch that names folders of the first by id.
+        const d0 = (await store.getEntryByPath(`${home}/Documents/d0`))!;
+        await store.createNonFileEntries(
+            Array.from({ length: 1000 }, (_, i) => ({
+                parent: d0,
+                name: `wide-${i}`,
+                kind: 'directory' as const,
+            })),
+        );
+        const insert = store.createNonFileEntries.bind(store);
+        const written = new Map<number, string>();
+        let deleted: string | undefined;
+        const spy = vi
+            .spyOn(store, 'createNonFileEntries')
+            .mockImplementation(async (...args: Parameters<typeof insert>) => {
+                const named = args[0].find(
+                    (input) => input.parent.id && written.has(input.parent.id),
+                );
+                if (named && !deleted) {
+                    deleted = written.get(named.parent.id!);
+                    await server.clients.db.write(
+                        'DELETE FROM fsentries WHERE uuid = ?',
+                        [deleted],
+                    );
+                }
+                const created = await insert(...args);
+                // A batch, not the copy's own root.
+                if (args[0].length > 1) {
+                    for (const entry of created) written.set(entry.id, entry.uuid);
+                }
+                return created;
+            });
+        try {
+            await expect(
+                fs.copy(user.id, {
+                    source: d0,
+                    destinationParent: (await store.getEntryByPath(
+                        `${home}/Desktop`,
+                    ))!,
+                }),
+            ).rejects.toMatchObject({ statusCode: 409 });
+        } finally {
+            spy.mockRestore();
+        }
+        expect(deleted).toBeDefined();
+        expect(
+            await server.clients.db.pread(
+                'SELECT id FROM fsentries WHERE parent_uid = ?',
+                [deleted],
+            ),
+        ).toEqual([]);
     });
 });

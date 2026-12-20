@@ -18,6 +18,12 @@ const fileBody = (path: string, overwrite = false) => ({
     fileContent: SMALL,
 });
 
+// A chain of folders with a file at every level.
+const NESTED = [
+    'nested',
+    ...Array.from({ length: 29 }, (_, i) => `d${i}`),
+].join('/');
+
 describe('fs', () => {
     let reserveToken = '';
     const home = () => `/${env.users.user.username}`;
@@ -67,6 +73,15 @@ describe('fs', () => {
             ...MUTATED.flatMap((dir) => numbered(dir, RUNS)),
         ];
         for (const path of files) await write(path);
+        await fs.mkdir(userId, {
+            path: `${bench()}/${NESTED}`,
+            createMissingParents: true,
+        });
+        const levels = NESTED.split('/');
+        for (let depth = 1; depth <= levels.length; depth++) {
+            const dir = levels.slice(0, depth).join('/');
+            await write(`${bench()}/${dir}/file.txt`);
+        }
 
         // An account whose allowance is spent, reading on the storage reserve.
         const spent = await createTestUser(env.server, {
@@ -178,6 +193,16 @@ describe('fs', () => {
                 source: `${bench()}/small.txt`,
                 destination: `${bench()}/copies`,
                 new_name: `copy-${run++}.txt`,
+            },
+        });
+    });
+
+    env.scenario('copy a folder nested 30 levels deep', async () => {
+        await env.request('/fs/copy', {
+            json: {
+                source: `${bench()}/nested`,
+                destination: `${bench()}/copies`,
+                new_name: `nested-${run++}`,
             },
         });
     });

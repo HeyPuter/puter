@@ -45,6 +45,7 @@ import {
     FSEntryCreateInput,
     FSEntryWriteInput,
     hasNoBackingS3Object,
+    NonFileEntryInput,
     PendingUploadCreateInput,
     PendingUploadSession,
 } from '../../stores/fs/FSEntry.js';
@@ -63,7 +64,6 @@ import type {
 } from '../../stores/fs/s3Types.js';
 import {
     isPurgeRoot,
-    type FSEntryStore,
     writeTargetChanged,
 } from '../../stores/fs/FSEntryStore.js';
 import type { puterStores } from '../../stores/index.js';
@@ -128,8 +128,10 @@ const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 const DEFAULT_SIGNED_UPLOAD_EXPIRY_SECONDS = 60 * 15;
 /** Events-API dispatches one batch of changes runs at once. */
 const EVENT_DISPATCH_CONCURRENCY = 8;
-/** Inserts and S3 copies one page of a copy runs at once. */
+/** S3 copies a copy runs at once. */
 const COPY_CONCURRENCY = 8;
+// Entries a copy writes in one go.
+const COPY_ENTRIES_PER_WRITE = 1000;
 /** An overwriting directory copy that runs longer stops holding its destination. */
 const COPY_LOCK_TTL_MS = 5 * 60_000;
 /** It waits 5 seconds for another one onto the same destination. */
@@ -413,7 +415,12 @@ const heldFromSession = (
 };
 
 /** One entry a copy makes: `source` copied into `parent` as `name`. */
-type CopyItem = { source: FSEntry; parent: FSEntry; name: string };
+/**
+ * A copy's new parent: an entry, or one planned in the same copy with no `id`
+ * yet.
+ */
+type CopyParent = NonFileEntryInput['parent'];
+type CopyItem = { source: FSEntry; parent: CopyParent; name: string };
 
 interface WriteTargetResolutionInput {
     index: number;
@@ -4375,18 +4382,17 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map(
-            (update): PromiseSettledResult<FSEntry> =>
-                isValid(update)
-                    ? stored[next++]
-                    : {
-                          status: 'rejected',
-                          reason: new HttpError(
-                              400,
-                              'Invalid file entry identifier for thumbnail update',
-                              { legacyCode: 'bad_request' },
-                          ),
-                      },
+        return updates.map((update): PromiseSettledResult<FSEntry> =>
+            isValid(update)
+                ? stored[next++]
+                : {
+                      status: 'rejected',
+                      reason: new HttpError(
+                          400,
+                          'Invalid file entry identifier for thumbnail update',
+                          { legacyCode: 'bad_request' },
+                      ),
+                  },
         );
     }
 
@@ -6672,42 +6678,98 @@ export class FSService extends PuterService {
             { uid: newRoot.uid, path: newRoot.path },
         ]);
 
-        // A page holds children of directories already copied, so it is one
-        // batch of inserts and S3 copies. Copies are keyed by source uuid and
-        // dropped once nothing under them is left to copy.
-        const copyOf = new Map<string, FSEntry>([[source.uuid, newRoot]]);
+        // Rows are planned with their uuid and files held back, and both are
+        // written many levels at once: rows first, as a file needs its
+        // parent's row. A written directory gets its id, so a delete of it
+        // mid-copy still refuses the rows under it. Copies are keyed by source
+        // uuid.
+        const copyOf = new Map<string, CopyParent>([[source.uuid, newRoot]]);
+        const planned: Array<{
+            input: NonFileEntryInput;
+            above: AncestorChain;
+            copy?: CopyParent;
+        }> = [];
+        const heldFiles: CopyItem[] = [];
+        const aboveOfFile = new Map<string, AncestorChain>();
+        const writePlanned = async () => {
+            const batch = planned.splice(0);
+            const files = heldFiles.splice(0);
+            if (batch.length > 0) {
+                const created = await this.stores.fsEntry.createNonFileEntries(
+                    batch.map((p) => p.input),
+                );
+                batch.forEach(({ copy }, i) => {
+                    if (copy) copy.id = created[i]!.id;
+                });
+                const aboveOf = new Map(
+                    created.map((entry, i) => [entry.uuid, batch[i]!.above]),
+                );
+                this.#publishCopiedEntries(
+                    created,
+                    (entry) => aboveOf.get(entry.uuid) ?? [],
+                    destinationChain,
+                );
+            }
+            if (files.length === 0) return;
+            await this.#copyEntries(
+                userId,
+                files,
+                (copied) =>
+                    this.#publishCopiedEntries(
+                        copied,
+                        (entry) => aboveOfFile.get(entry.path) ?? [],
+                        destinationChain,
+                    ),
+                allowance,
+            );
+            aboveOfFile.clear();
+        };
         await this.#walkSubtree(
             source,
             async (page) => {
-                const items = page.flatMap((descendant): CopyItem[] => {
-                    const parent = copyOf.get(descendant.parentUid ?? '');
-                    return parent
-                        ? [
-                              {
-                                  source: descendant,
-                                  parent,
-                                  name: descendant.name,
-                              },
-                          ]
-                        : [];
-                });
-                const copied = await this.#copyEntries(
-                    userId,
-                    items,
-                    publish,
-                    allowance,
-                );
                 const dirs: FSEntry[] = [];
-                items.forEach((item, index) => {
-                    const entry = copied[index];
-                    if (!entry?.isDir) return;
-                    copyOf.set(item.source.uuid, entry);
-                    aboveByNewPath.set(entry.path, [
-                        { uid: entry.uid, path: entry.path },
-                        ...(aboveByNewPath.get(item.parent.path) ?? []),
+                for (const descendant of page) {
+                    const parent = copyOf.get(descendant.parentUid ?? '');
+                    if (!parent) continue;
+                    const item = {
+                        source: descendant,
+                        parent,
+                        name: descendant.name,
+                    };
+                    const input = this.#rowCopyInput(item);
+                    const above = aboveByNewPath.get(parent.path) ?? [];
+                    if (!input) {
+                        heldFiles.push(item);
+                        aboveOfFile.set(
+                            childPath(parent.path, descendant.name),
+                            above,
+                        );
+                        continue;
+                    }
+                    const uuid = uuidv4();
+                    if (!descendant.isDir) {
+                        planned.push({ input: { ...input, uuid }, above });
+                        continue;
+                    }
+                    const copy: CopyParent = {
+                        uuid,
+                        path: childPath(parent.path, descendant.name),
+                        userId: parent.userId,
+                    };
+                    planned.push({ input: { ...input, uuid }, above, copy });
+                    copyOf.set(descendant.uuid, copy);
+                    aboveByNewPath.set(copy.path, [
+                        { uid: uuid, path: copy.path },
+                        ...above,
                     ]);
-                    dirs.push(item.source);
-                });
+                    dirs.push(descendant);
+                }
+                if (
+                    planned.length + heldFiles.length >=
+                    COPY_ENTRIES_PER_WRITE
+                ) {
+                    await writePlanned();
+                }
                 return dirs;
             },
             async (dirs) => {
@@ -6718,6 +6780,7 @@ export class FSService extends PuterService {
                 }
             },
         );
+        await writePlanned();
         this.#announce('fs.copy.root', { source, copy: newRoot });
 
         return newRoot;
@@ -6725,9 +6788,9 @@ export class FSService extends PuterService {
 
     /**
      * Copy `items` into parents that already exist, keeping their order, and
-     * `publish` what was made. Directories, links and empty files are a row
-     * each; files are S3 copies at bounded concurrency followed by one batched
-     * insert.
+     * `publish` what was made. Directories, links and empty files are written
+     * together; files are S3 copies at bounded concurrency followed by one
+     * batched insert.
      *
      * A failed S3 copy fails the call, but only after the objects that did copy
      * have their rows, so nothing is left in the bucket unreferenced.
@@ -6740,23 +6803,19 @@ export class FSService extends PuterService {
     ): Promise<FSEntry[]> {
         const copied = new Array<FSEntry>(items.length);
         const files: Array<{ item: CopyItem; index: number; key: string }> = [];
-        const rows = await runWithConcurrencyLimitSettled(
-            items,
-            COPY_CONCURRENCY,
-            async (item, index) => {
-                const input = this.#rowCopyInput(item);
-                if (input) {
-                    copied[index] =
-                        await this.stores.fsEntry.createNonFileEntry(input);
-                    return;
-                }
-                files.push({ item, index, key: uuidv4() });
-            },
-        );
-        const rowFailure = rows.find((r) => r.status === 'rejected');
-        if (rowFailure) {
-            publish(copied.filter(Boolean));
-            throw (rowFailure as PromiseRejectedResult).reason;
+        const rows: Array<{ index: number; input: NonFileEntryInput }> = [];
+        items.forEach((item, index) => {
+            const input = this.#rowCopyInput(item);
+            if (input) rows.push({ index, input });
+            else files.push({ item, index, key: uuidv4() });
+        });
+        if (rows.length > 0) {
+            const created = await this.stores.fsEntry.createNonFileEntries(
+                rows.map((row) => row.input),
+            );
+            rows.forEach(({ index }, i) => {
+                copied[index] = created[i]!;
+            });
         }
         if (files.length === 0) {
             publish(copied);
@@ -6917,7 +6976,7 @@ export class FSService extends PuterService {
         source,
         parent,
         name,
-    }: CopyItem): Parameters<FSEntryStore['createNonFileEntry']>[0] | null {
+    }: CopyItem): NonFileEntryInput | null {
         const metadata = this.#sanitizeStoredMetadata(source.metadata);
         const associatedAppId = source.associatedAppId;
         if (source.isDir) {
