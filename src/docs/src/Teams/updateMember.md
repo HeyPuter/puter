@@ -30,7 +30,7 @@ The account's `uuid`, from [`puter.teams.listMembers()`](/Teams/listMembers/).
 
 #### `attributes` (Object) (required)
 
-What to change. Give at least one. Attributes you leave out are kept.
+What to change. Give at least one. Attributes you leave out are kept. Change one kind of thing per call: a `role` together with `disabled` or `email` can be refused with `bad_request`.
 
 | Option | Type | Description |
 |--------|------|-------------|
@@ -65,6 +65,7 @@ A rejection carries an `Error` with a `code`:
 | `member_suspended_by_puter` | Puter suspended the account, so the team can't enable it. |
 | `email_already_confirmed` | The account already confirmed its address. |
 | `team_member_changed` | The account changed while the request ran. Read it again and retry. |
+| `bad_request` | `role` was sent together with `disabled` or `email`. Send them in separate calls. |
 | `team_busy` | Another change to the team is running. Retry. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -74,7 +75,17 @@ A rejection carries an `Error` with a `code`:
 
 ```js
 const { items: [team] } = await puter.teams.list();
-const { items: [member] } = await puter.teams.listMembers(team.uid, { search: 'alice' });
-const updated = await puter.teams.updateMember(team.uid, member.uuid, { disabled: true });
-puter.print(`${updated.username} is ${updated.role}, disabled: ${updated.disabled}`);
+// `search` matches part of a username, so pick the exact one.
+let member;
+for await (const page of puter.teams.listMembers(team.uid, { search: 'alice', stream: true })) {
+    member = page.items.find((m) => m.username === 'alice');
+    if (member) break;
+}
+
+if (member) {
+    const updated = await puter.teams.updateMember(team.uid, member.uuid, { disabled: true });
+    puter.print(`${updated.username} is ${updated.role}, disabled: ${updated.disabled}`);
+} else {
+    puter.print('No account named alice');
+}
 ```

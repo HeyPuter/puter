@@ -90,7 +90,7 @@ The `puter.teams` methods without a page of their own call the route beside them
 
 Use `code` to tell errors apart, and `message` to show a person. Some errors carry extra fields, such as `limit`, or `feature` on `team_plan_required` (the team's plan doesn't include the feature) and `team_feature_unavailable` (the feature can't be used right now). The [`Team`](/Objects/team/) object's `features` says which features the team can use.
 
-**Lists** take `limit`, `cursor` and `includeTotal` and answer `{ "items": [...], "cursor": "...", "total": 12 }`. `cursor` is present only while more pages remain, `total` only with `includeTotal=true`. Pages can be shorter than `limit`. Policy lists and subteam member lists default to 100 items. Team member, directory, subteam and activity log lists default to 50. The most any list takes is 200. `offset` isn't supported. The activity log and `GET /teams/:uid/activity/me` take only `limit` and `cursor` and return no `total`. See [Rate limits and quotas](/rate-limits-and-quotas/#teams) for the other limits.
+**Lists** take `limit`, `cursor` and `includeTotal` and answer `{ "items": [...], "cursor": "...", "total": 12 }`. `cursor` is present only while more pages remain, `total` only with `includeTotal=true`. Pages can be shorter than `limit`. Policy lists and subteam member lists default to 100 items. Team member, directory, subteam and activity log lists default to 50. The most any list takes is 200. `offset` isn't supported. See [Rate limits and quotas](/rate-limits-and-quotas/#teams) for the other limits.
 
 **Field names.** Requests and answers use `camelCase`, and timestamps are epoch milliseconds. A change answers the resource after the change, and a `DELETE` answers `{}`.
 

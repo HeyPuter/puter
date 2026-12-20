@@ -36,7 +36,7 @@ Teams where neither the owner nor a seat is on a paid plan or has a confirmed co
 | `targetId` | What it was done to. |
 | `since`, `until` | Epoch milliseconds, `since` inclusive and `until` exclusive. |
 | `held` | `true` for records on hold, `false` for the rest. |
-| `limit`, `cursor` | Paging. `limit` takes up to 200 and defaults to 50. The list returns no `total`. |
+| `limit`, `cursor`, `includeTotal` | Paging. `limit` takes up to 200 and defaults to 50. |
 
 ```sh
 curl "https://api.puter.com/teams/$TEAM/activity?category=auth&since=1766000000000" \
@@ -61,7 +61,7 @@ curl "https://api.puter.com/teams/$TEAM/activity?category=auth&since=17660000000
 
 ## Your own records
 
-`GET /teams/:uid/activity/me` lists the records of the `team` and `auth` categories where the caller is the account that acted or the account acted on. Any member can read it. It takes `limit` and `cursor`, and answers in the same shape. The `puter.teams` method is `listOwnActivity()`.
+`GET /teams/:uid/activity/me` lists the records of the `team` and `auth` categories where the caller is the account that acted or the account acted on. Any member can read it. It takes `limit`, `cursor` and `includeTotal`, and answers in the same shape without `ref` and `held`, so these records can't be held from here. The `puter.teams` method is `listOwnActivity()`.
 
 ## Download
 

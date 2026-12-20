@@ -153,7 +153,7 @@ All three are `POST`, owner or admin, session only, and an admin can only act on
 
 ## Change an account
 
-`PATCH /teams/:uid/members/:userUuid` changes an account. Send only the fields to change. The answer is the account. [`puter.teams.updateMember()`](/Teams/updateMember/) calls it.
+`PATCH /teams/:uid/members/:userUuid` changes an account. Send only the fields to change, and change one kind of thing per request: `role` together with `disabled` or `email` can be refused with `400`. The answer is the account. [`puter.teams.updateMember()`](/Teams/updateMember/) calls it.
 
 | Field | Type | Meaning |
 | -- | -- | -- |

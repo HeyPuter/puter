@@ -63,6 +63,16 @@ A rejection carries an `Error` with a `code`:
 
 ```js
 const { items: [team] } = await puter.teams.list();
-const { items: [member] } = await puter.teams.listMembers(team.uid, { search: 'alice' });
-await puter.teams.setMemberRole(team.uid, member.uuid, 'admin');
+// `search` matches part of a username, so pick the exact one.
+let member;
+for await (const page of puter.teams.listMembers(team.uid, { search: 'alice', stream: true })) {
+    member = page.items.find((m) => m.username === 'alice');
+    if (member) break;
+}
+
+if (member) {
+    await puter.teams.setMemberRole(team.uid, member.uuid, 'admin');
+} else {
+    puter.print('No account named alice');
+}
 ```

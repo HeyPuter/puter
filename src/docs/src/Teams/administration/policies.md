@@ -81,6 +81,7 @@ A change can take a short time to apply everywhere. Each is recorded in the acti
 | 403 | `team_policy_set_by_manager` | A subteam admin changed a key the owner or an admin set on the subteam. `key` names it. |
 | 404 | `not_an_org_account` | The uuid isn't an account of this team. |
 | 409 | `team_policy_conflict` | `ifUpdatedAt` is out of date. |
+| 409 | `team_policy_unreadable` | The stored layer can't be read, so a subteam admin can't change it until the owner or an admin sets it again. |
 | 503 | `team_policy_unavailable` | The policy of an account can't be read, so the account is refused instead of left unlimited. |
 
 ## Domains and single sign-on

@@ -83,8 +83,13 @@ if (teamUid) {
 const teamUid = await puter.kv.get('teamUid');
 
 try {
-    const { items: [alice] } = await puter.teams.listMembers(teamUid, { search: 'alice' });
-    await puter.teams.disableMember(teamUid, alice.uuid);
+    // `search` matches part of a username, so pick the exact one.
+    let alice;
+    for await (const page of puter.teams.listMembers(teamUid, { search: 'alice', stream: true })) {
+        alice = page.items.find((m) => m.username === 'alice');
+        if (alice) break;
+    }
+    if (alice) await puter.teams.disableMember(teamUid, alice.uuid);
 } catch (err) {
     if (err.code !== 'app_management_disabled') throw err;
     puter.print('Ask the team owner to let apps manage the team.');
