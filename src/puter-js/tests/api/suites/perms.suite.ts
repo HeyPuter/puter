@@ -547,6 +547,49 @@ export default suite('perms', {
         t.assert.equal(error.code, 'invalid_argument');
     },
 
+    // -- Team members --
+
+    'teamMembers is granted per team, named by its uid': async (t) => {
+        const app = await t.puter.apps.create(
+            t.puter.randName(),
+            'https://example.com/perms-team-members',
+        );
+        // No team needs to exist: the grant only checks the string's shape.
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        try {
+            const granted = await t.puter.perms.grantApp(
+                app.uid,
+                `team-members:${team}:manage`,
+            );
+            t.assert.ok(!granted.error, `grant failed: ${JSON.stringify(granted)}`);
+
+            for (const permission of [
+                'team-members:my-team:manage',
+                // The placeholder for a team the user picks, never granted as written.
+                'team-members:pick:manage',
+                `team-members:${team}`,
+                `team-members:${team}:manage:extra`,
+            ]) {
+                const result = await t.puter.perms.grantApp(app.uid, permission);
+                t.assert.equal(result.error, true);
+                t.assert.equal(result.code, 'permission_not_grantable');
+            }
+        } finally {
+            await t.puter.perms.revokeApp(app.uid, '*');
+        }
+
+        const error = (await t.assert.rejects(() =>
+            t.puter.perms.request('teamMembers', { team: 'my-team' }),
+        )) as Error & { code?: string };
+        t.assert.equal(error.code, 'invalid_argument');
+
+        // Only the user knows which team they'd pick, so a check needs one.
+        const checkError = (await t.assert.rejects(() =>
+            t.puter.perms.check('teamMembers'),
+        )) as Error & { code?: string };
+        t.assert.equal(checkError.code, 'invalid_argument');
+    },
+
     // -- App root directory --
 
     'appRootDir rejects an app that is not a uid or an object with one': async (

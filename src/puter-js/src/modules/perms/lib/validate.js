@@ -55,6 +55,20 @@ export const assertCreateKind = (create) => {
     return create;
 };
 
+// The uuids the server takes as a team uid, in lowercase as teams carry them.
+const TEAM_UID_SHAPE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
+
+/**
+ * @param {unknown} teamUid
+ * @returns {string}
+ */
+export const assertTeamUid = (teamUid) => {
+    if ( typeof teamUid !== 'string' || ! TEAM_UID_SHAPE.test(teamUid) ) {
+        throw invalidArgument('`team` must be a team uid');
+    }
+    return teamUid;
+};
+
 /**
  * Refuses a field the resource doesn't take, so a misspelled option fails
  * instead of being ignored.

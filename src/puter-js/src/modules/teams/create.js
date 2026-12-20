@@ -5,6 +5,11 @@ import { toTeam } from './lib/shapes.js';
 /** @typedef {import('./types.js').Team} Team */
 
 /**
+ * @overload
+ * @param {import('./types.js').CreateTeamOptions} options
+ * @returns {Promise<Team>}
+ */
+/**
  * Creates a team owned by the caller, who becomes its owner account.
  *
  * @this {import('./index.js').TeamsModule}
@@ -18,5 +23,5 @@ export async function create (options) {
     const body = { name: options.name };
     if ( options.handle !== undefined ) body.handle = options.handle;
 
-    return toTeam(await req(this.puter, 'POST', '/teams', { body, operation: 'create' }));
+    return toTeam(/** @type {Record<string, unknown>} */ (await req(this.puter, 'POST', '/teams', { body, operation: 'create' })));
 }

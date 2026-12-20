@@ -42,6 +42,7 @@ What the request is about. The resource decides which details are accepted and w
 | `'backgroundEvents'` | `Resource.BACKGROUND_EVENTS` | None | `true` if granted |
 | `'pushNotifications'` | `Resource.PUSH_NOTIFICATIONS` | None | `true` if granted |
 | `'kvShare'` | `Resource.KV_SHARE` | `{ prefix, access }` | `true` if granted |
+| `'teamMembers'` | `Resource.TEAM_MEMBERS` | `{ team }`, or none | The team's uid, or `undefined` if denied |
 
 <div class="info">KV sharing is in beta. Method shapes, limits, and behavior may change between releases.</div>
 
@@ -56,11 +57,12 @@ The fields the resource takes:
 | `prefix` | `String` | For `'kvShare'`, the key prefix the app may share with other users it picks, such as `'workspace:abc:'`. The consent covers that prefix and every key under it, so the app can also share a longer prefix inside it. It has to name part of the app's data, not all of it, and the segments between its `:` separators can use only lowercase letters (`a`-`z`), digits, `_`, `.`, and `-`. The longest prefix depends on the app's uid and the level. For an app uid of the usual form, `app-` and a uuid, the prefix without its trailing `:` can be at most 161 characters for `'watch'`, 156 for `'read'`, and 155 for `'write'`. Withdrawing the consent doesn't stop shares the app already made, but the app can't change or revoke them without it. |
 | `app` | `String \| Object` | For `'appData'`, the target app, by uid or by registered name. For `'appRootDir'`, the app's uid, or an object with one. |
 | `scopes` | `String \| Array \| Object` | For `'appData'`, what this app wants to do with that data. See [Using another app's data](/Perms/appData/) for the full scope forms. |
+| `team` | `String` | For `'teamMembers'`, the uid of the team your app asks to manage members of, as the user. Leave it out to have the user pick the team in the prompt. That's how an app starts, since it can't list the user's teams before they allow it. The prompt offers only teams the user owns or administers, and a user with none is denied without a prompt. Save the uid the call resolves to and pass it on later calls, so a grant the user already gave doesn't prompt again. [`puter.perms.check()`](/Perms/check/) needs it. On a website whose Puter popup can't message the page, such as a page served with `Cross-Origin-Opener-Policy: same-origin`, a request without `team` resolves to `undefined` even when the user allows it, because the page can't learn which team they picked. Pass `team` there. See [Manage members from an app](/Teams/appManagement/). |
 | `name` | `String` | For `'folder'`, one of `'Desktop'`, `'Documents'`, `'Pictures'`, or `'Videos'`. These are also constants on `puter.perms.Folder`. |
 | `create` | `Boolean \| String` | For `'fs'`, whether to create a missing `path` once the user allows it, and as what. Pass a boolean, `'dir'`, or `'file'`. Defaults to `true`. See [Creating a path on request](#creating-a-path-on-request) below. |
 | `uid` | `String` | For `'fs'`, the file or folder's uid, in place of `path`. Pass one or the other. |
 
-The `'fs'`, `'backgroundEvents'`, `'pushNotifications'`, and `'kvShare'` resources reject a field they don't take, so a misspelled option fails with `invalid_argument`.
+The `'fs'`, `'backgroundEvents'`, `'pushNotifications'`, `'kvShare'`, and `'teamMembers'` resources reject a field they don't take, so a misspelled option fails with `invalid_argument`.
 
 #### `requests` (array) (optional)
 
@@ -76,7 +78,7 @@ A string passed on its own that names no resource is read as a [permission strin
 
 ## Errors
 
-The promise rejects with `{ message, code: 'invalid_argument' }` when the details are invalid, before anything is asked. That covers an unknown resource passed with details, a value the resource doesn't accept, a `path` that isn't `~` and doesn't start with `/` or `~/`, a `uid` that isn't a uid, a `'kvShare'` prefix over its length limit, and a `'kvShare'` request from a page that isn't running as an app.
+The promise rejects with `{ message, code: 'invalid_argument' }` when the details are invalid, before anything is asked. That covers an unknown resource passed with details, a value the resource doesn't accept, a `path` that isn't `~` and doesn't start with `/` or `~/`, a `uid` that isn't a uid, a `'kvShare'` prefix over its length limit, a `team` that isn't a team uid, a batch that has the user pick a team and also names a team, a [`check()`](/Perms/check/) of `'teamMembers'` without `team`, and a `'kvShare'` request from a page that isn't running as an app.
 
 ## Creating a path on request
 
@@ -148,6 +150,7 @@ The `'permission'` resource, and a permission string passed as the only argument
 | `manage:kv-share-read:{uuid}:{appUid}:{prefix}` | `'kvShare'` with `access: 'read'` |
 | `manage:kv-share-write:{uuid}:{appUid}:{prefix}` | `'kvShare'` with `access: 'write'` |
 | `notifications:push` | `'pushNotifications'` |
+| `team-members:{teamUid}:manage` | `'teamMembers'` |
 
 Any other string, or one that names another user, is denied without a prompt. Inside a path, write a `:` as `\C` and a `\` as `\\`. A string with any other `\` escape is denied without a prompt too.
 
@@ -234,6 +237,16 @@ When the user allows a prompt that includes `'pushNotifications'`, Puter also tu
     </script>
 </body>
 </html>
+```
+
+### Ask to manage the members of a team the user picks
+
+```js
+const team = await puter.perms.request('teamMembers');
+if (team) {
+    const { items: members } = await puter.teams.listMembers(team, { limit: 200 });
+    puter.print(`${members.length} members`);
+}
 ```
 
 ### Request the user's email address

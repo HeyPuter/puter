@@ -29,6 +29,7 @@ import {
     pushClientWithin,
     setBrowserPushOptOut,
 } from '../helpers/pushClient.js';
+import { all_teams, team_label } from '../helpers/shareTeams.js';
 
 // Keeps a second request for the same (entity, permission) from stacking a
 // duplicate dialog; both callers await the same user decision.
@@ -73,11 +74,17 @@ const LOOKUP_TIMEOUT_MS = 10000;
  *   does not exist, after the user approves. Defaults to `true`; `false` opts
  *   out. Forwarded to the grant only.
  * @param {(enabling: Promise<boolean>) => void} [options.on_push_enable] - Called from Allow with the browser registration that click began, when the request includes `notifications:push` and push is off here; it never affects the decision.
+ * @param {(permissions: string[]) => void} [options.on_grant] - Called on a grant with the permissions written, where a team the user picked stands in for `team-members:pick:manage`.
  * @returns {Promise<boolean>} `true` only if the permission was granted.
  */
 async function UIPermissionDialog (options) {
-    options = options ?? {};
+    const granted = await request_grant(options ?? {});
+    if ( granted ) options?.on_grant?.(granted);
+    return granted !== null;
+}
 
+/** The permissions granted, or null when denied. @returns {Promise<string[] | null>} */
+async function request_grant (options) {
     // One decision can cover several scopes. Normalised here so everything
     // downstream — the pending key, the dialog body, the grant — sees a list.
     const permissions = Array.isArray(options.permissions)
@@ -85,7 +92,7 @@ async function UIPermissionDialog (options) {
         : [options.permission];
     if ( permissions.length === 0
         || permissions.some(p => ! p || typeof p !== 'string') ) {
-        return false;
+        return null;
     }
     // Sorted so two requests for the same set share one in-flight prompt
     // regardless of the order the caller listed them in. `create` is resolved
@@ -101,7 +108,7 @@ async function UIPermissionDialog (options) {
     // `app_name` on its own would buy a prompt whose "Allow" is guaranteed to
     // fail on the server.
     if ( ! options.app_uid && ! options.origin ) {
-        return false;
+        return null;
     }
 
     // An origin the server would refuse to parse can't name a grant target
@@ -113,7 +120,7 @@ async function UIPermissionDialog (options) {
     // AuthService#originFromUrl: parseable, and http(s).
     if ( options.origin && ! is_web_origin(options.origin) ) {
         console.error('Permission dialog: unusable origin', options.origin);
-        return false;
+        return null;
     }
 
     // `||`, not `??`: the gate above treats an empty uid as absent, so the key
@@ -140,7 +147,7 @@ async function UIPermissionDialog (options) {
             // IPC bridge) have no way to answer a rejection, which would leave
             // the requesting app waiting forever. Fail closed instead.
             console.error('Permission dialog failed', options.permissions, e);
-            return false;
+            return null;
         } finally {
             release_turn();
         }
@@ -187,17 +194,29 @@ async function show_permission_dialog (options) {
     } catch (e) {
         // Description lookup needs auth/whoami; treat failures as unsupported.
         console.error('Failed to describe permission', options.permissions, e);
-        return false;
+        return null;
     }
-    if ( ! descriptions ) return false;
+    if ( ! descriptions ) return null;
 
     const [entity, push_state] = await Promise.all([
         resolve_requesting_entity(options),
         resolve_browser_push_state(options),
     ]);
 
+    // A team pick offers its teams; the one the user checks replaces it on Allow.
+    const picker = descriptions.find(d => d.teams);
+    const picked_team = () => {
+        const uid = $(el_dialog).find('.perm-dialog-team-input:checked').val();
+        return picker?.teams.some(team => team.uid === uid) ? uid : null;
+    };
+    const permissions_to_grant = () => [...new Set(options.permissions.map((permission, i) => {
+        if ( descriptions[i].permission ) return descriptions[i].permission;
+        if ( descriptions[i].teams ) return team_members_permission(picked_team());
+        return permission;
+    }))];
+
+    const el_dialog = create_dialog_element(entity, descriptions, push_state);
     return new Promise((resolve) => {
-        const el_dialog = create_dialog_element(entity, descriptions, push_state);
         document.body.appendChild(el_dialog);
         // The registration Allow began, kept so a second Allow doesn't start another.
         let push_enable = null;
@@ -210,9 +229,12 @@ async function show_permission_dialog (options) {
         // otherwise the user is told "denied" while the grant is live in their
         // account. Declared before `settle`, which reads it.
         let grant_may_have_committed = false;
+        // Every permission sent, since a retry may name another picked team.
+        const sent_permissions = new Set();
 
         let settled = false;
         let input_guard = null;
+        /** @param {string[] | false} granted */
         const settle = (granted) => {
             if ( settled ) return;
             settled = true;
@@ -220,14 +242,14 @@ async function show_permission_dialog (options) {
             if ( ! granted && grant_may_have_committed ) {
                 // Not awaited: the requester gets its answer now, and the
                 // account is reconciled in the background.
-                undo_uncertain_grant(options);
+                undo_uncertain_grant({ ...options, permissions: [...sent_permissions] });
             }
             if ( ! granted && push_enable ) {
                 undo_browser_push(push_enable, user_uid, opted_out_before);
             }
             // `close()` fires the 'close' event; the handler below resolves
             // false, so resolve first.
-            resolve(granted);
+            resolve(granted || null);
             el_dialog.close();
             el_dialog.remove();
         };
@@ -235,6 +257,7 @@ async function show_permission_dialog (options) {
         const $allow = $(el_dialog).find('.perm-dialog-allow');
         const $deny = $(el_dialog).find('.perm-dialog-deny');
         const $error = $(el_dialog).find('.perm-dialog-error');
+        const $teams = $(el_dialog).find('.perm-dialog-team-input');
 
         // True while the grant POST is outstanding. Dismissing the dialog then
         // would answer "denied" for a permission the server may be in the
@@ -246,10 +269,12 @@ async function show_permission_dialog (options) {
         // is in flight.
         const sync_buttons = () => {
             const enabled = !!input_guard?.ready && ! granting;
-            $allow.prop('disabled', ! enabled);
+            $allow.prop('disabled', ! enabled || (!! picker && ! picked_team()));
             $deny.prop('disabled', ! enabled);
+            $teams.prop('disabled', granting);
         };
         sync_buttons();
+        $teams.on('change', sync_buttons);
 
         // Hands the dialog back to the user after a failed attempt: re-enables
         // the buttons, restores dismissability, and shows a retryable error.
@@ -275,6 +300,8 @@ async function show_permission_dialog (options) {
 
         $allow.on('click', async () => {
             if ( granting ) return;
+            if ( picker && ! picked_team() ) return;
+            const permissions = permissions_to_grant();
             granting = true;
             $allow.addClass('perm-dialog-busy');
             sync_buttons();
@@ -310,6 +337,7 @@ async function show_permission_dialog (options) {
 
             // True once we have an answer that proves nothing was written.
             let refused_outright = false;
+            for ( const permission of permissions ) sent_permissions.add(permission);
             try {
                 const res = await fetch(`${window.api_origin}/auth/grant-user-app`, {
                     headers: {
@@ -323,7 +351,7 @@ async function show_permission_dialog (options) {
                         // every entry before writing any, so a partial grant
                         // can't survive a rejected scope — and the
                         // uncertain-commit handling below stays single-flight.
-                        permissions: options.permissions,
+                        permissions,
                         // Always sent, so an explicit `false` reaches the
                         // server instead of falling back to its default.
                         create: options.create,
@@ -338,7 +366,7 @@ async function show_permission_dialog (options) {
                     throw new Error(`HTTP error! Status: ${res.status}`);
                 }
                 forgetPushApps();
-                settle(true);
+                settle(permissions);
             } catch (err) {
                 // An abort or a dropped response says nothing about whether the
                 // server committed the request that already left this browser.
@@ -560,6 +588,7 @@ function create_dialog_element (entity, descriptions, push_state) {
         h += `<div class="perm-dialog-perm-icon">${permission_icon_svg(description.icon)}</div>`;
         h += `<div class="perm-dialog-perm-text">${description.html}</div>`;
         h += '</div>';
+        if ( description.teams ) h += team_picker_html(description.teams);
     }
     if ( push_state === 'off' ) {
         h += `<p class="perm-dialog-push-note">${i18n('perm_dialog_push_note')}</p>`;
@@ -584,6 +613,27 @@ function create_dialog_element (entity, descriptions, push_state) {
     el_dialog.setAttribute('aria-label', entity.display_name);
     el_dialog.innerHTML = h;
     return el_dialog;
+}
+
+/**
+ * The teams a team pick offers, one radio each, named with the handle if any.
+ * @param {Array<{ uid: string, name: string, handle: string|null, apps_off: boolean }>} teams
+ * @returns {string}
+ */
+export function team_picker_html (teams) {
+    let h = `<div class="perm-dialog-teams" role="radiogroup" aria-label="${i18n('perm_dialog_pick_team')}">`;
+    for ( const team of teams ) {
+        h += '<label class="perm-dialog-team">';
+        h += `<input type="radio" class="perm-dialog-team-input" name="perm-dialog-team" value="${html_encode(team.uid)}" />`;
+        h += '<span class="perm-dialog-team-label">';
+        h += `<span class="perm-dialog-team-name">${html_encode(team.name)}</span>`;
+        if ( team.handle ) h += ` <span class="perm-dialog-team-handle">@${html_encode(team.handle)}</span>`;
+        if ( team.apps_off ) h += apps_off_note_html();
+        h += '</span>';
+        h += '</label>';
+    }
+    h += '</div>';
+    return h;
 }
 
 /** The block naming who is asking: icon, display name and the subtitle carrying the unique identity. @param {{ display_name: string, subtitle: string|null, icon_html: string, is_host: boolean }} entity @returns {string} */
@@ -697,6 +747,7 @@ function permission_icon_svg (icon) {
         zap: `<svg ${attrs}><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>`,
         bell: `<svg ${attrs}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`,
         chat: `<svg ${attrs}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+        users: `<svg ${attrs}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
         shield: `<svg ${attrs}><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>`,
     };
     return icons[icon] ?? icons.shield;
@@ -707,6 +758,12 @@ const FS_ACCESS_MODES = ['see', 'list', 'read', 'write'];
 
 /** The uuids (v1-8, nil, max) the grant route accepts as an `fs:` uid. */
 const FS_UID_SHAPE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i;
+
+/** Asks the user to pick the team; never granted as written. */
+const TEAM_MEMBERS_PICK = 'team-members:pick:manage';
+
+/** @param {string} team_uid */
+const team_members_permission = (team_uid) => `team-members:${team_uid}:manage`;
 
 /** The shape the grant route requires of an app uid a permission names. */
 const APP_UID_SHAPE = /^app-[A-Za-z0-9_-]{1,64}$/;
@@ -760,8 +817,10 @@ const own = (map, key) => Object.hasOwn(map, key) ? map[key] : undefined;
  * @param {string} permission - The permission string to describe
  * @param {Object} [options] - The dialog options, for checks that depend on who
  * is asking (a request for the requester's own data, for instance).
- * @returns {Promise<{html: string, icon: string} | null>} Description (HTML)
- * and icon key, or null if the permission cannot be requested interactively.
+ * @returns {Promise<{html: string, icon: string, permission?: string, teams?: Array<Object>} | null>}
+ * Description (HTML) and icon key, or null if the permission cannot be
+ * requested interactively. A team pick adds what it grants in its place
+ * (`permission`) or the teams to pick from (`teams`).
  */
 export async function get_permission_description (permission, options = {}) {
     if ( permission === 'events:background' ) {
@@ -774,6 +833,10 @@ export async function get_permission_description (permission, options = {}) {
 
     if ( permission === 'custom-domains:manage' ) {
         return { html: i18n('perm_custom_domains_manage'), icon: 'globe' };
+    }
+
+    if ( permission === TEAM_MEMBERS_PICK ) {
+        return await get_team_members_pick_description();
     }
 
     const parts = split_permission(permission);
@@ -814,6 +877,10 @@ export async function get_permission_description (permission, options = {}) {
 
     if ( head === 'manage' && own(KV_SHARE_ROOT_KEYS, parts[1]) ) {
         return await get_kv_share_description(parts, options);
+    }
+
+    if ( head === 'team-members' ) {
+        return await get_team_members_description(parts);
     }
 
     if ( head === 'app-root-dir' ) {
@@ -1059,6 +1126,87 @@ export async function get_kv_share_description (parts, options) {
             region,
         }),
         icon: 'shield',
+    };
+}
+
+/**
+ * Describes `team-members:<teamUid>:manage`, naming the team. Null unless the
+ * user can read the team as its owner or an admin, the only ones it applies to.
+ */
+export async function get_team_members_description (parts) {
+    const [, team_uid, action] = parts;
+    if ( parts.length !== 3 || action !== 'manage' ) return null;
+    // Lowercase, as the grant route requires.
+    if ( ! FS_UID_SHAPE.test(team_uid ?? '') || team_uid !== team_uid.toLowerCase() ) return null;
+    let team;
+    try {
+        team = await puter.teams.get(team_uid);
+    } catch {
+        return null;
+    }
+    if ( team?.role !== 'owner' && team?.role !== 'admin' ) return null;
+    return { html: team_members_html(team), icon: 'users' };
+}
+
+const apps_off_note_html = () =>
+    `<span class="perm-dialog-team-note">${i18n('perm_team_apps_off')}</span>`;
+
+/**
+ * Names one team in a team-members description, with its handle beside the
+ * name, and notes when its owner has app management turned off.
+ */
+const team_members_html = (team) => {
+    const label = team.name && team.handle
+        ? `${team_label(team)} (@${team.handle})`
+        : team_label(team);
+    let h = i18n('perm_team_members_manage', { team: label });
+    if ( team.appsManageEnabled === false ) h += apps_off_note_html();
+    return h;
+};
+
+/**
+ * Describes a team pick, offering only the teams the user owns or administers
+ * now. One such team is named outright, with its permission in `permission`;
+ * several come as `teams` for the picker. Null when there is none to offer.
+ * Teams whose owner turned off app management are offered with a note: the
+ * owner can turn it on after the grant.
+ */
+export async function get_team_members_pick_description () {
+    let teams;
+    try {
+        teams = await all_teams();
+    } catch {
+        return null;
+    }
+    const managed = teams.filter(team =>
+        (team?.role === 'owner' || team?.role === 'admin')
+        && FS_UID_SHAPE.test(team.uid ?? '')
+        && team.uid === team.uid.toLowerCase());
+    if ( managed.length === 0 ) return null;
+    if ( managed.length === 1 ) {
+        return {
+            html: team_members_html(managed[0]),
+            icon: 'users',
+            permission: team_members_permission(managed[0].uid),
+        };
+    }
+    const offered = managed.map(team => ({
+        uid: team.uid,
+        name: team_label(team),
+        handle: team.name && team.handle ? team.handle : null,
+        apps_off: team.appsManageEnabled === false,
+    }));
+    // Teams that would still read the same get the start of their uid.
+    const shown = offered.map(team => `${team.name}\n${team.handle ?? ''}`);
+    for ( const [i, team] of offered.entries() ) {
+        if ( shown.indexOf(shown[i]) !== shown.lastIndexOf(shown[i]) ) {
+            team.name = `${team.name} (${team.uid.slice(0, 8)})`;
+        }
+    }
+    return {
+        html: i18n('perm_team_members_manage_pick'),
+        icon: 'users',
+        teams: offered,
     };
 }
 

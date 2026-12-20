@@ -62,7 +62,8 @@ export type AppGrantablePermission =
       }
     | { family: 'backgroundEvents' }
     | { family: 'pushNotifications' }
-    | { family: 'customDomains' };
+    | { family: 'customDomains' }
+    | { family: 'teamMembers'; teamUid: string };
 
 /** One component as it is written canonically: `\` as `\\`, `:` as `\C`. */
 const escapeComponent = (component: string): string =>
@@ -167,6 +168,21 @@ export const parseAppGrantablePermission = (
     }
 
     if (head === APP_DATA_PERMISSION_PREFIX) return parseAppData(parts);
+
+    // One team per grant, named by its uid in lowercase.
+    if (head === 'team-members') {
+        const [, teamUid, action] = parts;
+        if (
+            parts.length !== 3 ||
+            !teamUid ||
+            !validateUuid(teamUid) ||
+            teamUid !== teamUid.toLowerCase() ||
+            action !== 'manage'
+        ) {
+            return null;
+        }
+        return { family: 'teamMembers', teamUid };
+    }
 
     if (head === 'app-root-dir') {
         const [, appUid, access] = parts;

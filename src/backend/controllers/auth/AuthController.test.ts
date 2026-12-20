@@ -2168,6 +2168,49 @@ describe('AuthController grant flows', () => {
         ).toContain(permission);
     });
 
+    it('grant-user-app: takes one team per team-members grant, by uuid', async () => {
+        const app = await server.stores.app.create(
+            {
+                name: `tgt-${uuidv4()}`,
+                title: 'TestGrantTeamApp',
+                index_url: 'https://example.test/index.html',
+            },
+            { ownerUserId: issuer.id },
+        );
+        const grant = (permission: string) =>
+            inCtx(issuerActor, () =>
+                controller.handleGrantUserApp(
+                    makeReq(
+                        { app_uid: app.uid, permission },
+                        { actor: issuerActor },
+                    ),
+                    makeRes(),
+                ),
+            );
+        const teamUid = uuidv4();
+
+        for (const refused of [
+            'team-members:not-a-uuid:manage',
+            `team-members:${teamUid}`,
+            `team-members:${teamUid}:manage:extra`,
+        ]) {
+            await expect(grant(refused)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'permission_not_grantable',
+            });
+        }
+
+        const permission = `team-members:${teamUid}:manage`;
+        await grant(permission);
+        expect(
+            await server.stores.permission.hasUserAppPerm(
+                issuer.id,
+                app.id,
+                permission,
+            ),
+        ).toBeTruthy();
+    });
+
     it('grant-user-app: grants and revokes notifications:push for an app', async () => {
         const app = await server.stores.app.create(
             {

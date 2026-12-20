@@ -101,7 +101,7 @@ A user's `roles` is its team role: `[{ "value": "admin", "display": "Admin", "pr
 
 ## Groups
 
-A SCIM group is one of the team's [groups](/Teams/administration/groups/). The directory sees only the groups it made. A group made in the Teams dashboard is not listed, answers `404`, and can't be taken over by sending its name or id.
+A SCIM group is one of the team's [subteams](/Teams/administration/subteams/). The directory sees only the groups it made. A group made in the Teams dashboard is not listed, answers `404`, and can't be taken over by sending its name or id.
 
 | SCIM | Puter group |
 | -- | -- |

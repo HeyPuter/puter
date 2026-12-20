@@ -862,6 +862,8 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
 
         // The browser registration Allow begins; the answer is posted before it is waited on.
         let push_enable = null;
+        // What the dialog wrote, which names the team when the user picked one.
+        let granted_permissions;
         if ( permissions.includes(PUSH_PERMISSION) ) {
             startPushWorker();
         }
@@ -903,6 +905,9 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
                 on_push_enable: (enabling) => {
                     push_enable = enabling;
                 },
+                on_grant: (permissions) => {
+                    granted_permissions = permissions;
+                },
             });
         } catch (e) {
             console.error('request-permission action failed', e);
@@ -922,6 +927,7 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
             messageTarget?.postMessage({
                 msg: 'permissionGranted',
                 granted: granted === true,
+                ...(granted === true && granted_permissions ? { permissions: granted_permissions } : {}),
                 original_msg_id: msg_id,
             }, target_origin);
         } catch (e) {

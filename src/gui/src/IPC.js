@@ -1324,12 +1324,21 @@ const ipc_listener = async (event, handled) => {
         // promise settles instead of hanging forever.
         // The app can close its own window while the dialog is up, which
         // tears down the iframe — posting into it must not throw.
-        const respond = (granted) => {
-            target_iframe?.contentWindow?.postMessage({
-                msg: 'permissionGranted',
-                granted: granted,
-                original_msg_id: msg_id,
-            }, '*');
+        // `permissions` names what was written when the user picked a team.
+        // Posted to the requester's origin, so a frame that navigated away
+        // meanwhile isn't told; an opaque origin can't be targeted.
+        const reply_origin = event.origin && event.origin !== 'null' ? event.origin : '*';
+        const respond = (granted, permissions) => {
+            try {
+                target_iframe?.contentWindow?.postMessage({
+                    msg: 'permissionGranted',
+                    granted: granted,
+                    ...(granted && permissions ? { permissions } : {}),
+                    original_msg_id: msg_id,
+                }, reply_origin);
+            } catch ( e ) {
+                console.error('requestPermission: could not answer the app', e);
+            }
         };
 
         // auth
@@ -1399,6 +1408,7 @@ const ipc_listener = async (event, handled) => {
             return;
         }
 
+        let granted_permissions;
         let granted = await UIPermissionDialog({
             // Both forms: the dialog reads `permissions`, and `permission` keeps
             // the single-scope path working for callers (and dialog versions)
@@ -1411,10 +1421,13 @@ const ipc_listener = async (event, handled) => {
             app_uid: app_uuid,
             app_name: app_name,
             create: requested_create,
+            on_grant: (permissions) => {
+                granted_permissions = permissions;
+            },
         });
 
         // report the user's decision to the requester window
-        respond(granted === true);
+        respond(granted === true, granted_permissions);
         $(target_iframe).get(0)?.focus({ preventScroll: true });
     }
     //--------------------------------------------------------

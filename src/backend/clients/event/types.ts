@@ -1366,6 +1366,21 @@ export type EventMap = {
         appUid: string | null;
         /** The grant string, or `null` when every grant to the app went. */
         permission: string | null;
+        /** When `permission` is `null`: the grant strings that were removed. */
+        permissions?: string[];
+    };
+
+    /**
+     * A user granted an app a permission. Local, like `permission.revoked`, and
+     * emitted only when a row was written.
+     */
+    'permission.granted': {
+        /** Who granted it. */
+        holderUserId: number;
+        /** The app it was granted to. */
+        appUid: string;
+        /** The grant string as stored. */
+        permission: string;
     };
 
     // ---- Extension hooks / misc ----

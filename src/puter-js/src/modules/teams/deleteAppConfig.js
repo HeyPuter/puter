@@ -1,6 +1,11 @@
 import { req, requireSegment } from './lib/req.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @returns {Promise<void>}
+ */
+/**
  * Deletes the calling app's config for a team. The user must be the team's
  * owner or an admin. Resolves if there was nothing to delete.
  *

@@ -168,6 +168,16 @@ describe('ui.requestPermission when the popup closes without ever announcing its
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
+    it('answers false right away for a team the user picks, which the server can`t name', async () => {
+        const { outcome } = await request({ permission: 'team-members:pick:manage' });
+        sdk.authToken = 'token-1';
+        await closePopup();
+        await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+
+        expect(outcome).toEqual({ value: false, settled: true });
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('waits for every scope of a multi-scope request', async () => {
         const permissions = [PERMISSION, 'user:u-1:email:read'];
         fetchMock

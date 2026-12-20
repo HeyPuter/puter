@@ -33,7 +33,9 @@ const needsTeams = (
  */
 const tag = () => Math.random().toString(36).slice(2, 8);
 
-type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean; role: string };
+type Team = { uid: string; name: string | null; handle: string | null; role: string; features: Record<string, string> };
+type Member = { uuid: string; username: string; role: string; orgOwned: boolean; passwordPending: boolean };
+type Page<T> = { items: T[]; cursor?: string };
 
 const makeTeam = async (t: TestContext, label: string): Promise<Team> =>
     (await t.puter.teams.create({ name: `Teams Suite ${label}`, handle: `ts-${label}-${tag()}` })) as Team;
@@ -74,6 +76,12 @@ const asOther = async (
     }
 };
 
+const membersOf = async (t: TestContext, uid: string): Promise<Member[]> =>
+    ((await t.puter.teams.listMembers(uid, { limit: 200 })) as Page<Member>).items;
+
+const uuidOf = async (t: TestContext, uid: string, username: string): Promise<string> =>
+    (await membersOf(t, uid)).find((m) => m.username === username)!.uuid;
+
 const codeOf = async (run: () => Promise<unknown>): Promise<string | undefined> => {
     try {
         await run();
@@ -88,8 +96,9 @@ export default suite('teams', needsTeams({
         const team = await makeTeam(t, 'create');
         t.assert.ok(typeof team.uid === 'string' && team.uid.length > 0, 'uid should be set');
         t.assert.equal(team.name, 'Teams Suite create');
-        t.assert.equal(team.isOwner, true);
         t.assert.equal(team.role, 'owner');
+        t.assert.ok(!('isOwner' in team), 'isOwner should be gone');
+        t.assert.equal(typeof team.features, 'object');
     },
 
     'create without a handle leaves it null': async (t) => {
@@ -118,16 +127,11 @@ export default suite('teams', needsTeams({
         );
     },
 
-    'list returns an array by default and the envelope with a cursor': async (t) => {
+    'list returns a page': async (t) => {
         const team = await makeTeam(t, 'list');
-
-        const all = (await t.puter.teams.list()) as Team[];
-        t.assert.ok(Array.isArray(all), 'list with no options should return an array');
-        t.assert.ok(all.some((x) => x.uid === team.uid), 'created team should appear in list');
-
-        const page = (await t.puter.teams.list({ cursor: null })) as { items: Team[] };
-        t.assert.ok(Array.isArray(page.items), 'list with a cursor should return the page envelope');
-        t.assert.ok(page.items.some((x) => x.uid === team.uid), 'envelope should carry the team');
+        const page = (await t.puter.teams.list({ limit: 200 })) as Page<Team>;
+        t.assert.ok(Array.isArray(page.items), 'list should return the page envelope');
+        t.assert.ok(page.items.some((x) => x.uid === team.uid), 'created team should appear in list');
     },
 
     'list streams page envelopes': async (t) => {
@@ -152,14 +156,13 @@ export default suite('teams', needsTeams({
     'delete removes the team from list': async (t) => {
         const team = await makeTeam(t, 'delete');
         await t.puter.teams.delete(team.uid);
-        const all = (await t.puter.teams.list()) as Team[];
+        const all = ((await t.puter.teams.list({ limit: 200 })) as Page<Team>).items;
         t.assert.ok(!all.some((x) => x.uid === team.uid), 'deleted team should be gone from list');
     },
 
     'listMembers includes the owner account': async (t) => {
         const team = await makeTeam(t, 'members');
-        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string }>;
-        t.assert.ok(Array.isArray(members), 'listMembers with no options should return an array');
+        const members = await membersOf(t, team.uid);
         t.assert.ok(
             members.some((m) => m.username === t.env.users.user.username),
             'the owner should be a member of their own team',
@@ -188,7 +191,7 @@ export default suite('teams', needsTeams({
             'a one-time credential should come back',
         );
 
-        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; orgOwned: boolean }>;
+        const members = await membersOf(t, team.uid);
         const member = members.find((m) => m.username === username);
         t.assert.ok(!!member, 'the provisioned account should be a member');
         t.assert.equal(member!.orgOwned, true);
@@ -203,9 +206,7 @@ export default suite('teams', needsTeams({
         t.assert.equal(created.username, username);
         t.assert.ok(created.temporaryPassword.length > 0, 'credential still issued');
 
-        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{
-            username: string; orgOwned: boolean; uuid?: string;
-        }>;
+        const members = await membersOf(t, team.uid);
         const member = members.find((m) => m.username === username);
         t.assert.ok(!!member, 'the emailless seat should be a member');
         // The uuid is what billing keys a seat's plan on; owner-only.
@@ -220,16 +221,14 @@ export default suite('teams', needsTeams({
         const username = `tsp${tag()}`;
         await t.puter.teams.createMember(team.uid, { username });
 
-        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{
-            username: string; passwordPending?: boolean;
-        }>;
+        const members = await membersOf(t, team.uid);
         const seat = members.find((m) => m.username === username);
         const owner = members.find((m) => m.username === t.env.users.user.username);
         t.assert.equal(seat?.passwordPending, true);
         t.assert.equal(owner?.passwordPending, false);
     },
 
-    "a member's listMembers carries no passwordPending": {
+    "a member can't list the team's accounts": {
         // Sends the seat's session cookie by hand, which a browser page cannot.
         platforms: ['node', 'workerd'],
         fn: async (t) => {
@@ -265,14 +264,9 @@ export default suite('teams', needsTeams({
 
             t.puter.setAuthToken(token);
             try {
-                const members = (await t.puter.teams.listMembers(team.uid)) as Array<Record<string, unknown>>;
-                t.assert.ok(members.length > 0, 'the member should see the roster');
-                for (const m of members) {
-                    // orgOwned shows the account view was served, not the username-only app view.
-                    t.assert.equal(typeof m.orgOwned, 'boolean');
-                    t.assert.ok(!('uuid' in m), `${String(m.username)} should carry no uuid`);
-                    t.assert.ok(!('passwordPending' in m), `${String(m.username)} should carry no passwordPending`);
-                }
+                t.assert.equal(await codeOf(() => t.puter.teams.listMembers(team.uid)), 'not_a_team_admin');
+                const directory = (await t.puter.teams.listDirectory(team.uid)) as Page<{ username: string }>;
+                t.assert.ok(directory.items.length > 0, 'the member should see the directory');
             } finally {
                 t.puter.setAuthToken(t.env.users.user.token);
             }
@@ -312,23 +306,32 @@ export default suite('teams', needsTeams({
         const username = `tsd${tag()}`;
         await t.puter.teams.createMember(team.uid, { username, email: `${username}@example.com` });
 
-        await t.puter.teams.disableMember(team.uid, username);
-        await t.puter.teams.enableMember(team.uid, username);
+        const uuid = await uuidOf(t, team.uid, username);
+
+        t.assert.equal(((await t.puter.teams.disableMember(team.uid, uuid)) as Member & { disabled: boolean }).disabled, true);
+        t.assert.equal(((await t.puter.teams.enableMember(team.uid, uuid)) as Member & { disabled: boolean }).disabled, false);
+    },
+
+    'getMember returns one account by uuid': async (t) => {
+        const team = await makeTeam(t, 'getmember');
+        const username = `tsg${tag()}`;
+        const created = (await t.puter.teams.createMember(team.uid, { username })) as Member;
+        const fetched = (await t.puter.teams.getMember(team.uid, created.uuid)) as Member;
+        t.assert.equal(fetched.username, username);
+        t.assert.equal(fetched.role, 'member');
     },
 
     'the owner gives and takes the admin role': async (t) => {
         const team = await makeTeam(t, 'role');
         const username = `tsr${tag()}`;
         await t.puter.teams.createMember(team.uid, { username });
-        const roleOf = async () => {
-            const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; role: string }>;
-            return members.find((m) => m.username === username)?.role;
-        };
+        const uuid = await uuidOf(t, team.uid, username);
+        const roleOf = async () => ((await t.puter.teams.getMember(team.uid, uuid)) as Member).role;
 
         t.assert.equal(await roleOf(), 'member');
-        await t.puter.teams.setMemberRole(team.uid, username, 'admin');
+        t.assert.equal(((await t.puter.teams.setMemberRole(team.uid, uuid, 'admin')) as Member).role, 'admin');
         t.assert.equal(await roleOf(), 'admin');
-        await t.puter.teams.setMemberRole(team.uid, username, null);
+        await t.puter.teams.setMemberRole(team.uid, uuid, 'member');
         t.assert.equal(await roleOf(), 'member');
     },
 
@@ -337,15 +340,16 @@ export default suite('teams', needsTeams({
         const username = `tsx${tag()}`;
         await t.puter.teams.createMember(team.uid, { username, email: `${username}@example.com` });
 
-        await t.assert.rejects(
-            () => t.puter.teams.deleteMemberAccount(team.uid, username),
-            'a live account should not be deletable',
+        const uuid = await uuidOf(t, team.uid, username);
+        t.assert.equal(
+            await codeOf(() => t.puter.teams.deleteMemberAccount(team.uid, uuid)),
+            'account_must_be_disabled_first',
         );
 
-        await t.puter.teams.disableMember(team.uid, username);
-        await t.puter.teams.deleteMemberAccount(team.uid, username);
+        await t.puter.teams.disableMember(team.uid, uuid);
+        await t.puter.teams.deleteMemberAccount(team.uid, uuid);
 
-        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string }>;
+        const members = await membersOf(t, team.uid);
         t.assert.ok(
             !members.some((m) => m.username === username),
             'the deleted account should be gone from the member list',
@@ -354,38 +358,53 @@ export default suite('teams', needsTeams({
 
     'disabling an account that is not a member rejects': async (t) => {
         const team = await makeTeam(t, 'notamember');
-        await t.assert.rejects(
-            () => t.puter.teams.disableMember(team.uid, t.env.users.other.username),
-            'an account outside the team should reject',
+        t.assert.equal(
+            await codeOf(() => t.puter.teams.disableMember(team.uid, crypto.randomUUID())),
+            'not_a_team_member',
         );
     },
 
-    'the audit log records what the team did': async (t) => {
-        const team = await makeTeam(t, 'audit');
+    'the activity log records what the team did': async (t) => {
+        const team = await makeTeam(t, 'activity');
         const username = `tsa${tag()}`;
-        await t.puter.teams.createMember(team.uid, { username, email: `${username}@example.com` });
-        await t.puter.teams.disableMember(team.uid, username);
+        const created = (await t.puter.teams.createMember(team.uid, { username })) as Member;
+        await t.puter.teams.disableMember(team.uid, created.uuid);
 
-        const entries = (await t.puter.teams.listAudit(team.uid)) as Array<{
-            action: string;
+        const page = (await t.puter.teams.listActivity(team.uid, { category: 'team', limit: 200 })) as Page<{
             username: string | null;
-            actorUsername: string | null;
+            targetUsername: string | null;
         }>;
-        t.assert.ok(Array.isArray(entries), 'listAudit with no options should return an array');
-        const disabled = entries.find((e) => e.action === 'disable' && e.username === username);
-        t.assert.ok(!!disabled, 'disabling should be recorded');
-        t.assert.equal(disabled!.actorUsername, t.env.users.user.username);
+        t.assert.ok(
+            page.items.some((e) => e.targetUsername === username && e.username === t.env.users.user.username),
+            'the change should be recorded with who made it',
+        );
     },
 
-    'listOwnAudit is scoped to the caller': async (t) => {
-        const team = await makeTeam(t, 'ownaudit');
+    'listOwnActivity lists what the caller did and what was done to them': async (t) => {
+        const team = await makeTeam(t, 'ownactivity');
         const username = `tso${tag()}`;
-        await t.puter.teams.createMember(team.uid, { username, email: `${username}@example.com` });
+        await t.puter.teams.createMember(team.uid, { username });
+        const me = t.env.users.user.username;
 
-        const mine = (await t.puter.teams.listOwnAudit(team.uid)) as Array<{ username: string | null }>;
+        // Records between two other accounts need a third session; the
+        // server's own tests cover that exclusion.
+        const mine = (await t.puter.teams.listOwnActivity(team.uid, { limit: 200 })) as Page<{
+            username: string | null;
+            targetUsername: string | null;
+            ref?: unknown;
+            held?: unknown;
+        }>;
         t.assert.ok(
-            mine.every((e) => e.username !== username),
-            "another account's entries should not be in the caller's own audit",
+            mine.items.some((e) => e.username === me && e.targetUsername === username),
+            "the caller's provisioning of the account should be in their own records",
+        );
+        t.assert.ok(
+            mine.items.every((e) => e.username === me || e.targetUsername === me),
+            'every record should have the caller as the actor or the target',
+        );
+        t.assert.ok(
+            mine.items.every((e) => !('ref' in e) && !('held' in e)),
+            'own records should carry no ref or held',
         );
     },
 
@@ -393,8 +412,7 @@ export default suite('teams', needsTeams({
         const team = await makeTeam(t, 'policies');
         const username = `tsq${tag()}`;
         await t.puter.teams.createMember(team.uid, { username });
-        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; uuid: string }>;
-        const { uuid } = members.find((m) => m.username === username)!;
+        const uuid = await uuidOf(t, team.uid, username);
 
         await t.puter.teams.setPolicy(team.uid, 'team', { ai: false, sharing: 'team' });
         await t.puter.teams.setPolicy(team.uid, { userUuid: uuid }, { ai: true });
@@ -408,7 +426,7 @@ export default suite('teams', needsTeams({
         t.assert.equal(resolved.sources.email, 'default');
 
         await t.puter.teams.clearPolicy(team.uid, { userUuid: uuid });
-        const layers = (await t.puter.teams.listPolicies(team.uid)) as Array<{ scope: string }>;
+        const layers = ((await t.puter.teams.listPolicies(team.uid)) as Page<{ scope: string }>).items;
         t.assert.equal(layers.map((l) => l.scope).join(), 'team');
     },
 
@@ -429,10 +447,43 @@ export default suite('teams', needsTeams({
             }
             t.assert.equal(code, 'team_policy_conflict');
         }
-        const [layer] = (await teams.listPolicies(team.uid)) as Array<{ policy: object; updatedAt: number }>;
+        const [layer] = ((await teams.listPolicies(team.uid)) as Page<{ policy: object; updatedAt: number }>).items;
         t.assert.deepEqual(layer.policy, { email: false });
         await teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: layer.updatedAt });
-        t.assert.equal(((await teams.listPolicies(team.uid)) as unknown[]).length, 0);
+        t.assert.equal(((await teams.listPolicies(team.uid)) as Page<unknown>).items.length, 0);
+    },
+
+    'a subteam admin role is set and the subteam\'s candidates are listed': async (t) => {
+        const team = await makeTeam(t, 'subadmin');
+        const username = `tsa${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const uuid = await uuidOf(t, team.uid, username);
+        const subteam = (await t.puter.teams.createSubteam(team.uid, { name: 'Admins' })) as { uid: string };
+        const candidate = async () =>
+            ((await t.puter.teams.listSubteamCandidates(team.uid, subteam.uid, { search: username })) as Page<{
+                uuid: string; inSubteam: boolean;
+            }>).items.find((c) => c.uuid === uuid);
+
+        t.assert.equal((await candidate())?.inSubteam, false);
+        await t.puter.teams.addSubteamMember(team.uid, subteam.uid, uuid);
+        t.assert.equal((await candidate())?.inSubteam, true);
+        t.assert.deepEqual(
+            await t.puter.teams.setSubteamMemberRole(team.uid, subteam.uid, uuid, 'admin'),
+            { userUuid: uuid, role: 'admin' },
+        );
+        const row = ((await t.puter.teams.listSubteamMembers(team.uid, subteam.uid)) as Page<{ uuid: string; role?: string | null }>)
+            .items.find((m) => m.uuid === uuid);
+        t.assert.equal(row?.role, 'admin');
+        await t.puter.teams.setSubteamMemberRole(team.uid, subteam.uid, uuid, null);
+    },
+
+    'a subteam role for an account outside the subteam rejects': async (t) => {
+        const team = await makeTeam(t, 'subrole');
+        const subteam = (await t.puter.teams.createSubteam(team.uid, { name: 'Empty' })) as { uid: string };
+        await t.assert.rejects(
+            () => t.puter.teams.setSubteamMemberRole(team.uid, subteam.uid, 'not-a-member', 'admin'),
+            'an account outside the subteam should reject',
+        );
     },
 
     'a policy with an unknown setting rejects': async (t) => {
@@ -448,11 +499,10 @@ export default suite('teams', needsTeams({
             const { teams } = t.puter;
             const team = await makeTeam(t, 'app');
             await teams.update(team.uid, { directoryEnabled: true });
-            t.assert.equal(await codeOf(() => teams.getAppData(team.uid)), 'forbidden');
             t.assert.equal(await codeOf(() => teams.getAppConfig(team.uid)), 'forbidden');
 
             await runAsApp(async () => {
-                const [entry] = await teams.listDirectory(team.uid);
+                const { items: [entry] } = await teams.listDirectory(team.uid);
                 t.assert.equal(entry.username, t.env.users.other.username);
                 t.assert.equal(entry.role, 'owner');
                 t.assert.deepEqual(await teams.getDirectoryEntry(team.uid, entry.uuid), entry);
@@ -461,19 +511,11 @@ export default suite('teams', needsTeams({
                     'not_a_team_member',
                 );
 
-                t.assert.equal(await teams.getAppData(team.uid), null);
-                await teams.setAppData(team.uid, { workspaceId: 'ws-1' });
-                t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-1' });
-                await teams.deleteAppData(team.uid);
-                t.assert.equal(await teams.getAppData(team.uid), null);
-
                 const none = { config: null, setByOwner: false };
                 t.assert.deepEqual(await teams.getAppConfig(team.uid), none);
                 const saved = { config: { workspaceId: 'ws-2' }, setByOwner: true };
                 t.assert.deepEqual(await teams.setAppConfig(team.uid, { workspaceId: 'ws-2' }), saved);
                 t.assert.deepEqual(await teams.getAppConfig(team.uid), saved);
-                // One record under both names.
-                t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-2' });
                 t.assert.equal(await codeOf(() => teams.setAppConfig(team.uid, ['a'] as never)), 'invalid_request');
                 await teams.deleteAppConfig(team.uid);
                 t.assert.deepEqual(await teams.getAppConfig(team.uid), none);
@@ -485,18 +527,27 @@ export default suite('teams', needsTeams({
             const { teams } = t.puter;
             const team = await makeTeam(t, 'app-manage');
             t.assert.equal((await teams.get(team.uid)).appsManageEnabled, false);
+            await runAsApp(async () => {
+                t.assert.equal(await codeOf(() => teams.get(team.uid)), 'app_management_disabled');
+            });
             const on = await teams.update(team.uid, { appsManageEnabled: true });
+            const { items: [owner] } = await teams.listDirectory(team.uid);
             t.assert.equal(on.appsManageEnabled, true);
 
             await runAsApp(async () => {
-                t.assert.equal(await codeOf(() => teams.get(team.uid)), 'forbidden');
+                // The owner hasn't granted this app the team; consent would allow reads.
                 t.assert.equal(
-                    await codeOf(() => teams.disableMember(team.uid, t.env.users.other.username)),
-                    'forbidden',
+                    await codeOf(() => teams.get(team.uid)),
+                    'app_management_consent_required',
+                );
+                // Consent never covers disabling a member.
+                t.assert.equal(
+                    await codeOf(() => teams.disableMember(team.uid, owner.uuid)),
+                    'app_action_not_allowed',
                 );
                 t.assert.equal(
                     await codeOf(() => teams.update(team.uid, { appsManageEnabled: false })),
-                    'forbidden',
+                    'user_session_required',
                 );
             });
             t.assert.equal((await teams.get(team.uid)).appsManageEnabled, true);
@@ -508,7 +559,7 @@ export default suite('teams', needsTeams({
             const team = await makeTeam(t, 'version');
             // Switching the directory on is itself a change.
             await teams.update(team.uid, { directoryEnabled: true });
-            const page = await teams.listDirectory(team.uid, { cursor: null });
+            const page = await teams.listDirectory(team.uid);
             t.assert.ok(page.version > 0, 'the version should have grown');
             t.assert.deepEqual(
                 await teams.listDirectory(team.uid, { ifVersion: page.version }),

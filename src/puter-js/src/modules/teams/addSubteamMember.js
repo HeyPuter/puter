@@ -3,6 +3,13 @@ import { toSubteamMemberResult } from './lib/shapes.js';
 import { subteamRoute } from './lib/subteams.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} subteamUid
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TeamSubteamMemberResult>} `status` is `added` or `already_member`.
+ */
+/**
  * Adds one of the team's accounts to a subteam. The team's owner and admins
  * only. Rejects with `not_a_team_member` for an account outside the team,
  * `subteam_limit_reached` for one already in 100 of the team's subteams, and

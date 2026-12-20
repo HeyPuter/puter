@@ -3,6 +3,13 @@ import { toSubteam } from './lib/shapes.js';
 import { subteamFields, subteamRoute } from './lib/subteams.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} subteamUid
+ * @param {import('./types.js').UpdateSubteamAttributes} attributes
+ * @returns {Promise<import('./types.js').TeamSubteam>}
+ */
+/**
  * Renames a subteam or changes its description; `description: null` clears
  * it. The team's owner and admins only. A subteam the team's directory manages
  * (`managedBy: 'directory'`) can't be renamed here:

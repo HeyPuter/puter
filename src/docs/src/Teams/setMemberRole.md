@@ -15,7 +15,7 @@ To call it from an app, your app must be allowed to manage teams and the team ow
 ## Syntax
 
 ```js
-puter.teams.setMemberRole(uid, username, role)
+puter.teams.setMemberRole(uid, userUuid, role)
 ```
 
 ## Parameters
@@ -24,17 +24,17 @@ puter.teams.setMemberRole(uid, username, role)
 
 The team's `uid`, from [`puter.teams.list()`](/Teams/list/).
 
-#### `username` (String) (required)
+#### `userUuid` (String) (required)
 
-The account's username, from [`puter.teams.listMembers()`](/Teams/listMembers/).
+The account's `uuid`, from [`puter.teams.listMembers()`](/Teams/listMembers/).
 
 #### `role` (String) (required)
 
-`'admin'` to make the member an admin, or `null` to make them an ordinary member.
+`'admin'` to make the member an admin, or `'member'` to make them an ordinary member.
 
 ## Return value
 
-A `Promise` that resolves to `undefined` once the role is set.
+A `Promise` that resolves to the account's [`TeamMember`](/Objects/teammember/) object once the role is set.
 
 ## Errors
 
@@ -42,17 +42,19 @@ A rejection carries an `Error` with a `code`:
 
 | Code | Meaning |
 | -- | -- |
-| `invalid_request` | `uid` or `username` is empty. |
+| `invalid_request` | `uid` or `userUuid` is empty, or `role` is not `'admin'` or `'member'`. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `forbidden` | Called from an app that can't manage teams, from a worker, with an access token, for a team the user isn't on, or, from an app, by a user who is neither the team's owner nor an admin. See [Manage members from an app](/Teams/appManagement/). |
-| `app_management_disabled` | The user is the team owner or an admin, but the owner hasn't let apps manage the team. |
-| `bad_request` | `role` is not `'admin'` or `null`. |
+| `user_session_required` | Called from a worker or with an access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
+| `forbidden` | Called from an app that can't manage teams, or by a user who is neither the team's owner nor an admin. See [Manage members from an app](/Teams/appManagement/). |
+| `app_management_disabled` | Called from an app that can manage teams, but the owner hasn't let apps manage the team. |
 | `team_not_found` | The team does not exist, or the user is not a member. |
 | `not_the_team_owner` | The user is not the team owner. |
 | `not_a_team_member` | The account is not on the team. |
-| `conflict` | The account is the team owner, which has no role to set, or it is disabled and `role` is `'admin'`. |
+| `team_owner_role_fixed` | The account is the team owner, which has no role to set. |
+| `member_disabled` | The account is disabled and `role` is `'admin'`. Enable it first. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
 ## Examples
@@ -60,6 +62,17 @@ A rejection carries an `Error` with a `code`:
 ### Make a member an admin
 
 ```js
-const [team] = await puter.teams.list();
-await puter.teams.setMemberRole(team.uid, 'alice', 'admin');
+const { items: [team] } = await puter.teams.list();
+// `search` matches part of a username, so pick the exact one.
+let member;
+for await (const page of puter.teams.listMembers(team.uid, { search: 'alice', stream: true })) {
+    member = page.items.find((m) => m.username === 'alice');
+    if (member) break;
+}
+
+if (member) {
+    await puter.teams.setMemberRole(team.uid, member.uuid, 'admin');
+} else {
+    puter.print('No account named alice');
+}
 ```

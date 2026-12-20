@@ -159,6 +159,14 @@ describe('the permission popup and browser push', () => {
         expect(requestPermission).not.toContain('setTimeout');
     });
 
+    it('tells the opener which team the dialog granted when the user picked one', () => {
+        const dialog = requestPermission.indexOf('await UIPermissionDialog({');
+        const taken = requestPermission.indexOf('granted_permissions = permissions;');
+        const answered = requestPermission.indexOf("msg: 'permissionGranted'");
+        expect(taken).toBeGreaterThan(dialog);
+        expect(requestPermission.slice(answered)).toContain('{ permissions: granted_permissions }');
+    });
+
     it('skips the permission dialog only for a push grant that reaches Puter devices', () => {
         const held = requestPermission.indexOf('await appHoldsForPuter(permissions, window.host_app_uid');
         expect(held).toBeGreaterThan(-1);

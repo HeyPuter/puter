@@ -3,9 +3,9 @@
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
 
-            if (team?.isOwner) {
+            if (team?.role === 'owner') {
                 puter.print(`You own ${team.name ?? team.handle}. Showing the admin page.`);
             } else {
                 puter.print('You are not a team owner. The admin page stays hidden.');
