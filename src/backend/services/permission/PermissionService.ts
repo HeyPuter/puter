@@ -1821,10 +1821,15 @@ export class PermissionService extends PuterService {
         const app = await this.#requireApp(appIdentifier);
         const userId = this.#requireUserId(actor);
 
-        const removed = await this.stores.permission.deleteUserAppAll(
-            userId,
-            app.id,
-        );
+        // What goes, for `permission.revoked`; from the primary, as a grant
+        // made moments before must be named too.
+        const removed = (
+            await this.stores.permission.listUserAppPermsFromPrimary(
+                userId,
+                app.id,
+            )
+        ).map((row) => row.permission);
+        await this.stores.permission.deleteUserAppAll(userId, app.id);
         this.#audit(
             this.stores.permission.auditUserAppPerm({
                 user_id: userId,
