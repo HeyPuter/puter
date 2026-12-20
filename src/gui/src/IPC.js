@@ -1325,13 +1325,20 @@ const ipc_listener = async (event, handled) => {
         // The app can close its own window while the dialog is up, which
         // tears down the iframe — posting into it must not throw.
         // `permissions` names what was written when the user picked a team.
+        // Posted to the requester's origin, so a frame that navigated away
+        // meanwhile isn't told; an opaque origin can't be targeted.
+        const reply_origin = event.origin && event.origin !== 'null' ? event.origin : '*';
         const respond = (granted, permissions) => {
-            target_iframe?.contentWindow?.postMessage({
-                msg: 'permissionGranted',
-                granted: granted,
-                ...(granted && permissions ? { permissions } : {}),
-                original_msg_id: msg_id,
-            }, '*');
+            try {
+                target_iframe?.contentWindow?.postMessage({
+                    msg: 'permissionGranted',
+                    granted: granted,
+                    ...(granted && permissions ? { permissions } : {}),
+                    original_msg_id: msg_id,
+                }, reply_origin);
+            } catch ( e ) {
+                console.error('requestPermission: could not answer the app', e);
+            }
         };
 
         // auth

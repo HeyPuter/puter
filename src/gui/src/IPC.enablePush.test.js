@@ -153,7 +153,7 @@ describe('push held only from a website`s own Web Push', () => {
         expect(permissionDialog).toHaveBeenCalledTimes(1);
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: true, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 
@@ -165,7 +165,7 @@ describe('push held only from a website`s own Web Push', () => {
         expect(permissionDialog).not.toHaveBeenCalled();
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: true, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 });
@@ -184,7 +184,7 @@ describe('requestPermission for a team the user picks', () => {
         expect(permissionDialog).toHaveBeenCalledWith(expect.objectContaining({ permission: 'team-members:pick:manage' }));
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: true, permissions: [PICKED], original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 
@@ -195,7 +195,7 @@ describe('requestPermission for a team the user picks', () => {
 
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: false, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 });
@@ -229,7 +229,7 @@ describe('requestPermission for push beside other access', () => {
         }));
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: true, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 
@@ -244,7 +244,7 @@ describe('requestPermission for push beside other access', () => {
         }));
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: false, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 
@@ -265,7 +265,7 @@ describe('requestPermission for push beside other access', () => {
         expect(permissionDialog).not.toHaveBeenCalled();
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: true, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 });
@@ -295,7 +295,7 @@ describe('push held while the app list can`t be read', () => {
         expect(permissionDialog).not.toHaveBeenCalled();
         expect(posted).toHaveBeenCalledWith(
             { msg: 'permissionGranted', granted: true, original_msg_id: 'cb-1' },
-            '*',
+            'https://app.example',
         );
     });
 
