@@ -393,9 +393,11 @@ const singleEntry = (resource, details) => {
         throw invalidArgument('details must be an object');
     }
     if (RESOURCES[resource]) {
+        // A copy, so a caller changing its options while the prompt is up
+        // can't change what the request resolves to.
         return {
             resource,
-            details: /** @type {Record<string, unknown>} */ (details ?? {}),
+            details: /** @type {Record<string, unknown>} */ ({ ...details }),
         };
     }
     if (details !== undefined) {

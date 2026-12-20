@@ -414,6 +414,25 @@ describe('perms request(resource, details)', () => {
         });
     });
 
+    it('resolves to the team it asked about when the caller changes its options while pending', async () => {
+        const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+        const other = '0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f';
+        let approve;
+        const mod = makeModule({
+            requestPermission: () => new Promise((resolve) => {
+                approve = resolve;
+            }),
+        });
+        const options = { team };
+
+        const pending = request.call(mod, 'teamMembers', options);
+        await vi.waitFor(() => expect(approve).toBeTypeOf('function'));
+        options.team = other;
+        approve(true);
+
+        expect(await pending).toBe(team);
+    });
+
     it('resolves undefined when the user denies a named team', async () => {
         const team = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
         const mod = makeModule();
