@@ -1,5 +1,12 @@
 import { req, requireSegment } from './lib/req.js';
+import { toCredential } from './lib/shapes.js';
 
+/**
+ * @overload
+ * @param {string} uid
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TemporaryCredential>}
+ */
 /**
  * Issues a new temporary password for an account the team owns, ending its
  * sessions. The team's owner or an admin only. 2FA is left alone — a reset does not clear it.
@@ -14,12 +21,12 @@ import { req, requireSegment } from './lib/req.js';
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
- * @param {string} username
+ * @param {string} userUuid
  * @returns {Promise<import('./types.js').TemporaryCredential>}
  */
-export async function resetPassword (uid, username) {
+export async function resetPassword (uid, userUuid) {
     const teamSegment = requireSegment(uid, 'uid');
-    const userSegment = requireSegment(username, 'username');
+    const userSegment = requireSegment(userUuid, 'userUuid');
 
     const result = /** @type {Record<string, unknown>} */ (await req(
         this.puter,
@@ -27,8 +34,5 @@ export async function resetPassword (uid, username) {
         `/teams/${teamSegment}/members/${userSegment}/password-reset`,
         { operation: 'resetPassword' },
     ));
-    return {
-        username,
-        temporaryPassword: /** @type {string} */ (result.temporary_password),
-    };
+    return toCredential(result);
 }

@@ -3,6 +3,14 @@ import { req, requireSegment } from './lib/req.js';
 import { subteamRoute } from './lib/subteams.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} subteamUid
+ * @param {string} userUuid
+ * @param {'admin' | null} role `null` for an ordinary member.
+ * @returns {Promise<import('./types.js').TeamSubteamMemberRoleResult>}
+ */
+/**
  * Makes a subteam's member its admin, or an ordinary member again. The team's
  * owner and admins only, directory subteams included. A subteam admin adds and
  * removes accounts of its subteam and may narrow its settings. Rejects with

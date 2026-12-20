@@ -16,15 +16,27 @@
  * @property {string} uid The team's unique identifier. Pass this to every other `puter.teams` method.
  * @property {string | null} name The team's display name.
  * @property {string | null} handle The team's short handle, unique while it exists. `null` when unset.
- * @property {boolean} isOwner Whether the caller is the owner account of this team.
  * @property {TeamMemberRole} role What the caller is in this team.
+ * @property {number} createdAt When the team was created, in epoch milliseconds.
  * @property {boolean} directoryEnabled Whether apps acting for a member may read the member list
  * through `Teams.listDirectory()`. Off unless the owner or an admin turns it on.
  * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
- * @property {string} createdAt When the team was created, in `YYYY-MM-DDTHH:MM:SSZ` format.
- * @property {TeamSeats} [seats] From `Teams.get()`, for the team's owner and admins only.
+ * @property {TeamFeatures} features Which of the team's features it can use.
  * @property {boolean} [appsManageEnabled] Whether the team's owner lets apps Puter allows manage
  * the team's members. For the team's owner and admins only.
+ * @property {TeamSeats} [seats] For the team's owner and admins only.
+ */
+
+/**
+ * Whether a team can use a feature: `available`, `plan_required` (the team's
+ * plan doesn't include it) or `unavailable` (not offered on this server).
+ *
+ * @typedef {'available' | 'plan_required' | 'unavailable'} TeamFeatureState
+ */
+
+/**
+ * @typedef {Record<'subteams' | 'policies' | 'directorySync' | 'domains' | 'domainAutoCreate'
+ *     | 'activityLog' | 'activityExport' | 'activityHolds' | 'appManagement', TeamFeatureState>} TeamFeatures
  */
 
 /**
@@ -33,7 +45,10 @@
  * @typedef {Object} TeamSeats
  * @property {number} used How many there are, suspended ones included.
  * @property {number} disabled How many of them are suspended.
- * @property {number | null} limit The most the team may have. `null` when it couldn't be read.
+ * @property {number | null} limit The most the team may have. `null` when there is no limit or it couldn't be read.
+ * @property {boolean} unlimited Whether the team has no limit.
+ * @property {boolean} domainOnly Whether new accounts must use one of the team's domains.
+ * @property {number} [offDomainAccounts] How many accounts use an address outside the team's domains.
  */
 
 /**
@@ -52,11 +67,11 @@
  * @property {string} [name] The team's new display name.
  * @property {string | null} [handle] A new handle, or `null` to release the current one.
  * @property {boolean} [directoryEnabled] Whether apps acting for a member may read the member list.
- * Off by default; turning it on is recorded in the team's audit log.
+ * Off by default; turning it on is recorded in the team's activity log.
  * @property {boolean} [require2fa] Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
  * The caller and the team's owner need 2FA on their own accounts first.
  * @property {boolean} [appsManageEnabled] Whether apps Puter allows may manage the team's members
- * for its owner and admins. The owner's own session only; recorded in the team's audit log.
+ * for its owner and admins. The owner's own session only; recorded in the team's activity log.
  * Send it on its own: with any other attribute the call rejects with `bad_request`.
  */
 
@@ -86,17 +101,18 @@
  */
 
 /**
+ * An account of a team, as its owner and admins see it.
+ *
  * @typedef {Object} TeamMember
+ * @property {string} uuid The account's identifier, stable across a username change.
  * @property {string} username The member's Puter username.
- * @property {boolean} [orgOwned] Whether the team provisioned and pays for this account, as opposed
- * to a pre-existing account that joined it. Absent when an app calls: it gets `username` only.
- * @property {TeamMemberRole} [role] What the account is in the team. Absent when an app calls.
- * @property {string} [createdAt] When the account joined the team. Absent when an app calls.
- * @property {string} [uuid] Present only when the team's owner or an admin calls with their own session or
- * API token; billing keys a seat's plan on it.
- * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins only.
- * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins only.
- * @property {boolean} [twoFactor] Whether the account has two-factor authentication; sent to the team's owner and admins only.
+ * @property {TeamMemberRole} role What the account is in the team.
+ * @property {boolean} orgOwned Whether the team provisioned and pays for this account, as opposed
+ * to a pre-existing account that joined it.
+ * @property {boolean} disabled Whether the account is suspended.
+ * @property {boolean} passwordPending True until the account sets its own password.
+ * @property {boolean} twoFactor Whether the account has two-factor authentication.
+ * @property {number} createdAt When the account joined the team, in epoch milliseconds.
  */
 
 /**
@@ -110,12 +126,37 @@
  */
 
 /**
- * The one-time credential for an account that has not been used yet. It is
- * shown once and cannot be retrieved afterwards — deliver it out of band.
+ * The one-time credential for an account. It is shown once and cannot be
+ * retrieved afterwards, so deliver it out of band.
  *
  * @typedef {Object} TemporaryCredential
- * @property {string} username The account the credential is for.
  * @property {string} temporaryPassword The password the member signs in with once, then must change.
+ */
+
+/**
+ * What `Teams.createMember()` resolves to.
+ *
+ * @typedef {TeamMember & TemporaryCredential} CreatedTeamMember
+ */
+
+/**
+ * What `Teams.updateMember()` changes. Omitted fields are left alone.
+ *
+ * @typedef {Object} UpdateMemberAttributes
+ * @property {'admin' | 'member'} [role] The owner only.
+ * @property {boolean} [disabled] `true` suspends the account and ends its sessions; `false` restores it.
+ * @property {string} [email] A new address for an account whose address isn't confirmed yet.
+ */
+
+/**
+ * An app a manager allowed to manage the team's members.
+ *
+ * @typedef {Object} TeamAppGrant
+ * @property {string} appUid
+ * @property {string | null} name
+ * @property {string | null} title
+ * @property {string} [userUuid] With `all: true`, the manager who allowed it.
+ * @property {string} [username] With `all: true`, that manager's username.
  */
 
 /**
@@ -125,17 +166,6 @@
  * @property {Record<string, unknown> | null} config The object last saved with `Teams.setAppConfig()`, or `null` if there is none.
  * @property {boolean} setByOwner Whether the team's current owner saved `config`, or saved the same object again
  * after an admin did. `false` when there is no config.
- */
-
-/**
- * One entry in a team's record of what it did to its accounts.
- *
- * @typedef {Object} TeamAuditEntry
- * @property {string} action What was done, e.g. `create_member`, `disable_member`, `delete_team`.
- * @property {string | null} reason The reason recorded with the action, when one was given.
- * @property {string | null} username The account the action was about. `null` if that account is gone.
- * @property {string | null} actorUsername Who performed it. `null` when Puter itself did.
- * @property {string} createdAt When it happened, in `YYYY-MM-DDTHH:MM:SSZ` format.
  */
 
 /**
@@ -350,7 +380,7 @@
  *
  * @typedef {Object} TeamActivityRecord
  * @property {string} id
- * @property {string} ref Names the record to `placeAuditHold()` and `releaseAuditHold()`. Opaque.
+ * @property {string} ref Names the record to `placeActivityHold()` and `releaseActivityHold()`. Opaque.
  * @property {number} createdAt When it happened, in epoch milliseconds.
  * @property {string} category
  * @property {string} action
@@ -386,26 +416,88 @@
  */
 
 /**
+ * Where a team's activity log is sent, as `getActivitySettings()` shows it. Secrets are never sent back.
+ *
+ * @typedef {Object} TeamActivityExport
+ * @property {'none' | 'sentinel' | 'webhook'} mode
+ * @property {string[] | null} categories The categories sent. `null` for all of them.
+ * @property {TeamSentinelTarget | null} sentinel
+ * @property {{ url: string } | null} webhook
+ * @property {boolean} hasSecret
+ * @property {boolean} hasToken
+ * @property {TeamActivityExportStatus | null} status
+ */
+
+/**
+ * @typedef {Object} TeamSentinelTarget
+ * @property {string} tenantId
+ * @property {string} clientId
+ * @property {string} endpoint The logs ingestion URL.
+ * @property {string} dcrId The data collection rule's immutable id.
+ * @property {string} stream
+ */
+
+/**
+ * @typedef {Object} TeamActivityExportStatus
+ * @property {number | null} lastSuccessAt In epoch milliseconds.
+ * @property {number | null} lastErrorAt In epoch milliseconds.
+ * @property {string | null} lastError
+ * @property {number} sentCount
+ * @property {number} failures Failures in a row since the last success.
+ */
+
+/**
+ * Where to send a team's activity log. `{ mode: 'none' }` turns sending off.
+ *
+ * @typedef {{ mode: 'none' }
+ *     | { mode: 'sentinel', categories?: string[] | null, sentinel: TeamSentinelTarget, secret?: string }
+ *     | { mode: 'webhook', categories?: string[] | null, webhook: { url: string }, secret?: string, token?: string | null }} TeamActivityExportChange
+ */
+
+/**
  * The settings of a team's activity log.
  *
- * @typedef {Object} TeamAuditSettings
+ * @typedef {Object} TeamActivitySettings
  * @property {boolean} recordsActivity False when only the team's own actions are recorded.
  * @property {number} retentionDays How long records are kept, from 30 to 3650.
  * @property {boolean} holdsAvailable Whether holds can be used on this server.
  * @property {boolean} standingHold Whether every record is kept and the purge is paused.
  * @property {number | null} standingHoldSince When the standing hold began, in epoch milliseconds.
  * @property {boolean} exportAvailable Whether SIEM export can be used on this server.
+ * @property {TeamActivityExport} export Where the log is sent.
  */
 
 /**
- * @typedef {Object} TeamAuditSettingsChange
+ * @typedef {Object} TeamActivitySettingsChange
  * @property {number} [retentionDays] A whole number from 30 to 3650.
  * @property {boolean} [standingHold] Keep every record, and pause the purge.
+ * @property {TeamActivityExportChange} [export] Where to send the log.
  */
 
 /**
- * @typedef {TeamAuditSettings & { pastRetention?: number }} TeamAuditSettingsResult
+ * @typedef {TeamActivitySettings & { pastRetention?: number }} TeamActivitySettingsResult
  * `pastRetention` is set when the standing hold is turned off: the records the next purge deletes.
+ */
+
+/**
+ * What `testActivityExport()` resolves to.
+ *
+ * @typedef {Object} TeamActivityExportTest
+ * @property {boolean} success Whether the receiver accepted the test record.
+ * @property {string | null} error Why it didn't.
+ */
+
+/**
+ * The paging options every `puter.teams` list method takes.
+ *
+ * @typedef {Object} TeamListOptions
+ * @property {number} [limit] Most items in the page.
+ * @property {string | null} [cursor] A page's `cursor`, to get the next one. `null` or absent for the first.
+ * @property {boolean} [includeTotal] Add `total`, the count across all pages.
+ */
+
+/**
+ * @typedef {TeamListOptions & { stream: true }} TeamStreamOptions
  */
 
 export {};

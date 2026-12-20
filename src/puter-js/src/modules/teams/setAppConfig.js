@@ -4,6 +4,12 @@ import { req, requireSegment } from './lib/req.js';
 /** @typedef {import('./types.js').TeamAppConfig} TeamAppConfig */
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {Record<string, unknown>} config
+ * @returns {Promise<TeamAppConfig>}
+ */
+/**
  * Replaces the calling app's config for a team, a JSON object of up to 8 KB.
  * The user must be the team's owner or an admin. Every member can read it.
  *

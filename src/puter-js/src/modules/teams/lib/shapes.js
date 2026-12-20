@@ -1,29 +1,49 @@
-// The `/teams` routes answer in the backend's `snake_case` wire keys. Mapping
-// happens here so the published SDK shapes stay camelCase and any wire change
-// lands in one file.
+// Picks the known fields of each `/teams` answer. The routes answer in
+// camelCase; for one release a field falls back to its older snake_case key.
 
 /** @typedef {import('../types.js').Team} Team */
 /** @typedef {import('../types.js').TeamMember} TeamMember */
-/** @typedef {import('../types.js').TeamAuditEntry} TeamAuditEntry */
+
+/**
+ * @param {Record<string, unknown>} row
+ * @param {string} camel
+ * @param {string} snake
+ * @returns {unknown}
+ */
+const field = (row, camel, snake) => (row[camel] !== undefined ? row[camel] : row[snake]);
+
+/**
+ * Epoch milliseconds; an older server sends an ISO string.
+ *
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+const toMs = (value) => {
+    if ( typeof value === 'number' ) return value;
+    if ( typeof value !== 'string' ) return null;
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? null : ms;
+};
 
 /**
  * @param {Record<string, unknown>} row
  * @returns {Team}
  */
 export function toTeam (row) {
+    const seats = row.seats;
+    const appsManageEnabled = row.appsManageEnabled;
     return {
         uid: /** @type {string} */ (row.uid),
         name: /** @type {string | null} */ (row.name ?? null),
         handle: /** @type {string | null} */ (row.handle ?? null),
-        isOwner: row.is_owner === true,
         role: /** @type {import('../types.js').TeamMemberRole} */ (row.role),
-        directoryEnabled: row.directory_enabled === true,
-        require2fa: row.require_2fa === true,
-        createdAt: /** @type {string} */ (row.created_at),
-        // From `get()`, for the team's owner and admins.
-        ...(row.seats ? { seats: /** @type {import('../types.js').TeamSeats} */ (row.seats) } : {}),
+        createdAt: /** @type {number} */ (toMs(field(row, 'createdAt', 'created_at'))),
+        directoryEnabled: field(row, 'directoryEnabled', 'directory_enabled') === true,
+        require2fa: field(row, 'require2fa', 'require_2fa') === true,
+        features: /** @type {import('../types.js').TeamFeatures} */ (row.features ?? {}),
         // For the team's owner and admins.
-        ...(typeof row.appsManageEnabled === 'boolean' ? { appsManageEnabled: row.appsManageEnabled } : {}),
+        ...(typeof appsManageEnabled === 'boolean' ? { appsManageEnabled } : {}),
+        ...(seats ? { seats: /** @type {import('../types.js').TeamSeats} */ (seats) } : {}),
     };
 }
 
@@ -44,32 +64,57 @@ export function toDirectoryEntry (row) {
  * @returns {TeamMember}
  */
 export function toMember (row) {
+    /** @type {Record<string, unknown>} */
+    const member = {
+        uuid: row.uuid,
+        username: row.username,
+        role: row.role,
+        orgOwned: field(row, 'orgOwned', 'org_owned'),
+        disabled: row.disabled,
+        passwordPending: field(row, 'passwordPending', 'password_pending'),
+        twoFactor: row.twoFactor,
+        createdAt: toMs(field(row, 'createdAt', 'created_at')) ?? undefined,
+    };
+    // An older server leaves some of these out.
+    for ( const key of Object.keys(member) ) {
+        if ( member[key] === undefined ) delete member[key];
+    }
+    return /** @type {TeamMember} */ (/** @type {unknown} */ (member));
+}
+
+/**
+ * What `createMember()` resolves to: the member and its one-time password.
+ *
+ * @param {Record<string, unknown>} row
+ * @returns {import('../types.js').CreatedTeamMember}
+ */
+export function toCreatedMember (row) {
     return {
-        username: /** @type {string} */ (row.username),
-        // Account context only; an app's row carries none of these.
-        ...(typeof row.org_owned === 'boolean' ? { orgOwned: row.org_owned } : {}),
-        ...(typeof row.role === 'string' ? { role: /** @type {import('../types.js').TeamMemberRole} */ (row.role) } : {}),
-        ...(typeof row.created_at === 'string' ? { createdAt: row.created_at } : {}),
-        // Managers only, and what billing keys a seat's plan on.
-        ...(typeof row.uuid === 'string' ? { uuid: row.uuid } : {}),
-        ...(typeof row.disabled === 'boolean' ? { disabled: row.disabled } : {}),
-        // Managers only; true until the account sets its own password.
-        ...(typeof row.password_pending === 'boolean' ? { passwordPending: row.password_pending } : {}),
-        ...(typeof row.twoFactor === 'boolean' ? { twoFactor: row.twoFactor } : {}),
+        ...toMember(row),
+        temporaryPassword: /** @type {string} */ (field(row, 'temporaryPassword', 'temporary_password')),
     };
 }
 
 /**
  * @param {Record<string, unknown>} row
- * @returns {TeamAuditEntry}
+ * @returns {import('../types.js').TemporaryCredential}
  */
-export function toAuditEntry (row) {
+export function toCredential (row) {
+    return { temporaryPassword: /** @type {string} */ (field(row, 'temporaryPassword', 'temporary_password')) };
+}
+
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {import('../types.js').TeamAppGrant}
+ */
+export function toAppGrant (row) {
     return {
-        action: /** @type {string} */ (row.action),
-        reason: /** @type {string | null} */ (row.reason ?? null),
-        username: /** @type {string | null} */ (row.username ?? null),
-        actorUsername: /** @type {string | null} */ (row.actor_username ?? null),
-        createdAt: /** @type {string} */ (row.created_at),
+        appUid: /** @type {string} */ (row.appUid),
+        name: /** @type {string | null} */ (row.name ?? null),
+        title: /** @type {string | null} */ (row.title ?? null),
+        // With `all: true`, whose grant it is.
+        ...(typeof row.userUuid === 'string' ? { userUuid: row.userUuid } : {}),
+        ...(typeof row.username === 'string' ? { username: row.username } : {}),
     };
 }
 
@@ -144,26 +189,24 @@ export function toSubteamMemberResult (row) {
 }
 
 /**
- * Applies `map` to whichever of the three list forms `result` is, leaving the
- * form itself alone.
+ * Applies `map` to the items of a page, or of every page of a stream.
  *
  * @template T
- * @param {unknown} result
+ * @param {Promise<{ items: unknown[] }> | AsyncIterableIterator<{ items: unknown[] }>} result
  * @param {(row: Record<string, unknown>) => T} map
- * @returns {unknown}
+ * @returns {Promise<import('../../../lib/types.js').ListPage<T>> | AsyncIterableIterator<import('../../../lib/types.js').ListPage<T>>}
  */
 export function mapListResult (result, map) {
-    if ( result !== null && typeof result === 'object' && Symbol.asyncIterator in result ) {
-        const pages = /** @type {AsyncIterableIterator<{ items: Record<string, unknown>[] }>} */ (result);
+    /** @param {{ items?: unknown[] }} page */
+    const mapPage = page => ({
+        ...page,
+        items: (page?.items ?? []).map(row => map(/** @type {Record<string, unknown>} */ (row))),
+    });
+    if ( Symbol.asyncIterator in result ) {
+        const pages = result;
         return (async function* () {
-            for await ( const page of pages ) {
-                yield { ...page, items: (page.items ?? []).map(map) };
-            }
+            for await ( const page of pages ) yield mapPage(page);
         })();
     }
-    return Promise.resolve(result).then(value => {
-        if ( Array.isArray(value) ) return value.map(map);
-        const page = /** @type {{ items?: Record<string, unknown>[] }} */ (value);
-        return { ...page, items: (page?.items ?? []).map(map) };
-    });
+    return (async () => mapPage(await result))();
 }

@@ -2,6 +2,12 @@ import { req, requireSegment } from './lib/req.js';
 import { toDirectoryEntry } from './lib/shapes.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TeamDirectoryEntry>}
+ */
+/**
  * One person of `listDirectory()`, under the same rules. Rejects with
  * `not_a_team_member` for anyone that list would leave out, whether or not the
  * account exists.

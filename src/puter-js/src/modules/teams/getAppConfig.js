@@ -3,6 +3,11 @@ import { req, requireSegment } from './lib/req.js';
 /** @typedef {import('./types.js').TeamAppConfig} TeamAppConfig */
 
 /**
+ * @overload
+ * @param {string} uid
+ * @returns {Promise<TeamAppConfig>}
+ */
+/**
  * The calling app's config for a team, and whether the team's owner saved it.
  * Any member's app may read it, once the team's directory is open to apps.
  *

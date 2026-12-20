@@ -1,8 +1,13 @@
-import { req, requireSegment } from './lib/req.js';
-
+/**
+ * @overload
+ * @param {string} uid
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TeamMember>}
+ */
 /**
  * Suspends an account the team owns, ending its sessions. The team's owner
- * or an admin only, and reversible with `enableMember()`.
+ * or an admin only, and reversible with `enableMember()`. Same as
+ * `updateMember(uid, userUuid, { disabled: true })`.
  *
  * A disabled account no longer costs a per-account charge, but the team is
  * still billed for the bytes it holds.
@@ -13,13 +18,9 @@ import { req, requireSegment } from './lib/req.js';
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
- * @param {string} username
- * @returns {Promise<void>}
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TeamMember>}
  */
-export async function disableMember (uid, username) {
-    const teamSegment = requireSegment(uid, 'uid');
-    const userSegment = requireSegment(username, 'username');
-    await req(this.puter, 'POST', `/teams/${teamSegment}/members/${userSegment}/disable`, {
-        operation: 'disableMember',
-    });
+export async function disableMember (uid, userUuid) {
+    return await this.updateMember(uid, userUuid, { disabled: true });
 }

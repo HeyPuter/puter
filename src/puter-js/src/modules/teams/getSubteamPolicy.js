@@ -2,6 +2,12 @@ import { req } from './lib/req.js';
 import { subteamRoute } from './lib/subteams.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} subteamUid
+ * @returns {Promise<import('./types.js').TeamSubteamPolicy>}
+ */
+/**
  * The settings made for a subteam, and the apps they name. The team's owner,
  * admins and that subteam's admins only. `teamAllows` is the most a subteam
  * admin may set, `managerKeys` the keys a manager set, which a subteam admin

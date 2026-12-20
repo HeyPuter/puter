@@ -2,6 +2,14 @@ import { policyRoute } from './lib/policyRoute.js';
 import { req } from './lib/req.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {import('./types.js').TeamPolicyTarget} target
+ * @param {Partial<import('./types.js').TeamPolicy>} policy
+ * @param {import('./types.js').TeamPolicyChangeOptions} [options]
+ * @returns {Promise<import('./types.js').TeamPolicyLayer>}
+ */
+/**
  * Replaces what a team, a role, a subteam or an account is set to. A key left
  * out of an account's settings falls back to its subteams', then its role's,
  * then the team's, then allowed; an account in several subteams gets the most
