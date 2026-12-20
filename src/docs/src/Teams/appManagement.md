@@ -21,7 +21,7 @@ When the owner turns it off, or the user stops being the owner or an admin, your
 
 An app that isn't on Puter's list can get fewer of the methods below than one that is, and tighter rate limits.
 
-To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own: combined with another attribute the call rejects with `bad_request`.
+To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own and from their own session. Combined with another attribute the call rejects with `bad_request`.
 
 ## What your app can do
 
@@ -30,7 +30,9 @@ Your app acts as the signed-in user, with the same role. It can't do anything th
 | Method | Who can call it |
 | -- | -- |
 | [`puter.teams.get()`](/Teams/get/) | The owner and admins |
-| [`puter.teams.listMembers()`](/Teams/listMembers/) | The owner and admins, who get the full list with each account's `uuid`, `disabled`, `passwordPending` and `twoFactor`. For other members it gives what it gives any app. |
+| [`puter.teams.listMembers()`](/Teams/listMembers/) | The owner and admins |
+| [`puter.teams.getMember()`](/Teams/getMember/) | The owner and admins |
+| [`puter.teams.updateMember()`](/Teams/updateMember/) | The owner, and admins for ordinary members. Only the owner changes `role`, and an app can't change `email`. |
 | [`puter.teams.disableMember()`](/Teams/disableMember/) | The owner, and admins for ordinary members |
 | [`puter.teams.enableMember()`](/Teams/enableMember/) | The owner, and admins for ordinary members |
 | [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) | The owner, and admins for ordinary members |
@@ -51,11 +53,13 @@ Only your app, running for the user in their browser, can manage members. Its to
 
 | Code | Meaning |
 | -- | -- |
-| `forbidden` | Your app can't manage teams, its token didn't come from the user opening it, the call came from a worker or an access token, the user isn't on the team or is neither its owner nor an admin, or the method isn't one an app can call. |
+| `forbidden` | Your app can't manage teams, its token didn't come from the user opening it, the user is neither the team's owner nor an admin, or the method isn't one an app can call. |
+| `user_session_required` | A change came from a worker or an access token. |
+| `scoped_token_not_allowed` | The call used a scoped access token. |
 | `app_management_consent_required` | Your app isn't on Puter's list, and the user hasn't allowed it to manage this team. Ask with [`puter.perms.request()`](/Perms/request/). |
 | `app_management_disabled` | The user is the team owner or an admin, but the owner hasn't let apps manage the team. |
 | `not_the_team_owner` | The method, or the account it acts on, needs the owner. |
-| `app_management_unavailable` | Puter can't take changes from apps yet. Try again later. |
+| `team_feature_unavailable` | Puter can't take changes from apps yet, with `feature` set to `'appManagement'`. Try again later. |
 | `too_many_requests` | Your app's changes went over their rate limit. Changes from apps have their own limit per user, shared by every app. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
 ## Examples
@@ -68,7 +72,7 @@ The user picks the team in the prompt. Save its uid, and pass it as `team` the n
 const teamUid = await puter.perms.request('teamMembers');
 if (teamUid) {
     await puter.kv.set('teamUid', teamUid);
-    const members = await puter.teams.listMembers(teamUid);
+    const { items: members } = await puter.teams.listMembers(teamUid, { limit: 200 });
     puter.print(`${members.length} members`);
 }
 ```
@@ -79,7 +83,8 @@ if (teamUid) {
 const teamUid = await puter.kv.get('teamUid');
 
 try {
-    await puter.teams.disableMember(teamUid, 'alice');
+    const { items: [alice] } = await puter.teams.listMembers(teamUid, { search: 'alice' });
+    await puter.teams.disableMember(teamUid, alice.uuid);
 } catch (err) {
     if (err.code !== 'app_management_disabled') throw err;
     puter.print('Ask the team owner to let apps manage the team.');

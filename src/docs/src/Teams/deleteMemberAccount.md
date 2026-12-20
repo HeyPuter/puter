@@ -15,7 +15,7 @@ To call it from an app, your app must be allowed to manage teams and the team ow
 ## Syntax
 
 ```js
-puter.teams.deleteMemberAccount(uid, username)
+puter.teams.deleteMemberAccount(uid, userUuid)
 ```
 
 ## Parameters
@@ -24,9 +24,9 @@ puter.teams.deleteMemberAccount(uid, username)
 
 The team's `uid`, from [`puter.teams.list()`](/Teams/list/).
 
-#### `username` (String) (required)
+#### `userUuid` (String) (required)
 
-The account's username, from [`puter.teams.listMembers()`](/Teams/listMembers/).
+The account's `uuid`, from [`puter.teams.listMembers()`](/Teams/listMembers/).
 
 ## Return value
 
@@ -38,16 +38,18 @@ A rejection carries an `Error` with a `code`:
 
 | Code | Meaning |
 | -- | -- |
-| `invalid_request` | `uid` or `username` is empty. |
+| `invalid_request` | `uid` or `userUuid` is empty. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `forbidden` | Called from an app that can't manage teams, from a worker, with an access token, for a team the user isn't on, or, from an app, by a user who is neither the team's owner nor an admin. See [Manage members from an app](/Teams/appManagement/). |
-| `app_management_disabled` | The user is the team owner or an admin, but the owner hasn't let apps manage the team. |
+| `user_session_required` | Called from a worker or with an access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
+| `forbidden` | Called from an app that can't manage teams, or by a user who is neither the team's owner nor an admin. See [Manage members from an app](/Teams/appManagement/). |
+| `app_management_disabled` | Called from an app that can manage teams, but the owner hasn't let apps manage the team. |
 | `team_not_found` | The team does not exist, or the user is not a member. |
 | `not_a_team_admin` | The user is not the team owner or an admin. |
 | `not_the_team_owner` | An admin tried to act on the owner or another admin. |
-| `not_an_org_account` | The account isn't one the team created. |
+| `not_a_team_member` | The account is not on the team, or the team didn't create it. |
 | `account_must_be_disabled_first` | The account is not disabled. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -56,7 +58,8 @@ A rejection carries an `Error` with a `code`:
 ### Disable and delete an account
 
 ```js
-const [team] = await puter.teams.list();
-await puter.teams.disableMember(team.uid, 'alice');
-await puter.teams.deleteMemberAccount(team.uid, 'alice');
+const { items: [team] } = await puter.teams.list();
+const { items: [member] } = await puter.teams.listMembers(team.uid, { search: 'alice' });
+await puter.teams.disableMember(team.uid, member.uuid);
+await puter.teams.deleteMemberAccount(team.uid, member.uuid);
 ```

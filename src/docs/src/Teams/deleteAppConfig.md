@@ -37,9 +37,11 @@ A rejection carries an `Error` with a `code`:
 | `invalid_request` | `uid` is empty. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
-| `forbidden` | Called without an app, or with a scoped access token. |
+| `forbidden` | Called without an app. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
+| `team_not_found` | The team does not exist, or the user is not a member. |
+| `team_directory_closed` | Called from an app while the team's directory setting is off. |
 | `not_a_team_admin` | The user is a member of the team, but not its owner or an admin. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -53,7 +55,7 @@ A rejection carries an `Error` with a `code`:
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team) {
                 puter.print('You are not on a team.');
                 return;

@@ -41,9 +41,10 @@ A rejection carries an `Error` with a `code`:
 | `invalid_request` | `uid` or `userUuid` is empty or is not valid. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
-| `forbidden` | Called with a scoped access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
+| `team_not_found` | The team does not exist, or the user is not a member. |
+| `team_directory_closed` | Called from an app while the team's directory setting is off. |
 | `not_a_team_member` | The person is not an active member of the team. The code is the same for a person who left, a suspended account, an account that still has to set its password, and a `userUuid` that belongs to nobody. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -51,7 +52,7 @@ A rejection carries an `Error` with a `code`:
 
 Each person is one call, and all team reads share a limit of 600 per minute for each user of your app. Spread the calls over the interval instead of sending them all at once. See [Rate Limits & Quotas](/rate-limits-and-quotas/).
 
-Remove a person from your app only on `not_a_team_member`. The code `team_not_found` is about the whole team, and means that its directory setting was turned off or that the current user left it. After `too_many_requests` or a server error, keep everyone and try again later.
+Remove a person from your app only on `not_a_team_member`. The codes `team_directory_closed` and `team_not_found` are about the whole team, and mean that its directory setting was turned off or that the current user left it. After `too_many_requests` or a server error, keep everyone and try again later.
 
 ## Examples
 
@@ -63,7 +64,7 @@ Remove a person from your app only on `not_a_team_member`. The code `team_not_fo
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team) {
                 puter.print('You are not on a team.');
                 return;

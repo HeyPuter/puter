@@ -31,7 +31,7 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const teams = await puter.teams.list();
+            const { items: teams } = await puter.teams.list();
 
             if (teams.length === 0) {
                 puter.print('You are not on a team.');
@@ -41,7 +41,7 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
             for (const team of teams) {
                 puter.print(`${team.name ?? team.handle ?? 'Unnamed team'}<br>`);
                 puter.print(`uid: ${team.uid}<br>`);
-                puter.print(`owner: ${team.isOwner}<br>`);
+                puter.print(`role: ${team.role}<br>`);
                 puter.print(`directory open to apps: ${team.directoryEnabled}<br><br>`);
             }
         })();
@@ -66,7 +66,7 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
         const select = document.getElementById('colleagues');
 
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team) {
                 select.innerHTML = '<option>You are not on a team</option>';
                 return;
@@ -78,7 +78,7 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
                 return;
             }
 
-            const entries = await puter.teams.listDirectory(team.uid);
+            const { items: entries } = await puter.teams.listDirectory(team.uid);
             select.innerHTML = '';
             for (const { username, uuid } of entries) {
                 const option = document.createElement('option');
@@ -106,7 +106,9 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
 - **[`puter.teams.get()`](/Teams/get/)** - Get one team the user is on
 - **[`puter.teams.listDirectory()`](/Teams/listDirectory/)** - List the members of a team
 - **[`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/)** - Get one member of a team
-- **[`puter.teams.listMembers()`](/Teams/listMembers/)** - List the members of a team, with what the user may see about each
+- **[`puter.teams.listMembers()`](/Teams/listMembers/)** - List the accounts of a team, for the team owner and admins
+- **[`puter.teams.getMember()`](/Teams/getMember/)** - Get one account of a team, for the team owner and admins
+- **[`puter.teams.updateMember()`](/Teams/updateMember/)** - Change an account's role, whether it's disabled, or its unconfirmed address
 - **[`puter.teams.disableMember()`](/Teams/disableMember/)** - Disable an account the team created
 - **[`puter.teams.enableMember()`](/Teams/enableMember/)** - Enable an account the team disabled
 - **[`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/)** - Permanently delete an account the team created
@@ -120,7 +122,7 @@ An app that Puter allows to manage teams can also disable, enable and remove mem
 
 ## Administration
 
-To create and manage a team's accounts, roles, groups and policies from code, or to sync them from an identity provider, see the [Team administration API](/Teams/administration/).
+To create and manage a team's accounts, roles, subteams and policies from code, or to sync them from an identity provider, see the [Team administration API](/Teams/administration/).
 
 ## Examples
 

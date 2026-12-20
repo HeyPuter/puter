@@ -244,7 +244,7 @@ When the user allows a prompt that includes `'pushNotifications'`, Puter also tu
 ```js
 const team = await puter.perms.request('teamMembers');
 if (team) {
-    const members = await puter.teams.listMembers(team);
+    const { items: members } = await puter.teams.listMembers(team, { limit: 200 });
     puter.print(`${members.length} members`);
 }
 ```

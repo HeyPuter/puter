@@ -1194,6 +1194,22 @@ let sidebar = [
                 path: '/Teams/listMembers',
             },
             {
+                title: '<code>getMember()</code>',
+                page_title: '<code>puter.teams.getMember()</code>',
+                title_tag: 'puter.teams.getMember()',
+                icon: '/assets/img/function.svg',
+                source: '/Teams/getMember.md',
+                path: '/Teams/getMember',
+            },
+            {
+                title: '<code>updateMember()</code>',
+                page_title: '<code>puter.teams.updateMember()</code>',
+                title_tag: 'puter.teams.updateMember()',
+                icon: '/assets/img/function.svg',
+                source: '/Teams/updateMember.md',
+                path: '/Teams/updateMember',
+            },
+            {
                 title: '<code>disableMember()</code>',
                 page_title: '<code>puter.teams.disableMember()</code>',
                 title_tag: 'puter.teams.disableMember()',
@@ -1249,11 +1265,11 @@ let sidebar = [
                 path: '/Teams/administration/accounts',
             },
             {
-                title: 'Groups',
-                page_title: 'Groups',
-                title_tag: 'Groups',
-                source: '/Teams/administration/groups.md',
-                path: '/Teams/administration/groups',
+                title: 'Subteams',
+                page_title: 'Subteams',
+                title_tag: 'Subteams',
+                source: '/Teams/administration/subteams.md',
+                path: '/Teams/administration/subteams',
             },
             {
                 title: 'Policies, 2FA and domains',
@@ -1838,6 +1854,13 @@ let sidebar = [
                 icon: '/assets/img/object.svg',
                 source: '/Objects/teamdirectoryentry.md',
                 path: '/Objects/teamdirectoryentry',
+            },
+            {
+                title: '<code>TeamMember</code>',
+                title_tag: 'TeamMember',
+                icon: '/assets/img/object.svg',
+                source: '/Objects/teammember.md',
+                path: '/Objects/teammember',
             },
             {
                 title: '<code>TeamSubteam</code>',
