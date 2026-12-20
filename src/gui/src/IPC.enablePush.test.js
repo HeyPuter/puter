@@ -170,6 +170,36 @@ describe('push held only from a website`s own Web Push', () => {
     });
 });
 
+describe('requestPermission for a team the user picks', () => {
+    const PICKED = 'team-members:4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d:manage';
+
+    it('tells the app which team was granted', async () => {
+        permissionDialog.mockImplementation(async ({ on_grant }) => {
+            on_grant([PICKED]);
+            return true;
+        });
+        post('requestPermission', { options: { permission: 'team-members:pick:manage' } });
+        await settle();
+
+        expect(permissionDialog).toHaveBeenCalledWith(expect.objectContaining({ permission: 'team-members:pick:manage' }));
+        expect(posted).toHaveBeenCalledWith(
+            { msg: 'permissionGranted', granted: true, permissions: [PICKED], original_msg_id: 'cb-1' },
+            '*',
+        );
+    });
+
+    it('names nothing when the user denies', async () => {
+        permissionDialog.mockResolvedValue(false);
+        post('requestPermission', { options: { permission: 'team-members:pick:manage' } });
+        await settle();
+
+        expect(posted).toHaveBeenCalledWith(
+            { msg: 'permissionGranted', granted: false, original_msg_id: 'cb-1' },
+            '*',
+        );
+    });
+});
+
 describe('requestPermission for push beside other access', () => {
     const BACKGROUND = 'events:background';
     /** What the app holds; `/push/apps` lists it as allowed for Puter`s devices unless `apps` says otherwise. */

@@ -4376,6 +4376,52 @@ html.dark-mode .usage-table-fade-overlay {
     overflow-wrap: anywhere;
 }
 
+.perm-dialog-teams {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 220px;
+    overflow-y: auto;
+    margin: 0 0 6px;
+}
+
+.perm-dialog-team {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    border: 1px solid #e6ebf2;
+    border-radius: 10px;
+    padding: 9px 14px;
+    font-size: 14px;
+    line-height: 1.45;
+    color: #33333d;
+    cursor: pointer;
+}
+
+.perm-dialog-team:has(.perm-dialog-team-input:checked) {
+    border-color: #088ef0;
+}
+
+.perm-dialog-team-input {
+    flex: 0 0 auto;
+    margin: 3px 0 0;
+}
+
+.perm-dialog-team-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.perm-dialog-team-handle {
+    color: #8a8a96;
+}
+
+.perm-dialog-team-note {
+    display: block;
+    font-size: 12px;
+    color: #8a8a96;
+}
+
 .perm-dialog-error {
     text-align: center;
     font-size: 13px;
@@ -4546,6 +4592,20 @@ html.dark-mode .usage-table-fade-overlay {
 
     .perm-dialog-perm-text {
         color: #d6d6dc;
+    }
+
+    .perm-dialog-team {
+        border-color: #34343a;
+        color: #d6d6dc;
+    }
+
+    .perm-dialog-team:has(.perm-dialog-team-input:checked) {
+        border-color: #4aa8f0;
+    }
+
+    .perm-dialog-team-handle,
+    .perm-dialog-team-note {
+        color: #9a9aa0;
     }
 
     .perm-dialog-error {
