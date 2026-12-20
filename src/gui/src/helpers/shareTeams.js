@@ -20,6 +20,18 @@
 /** @typedef {{ uid: string, name?: string | null, handle?: string | null }} Team */
 
 /**
+ * The items of a `puter.teams` list answer. An older SDK answers a plain array.
+ *
+ * @param {unknown} result
+ * @returns {unknown[]}
+ */
+export const list_items = (result) => {
+    if ( Array.isArray(result) ) return result;
+    const items = /** @type {{ items?: unknown } | null | undefined} */ (result)?.items;
+    return Array.isArray(items) ? items : [];
+};
+
+/**
  * The teams the signed-in user can share with, or none.
  *
  * Offers nothing unless `gui_params.teams_ui` is on, so the API can ship
@@ -32,15 +44,13 @@
 export const teams_for_sharing = async () => {
     if ( ! window.teams_ui ) return [];
     try {
-        const teams = await puter.teams.list();
-        return Array.isArray(teams) ? teams : [];
+        return list_items(await puter.teams.list());
     } catch (e) {
         return [];
     }
 };
 
-// One page per team is enough to suggest from, and it is the route's ceiling —
-// without it the SDK walks every page of a large roster.
+// One page per team is enough to suggest from, and it is the route's ceiling.
 const MEMBER_PAGE_CAP = 200;
 
 /** Rosters change rarely; long enough that reopening the dialog is free. */
@@ -77,7 +87,7 @@ export const colleagues_for_sharing = async (teams) => {
         let settled;
         try {
             settled = await Promise.allSettled(list.map(
-                (team) => puter.teams.listMembers(team.uid, { limit: MEMBER_PAGE_CAP }),
+                (team) => puter.teams.listDirectory(team.uid, { limit: MEMBER_PAGE_CAP }),
             ));
         } catch {
             settled = [];
@@ -86,7 +96,7 @@ export const colleagues_for_sharing = async (teams) => {
         const by_username = new Map();
         settled.forEach((result, index) => {
             if ( result.status !== 'fulfilled' ) return;
-            for ( const member of result.value ?? [] ) {
+            for ( const member of list_items(result.value) ) {
                 const username = member?.username;
                 if ( ! username || by_username.has(username) ) continue;
                 by_username.set(username, { username, teamName: team_label(list[index]) });

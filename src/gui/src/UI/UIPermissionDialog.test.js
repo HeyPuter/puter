@@ -642,10 +642,10 @@ describe('UIPermissionDialog team pick description', () => {
     });
 
     it('names the one team the user manages and grants it in place of the pick', async () => {
-        stubTeams(async () => [
+        stubTeams(async () => ({ items: [
             { uid: A, name: 'R&D', role: 'admin' },
             { uid: B, name: 'Sales', role: 'member' },
-        ]);
+        ] }));
         const d = await get_permission_description(PICK);
         expect(d.html).toBe('perm_team_members_manage(team=R&D)');
         expect(d.icon).toBe('users');

@@ -29,7 +29,7 @@ import {
     pushClientWithin,
     setBrowserPushOptOut,
 } from '../helpers/pushClient.js';
-import { team_label } from '../helpers/shareTeams.js';
+import { list_items, team_label } from '../helpers/shareTeams.js';
 
 // Keeps a second request for the same (entity, permission) from stacking a
 // duplicate dialog; both callers await the same user decision.
@@ -1178,7 +1178,7 @@ export async function get_team_members_pick_description () {
     } catch {
         return null;
     }
-    const managed = (Array.isArray(teams) ? teams : []).filter(team =>
+    const managed = list_items(teams).filter(team =>
         (team?.role === 'owner' || team?.role === 'admin')
         && FS_UID_SHAPE.test(team.uid ?? '')
         && team.uid === team.uid.toLowerCase());

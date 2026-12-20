@@ -28,7 +28,7 @@ describe('teams_for_sharing', () => {
     it('offers nothing while the teams interface is turned off', async () => {
         // A team the SDK would happily return, so the flag is the only thing
         // deciding. Without this the catch returns [] and proves nothing.
-        const list = vi.fn(async () => [ACME]);
+        const list = vi.fn(async () => ({ items: [ACME] }));
         globalThis.puter = { teams: { list } };
         window.teams_ui = false;
 
@@ -37,7 +37,7 @@ describe('teams_for_sharing', () => {
     });
 
     it('returns the teams the user belongs to', async () => {
-        globalThis.puter = { teams: { list: vi.fn(async () => [ACME]) } };
+        globalThis.puter = { teams: { list: vi.fn(async () => ({ items: [ACME] })) } };
         await expect(teams_for_sharing()).resolves.toEqual([ACME]);
     });
 
@@ -71,9 +71,9 @@ describe('colleagues_for_sharing', () => {
     it('names each colleague by the team they were found in', async () => {
         globalThis.puter = {
             teams: {
-                listMembers: vi.fn(async (uid) => (uid === 't-1'
-                    ? [{ username: 'bob' }, { username: 'carol' }]
-                    : [{ username: 'dave' }])),
+                listDirectory: vi.fn(async (uid) => (uid === 't-1'
+                    ? { items: [{ username: 'bob' }, { username: 'carol' }] }
+                    : { items: [{ username: 'dave' }] })),
             },
         };
         await expect(colleagues_for_sharing([ACME, OTHER])).resolves.toEqual([
@@ -85,7 +85,7 @@ describe('colleagues_for_sharing', () => {
 
     it('lists someone in two teams once, under the first', async () => {
         globalThis.puter = {
-            teams: { listMembers: vi.fn(async () => [{ username: 'bob' }]) },
+            teams: { listDirectory: vi.fn(async () => [{ username: 'bob' }]) },
         };
         await expect(colleagues_for_sharing([ACME, OTHER])).resolves.toEqual([
             { username: 'bob', teamName: 'Acme' },
@@ -95,7 +95,7 @@ describe('colleagues_for_sharing', () => {
     it('keeps the teams it could read when another is out of reach', async () => {
         globalThis.puter = {
             teams: {
-                listMembers: vi.fn(async (uid) => {
+                listDirectory: vi.fn(async (uid) => {
                     if ( uid === 't-1' ) throw new Error('forbidden');
                     return [{ username: 'dave' }];
                 }),
@@ -107,32 +107,32 @@ describe('colleagues_for_sharing', () => {
     });
 
     it('asks once per set of teams, so reopening the dialog is free', async () => {
-        const listMembers = vi.fn(async () => [{ username: 'bob' }]);
-        globalThis.puter = { teams: { listMembers } };
+        const listDirectory = vi.fn(async () => [{ username: 'bob' }]);
+        globalThis.puter = { teams: { listDirectory } };
 
         await colleagues_for_sharing([ACME]);
         await colleagues_for_sharing([ACME]);
-        expect(listMembers).toHaveBeenCalledTimes(1);
+        expect(listDirectory).toHaveBeenCalledTimes(1);
 
         // A different set of teams is a different question.
         await colleagues_for_sharing([ACME, OTHER]);
-        expect(listMembers).toHaveBeenCalledTimes(3);
+        expect(listDirectory).toHaveBeenCalledTimes(3);
     });
 
     it('caps the roster at one page rather than walking every one', async () => {
-        const listMembers = vi.fn(async () => []);
-        globalThis.puter = { teams: { listMembers } };
+        const listDirectory = vi.fn(async () => []);
+        globalThis.puter = { teams: { listDirectory } };
         await colleagues_for_sharing([ACME]);
-        expect(listMembers).toHaveBeenCalledWith('t-1', { limit: 200 });
+        expect(listDirectory).toHaveBeenCalledWith('t-1', { limit: 200 });
     });
 
     it('does not remember a failure, so the next dialog tries again', async () => {
-        const listMembers = vi.fn(async () => { throw new Error('offline'); });
-        globalThis.puter = { teams: { listMembers } };
+        const listDirectory = vi.fn(async () => { throw new Error('offline'); });
+        globalThis.puter = { teams: { listDirectory } };
 
         await expect(colleagues_for_sharing([ACME])).resolves.toEqual([]);
         await colleagues_for_sharing([ACME]);
-        expect(listMembers).toHaveBeenCalledTimes(2);
+        expect(listDirectory).toHaveBeenCalledTimes(2);
     });
 
     it('suggests nobody without a team, or against an SDK too old for it', async () => {
