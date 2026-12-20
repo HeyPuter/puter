@@ -1366,6 +1366,8 @@ export type EventMap = {
         appUid: string | null;
         /** The grant string, or `null` when every grant to the app went. */
         permission: string | null;
+        /** When `permission` is `null`: the grant strings that were removed. */
+        permissions?: string[];
     };
 
     /**

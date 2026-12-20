@@ -1795,7 +1795,10 @@ export class PermissionService extends PuterService {
         const app = await this.#requireApp(appIdentifier);
         const userId = this.#requireUserId(actor);
 
-        await this.stores.permission.deleteUserAppAll(userId, app.id);
+        const removed = await this.stores.permission.deleteUserAppAll(
+            userId,
+            app.id,
+        );
         this.#audit(
             this.stores.permission.auditUserAppPerm({
                 user_id: userId,
@@ -1812,7 +1815,7 @@ export class PermissionService extends PuterService {
                 app.uid,
             );
         }
-        this.#announceRevoked(userId, app.uid, null);
+        this.#announceRevoked(userId, app.uid, null, removed);
         return app.uid;
     }
 
@@ -1975,11 +1978,17 @@ export class PermissionService extends PuterService {
         holderUserId: number,
         appUid: string | null,
         permission: string | null,
+        permissions?: string[],
     ): void {
         try {
             this.clients.event.emit(
                 'permission.revoked',
-                { holderUserId, appUid, permission },
+                {
+                    holderUserId,
+                    appUid,
+                    permission,
+                    ...(permissions ? { permissions } : {}),
+                },
                 {},
             );
         } catch (err) {

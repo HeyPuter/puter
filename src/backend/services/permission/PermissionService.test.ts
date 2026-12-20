@@ -715,6 +715,51 @@ describe('PermissionService (integration)', () => {
             )) as unknown[];
             expect(rows).toHaveLength(0);
         });
+
+        it('revokeUserAppAll announces the grant strings it removed, and only those', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const other = await makeApp(user.id);
+            const granted = [
+                `zztest:raa-${uuidv4()}:ii:read`,
+                `zztest:raa-${uuidv4()}:ii:write`,
+            ];
+            for (const p of granted) {
+                await runWithContext({ actor }, () =>
+                    permService.grantUserAppPermission(actor, app.uid, p),
+                );
+            }
+            const unrelated = `zztest:raa-${uuidv4()}:ii:read`;
+            await runWithContext({ actor }, () =>
+                permService.grantUserAppPermission(actor, other.uid, unrelated),
+            );
+
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                await permService.revokeUserAppAll(actor, app.uid);
+                const revoked = emit.mock.calls
+                    .filter(([key]) => key === 'permission.revoked')
+                    .map(([, data]) => data as Record<string, unknown>);
+                expect(revoked).toHaveLength(1);
+                expect(revoked[0]).toMatchObject({
+                    holderUserId: user.id,
+                    appUid: app.uid,
+                    permission: null,
+                });
+                expect(
+                    [...(revoked[0].permissions as string[])].sort(),
+                ).toEqual([...granted].sort());
+            } finally {
+                emit.mockRestore();
+            }
+            expect(
+                await server.stores.permission.hasUserAppPerm(
+                    user.id,
+                    other.id,
+                    unrelated,
+                ),
+            ).toBe(true);
+        });
     });
 
     describe('grantDevAppPermission / revokeDevAppPermission / revokeDevAppAll', () => {
