@@ -527,6 +527,22 @@ export class ShareService extends PuterService {
             return claimFor(user_id, new_email);
         });
 
+        // An invite an app sent stands on the app's reach, which goes with it.
+        this.clients.event.on('app.uninstalled', async (_key, data) => {
+            if (!data?.userId || !data.appUid) return;
+            try {
+                await this.stores.share.deletePendingIssuedByApp(
+                    data.userId,
+                    data.appUid,
+                );
+            } catch (err) {
+                console.warn(
+                    '[ShareService] failed to drop invites of an uninstalled app',
+                    err,
+                );
+            }
+        });
+
         this.clients.event.on('fs.write.file', (_key, data, meta) => {
             if (fromAnotherNode(meta)) return;
             const entry = (data as { node?: FSEntry })?.node;
@@ -3078,7 +3094,14 @@ export class ShareService extends PuterService {
                         issuerActor,
                         fsEntryPermission(entry.uuid, row.mode as string),
                     );
-                if (!stillAllowed) {
+                if (
+                    !stillAllowed ||
+                    !(await this.#issuingAppStillReaches(
+                        row,
+                        issuerActor,
+                        entry,
+                    ))
+                ) {
                     await this.stores.share.deleteByUid(row.uid);
                     continue;
                 }
@@ -3156,6 +3179,26 @@ export class ShareService extends PuterService {
             }
         }
         return claimed;
+    }
+
+    /**
+     * An invite an app sent holds only while that app, acting for the issuer,
+     * still reaches the item at the invite's mode. True for one no app sent.
+     */
+    async #issuingAppStillReaches(
+        row: { data?: unknown; mode?: unknown },
+        issuerActor: Actor,
+        entry: FSEntry,
+    ): Promise<boolean> {
+        const appUid = issuedByApp(row);
+        if (!appUid) return true;
+        const app = await this.stores.app.getByUid(appUid);
+        if (typeof app?.id !== 'number') return false;
+        const appActor = makeActor({
+            user: issuerActor.user,
+            app: { uid: app.uid, id: app.id },
+        });
+        return this.#hasOwnReach(appActor, entry, row.mode as AclMode);
     }
 
     /**

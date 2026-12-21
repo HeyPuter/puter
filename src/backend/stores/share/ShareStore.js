@@ -36,6 +36,9 @@ const MAX_PAGE_SIZE = 200;
 /** Ids per `IN` list in `getSharedFsentryIds`; a listing can run to thousands. */
 const SHARED_IDS_CHUNK_SIZE = 1000;
 
+/** Invite rows one page of `deletePendingIssuedByApp` reads. */
+const PENDING_SWEEP_PAGE_SIZE = 500;
+
 /**
  * CRUD over the `share` table.
  *
@@ -917,6 +920,42 @@ export class ShareStore extends PuterStore {
         return result.affectedRows;
     }
 
+    /**
+     * Drop the unclaimed invites `issuerUserId` sent through the app `appUid`.
+     * The app is recorded in `data`, so rows are read a page at a time and
+     * matched here. A row claimed meanwhile is left alone.
+     *
+     * @param {number} issuerUserId
+     * @param {string} appUid
+     */
+    async deletePendingIssuedByApp(issuerUserId, appUid) {
+        let afterId = 0;
+        let deleted = 0;
+        for (;;) {
+            const rows = await this.clients.db.pread(
+                'SELECT `id`, `uid`, `data` FROM `share` WHERE ' +
+                    '`issuer_user_id` = ? AND `holder_user_id` IS NULL AND ' +
+                    '`holder_group_id` IS NULL AND `anyone` IS NULL AND ' +
+                    '`fsentry_id` IS NOT NULL AND `id` > ? ORDER BY `id` LIMIT ?',
+                [issuerUserId, afterId, PENDING_SWEEP_PAGE_SIZE],
+            );
+            const uids = rows
+                .filter((row) => this.#recordedApp(row.data) === appUid)
+                .map((row) => row.uid);
+            if (uids.length > 0) {
+                const placeholders = uids.map(() => '?').join(', ');
+                const result = await this.clients.db.write(
+                    `DELETE FROM \`share\` WHERE \`uid\` IN (${placeholders}) ` +
+                        'AND `holder_user_id` IS NULL',
+                    uids,
+                );
+                deleted += result.affectedRows;
+            }
+            if (rows.length < PENDING_SWEEP_PAGE_SIZE) return deleted;
+            afterId = Number(rows[rows.length - 1].id);
+        }
+    }
+
     async deleteByUid(uid) {
         const result = await this.clients.db.write(
             'DELETE FROM `share` WHERE `uid` = ?',
@@ -1186,20 +1225,24 @@ export class ShareStore extends PuterStore {
      * keeps it, so a share may lose attribution but never gain or switch it.
      */
     #keptAttribution(existingData, issuerAppUid) {
-        let prior = existingData ?? {};
-        if (typeof prior === 'string') {
+        return issuerAppUid && this.#recordedApp(existingData) === issuerAppUid
+            ? { issuedByApp: issuerAppUid }
+            : {};
+    }
+
+    /** The app a row's `data` credits, under either spelling, or undefined. */
+    #recordedApp(data) {
+        let parsed = data ?? {};
+        if (typeof parsed === 'string') {
             // `data` is not always JSON on sqlite; `#normalizeRow` says so too.
             try {
-                prior = JSON.parse(prior || '{}');
+                parsed = JSON.parse(parsed || '{}');
             } catch {
-                prior = {};
+                parsed = {};
             }
         }
         // `issuerAppUid` is the older spelling, read in two other places.
-        const priorApp = prior?.issuedByApp ?? prior?.issuerAppUid;
-        return issuerAppUid && priorApp === issuerAppUid
-            ? { issuedByApp: issuerAppUid }
-            : {};
+        return parsed?.issuedByApp ?? parsed?.issuerAppUid;
     }
 
     /** @param {number} userId @param {string} scope */

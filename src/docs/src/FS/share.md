@@ -172,7 +172,9 @@ app issued are marked with `issuedByApp` in
 [`getShares()`](/FS/getShares/), so you can tell them apart from your own — and
 they bound what it can undo: the shares you made yourself, the ones another app
 made, and the ones a `manage` delegate made are not an app's to list, change or
-take back, and none of them is an app's to open to anyone with the link.
+take back, and none of them is an app's to open to anyone with the link. An
+invite an app sent that nobody has claimed yet is dropped when you remove the
+app, or when the app can no longer reach the item.
 
 **A link is a bearer credential, with a sign-in.** An item open to anyone with
 the link is open to any account that can name it, including a temporary one

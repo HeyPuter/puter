@@ -4078,6 +4078,77 @@ describe('ShareService', () => {
             ).toHaveLength(1);
         });
 
+        it('loses an invite it sent once its user takes the item back from it', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            await grantAppReach(owner, app, file);
+            await share(asApp(owner, app), {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            await runWithContext({ actor: owner.actor }, () =>
+                server.services.permission.revokeUserAppPermission(
+                    owner.actor,
+                    app.uid,
+                    `fs:${file.uuid}:read`,
+                ),
+            );
+
+            const claimer = await makeUser();
+            await server.stores.user.update(claimer.user.id, { email });
+            const claimed = await server.services.share.claimPendingShares(
+                claimer.user.id,
+                email,
+            );
+            expect(claimed).toEqual([]);
+            expect(await canRead(claimer.actor, file.path)).toBe(false);
+            expect(
+                await server.stores.share.listPendingByEmail(email),
+            ).toEqual([]);
+        });
+
+        it('loses its unclaimed invites when its user removes it', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const other = await makeApp(owner.user.id);
+            const file = await makeAppDataFile(owner, app);
+            const shared = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            await share(asApp(owner, app), {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            await grantAppReach(owner, other, shared);
+            await share(asApp(owner, other), {
+                uid: shared.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: shared.uuid,
+                recipient: { email: `own-${email}` },
+                mode: 'read',
+            });
+
+            await server.services.auth.uninstallApp(owner.actor, app.uid);
+
+            const left = await server.stores.share.listPendingByEmail(email);
+            expect(left.map((row) => Number(row.fsentry_id))).toEqual([
+                shared.id,
+            ]);
+            expect(
+                await server.stores.share.listPendingByEmail(`own-${email}`),
+            ).toHaveLength(1);
+        });
+
         it('sees only the shares it issued when listing an item', async () => {
             const owner = await makeUser();
             const mine = await makeUser();
