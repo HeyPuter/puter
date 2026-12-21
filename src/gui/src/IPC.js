@@ -24,6 +24,7 @@ import item_icon from './helpers/itemIcon.js';
 import { atPath } from './helpers/pathElements.js';
 import socialLink from './helpers/socialLink.js';
 import update_mouse_position from './helpers/updateMousePosition.js';
+import { replyOrigin } from './helpers/replyOrigin.js';
 import path from './lib/path.js';
 import UIAlert from './UI/UIAlert.js';
 import UIContextMenu from './UI/UIContextMenu.js';
@@ -601,6 +602,7 @@ const ipc_listener = async (event, handled) => {
             path,
             // this is the uuid of the window to which this dialog will return
             parent_uuid: event.data.appInstanceID,
+            parent_origin: event.origin,
             onDialogCancel: () => {
                 target_iframe.contentWindow.postMessage({
                     msg: 'fileOpenCancelled',
@@ -664,6 +666,7 @@ const ipc_listener = async (event, handled) => {
             path: `/${ window.user.username }/Desktop`,
             // this is the uuid of the window to which this dialog will return
             parent_uuid: event.data.appInstanceID,
+            parent_origin: event.origin,
             onDialogCancel: () => {
                 target_iframe.contentWindow.postMessage({
                     msg: 'directoryOpenCancelled',
@@ -1745,7 +1748,7 @@ const ipc_listener = async (event, handled) => {
                         uid: file_signature.uid,
                         path: privacy_aware_path(res.path),
                     },
-                }, '*');
+                }, replyOrigin(event.origin));
             }
 
             $(target_iframe).get(0).focus({ preventScroll: true });

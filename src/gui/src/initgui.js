@@ -3231,8 +3231,9 @@ function requestOpenerOrigin() {
 
         // Function to handle the message event
         const handleMessage = (event) => {
-            // Check if the message is the expected response
-            if (event.data.msg === 'originResponse') {
+            // Only the window that opened this popup answers for it.
+            if (event.source !== window.opener) return;
+            if (event.data?.msg === 'originResponse') {
                 // Clean up by removing the event listener
                 window.removeEventListener('message', handleMessage);
                 resolve(event.origin);
