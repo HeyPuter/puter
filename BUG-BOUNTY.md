@@ -27,6 +27,7 @@ A report must show how an attacker can directly perform the action against anoth
 - Needs the victim to do more than ordinary use (opening a link or an app), such as publishing their own secrets, sending a verification link to an address they don't control, or approving a prompt that accurately states what it grants.
 - Gives the attacker nothing they couldn't already get through a supported API.
 - Only reproduces in a non-default or development setup (SQLite, a `custom` OIDC provider, an unset outbound proxy, cookies or config planted by hand). Findings in the open-source code must affect `puter.com` or a default self-hosted install.
+- Is in a work-in-progress feature. Smaller bugs in features that are still in development may be excluded.
 
 **Shared state.** Sharing files, KV entries, or cross-app KV access means the sharer trusts the sharee. Exploits that depend on that trust, such as a sharee misusing access the sharer granted, may be treated as hardening or lower severity.
 
