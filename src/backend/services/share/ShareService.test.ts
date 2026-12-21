@@ -2368,12 +2368,14 @@ describe('ShareService', () => {
             const [mine] = (await listSharedByMe(owner.actor, { appUid: null }))
                 .items;
 
-            // The app re-shares the same pair; the row is still the user's.
-            await share(asApp(owner, app), {
-                uid: file.uuid,
-                recipient: { username: recipient.user.username },
-                mode: 'read',
-            });
+            // The app can't re-share the pair at another mode; the row stays the user's.
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { username: recipient.user.username },
+                    mode: 'read',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403 });
             expect((await listSharedByMe(asApp(owner, app))).items).toEqual([]);
             await expect(
                 revokeByUid(asApp(owner, app), mine.uid),
@@ -2412,11 +2414,13 @@ describe('ShareService', () => {
             ).rejects.toMatchObject({ statusCode: 404 });
 
             // Not back: re-crediting would let the app withdraw it.
-            await share(asApp(owner, app), {
-                uid: file.uuid,
-                recipient: { username: recipient.user.username },
-                mode: 'read',
-            });
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { username: recipient.user.username },
+                    mode: 'read',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403 });
             expect((await listSharedByMe(asApp(owner, app))).items).toEqual([]);
             expect(
                 (await listSharedByMe(owner.actor, { appUid: null })).items.map(
@@ -3924,6 +3928,101 @@ describe('ShareService', () => {
             });
             expect(result.revoked).toBe(0);
             expect(await canRead(recipient.actor, file.path)).toBe(true);
+        });
+
+        it('cannot lower a share its user issued outside the app', async () => {
+            const owner = await makeUser();
+            const collaborator = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { username: collaborator.user.username },
+                mode: 'manage',
+            });
+            await grantAppReach(owner, app, file);
+
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { username: collaborator.user.username },
+                    mode: 'see',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403, legacyCode: 'forbidden' });
+            expect(await canRead(collaborator.actor, file.path)).toBe(true);
+            const shares = await runWithContext({ actor: owner.actor }, () =>
+                server.services.share.listSharesOf(owner.actor, {
+                    uid: file.uuid,
+                }),
+            );
+            expect(shares.map((s) => s.mode)).toEqual(['manage']);
+        });
+
+        it('leaves its user’s share as it was when asked for the same mode', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const input = {
+                uid: file.uuid,
+                recipient: { username: recipient.user.username },
+            };
+            await share(owner.actor, { ...input, mode: 'read' });
+            await grantAppReach(owner, app, file);
+
+            const result = await share(asApp(owner, app), {
+                ...input,
+                mode: 'read',
+            });
+            expect(result).toMatchObject({ mode: 'read', isNew: false });
+
+            // Still the user's, so still not the app's to withdraw.
+            expect((await unshare(asApp(owner, app), input)).revoked).toBe(0);
+            expect(await canRead(recipient.actor, file.path)).toBe(true);
+        });
+
+        it('changes the mode of a share it issued', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const input = {
+                uid: file.uuid,
+                recipient: { username: recipient.user.username },
+            };
+            await grantAppReach(owner, app, file, 'write');
+            await share(asApp(owner, app), { ...input, mode: 'write' });
+
+            const lowered = await share(asApp(owner, app), {
+                ...input,
+                mode: 'read',
+            });
+            expect(lowered.mode).toBe('read');
+        });
+
+        it('cannot change an invite its user sent outside the app', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'write',
+            });
+            await grantAppReach(owner, app, file);
+
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { email },
+                    mode: 'read',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            const pending = await server.stores.share.listPendingByEmail(email);
+            expect(pending.map((row) => row.mode)).toEqual(['write']);
         });
 
         it('cannot withdraw a share a manage delegate issued', async () => {

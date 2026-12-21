@@ -1102,6 +1102,13 @@ export class ShareService extends PuterService {
         // this recipient already had reach here.
         const hadAccess =
             !!indexed || (await this.#hasGrantFrom(entry, holder.id, issuerId));
+        if (hadAccess && this.#appRemode(actor, indexed, mode) === 'unchanged') {
+            return {
+                ...this.#resolve(indexed!, entry, actor, holder),
+                holderId: holder.id,
+                isNew: false,
+            };
+        }
         // Not new reach, so not the share budget -- but still a write.
         const releaseQuota = hadAccess
             ? await this.#reserveRemodeQuota(issuerId)
@@ -3330,6 +3337,29 @@ export class ShareService extends PuterService {
         const userActor = userRelatedActor(actor);
         const held = await this.#groupModesFrom(entry, team.uid, userActor);
         const hadAccess = held.length > 0;
+        const resolved = (
+            row: { uid: string; mode: string; created_at?: unknown },
+            isNew: boolean,
+        ): ResolvedShare => ({
+            ...this.#resolve(row, entry, actor, { username: null }),
+            holderTeam: {
+                uid: team.uid,
+                name: team.name ?? null,
+                handle: team.handle ?? null,
+            },
+            holderGroupId: team.id,
+            isNew,
+        });
+        if (hadAccess && this.#actingAppUid(actor)) {
+            const current = await this.stores.share.getActiveGroup({
+                holderGroupId: team.id,
+                fsentryId: entry.id,
+                issuerUserId: issuerId,
+            });
+            if (this.#appRemode(actor, current, mode) === 'unchanged') {
+                return resolved(current, false);
+            }
+        }
         const releaseQuota = hadAccess
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
@@ -3364,16 +3394,7 @@ export class ShareService extends PuterService {
                 },
                 soleMode(held),
             );
-            return {
-                ...this.#resolve(row, entry, actor, { username: null }),
-                holderTeam: {
-                    uid: team.uid,
-                    name: team.name ?? null,
-                    handle: team.handle ?? null,
-                },
-                holderGroupId: team.id,
-                isNew: !hadAccess,
-            };
+            return resolved(row, !hadAccess);
         } catch (err) {
             await releaseQuota?.();
             // Undo only reach this call created, as the user path does.
@@ -3554,6 +3575,14 @@ export class ShareService extends PuterService {
                 Number(row.fsentry_id) === entry.id &&
                 Number(row.issuer_user_id) === issuerId,
         );
+        if (already && this.#appRemode(actor, already, mode) === 'unchanged') {
+            return {
+                ...this.#resolve(already, entry, actor, { username: null }),
+                pending: true,
+                recipientEmail: email,
+                isNew: false,
+            };
+        }
         const releaseQuota = already
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
@@ -3798,6 +3827,26 @@ export class ShareService extends PuterService {
             modified: entry.modified,
             size: entry.size,
         };
+    }
+
+    /**
+     * An app re-shares only over a share it issued, as it withdraws only those.
+     * Over anyone else's, asking for the mode already held changes nothing and
+     * any other mode is refused.
+     */
+    #appRemode(
+        actor: Actor,
+        row: { data?: unknown; mode?: unknown } | null | undefined,
+        mode: AclMode,
+    ): 'write' | 'unchanged' {
+        const actingApp = this.#actingAppUid(actor);
+        if (!actingApp || (row && issuedByApp(row) === actingApp)) {
+            return 'write';
+        }
+        if (row?.mode === mode) return 'unchanged';
+        throw new HttpError(403, "An app can't change a share it didn't create", {
+            legacyCode: 'forbidden',
+        });
     }
 
     /** A plain user actor, for asking the permission layer about someone else. */
