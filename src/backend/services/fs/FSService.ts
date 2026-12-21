@@ -4775,9 +4775,14 @@ export class FSService extends PuterService {
             dedupeName?: boolean;
             createMissingParents?: boolean;
             thumbnail?: string | null;
+            /** Server-only: the caller checked that `actor` may set this app up. */
+            provisionsAppData?: boolean;
         },
     ): Promise<FSEntry> {
         const targetPath = input.path.trim();
+        if (!input.provisionsAppData) {
+            await this.#assertCreatesNoForeignAppData(targetPath);
+        }
         const parentLookup = this.#resolveOrCreateParent(
             userId,
             targetPath,
@@ -4887,6 +4892,7 @@ export class FSService extends PuterService {
         },
     ): Promise<FSEntry> {
         const targetPath = input.path.trim();
+        await this.#assertCreatesNoForeignAppData(targetPath);
         const parent = await this.#resolveOrCreateParent(
             userId,
             targetPath,
@@ -5007,6 +5013,7 @@ export class FSService extends PuterService {
             input.parent.path === '/'
                 ? `/${name}`
                 : `${input.parent.path}/${name}`;
+        await this.#assertCreatesNoForeignAppData(childPath);
         const collision = await this.stores.fsEntry.getEntryByPath(childPath, {
             foldedNames: true,
         });

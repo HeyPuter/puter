@@ -8194,6 +8194,29 @@ describe('FSService — cross-app AppData access', () => {
                     }),
                 ),
             ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() => fs.mkdir(owner.userId, { path: target })),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    fs.mkdir(owner.userId, {
+                        path: `${target}/nested`,
+                        createMissingParents: true,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() => fs.touch(owner.userId, { path: target })),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    fs.mkshortcut(owner.userId, {
+                        parent: appData,
+                        name: fresh.uid,
+                        target: folder,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
             expect(await entryAt(owner, `/AppData/${fresh.uid}`)).toBeFalsy();
 
             // An app that shares its data has no such place to keep.
@@ -8650,6 +8673,13 @@ describe('FSService AppData root guard', () => {
                     source: folder,
                     destinationParent: appData,
                     newName: otherUid,
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        await expect(
+            as(holderActor, () =>
+                fs.mkdir(holder.userId, {
+                    path: `${owner.home}/AppData/${otherUid}`,
                 }),
             ),
         ).rejects.toMatchObject({ statusCode: 403 });
