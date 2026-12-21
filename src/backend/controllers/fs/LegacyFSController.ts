@@ -17,7 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { Team2faLookup } from '../../core/http/middleware/gates.js';
 import Busboy from 'busboy';
 import type { NextFunction, Request, Response } from 'express';
 import { contentType as contentTypeFromMime } from 'mime-types';
@@ -36,6 +35,11 @@ import { HttpError } from '../../core/http/HttpError.js';
 import { RouteOptions } from '../../core/http/index.js';
 import { pipeToResponse } from '../../core/http/pipeToResponse.js';
 import { asRecord } from '../../core/http/requestBody.js';
+import {
+    readTeamLimits,
+    teamAllowsApp,
+    teamAppNotAllowed,
+} from '../../core/teamPolicy.js';
 import {
     assertNotSuspended,
     assertTeam2fa,
@@ -78,6 +82,7 @@ import {
     buildHostedBackingDenial,
     hostedIndexUrlBackingsAreUnavailable,
 } from '../../util/hostedAppBacking.js';
+import { isOversizedThumbnail } from '../../util/thumbnailSize.js';
 import { listClientShares } from '../share/clientShare.js';
 import { SHARE_LIST_LIMIT } from '../share/limits.js';
 import { consumeRouteRateLimit } from '../../core/http/middleware/rateLimit.js';
@@ -1060,7 +1065,7 @@ export class LegacyFSController extends PuterController {
             : undefined;
         res.json({
             moved: movedEntry,
-            old_path: oldPath,
+            old_path: maskEntryPath({ ...source, path: oldPath }),
             ...(overwritten ? { overwritten } : {}),
         });
     };
@@ -1265,6 +1270,10 @@ export class LegacyFSController extends PuterController {
             throw new HttpError(400, '`thumbnail` must be a data: URL', {
                 legacyCode: 'bad_request',
             });
+        if (isOversizedThumbnail(thumbnail))
+            throw new HttpError(400, '`thumbnail` is too large', {
+                legacyCode: 'bad_request',
+            });
         // The `modified` time of the contents the thumbnail was made from, so
         // a thumbnail of an older version isn't stored on a newer one. Only a
         // value the column can hold reaches the query.
@@ -1404,6 +1413,7 @@ export class LegacyFSController extends PuterController {
 
         const download = await this.services.fs.readContent(entry, {
             range: resolveReadRange(req.headers.range, query),
+            announce: true,
         });
 
         // Force `application/octet-stream` on this endpoint for wire parity
@@ -1442,7 +1452,7 @@ export class LegacyFSController extends PuterController {
         // that guard every other authenticated FS route have to run here.
         assertNotSuspended(actor!.user);
         assertVerifiedAccount(actor!.user);
-        await assertTeam2fa(actor!.user, this.stores.team as Team2faLookup);
+        await assertTeam2fa(actor!.user, this.stores.team);
 
         req.actor = assertResolvedActor(actor!);
         Context.set('actor', actor);
@@ -1925,6 +1935,7 @@ export class LegacyFSController extends PuterController {
         // File: stream bytes with Range support.
         const download = await this.services.fs.readContent(entry, {
             range: resolveReadRange(req.headers.range, query),
+            announce: true,
         });
         const wantsAttachment =
             query.download === 'true' ||
@@ -1994,11 +2005,14 @@ export class LegacyFSController extends PuterController {
                 name: entry.name,
                 path: maskEntryPath(entry),
             })) ?? [];
+        const allowed = await this.#allowedByTeam(actor, suggested);
+        if (suggested.length > 0 && allowed.length === 0)
+            throw teamAppNotAllowed();
 
         let token: string | null = null;
         const defaultAppUid =
-            typeof suggested[0]?.uuid === 'string'
-                ? (suggested[0].uuid as string)
+            typeof allowed[0]?.uuid === 'string'
+                ? (allowed[0].uuid as string)
                 : undefined;
         if (defaultAppUid) {
             await this.services.permission.grantUserAppPermission(
@@ -2027,9 +2041,24 @@ export class LegacyFSController extends PuterController {
         res.json({
             signature,
             token,
-            suggested_apps: suggested,
+            suggested_apps: allowed,
         });
     };
+
+    /** The apps the account's team lets it open. */
+    async #allowedByTeam<T extends { uuid?: unknown }>(
+        actor: Actor,
+        apps: T[],
+    ): Promise<T[]> {
+        const { policy } = await readTeamLimits(actor.user?.id, this.stores);
+        if (!policy) return apps;
+        const allowed = await Promise.all(
+            apps.map((app) =>
+                teamAllowsApp(policy, String(app.uuid), this.stores),
+            ),
+        );
+        return apps.filter((_, i) => allowed[i]);
+    }
 
     /**
      * POST /auth/request-app-root-dir — an app-under-user requests stat on its
@@ -2188,6 +2217,7 @@ export class LegacyFSController extends PuterController {
                 typeof req.headers.range === 'string'
                     ? req.headers.range
                     : undefined,
+            announce: true,
         });
 
         void sendDownload(res, entry, download, {

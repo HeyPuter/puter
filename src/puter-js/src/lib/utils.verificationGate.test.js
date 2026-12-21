@@ -140,6 +140,46 @@ describe('verification gate on a filesystem request', () => {
         expect(puter.ui.requestVerificationGate).not.toHaveBeenCalled();
     });
 
+    describe('from the desktop itself', () => {
+        const twoFactor = { status: 403, body: { code: 'two_factor_required', message: 'Set it up' } };
+
+        beforeEach(() => {
+            globalThis.puter.env = 'gui';
+        });
+
+        it('has the desktop show 2FA setup once for every refused call, then replays them', async () => {
+            let finish;
+            globalThis.puter.openVerificationGate_ = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+            const requests = installFakeXHR([twoFactor, twoFactor, twoFactor, ok, ok, ok]);
+            const calls = [send(), send(), send()];
+            await vi.waitFor(() => expect(requests).toHaveLength(3));
+            await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+            finish(true);
+            await Promise.all(calls);
+            expect(requests).toHaveLength(6);
+            expect(puter.openVerificationGate_).toHaveBeenCalledTimes(1);
+            expect(puter.openVerificationGate_).toHaveBeenCalledWith('two_factor_required');
+            expect(puter.ui.requestVerificationGate).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['the desktop has no window for it', async () => false],
+            ['nothing is registered', undefined],
+        ])('rejects unchanged when %s', async (_label, open) => {
+            globalThis.puter.openVerificationGate_ = open;
+            const requests = installFakeXHR([twoFactor]);
+            await expect(send()).rejects.toMatchObject(twoFactor.body);
+            expect(requests).toHaveLength(1);
+        });
+    });
+
+    it('has the desktop show 2FA setup to an app, and replays', async () => {
+        const requests = installFakeXHR([{ status: 403, body: { code: 'two_factor_required' } }, ok]);
+        await expect(send()).resolves.toMatchObject({ status: 'success' });
+        expect(puter.ui.requestVerificationGate).toHaveBeenCalledWith('two_factor_required', {});
+        expect(requests).toHaveLength(2);
+    });
+
     it('leaves other 403s alone', async () => {
         installFakeXHR([{ status: 403, body: { code: 'forbidden' } }]);
         await expect(send()).rejects.toMatchObject({ code: 'forbidden' });

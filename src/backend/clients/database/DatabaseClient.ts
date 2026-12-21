@@ -42,6 +42,31 @@ export interface BatchEntry {
     values: unknown[];
 }
 
+export interface BatchWriteOptions {
+    /**
+     * A hint to send the whole transaction as one request where the engine
+     * supports it (MySQL): fewer round trips, and locks are held only while the
+     * server runs the batch. Off by default.
+     *
+     * A batch qualifies when every entry is one INSERT, UPDATE or DELETE with
+     * no comments, no double-quoted text, no `?` inside quotes or backticks,
+     * one `?` per value and no `undefined` value, and the session's sql_mode
+     * keeps backslash escapes and backtick-only identifiers. Any other batch
+     * runs as it would without the option; an entry holding several statements
+     * is refused. The combined request must fit the server's packet limit
+     * (`max_allowed_packet`).
+     */
+    singleRoundTrip?: boolean;
+    /**
+     * Send the whole batch again, after a short backoff, while the engine rolls
+     * it back on a lock conflict (a deadlock, a lock wait timeout, a
+     * serialization failure), up to `LOCK_CONFLICT_TRIES` tries; then the last
+     * failure is thrown. Each try is a transaction of its own, so the batch
+     * must be safe to run from the start again. Off by default.
+     */
+    retryLockConflicts?: boolean;
+}
+
 type SqlJsonPath = readonly [string, ...string[]];
 
 /** The slice of a pooled connection that migrations need. */
@@ -94,8 +119,14 @@ export class AbstractDatabaseClient extends PuterClient {
         throw new Error('DatabaseClient.write() not implemented');
     }
 
-    /** Execute multiple write statements in a single transaction. */
-    async batchWrite(_entries: BatchEntry[]): Promise<void> {
+    /**
+     * Execute multiple write statements in a single transaction; one result per
+     * entry. See `BatchWriteOptions`; engines without the option ignore it.
+     */
+    async batchWrite(
+        _entries: BatchEntry[],
+        _options: BatchWriteOptions = {},
+    ): Promise<WriteResult[]> {
         throw new Error('DatabaseClient.batchWrite() not implemented');
     }
 

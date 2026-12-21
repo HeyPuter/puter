@@ -28,6 +28,7 @@ import {
     isSystemActor,
     makeActor,
 } from '../../core/actor';
+import { teamAllowsPublicFolder } from '../../core/teamPolicy.js';
 import { PermissionUtil } from '../permission/permissionUtil';
 import { MANAGE_PERM_PREFIX } from '../permission/consts';
 import {
@@ -253,8 +254,9 @@ export class ACLService extends PuterService {
             const owner = await this.stores.user.getByUsername(ownerUsername);
             if (owner) {
                 if (
-                    (owner.email_confirmed ?? false) ||
-                    owner.username === 'admin'
+                    ((owner.email_confirmed ?? false) ||
+                        owner.username === 'admin') &&
+                    (await teamAllowsPublicFolder(owner.id, this.stores))
                 ) {
                     return true;
                 }

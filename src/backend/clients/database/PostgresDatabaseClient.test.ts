@@ -351,7 +351,7 @@ describe('PostgresDatabaseClient', () => {
         );
         await client.onServerStart();
 
-        await client.batchWrite([
+        const results = await client.batchWrite([
             {
                 statement:
                     'UPDATE `user` SET `username` = ? WHERE `id` = ?',
@@ -376,6 +376,35 @@ describe('PostgresDatabaseClient', () => {
             { text: 'COMMIT', values: undefined },
         ]);
         expect(conn.released).toBe(true);
+        expect(results.map((r) => r.affectedRows)).toEqual([1, 1]);
+    });
+
+    it('answers a multi-command batch entry with its last command', async () => {
+        const conn = new RecordingPoolClient();
+        const answers = new Map<string, unknown>([
+            [
+                'DELETE FROM "a"; DELETE FROM "b"',
+                [queryResult([], 3), queryResult([], 2)],
+            ],
+        ]);
+        const query = conn.query.bind(conn);
+        conn.query = (async (text: string, values?: unknown[]) => {
+            await query(text, values);
+            return answers.get(text) ?? queryResult([], 1);
+        }) as typeof conn.query;
+        const client = new PostgresDatabaseClient(
+            postgresConfig(),
+            () => new RecordingPool(conn),
+        );
+        await client.onServerStart();
+
+        const results = await client.batchWrite([
+            { statement: 'DELETE FROM `a`; DELETE FROM `b`', values: [] },
+            { statement: 'DELETE FROM `c` WHERE `id` = ?', values: [1] },
+        ]);
+
+        expect(results.map((r) => r.affectedRows)).toEqual([2, 1]);
+        expect(conn.calls.at(-1)?.text).toBe('COMMIT');
     });
 
     it('rolls back and releases the pg connection when a batch write fails', async () => {
@@ -405,6 +434,47 @@ describe('PostgresDatabaseClient', () => {
             { text: 'ROLLBACK', values: undefined },
         ]);
         expect(conn.released).toBe(true);
+    });
+
+    it('sends a batch again after a deadlock only when asked to', async () => {
+        const entry = {
+            statement: 'UPDATE `user` SET `username` = ? WHERE `id` = ?',
+            values: ['ada', 1],
+        };
+        for (const retryLockConflicts of [false, true]) {
+            const conn = new RecordingPoolClient();
+            const query = conn.query.bind(conn);
+            let failed = false;
+            vi.spyOn(conn, 'query').mockImplementation(async (text, values) => {
+                if (!failed && text.startsWith('UPDATE')) {
+                    failed = true;
+                    await query(text, values);
+                    throw Object.assign(new Error('deadlock detected'), {
+                        code: '40P01',
+                    });
+                }
+                return query(text, values);
+            });
+            const client = new PostgresDatabaseClient(
+                postgresConfig(),
+                () => new RecordingPool(conn),
+            );
+            await client.onServerStart();
+            const run = client.batchWrite([entry], { retryLockConflicts });
+            if (!retryLockConflicts) {
+                await expect(run).rejects.toMatchObject({ code: '40P01' });
+                continue;
+            }
+            await expect(run).resolves.toHaveLength(1);
+            expect(conn.calls.map(({ text }) => text.split(' ')[0])).toEqual([
+                'BEGIN',
+                'UPDATE',
+                'ROLLBACK',
+                'BEGIN',
+                'UPDATE',
+                'COMMIT',
+            ]);
+        }
     });
 
     it('leaves the pool open through prepare-shutdown; only onServerShutdown closes it', async () => {

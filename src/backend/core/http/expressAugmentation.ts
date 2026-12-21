@@ -19,6 +19,7 @@
 
 import type { Actor } from '../actor';
 import type { StorageOpCounts } from '../storageOps';
+import type { TeamPolicy, TeamStanding } from '../teams';
 import type { ErrorRenderer, TokenSource } from './types';
 
 /**
@@ -59,10 +60,20 @@ declare global {
 
             /**
              * Set when a token authenticated but its app is on the origin
-             * blocklist. The auth probe leaves `actor` unset; gates translate
-             * this into a 403 `app_blocked`.
+             * blocklist, or is one the account's team doesn't allow (`team`).
+             * The auth probe leaves `actor` unset; gates translate this into a
+             * 403 `app_blocked` or `team_app_not_allowed`.
              */
-            appBlocked?: { reason?: string };
+            appBlocked?: { reason?: string; team?: boolean };
+
+            /**
+             * What this request has read of accounts' teams, by user id; no
+             * `policy` until something asked for it.
+             */
+            teamLimits?: Map<
+                number,
+                TeamStanding & { policy?: TeamPolicy | null }
+            >;
 
             requiresReauth?: {
                 reason: 'session_revoked' | 'session_expired';

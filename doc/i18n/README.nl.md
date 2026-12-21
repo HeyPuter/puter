@@ -31,7 +31,7 @@ Het doel van Puter is je alles te bieden wat je nodig hebt om te werken, te cre√
 
 ### Voor ontwikkelaars
 
-Puter biedt alles wat je nodig hebt om webapps en games te bouwen en te publiceren. Van [AI](https://developer.puter.com/ai/) tot [cloudopslag](https://developer.puter.com/object-storage/), [databases](https://developer.puter.com/key-value-database/) en [serverless workers](https://developer.puter.com/serverless-workers/): Puter heeft het allemaal. Puter helpt je ook aan gebruikers! Zodra je app klaar is, kun je hem publiceren in onze [App Store](https://apps.puter.com/) om gebruikers te bereiken en er geld mee te verdienen.
+Puter biedt alles wat je nodig hebt om webapps en games te bouwen en te publiceren. Van [AI](https://developer.puter.com/ai/) tot [cloudopslag](https://developer.puter.com/object-storage/), [databases](https://developer.puter.com/key-value-database/) en [serverless workers](https://developer.puter.com/serverless-workers/): Puter heeft het allemaal.
 
 <br/>
 

@@ -500,6 +500,83 @@ describe('ACLService.check — public folders', () => {
         ).toBe(true);
     });
 
+    const seatOwner = (
+        stores: ReturnType<typeof makeService>['stores'],
+        policy: () => Promise<unknown>,
+    ) => {
+        stores.user.getByUsername.mockResolvedValue({
+            id: 42,
+            username: 'owner',
+            email_confirmed: true,
+        });
+        const standingOf = vi.fn(async (id: number) => ({
+            seat: id === 42 ? { user_id: id, team_uid: 'team-1' } : null,
+            requires2fa: false,
+        }));
+        Object.assign(stores, {
+            team: { standingOf },
+            teamPolicies: { enabled: true, effectiveFor: policy },
+        });
+        return standingOf;
+    };
+
+    it.each([
+        ['on', true, true],
+        ['on', false, false],
+        ['team', true, false],
+        ['off', true, false],
+    ])(
+        'of a seat whose team sets sharing %s and links %s: open is %s',
+        async (sharing, publicLinks, open) => {
+            const { service, stores } = publicService();
+            seatOwner(stores, async () => ({ sharing, publicLinks }));
+            for (const mode of ['see', 'list', 'read'] as const) {
+                expect(
+                    await service.check(
+                        issuerActor,
+                        resource('/owner/Public/index.html'),
+                        mode,
+                    ),
+                ).toBe(open);
+            }
+        },
+    );
+
+    it("stays closed while the owner's team policy can't be read", async () => {
+        const { service, stores } = publicService();
+        seatOwner(stores, () => Promise.reject(new Error('down')));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        expect(
+            await service.check(
+                issuerActor,
+                resource('/owner/Public/index.html'),
+                'read',
+            ),
+        ).toBe(false);
+        warn.mockRestore();
+    });
+
+    it('asks about the team only where the folder would have been open', async () => {
+        const { service, stores } = publicService();
+        const standingOf = seatOwner(stores, async () => ({ sharing: 'off' }));
+        for (const [path, mode] of [
+            ['/owner/Private/secret', 'read'],
+            ['/owner/Public/index.html', 'write'],
+        ] as const)
+            await service.check(issuerActor, resource(path), mode);
+        stores.user.getByUsername.mockResolvedValue({
+            id: 42,
+            username: 'owner',
+            email_confirmed: false,
+        });
+        await service.check(
+            issuerActor,
+            resource('/owner/Public/index.html'),
+            'read',
+        );
+        expect(standingOf).not.toHaveBeenCalled();
+    });
+
     it('stays closed when the owner never confirmed their email', async () => {
         const { service, stores } = publicService();
         stores.user.getByUsername.mockResolvedValue({

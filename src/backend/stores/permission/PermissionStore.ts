@@ -1456,16 +1456,18 @@ export class PermissionStore extends PuterStore {
         await this.tombstoneCacheKeys([this.#u2aCacheKey(userId, appId)]);
     }
 
+    /** Whether a row was there to delete. */
     async deleteUserAppPerm(
         userId: number,
         appId: number,
         permission: string,
-    ): Promise<void> {
-        await this.clients.db.write(
+    ): Promise<boolean> {
+        const result = await this.clients.db.write(
             'DELETE FROM `user_to_app_permissions` WHERE `user_id` = ? AND `app_id` = ? AND `permission` = ?',
             [userId, appId, permission],
         );
         await this.tombstoneCacheKeys([this.#u2aCacheKey(userId, appId)]);
+        return result.anyRowsAffected;
     }
 
     async deleteUserAppAll(userId: number, appId: number): Promise<void> {

@@ -23,9 +23,18 @@ import {
     isAppActor,
     isPlainUserActor,
     makeActor,
+    viaWorkerOf,
     type Actor,
 } from '../../core/actor';
+import type { EventMap } from '../../clients/event/types';
 import { HttpError } from '../../core/http/HttpError.js';
+import {
+    assertTeamApp,
+    assertTeamFeature,
+    readTeamLimits,
+    teamAllowsApp,
+    type TeamLimits,
+} from '../../core/teamPolicy.js';
 import { normalizeOrigin } from '../../core/http/middleware/originGate.js';
 import { WEB_AND_EXTENSION_PROTOCOLS } from '../../util/validation.js';
 import { awaitLater } from '../../util/concurrency.js';
@@ -119,6 +128,10 @@ const HOSTED_ASSET_LABELS = {
 
 export type ReauthReason = 'session_revoked' | 'session_expired';
 
+/** A token the account made for itself, not one an app or token minted. */
+export const isAccountAccessToken = (row: SessionRow): boolean =>
+    row.kind === 'access_token' && !row.parent_session_id && !row.app_uid;
+
 /** Worker claims a session/gui token can carry. */
 interface SessionTypeTokenOptions {
     worker?: boolean;
@@ -143,12 +156,15 @@ export interface AuthResult {
     reauth?: { reason: ReauthReason; auth_id?: string };
     invalid?: true;
     /**
-     * The token authenticated, but its app is on the origin blocklist. The auth
-     * probe surfaces this as `req.appBlocked`; gates translate it to a 403
-     * `app_blocked`. Distinct from `invalid` so the client sees a clear "app
-     * blocked" error rather than a generic auth failure.
+     * The token authenticated, but its app is on the origin blocklist, or is
+     * one the account's team doesn't allow (`team`). The auth probe surfaces
+     * this as `req.appBlocked`; gates translate it to a 403 `app_blocked` or
+     * `team_app_not_allowed`. Distinct from `invalid` so the client sees a
+     * clear error rather than a generic auth failure.
      */
-    blocked?: { reason?: string };
+    blocked?: { reason?: string; team?: boolean };
+    /** The account's team limits, when checking the token's app read them. */
+    teamLimits?: TeamLimits & { userId: number };
 }
 
 /**
@@ -564,6 +580,8 @@ export class AuthService extends PuterService {
             last_ip: (meta.ip as string | undefined) ?? null,
             last_user_agent: (meta.user_agent as string | undefined) ?? null,
             auth_id,
+            onCreate: (row: SessionRow) =>
+                this.#keepIfIssuerLive(row.uuid, actor.session?.uid),
         });
         if (!session) {
             throw new HttpError(500, 'Worker session create failed', {
@@ -646,6 +664,8 @@ export class AuthService extends PuterService {
                 workerName,
                 auth_id,
                 notBefore: appGenerationStart(app),
+                onCreate: (row: SessionRow) =>
+                    this.#keepIfIssuerLive(row.uuid, actor.session?.uid),
             },
         );
         if (!session) {
@@ -1093,6 +1113,26 @@ export class AuthService extends PuterService {
         await this.#dropAccessTokenGrants(
             revoked.flatMap((entry) => entry.accessTokenUids),
         );
+    }
+
+    /**
+     * Revoke `rowUuid`, a token row just created on `issuerUuid`'s behalf, when
+     * the issuer is gone from the primary: a sign-out that listed the user's
+     * sessions before the insert would otherwise miss it.
+     */
+    async #keepIfIssuerLive(
+        rowUuid: string,
+        issuerUuid: string | null | undefined,
+    ): Promise<void> {
+        if (!issuerUuid) return;
+        const issuer = (await this.stores.session.getByUuidAny(issuerUuid, {
+            primary: true,
+        })) as SessionRow | null;
+        if (issuer && issuer.revoked_at == null) return;
+        await this.#revokeCascades([rowUuid]);
+        throw new HttpError(401, 'Session has ended.', {
+            legacyCode: 'token_auth_failed',
+        });
     }
 
     /**
@@ -1960,7 +2000,28 @@ export class AuthService extends PuterService {
         // the app row's `last_ip` / `last_user_agent` start NULL and get
         // populated later via `SessionStore.touch` on the first verified
         // request that carries those headers.
+        // A staff debug session reissues on itself, expiring with it, so its
+        // token never becomes the user's own app session.
+        if (actor.session?.kind === DEBUG_APP_SESSION_KIND) {
+            const row = await this.stores.session.getByUuid(actor.session.uid);
+            const exp = Number(row?.expires_at);
+            if (!row || !Number.isSafeInteger(exp)) {
+                throw new HttpError(401, 'Session expired', {
+                    legacyCode: 'token_auth_failed',
+                });
+            }
+            return this.services.token.sign('auth', {
+                ...this.#appUnderUserClaims(
+                    actor.user as UserRow,
+                    appUid,
+                    actor.session.uid,
+                ),
+                exp,
+            });
+        }
+
         app ??= await this.stores.app.getByUid(appUid);
+        await assertTeamApp(actor, appUid, this.stores);
         const appSession = await this.stores.session.getOrCreateApp(
             actor.user.id,
             appUid,
@@ -1968,6 +2029,8 @@ export class AuthService extends PuterService {
                 auth_id: this.#authIdFor(actor.user as UserRow),
                 notBefore: appGenerationStart(app),
                 idleEnds: canSignInAgain(actor.user),
+                onCreate: (row: SessionRow) =>
+                    this.#keepIfIssuerLive(row.uuid, actor.session?.uid),
             },
         );
 
@@ -1979,6 +2042,8 @@ export class AuthService extends PuterService {
                 appUid,
                 appSession?.uuid,
             ),
+            ...(this.#mintedByWorker(actor) ? { via_worker: true } : {}),
+            ...(this.#issuesInteractive(actor) ? { interactive: true } : {}),
             ...(actor.handlerDepth
                 ? {
                       handler_depth: actor.handlerDepth,
@@ -2052,6 +2117,7 @@ export class AuthService extends PuterService {
             );
         }
 
+        await assertTeamApp(actor, app.uid, this.stores);
         const authId = this.#authIdFor(actor.user as UserRow);
         const minted = await this.stores.session.getOrCreateGodmodeToken(
             actor.user.id,
@@ -2428,6 +2494,9 @@ export class AuthService extends PuterService {
             );
         }
 
+        if (!actor.effectiveApp)
+            await assertTeamFeature(actor, 'apiTokens', this.stores);
+
         // Unrewritten: the column width is the limit, and no row exists yet.
         for (const [permission] of permissions) {
             if (
@@ -2563,6 +2632,10 @@ export class AuthService extends PuterService {
                 access_token_uid: tokenUid,
             },
         );
+        await this.#keepIfIssuerLive(
+            tokenSession.uuid,
+            parent_session_id ?? actor.session?.uid,
+        );
 
         const jwtPayload = this.#accessTokenClaims(
             actor.user as UserRow,
@@ -2585,6 +2658,7 @@ export class AuthService extends PuterService {
         if (actor.handlerDepth) {
             jwtPayload.handler_depth = actor.handlerDepth;
         }
+        if (this.#mintedByWorker(actor)) jwtPayload.via_worker = true;
 
         // jsonwebtoken's SignOptions.expiresIn is typed as `number |
         // ${number}${unit}` (template literal), so a plain string can't
@@ -2610,6 +2684,13 @@ export class AuthService extends PuterService {
                 .filter(([permission]) => permission !== FULL_API_ACCESS)
                 .map(([permission, extra]) => ({ permission, extra })),
         );
+        if (!issuingApp && !mintingToken) {
+            this.#announceToken('user.access-token-created', {
+                userId: actor.user.id as number,
+                label: options.label ?? null,
+                fullAccess: wantsFullAccess,
+            });
+        }
 
         return jwt;
     }
@@ -2632,6 +2713,7 @@ export class AuthService extends PuterService {
         let sessionUidFromJwt: string | undefined;
         // A uuid says nothing about the token; assume full access.
         let mayBeFullAccess = true;
+        let issuedByApp = false;
         const isJwt = /^[\w-]+\.[\w-]+\.[\w-]+$/.test(tokenOrUuid.trim());
         if (isJwt) {
             const decoded = this.services.token.verify<AccessTokenPayload>(
@@ -2647,6 +2729,7 @@ export class AuthService extends PuterService {
             issuerUuidFromJwt = decoded.user_uid;
             sessionUidFromJwt = decoded.session_uid;
             mayBeFullAccess = !decoded.app_uid && decoded.full_access === true;
+            issuedByApp = !!decoded.app_uid;
         } else {
             tokenUid = tokenOrUuid;
         }
@@ -2681,12 +2764,39 @@ export class AuthService extends PuterService {
             }
         }
 
-        await this.#revokeAccessTokenTail(
+        const revoked = await this.#revokeAccessTokenTail(
             tokenUid,
             sessionUidFromJwt,
             sessionRow,
             { mayBeFullAccess },
         );
+        this.#announceRevoked(actor, revoked, issuedByApp);
+    }
+
+    /** `revoked` is what `#revokeAccessTokenTail` answered. */
+    #announceRevoked(
+        actor: Actor,
+        revoked: SessionRow | null | undefined,
+        issuedByApp: boolean,
+    ): void {
+        // The session doesn't say that an app issued it, and an older token
+        // may have none.
+        if (issuedByApp || revoked === null) return;
+        if (revoked && !isAccountAccessToken(revoked)) return;
+        this.#announceToken('user.access-token-revoked', {
+            userId: actor.user.id as number,
+            label: revoked?.label ?? null,
+        });
+    }
+
+    #announceToken<
+        K extends 'user.access-token-created' | 'user.access-token-revoked',
+    >(key: K, data: EventMap[K]): void {
+        try {
+            this.clients.event?.emit(key, data, {});
+        } catch (err) {
+            console.warn('[auth] event emit failed', key, err);
+        }
     }
 
     /**
@@ -2755,12 +2865,14 @@ export class AuthService extends PuterService {
         }
 
         // Full access is refused above.
-        await this.#revokeAccessTokenTail(
+        const revoked = await this.#revokeAccessTokenTail(
             decoded.token_uid,
             decoded.session_uid,
             null,
             { mayBeFullAccess: false },
         );
+        if (!actor.accessToken)
+            this.#announceRevoked(actor, revoked, !!decoded.app_uid);
     }
 
     /**
@@ -2783,14 +2895,15 @@ export class AuthService extends PuterService {
      * Shared tail of `revokeAccessToken` and `revokeOwnAccessToken`: drop the
      * grant manifest and remove the session row backing the token. Only a
      * full-access token can hold a socket or have minted tokens of its own, so
-     * only that kind evicts and cascades.
+     * only that kind evicts and cascades. Returns the session this call ended,
+     * null when it had ended before, undefined when there is none.
      */
     async #revokeAccessTokenTail(
         tokenUid: string,
         sessionUidFromJwt: string | undefined,
         sessionRow: SessionRow | null,
         opts: { mayBeFullAccess?: boolean } = {},
-    ): Promise<void> {
+    ): Promise<SessionRow | null | undefined> {
         await this.#dropAccessTokenGrants([tokenUid]);
 
         // A v1 JWT carries no `session_uid`, so the row still has to be found
@@ -2802,8 +2915,9 @@ export class AuthService extends PuterService {
                 (await this.stores.session.findActiveByAccessTokenUid(tokenUid))
             )?.uuid;
         const mayBeFullAccess = opts.mayBeFullAccess !== false;
+        let ended: SessionRow | null | undefined;
         if (rowUuid) {
-            await this.stores.session.removeByUuid(rowUuid);
+            ended = await this.stores.session.removeByUuid(rowUuid);
             if (mayBeFullAccess) {
                 const revoked = (await this.stores.session.revokeCascade(
                     rowUuid,
@@ -2822,6 +2936,7 @@ export class AuthService extends PuterService {
                 {},
             );
         }
+        return ended;
     }
 
     // -- Internals ---------------------------------------------------
@@ -2964,6 +3079,8 @@ export class AuthService extends PuterService {
             this.#workerStillDeployed(decoded, user.id as number),
         );
 
+        const limitsRead = awaitLater(this.#teamLimitsOf(user));
+
         const app = await appLookup;
         if (!app) return { invalid: true };
 
@@ -2993,6 +3110,13 @@ export class AuthService extends PuterService {
         }
         if (!(await deployed)) return { invalid: true };
 
+        const teamLimits = await limitsRead;
+        if (
+            teamLimits &&
+            !(await teamAllowsApp(teamLimits.policy, app.uid, this.stores))
+        )
+            return { blocked: { team: true } };
+
         // An events handler's calls are background work, not the user being
         // active, and its session never expires, so they record no activity.
         // Nor do calls on a debug session, which aren't the user's own.
@@ -3004,7 +3128,15 @@ export class AuthService extends PuterService {
 
         const actor = this.#buildAppUnderUserActor(user, app, session);
         this.#applyHandlerDepth(actor, decoded);
-        return { actor };
+        if (decoded.interactive === true) actor.interactive = true;
+        return { actor, ...(teamLimits ? { teamLimits } : {}) };
+    }
+
+    /** Undefined where no team can limit an account. */
+    async #teamLimitsOf(user: UserRow): Promise<AuthResult['teamLimits']> {
+        if (!this.stores.teamPolicies?.enabled) return undefined;
+        const userId = user.id as number;
+        return { userId, ...(await readTeamLimits(userId, this.stores)) };
     }
 
     /**
@@ -3119,6 +3251,28 @@ export class AuthService extends PuterService {
             godmodeApp = { uid: app.uid, id: app.id };
         }
 
+        // Whichever app acts through the token: the one that issued it, the one
+        // it was launched for, or the launched one whose token minted it.
+        const actingAppUid =
+            (decoded.app_uid as string | undefined) ??
+            godmodeApp?.uid ??
+            (parentSession?.kind === 'access_token'
+                ? parentSession.app_uid
+                : null);
+        let teamLimits: AuthResult['teamLimits'];
+        if (actingAppUid) {
+            teamLimits = await this.#teamLimitsOf(user);
+            if (
+                teamLimits &&
+                !(await teamAllowsApp(
+                    teamLimits.policy,
+                    actingAppUid,
+                    this.stores,
+                ))
+            )
+                return { blocked: { team: true } };
+        }
+
         if (session) void this.#touchSession(session.uuid, user.id, ctx);
 
         // The row `findActiveByAccessTokenUid` would return, already checked
@@ -3146,7 +3300,7 @@ export class AuthService extends PuterService {
             },
         });
         this.#applyHandlerDepth(actor, decoded);
-        return { actor };
+        return { actor, ...(teamLimits ? { teamLimits } : {}) };
     }
 
     /**
@@ -3189,11 +3343,35 @@ export class AuthService extends PuterService {
         }
     }
 
-    /** An events handler token's depth and expiry; see `Actor.handlerDepth`. */
+    /** A worker session, or a token one minted; see `Actor.viaWorker`. */
+    #mintedByWorker(actor: Actor): boolean {
+        return actor.session?.kind === 'worker' || actor.viaWorker === true;
+    }
+
+    /**
+     * Whether an app token minted by `actor` carries `interactive`: only from
+     * the person's own web session, or reissued from an app token that carries
+     * it. See `Actor.interactive`.
+     */
+    #issuesInteractive(actor: Actor): boolean {
+        if (actor.accessToken || viaWorkerOf(actor)) return false;
+        if (isPlainUserActor(actor)) return actor.session?.kind === 'web';
+        return (
+            isAppActor(actor) &&
+            actor.session?.kind === 'app' &&
+            actor.interactive === true
+        );
+    }
+
+    /**
+     * An events handler token's depth and expiry, and whether a worker minted
+     * it; see `Actor.handlerDepth` and `Actor.viaWorker`.
+     */
     #applyHandlerDepth(
         actor: Actor,
         decoded: AppUnderUserTokenPayload | AccessTokenPayload,
     ): void {
+        if (decoded.via_worker === true) actor.viaWorker = true;
         const { handler_depth: handlerDepth, exp } = decoded;
         if (!Number.isSafeInteger(handlerDepth) || handlerDepth! <= 0) return;
         actor.handlerDepth = handlerDepth;

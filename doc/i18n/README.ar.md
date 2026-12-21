@@ -33,7 +33,7 @@ Puter حاسوب إنترنت متقدم ومفتوح المصدر وقابل ل
 
 ### للمطورين
 
-يوفر Puter كل ما تحتاجه لبناء تطبيقات الويب والألعاب ونشرها. من [الذكاء الاصطناعي](https://developer.puter.com/ai/) إلى [التخزين السحابي](https://developer.puter.com/object-storage/) و[قواعد البيانات](https://developer.puter.com/key-value-database/) وحتى [Serverless Workers](https://developer.puter.com/serverless-workers/)، لديك كل شيء. كما يساعدك Puter على الوصول إلى المستخدمين! فبعد أن تبني تطبيقك، يمكنك نشره في [App Store](https://apps.puter.com/) لدينا للوصول إلى المستخدمين وتحقيق الأرباح.
+يوفر Puter كل ما تحتاجه لبناء تطبيقات الويب والألعاب ونشرها. من [الذكاء الاصطناعي](https://developer.puter.com/ai/) إلى [التخزين السحابي](https://developer.puter.com/object-storage/) و[قواعد البيانات](https://developer.puter.com/key-value-database/) وحتى [Serverless Workers](https://developer.puter.com/serverless-workers/)، لديك كل شيء.
 
 <br/>
 

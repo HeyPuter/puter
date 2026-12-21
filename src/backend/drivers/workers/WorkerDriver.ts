@@ -38,6 +38,11 @@ import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
 } from '../../services/metering/consts.js';
+import {
+    assertTeamApp,
+    assertTeamFeature,
+    isTeamRefusal,
+} from '../../core/teamPolicy.js';
 import type { DriverConcurrentConfig, DriverRateLimitConfig } from '../meta.js';
 import { appDataRootPath } from '../../services/permission/appDataScopes.js';
 import { PuterDriver } from '../types.js';
@@ -539,6 +544,10 @@ export class WorkerDriver extends PuterDriver {
                 });
             }
         }
+
+        // Putting back a worker that was already up isn't the app's use.
+        if (boundApp && !skipAdmission && !deployTarget)
+            await assertTeamApp(actor, boundApp.uid, this.stores);
 
         this.#requireCfConfig();
 
@@ -1710,6 +1719,10 @@ export class WorkerDriver extends PuterDriver {
                 // suspended owner's script back.
                 if (!ownerUser || ownerUser.suspended) return null;
                 const ownerActor = makeActor({ user: ownerUser });
+                // An edit is a new deploy. Putting back what was already up
+                // (`notify` off) isn't.
+                if (notify)
+                    await assertTeamFeature(ownerActor, 'workers', this.stores);
 
                 // Read the updated file content. `ownerActor` is the file's
                 // owner from the originating write event, so the read-ACL
@@ -1820,7 +1833,12 @@ export class WorkerDriver extends PuterDriver {
                     await this.#notifyUser(
                         entry.userId,
                         workerName,
-                        { success: false, errors: [String(err)] },
+                        {
+                            success: false,
+                            errors: [
+                                isTeamRefusal(err) ? err.message : String(err),
+                            ],
+                        },
                         appUid,
                     );
                 }

@@ -33,7 +33,7 @@ import {
     listConfiguredRateLimitBackends,
     reserveRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
-import type { OrgSeatRow } from '../../core/teams.js';
+import type { TeamStanding } from '../../core/teams.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import { generateEmailConfirmCode } from '../../util/credentials.js';
 import {
@@ -214,6 +214,10 @@ export interface SignInInput {
     user: UserRow;
     /** `signup` covers every sign-in `/signup` or a new OIDC account makes. */
     method: SignInMethod | 'signup';
+    /** The identity provider that vouched for this sign-in, if one did. */
+    oidcProvider?: string | null;
+    /** The account's team standing, when the caller read it already. */
+    standing?: TeamStanding;
     /** Started by the caller before the sign-in; null when unknowable. */
     device: Promise<SignInDevice | null>;
     /**
@@ -232,8 +236,8 @@ export interface SignInResult {
     guiToken?: string;
     /** The row with any verification gate this sign-in set. */
     user: UserRow;
-    /** The account's team seat, when this sign-in read it; saves a second read. */
-    orgSeat?: OrgSeatRow | null;
+    /** The account's team standing, when this sign-in read it. */
+    standing?: TeamStanding;
 }
 
 interface ExposureRecord {
@@ -250,10 +254,7 @@ const VALIDATE_OUTPUTS = [
     'requires_card_verification',
 ] as const;
 
-/**
- * A sign-in a `puter.signin.attempt` or `.validate` listener refused; nothing
- * was minted.
- */
+/** A sign-in a `puter.signin.*` listener refused; nothing was minted. */
 export class SignInRefusedError extends HttpError {
     readonly requestCode: string | undefined;
 
@@ -331,8 +332,8 @@ const requestFacts = (req: Request) => ({
 
 interface AccountFacts {
     isOrgSeat: boolean;
-    /** Absent when the seat wasn't read, or couldn't be. */
-    seat?: OrgSeatRow | null;
+    /** Absent when it wasn't read, or couldn't be. */
+    standing?: TeamStanding;
     oidcLinked: boolean;
 }
 
@@ -418,7 +419,7 @@ export class SignInService extends PuterService {
         // sign-in pays for none of them.
         const [facts, earlyDevice] = await Promise.all([
             signInMethod
-                ? this.#accountFacts(req, user, signInMethod)
+                ? this.#accountFacts(req, user, signInMethod, input.standing)
                 : NO_ACCOUNT_FACTS,
             validating ? input.device : null,
         ]);
@@ -432,6 +433,7 @@ export class SignInService extends PuterService {
                 // A copy, so no listener edits the row written below.
                 user: withoutSecrets(user),
                 method: signInMethod,
+                oidc_provider: input.oidcProvider ?? null,
                 ip,
                 user_agent: userAgent,
                 tls_fingerprint: tlsFingerprint,
@@ -534,7 +536,7 @@ export class SignInService extends PuterService {
                 this.#sendNewSignInNotice(req, signedIn, { ip, userAgent }),
             );
         }
-        return { guiToken: session?.guiToken, user, orgSeat: facts.seat };
+        return { guiToken: session?.guiToken, user, standing: facts.standing };
     }
 
     /**
@@ -782,6 +784,28 @@ export class SignInService extends PuterService {
             console.warn('[auth] password client record unreadable:', e);
             return { recent: false, known: false };
         }
+    }
+
+    /**
+     * Ask `puter.signin.continue` listeners about a client let in on the
+     * strength of a recent sign-in. Throws {@link SignInRefusedError} when one
+     * refuses.
+     */
+    async checkContinued(user: UserRow): Promise<void> {
+        if (!this.clients.event?.hasListeners('puter.signin.continue')) return;
+        await this.#decide(
+            'puter.signin.continue',
+            {
+                user: withoutSecrets(user),
+                method: 'webdav',
+                allow: true,
+                message: null,
+                code: null,
+                trail_id: undefined,
+            },
+            ATTEMPT_OUTPUTS,
+            `continue listener failed user=${user.uuid}`,
+        );
     }
 
     /** Record that this address just completed a sign-in for the account. */
@@ -1041,6 +1065,7 @@ export class SignInService extends PuterService {
         req: Request,
         user: UserRow,
         method: SignInMethod,
+        knownStanding?: TeamStanding,
     ): Promise<AccountFacts> {
         let reads = accountFactReads.get(req);
         if (!reads) {
@@ -1054,7 +1079,12 @@ export class SignInService extends PuterService {
             read = (async () => {
                 const [seat, oidcLinked] = await Promise.all([
                     validating || inactive
-                        ? this.#orgSeat(user)
+                        ? knownStanding
+                            ? {
+                                  isOrgSeat: Boolean(knownStanding.seat),
+                                  standing: knownStanding,
+                              }
+                            : this.#orgSeat(user)
                         : { isOrgSeat: false },
                     validating ? this.#hasOidcLink(user, method) : false,
                 ]);
@@ -1069,7 +1099,12 @@ export class SignInService extends PuterService {
      * Run a sign-in event's listeners and throw their refusal. A listener that
      * fails has no opinion: its outputs are undone, the others count.
      */
-    async #decide<K extends 'puter.signin.attempt' | 'puter.signin.validate'>(
+    async #decide<
+        K extends
+            | 'puter.signin.attempt'
+            | 'puter.signin.validate'
+            | 'puter.signin.continue',
+    >(
         key: K,
         event: EventMap[K],
         outputs: readonly string[],
@@ -1092,11 +1127,11 @@ export class SignInService extends PuterService {
     // seat counts as one, so a failing store never gates an account.
     async #orgSeat(
         user: UserRow,
-    ): Promise<{ isOrgSeat: boolean; seat?: OrgSeatRow | null }> {
+    ): Promise<{ isOrgSeat: boolean; standing?: TeamStanding }> {
         if (!this.stores.team) return { isOrgSeat: false };
         try {
-            const seat = await this.stores.team.getOrgSeat(user.id);
-            return { isOrgSeat: Boolean(seat), seat };
+            const standing = await this.stores.team.standingOf(user.id);
+            return { isOrgSeat: Boolean(standing.seat), standing };
         } catch (e) {
             console.warn('[auth] seat lookup failed at sign-in:', e);
             return { isOrgSeat: true };

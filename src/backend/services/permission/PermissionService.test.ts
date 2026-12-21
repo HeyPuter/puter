@@ -550,6 +550,126 @@ describe('PermissionService (integration)', () => {
             expect(has).toBeTruthy();
         });
 
+        it('announces a written grant once, and not a redundant one', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const permission = `zztest:gan-${uuidv4()}:ii:read`;
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                for (let i = 0; i < 2; i++) {
+                    await runWithContext({ actor }, () =>
+                        permService.grantUserAppPermission(
+                            actor,
+                            app.uid,
+                            permission,
+                        ),
+                    );
+                }
+                expect(
+                    emit.mock.calls
+                        .filter(([key]) => key === 'permission.granted')
+                        .map(([, data]) => data),
+                ).toEqual([
+                    { holderUserId: user.id, appUid: app.uid, permission },
+                ]);
+            } finally {
+                emit.mockRestore();
+            }
+        });
+
+        it('announces a revoke only when a row was removed', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const permission = `zztest:rvn-${uuidv4()}:ii:read`;
+            await runWithContext({ actor }, () =>
+                permService.grantUserAppPermission(actor, app.uid, permission),
+            );
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                for (let i = 0; i < 2; i++) {
+                    await runWithContext({ actor }, () =>
+                        permService.revokeUserAppPermission(
+                            actor,
+                            app.uid,
+                            permission,
+                        ),
+                    );
+                }
+                expect(
+                    emit.mock.calls
+                        .filter(([key]) => key === 'permission.revoked')
+                        .map(([, data]) => data),
+                ).toEqual([
+                    { holderUserId: user.id, appUid: app.uid, permission },
+                ]);
+            } finally {
+                emit.mockRestore();
+            }
+        });
+
+        it('lets a registered validator refuse a grant before anything is written', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const family = `zztest:val-${uuidv4()}`;
+            const refused = `${family}:ii:read`;
+            const seen: string[] = [];
+            permService.registerUserAppGrantValidator({
+                matches: (p) => p.startsWith(`${family}:`),
+                validate: ({ actor: a, permission }) => {
+                    seen.push(`${a.user?.uuid} ${permission}`);
+                    if (permission === refused)
+                        throw Object.assign(new Error('no'), {
+                            statusCode: 403,
+                        });
+                },
+            });
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                await expect(
+                    runWithContext({ actor }, () =>
+                        permService.assertUserAppPermissionWritable(
+                            actor,
+                            refused,
+                        ),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                await expect(
+                    runWithContext({ actor }, () =>
+                        permService.grantUserAppPermission(
+                            actor,
+                            app.uid,
+                            refused,
+                        ),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                expect(
+                    emit.mock.calls.some(([key]) => key === 'permission.granted'),
+                ).toBe(false);
+            } finally {
+                emit.mockRestore();
+            }
+            expect(
+                await server.stores.permission.hasUserAppPerm(
+                    user.id,
+                    app.id,
+                    refused,
+                ),
+            ).toBe(false);
+
+            const allowed = `${family}:ii:write`;
+            const other = `zztest:val-${uuidv4()}:ii:read`;
+            for (const p of [allowed, other]) {
+                await runWithContext({ actor }, () =>
+                    permService.grantUserAppPermission(actor, app.uid, p),
+                );
+            }
+            expect(seen).toEqual([
+                `${user.uuid} ${refused}`,
+                `${user.uuid} ${refused}`,
+                `${user.uuid} ${allowed}`,
+            ]);
+        });
+
         it('lets the user`s own grant clear a narrower `via`, and never the reverse', async () => {
             const { user, actor } = await makeUserActor();
             const app = await makeApp(user.id);
@@ -687,6 +807,51 @@ describe('PermissionService (integration)', () => {
                 [user.id, app.id],
             )) as unknown[];
             expect(rows).toHaveLength(0);
+        });
+
+        it('revokeUserAppAll announces the grant strings it removed, and only those', async () => {
+            const { user, actor } = await makeUserActor();
+            const app = await makeApp(user.id);
+            const other = await makeApp(user.id);
+            const granted = [
+                `zztest:raa-${uuidv4()}:ii:read`,
+                `zztest:raa-${uuidv4()}:ii:write`,
+            ];
+            for (const p of granted) {
+                await runWithContext({ actor }, () =>
+                    permService.grantUserAppPermission(actor, app.uid, p),
+                );
+            }
+            const unrelated = `zztest:raa-${uuidv4()}:ii:read`;
+            await runWithContext({ actor }, () =>
+                permService.grantUserAppPermission(actor, other.uid, unrelated),
+            );
+
+            const emit = vi.spyOn(server.clients.event, 'emit');
+            try {
+                await permService.revokeUserAppAll(actor, app.uid);
+                const revoked = emit.mock.calls
+                    .filter(([key]) => key === 'permission.revoked')
+                    .map(([, data]) => data as Record<string, unknown>);
+                expect(revoked).toHaveLength(1);
+                expect(revoked[0]).toMatchObject({
+                    holderUserId: user.id,
+                    appUid: app.uid,
+                    permission: null,
+                });
+                expect(
+                    [...(revoked[0].permissions as string[])].sort(),
+                ).toEqual([...granted].sort());
+            } finally {
+                emit.mockRestore();
+            }
+            expect(
+                await server.stores.permission.hasUserAppPerm(
+                    user.id,
+                    other.id,
+                    unrelated,
+                ),
+            ).toBe(true);
         });
     });
 

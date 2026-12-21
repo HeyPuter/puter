@@ -336,6 +336,19 @@ describe('createErrorHandler — dbBatchFailed load-shed errors', () => {
 });
 
 describe('createErrorHandler — value outside a column charset', () => {
+    it('answers 400 for a user field a store refused as outside its charset', () => {
+        const onUnhandled = vi.fn();
+        const handler = createErrorHandler({ onUnhandled });
+        const err = Object.assign(
+            new Error("User field 'email' contains characters outside latin1"),
+            { code: 'userFieldNotLatin1' },
+        );
+        const { out } = runHandler(handler, err);
+        expect(out.statusCode).toBe(400);
+        expect(out.body).toMatchObject({ code: 'client_bad_characters' });
+        expect(onUnhandled).not.toHaveBeenCalled();
+    });
+
     it('answers 400 with a client code instead of a generic 500', () => {
         const onUnhandled = vi.fn();
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

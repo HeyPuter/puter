@@ -42,13 +42,16 @@ const ALLOWED_ERRORS = [
     'signup_blocked',
     'signin_blocked',
     'bonus_code_invalid',
+    'organization_provider_required',
+    'organization_account_required',
+    'sign_in_unavailable',
 ] as const;
 
 /**
  * Pick the display code for a failed user resolution.
  *
- * A `code` is only ever set when the signup-validate harness vetoed the signup,
- * but the code it stamps comes from an abuse listener and is not drawn from
+ * A `code` is only ever set when a listener refused the identity or vetoed the
+ * signup, but the code it stamps is the listener's own and is not drawn from
  * {@link ALLOWED_ERRORS} — so clamping it directly turns every vetoed OIDC
  * signup into a bare `unauthorized`, which reads as "sign-in broke" and hides
  * both the real cause and the Request Code that support looks the decision up

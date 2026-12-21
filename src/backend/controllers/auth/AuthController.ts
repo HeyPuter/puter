@@ -19,6 +19,7 @@
 
 import bcrypt from 'bcrypt';
 import type { Request, Response } from 'express';
+import Handlebars from 'handlebars';
 import crypto from 'node:crypto';
 import { posix as pathPosix } from 'node:path';
 import { v4 as uuidv4, validate as validateUuid } from 'uuid';
@@ -84,17 +85,18 @@ import {
 } from '../../util/verificationOrder.js';
 import { sessionCookieFlags } from '../../util/cookieFlags.js';
 import {
+    credentialFingerprint,
     generateEmailConfirmCode,
     hashPassword,
 } from '../../util/credentials.js';
 import {
     cleanEmail,
-    isBlockedEmail,
     isStorableEmail,
     isWellFormedEmail,
 } from '../../util/email.js';
 import { isGodmodeApp } from '../../util/godmodeApps.js';
 import { parsePhone, phoneLastDigits } from '../../util/phone.js';
+import { renderLinkPage } from '../../util/linkPage.js';
 import { deleteIfEqual } from '../../util/redisLock.js';
 import { requestIp } from '../../util/requestIp.js';
 import {
@@ -103,6 +105,7 @@ import {
     isAbsentBonusCode,
     normalizeBonusCode,
 } from '../../util/signupBonus.js';
+import { lookUpSignInOptions } from '../../util/signInOptions.js';
 import { activeSubdomain } from '../../util/subdomains.js';
 import { isTemporaryPasswordExpired } from '../../util/temporaryPassword.js';
 import {
@@ -141,7 +144,11 @@ import {
     parseFsPathPermission,
     type FsCreateKind,
 } from '../../services/permission/fsPathPermission.js';
-import type { ReauthReason } from '../../services/auth/AuthService';
+import type { EventMap } from '../../clients/event/types';
+import {
+    isAccountAccessToken,
+    type ReauthReason,
+} from '../../services/auth/AuthService';
 import { normalizeAbsolutePath } from '../../services/fs/resolveNode.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import {
@@ -168,6 +175,7 @@ import {
 import {
     completeOidcLoginReturn,
     OIDC_POPUP_RETURN_COOKIE_NAME,
+    type OidcLoginContinuation,
     verifyOidcPopupReturn,
 } from './oidcLoginReturn.js';
 
@@ -332,6 +340,9 @@ const PASS_RECOVERY_EMAIL_TARGET_LIMIT = {
 
 /** Session-management writes accept web-session actors only. */
 const WEB_SESSION_GATE = createWebSessionActorGate();
+
+/** What the first leg of an `otp-login` challenge was. */
+export type OtpChallengeOrigin = 'password' | 'oidc';
 
 /** Lifetime of the `otp-login` JWT `/login` hands back. */
 const OTP_LOGIN_TOKEN_TTL = '5m';
@@ -556,6 +567,27 @@ export class AuthController extends PuterController {
         res.json({ success: true });
     }
 
+    // -- Sign-in options ---------------------------------------------
+
+    /** What an address's domain signs in with (`puter.signin.options`). */
+    @Post('/auth/sign-in-options', {
+        // By IP alone, so nothing the client sends picks the bucket.
+        rateLimit: {
+            scope: 'sign-in-options',
+            limit: 300,
+            window: 15 * 60_000,
+            key: 'ip',
+        },
+    })
+    async handleSignInOptions(req: Request, res: Response): Promise<void> {
+        const email = req.body?.email;
+        if (typeof email !== 'string')
+            throw new HttpError(400, 'email must be a string.', {
+                legacyCode: 'bad_request',
+            });
+        res.json(await lookUpSignInOptions(this.clients.event, email.trim()));
+    }
+
     // -- Login -------------------------------------------------------
 
     @Post('/login', {
@@ -721,8 +753,12 @@ export class AuthController extends PuterController {
             const otpClaims: Record<string, unknown> = {
                 user_uid: user.uuid,
                 purpose: 'otp-login',
+                origin: 'password' satisfies OtpChallengeOrigin,
                 // Keeps each token distinct for the single-use check.
                 jti: uuidv4(),
+                // The password this leg verified must still be the account's
+                // when the second factor completes it.
+                pwf: credentialFingerprint(user.password as string),
             };
             if (reauthAuthId) otpClaims.auth_id = reauthAuthId;
             const otp_jwt_token = this.services.token.sign('otp', otpClaims, {
@@ -737,7 +773,19 @@ export class AuthController extends PuterController {
             return;
         }
 
-        await this.#completeLogin(req, res, user, 'password');
+        await this.#completeLogin(
+            req,
+            res,
+            user,
+            'password',
+            undefined,
+            {},
+            {
+                passwordFingerprint: credentialFingerprint(
+                    user.password as string,
+                ),
+            },
+        );
     }
 
     // -- Login: OTP verification -------------------------------------
@@ -777,6 +825,8 @@ export class AuthController extends PuterController {
             user,
             'otp',
             decoded.oidcContinuation,
+            {},
+            { passwordFingerprint: decoded.pwf },
         );
     }
 
@@ -889,9 +939,9 @@ if (window.opener) {
             user,
             async () => {
                 if (!codes.includes(hashed)) return false;
+                await this.#assertPasswordUnchanged(user, decoded.pwf);
                 await this.#consumeOtpLoginToken(token);
-                // A code another request redeemed first counts as a wrong one.
-                return this.stores.user.consumeOtpRecoveryCode(user.id, hashed);
+                return true;
             },
         );
         if (!right) {
@@ -902,18 +952,57 @@ if (window.opener) {
 
         await this.#enforceAuthIdMatch(req, user, decoded.auth_id ?? null);
 
-        await this.#completeLogin(
-            req,
-            res,
-            user,
-            'recovery_code',
-            decoded.oidcContinuation,
-        );
+        // Spent only by a sign-in that is kept. A code another request
+        // redeemed first counts as a wrong one.
+        let spent = false;
+        try {
+            await this.#completeLogin(
+                req,
+                res,
+                user,
+                'recovery_code',
+                decoded.oidcContinuation,
+                {},
+                {
+                    passwordFingerprint: decoded.pwf,
+                    beforeKeep: async () => {
+                        if (
+                            await this.stores.user.consumeOtpRecoveryCode(
+                                user.id,
+                                hashed,
+                            )
+                        )
+                            return;
+                        spent = true;
+                        throw new HttpError(401, 'Invalid recovery code.', {
+                            legacyCode: 'unauthorized',
+                        });
+                    },
+                },
+            );
+        } catch (e) {
+            if (!spent) throw e;
+            res.json({ proceed: false });
+        }
+    }
+
+    /** 401 when the password a challenge's first leg verified has changed. */
+    async #assertPasswordUnchanged(
+        user: UserRow,
+        fingerprint: string | undefined,
+    ): Promise<void> {
+        if (fingerprint === undefined) return;
+        const password = await this.stores.user.passwordFromPrimary(user.id);
+        if (password && credentialFingerprint(password) === fingerprint) return;
+        throw new HttpError(401, 'Incorrect password.', {
+            legacyCode: 'password_mismatch',
+        });
     }
 
     /**
      * The checks both second-factor legs open with: the `otp-login` token from
-     * `/login` is valid, and its account exists and isn't suspended.
+     * `/login` is valid, and its account exists and isn't suspended. A password
+     * challenge has to carry the password it verified.
      */
     async #beginSecondFactor(req: Request): Promise<{
         token: string;
@@ -923,6 +1012,10 @@ if (window.opener) {
             purpose: string;
             auth_id?: string;
             oidcContinuation?: unknown;
+            /** What the first leg was. */
+            origin?: OtpChallengeOrigin;
+            /** Set when the first leg was a password. */
+            pwf?: string;
         };
         user: UserRow;
     }> {
@@ -943,6 +1036,8 @@ if (window.opener) {
                 purpose: string;
                 auth_id?: string;
                 oidcContinuation?: unknown;
+                origin?: OtpChallengeOrigin;
+                pwf?: string;
             }>('otp', token);
         } catch {
             throw new HttpError(400, 'Invalid token.', {
@@ -963,6 +1058,12 @@ if (window.opener) {
         if (user.suspended) {
             throw new HttpError(401, 'This account is suspended.', {
                 legacyCode: 'account_suspended',
+            });
+        }
+        // An unmarked challenge is from an older build; it lasts minutes.
+        if (decoded.origin !== 'oidc' && typeof decoded.pwf !== 'string') {
+            throw new HttpError(400, 'Sign in again.', {
+                legacyCode: 'token_expired',
             });
         }
 
@@ -1097,7 +1198,9 @@ if (window.opener) {
                     'Please enter a valid email address.',
                     { legacyCode: 'bad_request' },
                 );
-            await this.services.signup.validateEmail(body.email);
+            await this.services.signup.validateEmail(body.email, {
+                source: 'signup',
+            });
             if (!body.password)
                 throw new HttpError(400, 'Password is required', {
                     legacyCode: 'bad_request',
@@ -2621,6 +2724,11 @@ if (window.opener) {
                 console.warn('[team] password self-change audit failed:', err);
             });
 
+        this.#announceAccountChange('user.password-changed', {
+            userId: user.id as number,
+            viaRecovery: true,
+        });
+
         // A password reset is the "I think someone else has access" flow —
         // evict every interactive session so a hijacked one doesn't survive.
         // On an address never confirmed, the reset link is the first proof
@@ -2674,18 +2782,35 @@ if (window.opener) {
         const password_hash = await hashPassword(new_pass);
         // Clearing the forced-change gate is what lets a team seat back
         // in; nothing else writes these two columns to their cleared state.
-        await this.stores.user.update(user.id, {
-            password: password_hash,
-            pass_recovery_token: null,
-            change_email_confirm_token: null,
-            requires_password_change: 0,
-            temp_password_expires_at: null,
-        });
+        // Only over the password this request was let in with.
+        const replaced = await this.stores.user.replacePassword(
+            user.id,
+            user.password ?? null,
+            {
+                password: password_hash,
+                pass_recovery_token: null,
+                change_email_confirm_token: null,
+                requires_password_change: 0,
+                temp_password_expires_at: null,
+            },
+        );
+        if (!replaced) {
+            throw new HttpError(
+                409,
+                'Your password changed meanwhile. Sign in again and retry.',
+                { legacyCode: 'conflict' },
+            );
+        }
         await this.services.team
             ?.recordPasswordSelfChange(user.id)
             ?.catch((err: unknown) => {
                 console.warn('[team] password self-change audit failed:', err);
             });
+
+        this.#announceAccountChange('user.password-changed', {
+            userId: user.id,
+            viaRecovery: false,
+        });
 
         // Sign out every other web session (cascading to their derived
         // rows); only the session that changed the password survives.
@@ -2782,20 +2907,7 @@ if (window.opener) {
             console.warn('[change-username] fs home rename failed:', e);
         }
 
-        try {
-            this.clients.event?.emit(
-                'user.username-changed' as never,
-                {
-                    user_id: req.actor!.user.id,
-                    old_username: req.actor!.user.username,
-                    new_username,
-                } as never,
-                {},
-            );
-        } catch {
-            // event emission best-effort
-        }
-
+        // `UserStore` announces the rename.
         res.json({ username: new_username });
     }
 
@@ -2880,18 +2992,21 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        await this.services.signup.validateEmail(new_email);
+        await this.services.signup.validateEmail(new_email, {
+            source: 'change_email',
+            user,
+        });
 
-        // Block if any OTHER confirmed account (password or OIDC) already
-        // owns that email. Match raw + canonical to collapse gmail
-        // aliases — which is also why the caller has to be excluded: an
-        // alias of your own current address resolves back to you, and
-        // "already in use" about yourself is nonsense.
+        // Block if any OTHER account holds that email (`holderAnswer`). Match
+        // raw + canonical to collapse gmail aliases — which is also why the
+        // caller has to be excluded: an alias of your own current address
+        // resolves back to you, and "already in use" about yourself is
+        // nonsense.
         const existing = await this.stores.user.findEmailOwner(new_email);
         if (
             existing &&
             existing.id !== req.actor!.user.id &&
-            (existing.email_confirmed || existing.password !== null)
+            (await this.services.signup.holderAnswer(existing)) === 'held'
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -2921,8 +3036,8 @@ if (window.opener) {
             try {
                 await this.clients.email.send(
                     new_email,
-                    'email_verification_link',
-                    { link },
+                    'change_email_link',
+                    { link, username: user.username },
                     { stream: 'auth' },
                 );
             } catch (e) {
@@ -3076,15 +3191,8 @@ if (window.opener) {
         }
     }
 
-    @Get('/change_email/confirm', {
-        subdomain: ['api', ''],
-        rateLimit: {
-            scope: 'change-email-confirm',
-            limit: 10,
-            window: 60 * 60_000,
-        },
-    })
-    async handleChangeEmailConfirm(req: Request, res: Response): Promise<void> {
+    /** The account and staged address behind a change-email link, or a 400. */
+    async #resolveEmailChange(req: Request) {
         const jwtToken = req.query?.token;
         if (!jwtToken || typeof jwtToken !== 'string') {
             throw new HttpError(400, 'Missing `token`', {
@@ -3126,55 +3234,93 @@ if (window.opener) {
             });
         }
 
-        const newEmail = user.unconfirmed_change_email;
+        return {
+            user,
+            token: decoded.token as string,
+            jwtToken,
+            newEmail: user.unconfirmed_change_email,
+        };
+    }
+
+    // Mail scanners and link previews fetch GET links, so GET only asks and the
+    // form's POST makes the change.
+    @Get('/change_email/confirm', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'change-email-confirm-page',
+            limit: 30,
+            window: 60 * 60_000,
+        },
+    })
+    async handleChangeEmailConfirmPage(
+        req: Request,
+        res: Response,
+    ): Promise<void> {
+        const { user, jwtToken, newEmail } =
+            await this.#resolveEmailChange(req);
+        const escape = Handlebars.escapeExpression;
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Referrer-Policy', 'same-origin');
+        res.send(
+            renderLinkPage(this.config, {
+                icon: '&#9993;',
+                title: 'Confirm email change',
+                msg: `The Puter account <strong>${escape(user.username)}</strong> asked to change its email address to <strong>${escape(newEmail)}</strong>. If this isn't your account, close this page.`,
+                color: '#3182ce',
+                action: `<form method="post" action="/change_email/confirm?token=${encodeURIComponent(jwtToken)}"><button type="submit">Confirm</button></form>`,
+            }),
+        );
+    }
+
+    @Post('/change_email/confirm', {
+        subdomain: ['api', ''],
+        rateLimit: {
+            scope: 'change-email-confirm',
+            limit: 10,
+            window: 60 * 60_000,
+        },
+    })
+    async handleChangeEmailConfirm(req: Request, res: Response): Promise<void> {
+        const { user, token, newEmail } = await this.#resolveEmailChange(req);
         // Staged by an earlier request, so gated by whatever ran back then.
         if (!isStorableEmail(newEmail)) {
             throw new HttpError(400, 'Please enter a valid email address.', {
                 legacyCode: 'bad_request',
             });
         }
-        if (isBlockedEmail(newEmail, this.config.blockedEmailDomains)) {
-            throw new HttpError(400, 'This email is not allowed.', {
-                legacyCode: 'email_not_allowed' as never,
-            });
-        }
-
-        // Re-check nobody claimed the new email meanwhile. Match raw +
-        // canonical; block if any real account (confirmed OR
-        // password-holding) already owns it. Read the primary — the request
-        // that took the address may have landed moments ago.
-        const canonical = cleanEmail(newEmail);
-        const owner = await this.stores.user.findEmailOwner(newEmail, {
-            force: true,
+        await this.services.signup.validateEmail(newEmail, {
+            source: 'change_email',
+            user,
         });
-        if (
-            owner &&
-            owner.id !== user.id &&
-            (owner.email_confirmed || owner.password !== null)
-        ) {
+
+        // Re-check nobody claimed the new email meanwhile, against every
+        // holder on the primary: the request that took the address may have
+        // landed moments ago. The others lose it in the same transaction, so
+        // this row is the only owner.
+        const canonical = cleanEmail(newEmail);
+        const { held, release, claimable } =
+            await this.services.signup.emailHolders(newEmail, user.id);
+        if (held.length > 0) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
             });
         }
 
-        // Strip the address off any unconfirmed placeholder still holding it
-        // before taking it, so this row is the only owner.
-        await this.stores.user.unconfirmOthersByEmail(
-            user.id,
-            newEmail,
-            canonical,
-        );
-
         try {
-            await this.stores.user.update(user.id, {
-                email: newEmail,
-                clean_email: canonical,
-                unconfirmed_change_email: null,
-                change_email_confirm_token: null,
-                pass_recovery_token: null,
-                email_confirmed: 1,
-                requires_email_confirmation: 0,
-            });
+            await this.stores.user.takeEmail(
+                newEmail,
+                [...release, ...claimable].map(({ id }) => id),
+                user.id,
+                {
+                    email: newEmail,
+                    clean_email: canonical,
+                    unconfirmed_change_email: null,
+                    change_email_confirm_token: null,
+                    pass_recovery_token: null,
+                    email_confirmed: 1,
+                    requires_email_confirmation: 0,
+                },
+            );
         } catch (e) {
             if (!isOwnedEmailConflict(e)) throw e;
             throw new HttpError(400, 'This email is already in use.', {
@@ -3189,7 +3335,7 @@ if (window.opener) {
             !user.email_confirmed &&
             (await claimOnce(
                 this.stores.kv,
-                `change-email-confirmed:${decoded.token}`,
+                `change-email-confirmed:${token}`,
                 60 * 60,
             ))
         ) {
@@ -3215,7 +3361,14 @@ if (window.opener) {
             // best-effort
         }
 
-        res.send('Email changed successfully. You may close this window.');
+        res.send(
+            renderLinkPage(this.config, {
+                icon: '&#10003;',
+                title: 'Success',
+                msg: 'Email changed successfully. You may close this window.',
+                color: '#38a169',
+            }),
+        );
     }
 
     // -- Save account (convert temp user to permanent) ---------------
@@ -3264,7 +3417,10 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
         }
-        await this.services.signup.validateEmail(email);
+        await this.services.signup.validateEmail(email, {
+            source: 'save_account',
+            user,
+        });
         if (!password || typeof password !== 'string') {
             throw new HttpError(400, 'Password is required.', {
                 legacyCode: 'password_required',
@@ -3292,15 +3448,13 @@ if (window.opener) {
             });
         }
         // Match raw + canonical to catch gmail-alias collisions, and
-        // reject on ANY confirmed account (OIDC accounts have
-        // password=null but are real) — not just password-holders.
+        // reject on any account that holds the address (`holderAnswer`).
         const canonical = cleanEmail(email);
-        const existingEmail =
-            await this.services.signup.signupEmailHolder(email);
+        const existingEmail = await this.stores.user.findEmailOwner(email);
         if (
             existingEmail &&
             existingEmail.id !== user.id &&
-            (existingEmail.email_confirmed || existingEmail.password !== null)
+            (await this.services.signup.holderAnswer(existingEmail)) === 'held'
         ) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
@@ -3314,31 +3468,36 @@ if (window.opener) {
 
         // bcrypt above is slow enough for someone else to take the address in
         // the meantime, so re-check against the primary before the write.
-        const raced = await this.services.signup.signupEmailHolder(email, {
-            force: true,
-            releaseSeat: true,
-        });
-        if (
-            raced &&
-            raced.id !== user.id &&
-            (raced.email_confirmed || raced.password !== null)
-        ) {
+        // Every holder, so one row can't hide another; those that release
+        // the address lose it in the same transaction, so a taken username
+        // leaves them theirs. A placeholder keeps its copy, as it always has:
+        // it owns nothing.
+        const { held, release } = await this.services.signup.emailHolders(
+            email,
+            user.id,
+        );
+        if (held.length > 0) {
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
             });
         }
 
         try {
-            await this.stores.user.update(user.id, {
-                username,
+            await this.stores.user.takeEmail(
                 email,
-                clean_email: canonical,
-                password: password_hash,
-                email_confirm_code,
-                email_confirm_token,
-                email_confirmed: 0,
-                requires_email_confirmation: 1,
-            });
+                release.map(({ id }) => id),
+                user.id,
+                {
+                    username,
+                    email,
+                    clean_email: canonical,
+                    password: password_hash,
+                    email_confirm_code,
+                    email_confirm_token,
+                    email_confirmed: 0,
+                    requires_email_confirmation: 1,
+                },
+            );
         } catch (e) {
             if (isOwnedEmailConflict(e)) {
                 throw new HttpError(400, 'This email is already in use.', {
@@ -4141,6 +4300,12 @@ if (window.opener) {
             });
         }
         await this.services.auth.revokeSession(uuid);
+        if (isAccountAccessToken(session)) {
+            this.#announceAccountChange('user.access-token-revoked', {
+                userId: session.user_id,
+                label: session.label ?? null,
+            });
+        }
         const sessions = await this.services.auth.listSessions(req.actor!);
         res.json({ sessions });
     }
@@ -4765,9 +4930,16 @@ if (window.opener) {
         }
 
         if (action === 'enable') {
-            // A seat has no email by design, so this would bar it forever.
-            const seat = await this.stores.team?.getOrgSeat(user.id);
-            if (!user.email_confirmed && !seat) {
+            // A seat has no email by design, and an account held to 2FA can
+            // reach nothing else until it has some.
+            const standing = user.email_confirmed
+                ? null
+                : await this.stores.team?.standingOf(user.id);
+            if (
+                !user.email_confirmed &&
+                !standing?.seat &&
+                !standing?.requires2fa
+            ) {
                 throw new HttpError(
                     403,
                     'Email must be confirmed before enabling 2FA.',
@@ -4800,6 +4972,10 @@ if (window.opener) {
             }
 
             await this.stores.user.update(user.id, { otp_enabled: true });
+            this.#announceAccountChange('user.2fa-changed', {
+                userId: user.id,
+                enabled: true,
+            });
 
             if (this.clients.email && user.email) {
                 try {
@@ -4843,8 +5019,7 @@ if (window.opener) {
                 legacyCode: 'not_found',
             });
 
-        const seat = await this.stores.team?.getOrgSeat(user.id);
-        if (seat && Number(seat.require_2fa) === 1) {
+        if ((await this.stores.team?.standingOf(user.id))?.requires2fa) {
             throw new HttpError(
                 409,
                 'Your team requires two-factor authentication, so it cannot be turned off.',
@@ -4881,6 +5056,13 @@ if (window.opener) {
             otp_recovery_codes: null,
             otp_secret: null,
         });
+        // Turning it off when it was never on changes nothing.
+        if (user.otp_enabled) {
+            this.#announceAccountChange('user.2fa-changed', {
+                userId: user.id,
+                enabled: false,
+            });
+        }
 
         if (this.clients.email && user.email) {
             try {
@@ -5236,6 +5418,20 @@ if (window.opener) {
         }
     }
 
+    /** Best effort: the change is already committed. */
+    #announceAccountChange<
+        K extends
+            | 'user.password-changed'
+            | 'user.2fa-changed'
+            | 'user.access-token-revoked',
+    >(key: K, data: EventMap[K]): void {
+        try {
+            this.clients.event?.emit(key, data, {});
+        } catch (err) {
+            console.warn('[auth] event emit failed', key, err);
+        }
+    }
+
     async #sendPasswordChangeNotification(user: {
         email?: string | null;
         username: string;
@@ -5342,6 +5538,13 @@ if (window.opener) {
         method: SignInInput['method'],
         oidcContinuation?: unknown,
         extra: { confirmation_email_sent?: boolean } = {},
+        {
+            passwordFingerprint,
+            beforeKeep,
+        }: {
+            passwordFingerprint?: string;
+            beforeKeep?: () => Promise<void>;
+        } = {},
     ): Promise<void> {
         const redirectUrl =
             oidcContinuation === undefined
@@ -5355,7 +5558,7 @@ if (window.opener) {
         const {
             guiToken: gui_token,
             user,
-            orgSeat,
+            standing,
         } = await startWebSession(
             req,
             res,
@@ -5369,6 +5572,14 @@ if (window.opener) {
                 user: this.stores.user,
             },
             method,
+            {
+                // Its shape was checked above.
+                oidcProvider: (
+                    oidcContinuation as OidcLoginContinuation | undefined
+                )?.provider,
+                passwordFingerprint,
+                beforeKeep,
+            },
         );
 
         // The whoami payload, so a no-reload login can store it as
@@ -5381,7 +5592,7 @@ if (window.opener) {
                 stores: this.stores,
                 services: this.services,
             },
-            { isUser: true, orgSeat },
+            { isUser: true, standing },
         );
         scrubSensitive(details);
 

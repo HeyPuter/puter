@@ -126,16 +126,6 @@ export const resolveOpenerOrigin = async ({
 };
 
 /**
- * Whether the opener's existing relationship with the user stands in for
- * consent. Only when no account picker was shown: a dismissed picker is a no.
- *
- * @param {{ hasRelationship: boolean, showedAccountPicker: boolean }} state
- * @returns {boolean}
- */
-export const relationshipIsConsent = ({ hasRelationship, showedAccountPicker }) =>
-    hasRelationship && !showedAccountPicker;
-
-/**
  * The result of a popup's early user-app token exchange, when it stands in for
  * a second one: it returned a token, for the same opener and the same session.
  *
@@ -162,6 +152,7 @@ const VERIFICATION_GATE_FLAGS = [
     'requires_phone_verification',
     'requires_card_verification',
     'requires_password_change',
+    'requires2faSetup',
 ];
 
 /**

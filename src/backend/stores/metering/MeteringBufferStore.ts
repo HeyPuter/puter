@@ -27,6 +27,7 @@ import {
 } from '../systemKv/SystemKVStore';
 import {
     isCommandTimeout,
+    isRedisUnavailable,
     sendAsUndo,
 } from '../../clients/redis/commandTimeout.js';
 import {
@@ -217,6 +218,15 @@ const baseKey = (tag: string, key: string): string =>
  */
 const baseSeqKey = (tag: string, key: string): string =>
     `meter:baseq:{${tag}}:${key}`;
+/**
+ * Where a node on the earlier key names keeps its base and sequence. A settle
+ * drops them, so that node seeds from the store instead of reading a base this
+ * settle didn't update.
+ */
+const legacyBaseKey = (tag: string, key: string): string =>
+    `meter:b:{${tag}}:${key}`;
+const legacyBaseSeqKey = (tag: string, key: string): string =>
+    `meter:bq:{${tag}}:${key}`;
 /**
  * Hands out the ordering token a settle carries, one sequence per bucket.
  *
@@ -710,7 +720,7 @@ if replace then
     redis.call('PEXPIRE', KEYS[1], ARGV[2])
     redis.call('SET', KEYS[6], ARGV[3], 'PX', ARGV[2])
 end
-redis.call('DEL', KEYS[2])
+redis.call('DEL', KEYS[2], KEYS[8], KEYS[9])
 redis.call('HDEL', KEYS[3], ARGV[1])
 if redis.call('HGET', KEYS[7], ARGV[4]) == ARGV[1] then
     redis.call('HDEL', KEYS[7], ARGV[4])
@@ -830,6 +840,28 @@ type ScriptRunner = {
 
 // -- MeteringBufferStore ----------------------------------------------
 
+/** An `incr` neither write of which was applied, so it is safe to resend. */
+export class IncrNotAppliedError extends Error {}
+
+/**
+ * Whether the store answered a write with a refusal on its only attempt: a 4xx
+ * is never applied. A timeout, a 5xx or a retried request may have been.
+ */
+const isRefusedUnapplied = (error: unknown): boolean => {
+    const meta = (
+        error as {
+            $metadata?: { httpStatusCode?: number; attempts?: number };
+        } | null
+    )?.$metadata;
+    const status = meta?.httpStatusCode;
+    return (
+        status !== undefined &&
+        status >= 400 &&
+        status < 500 &&
+        (meta?.attempts ?? 1) <= 1
+    );
+};
+
 /**
  * Absorbs metering counter increments in the cache and writes each counter
  * onward once per cycle instead of once per call.
@@ -918,10 +950,13 @@ export class MeteringBufferStore extends PuterStore {
         try {
             const snapshot = await this.#buffer(input);
             buffered = true;
-            const total =
-                Object.keys(snapshot.base).length > 0
-                    ? addAmounts(snapshot.base, snapshot.delta)
-                    : await this.#seedBase(input.key, snapshot);
+            let total: FlatAmounts;
+            if (Object.keys(snapshot.base).length > 0) {
+                total = addAmounts(snapshot.base, snapshot.delta);
+            } else {
+                const seeded = await this.#seedBase(input.key, snapshot);
+                total = addAmounts(seeded.persisted, seeded.buffered);
+            }
             return { res: unflattenAmounts(total), exact: false };
         } catch (e) {
             // A counter that decides whether someone may spend is never worth
@@ -930,7 +965,22 @@ export class MeteringBufferStore extends PuterStore {
             console.warn(
                 `[metering] buffered incr failed, writing through: ${(e as Error).message}`,
             );
-            const { res } = await this.#writeThrough(input);
+            let res: RecursiveRecord<number>;
+            try {
+                ({ res } = await this.#writeThrough(input));
+            } catch (writeError) {
+                if (
+                    !buffered &&
+                    isRedisUnavailable(e) &&
+                    isRefusedUnapplied(writeError)
+                ) {
+                    throw new IncrNotAppliedError(
+                        (writeError as Error).message,
+                        { cause: writeError },
+                    );
+                }
+                throw writeError;
+            }
             // A buffered copy, or a timed-out one that may land, comes back out.
             if (buffered || isCommandTimeout(e)) void this.#unbuffer(input);
             // The cached base doesn't have this write; the next read reseeds it.
@@ -962,22 +1012,27 @@ export class MeteringBufferStore extends PuterStore {
      *
      * An array read batches the keys this deployment has no cached base for (or
      * couldn't answer from the cache) into a single `stores.kv.get` rather than
-     * one per key.
+     * one per key. Aggregates bypass bases so their cache lifetime starts with
+     * a fresh store read while still including pending increments.
      */
     async get({
         key,
+        bypassBase = false,
     }: {
         key: string | string[];
+        bypassBase?: boolean;
     }): Promise<{ res: unknown | null | (unknown | null)[] }> {
         if (!Array.isArray(key)) {
-            const value = await this.#readThrough(key).catch((e: Error) => {
-                console.warn(
-                    `[metering] buffered read failed, reading through: ${e.message}`,
-                );
-                return this.stores.kv
-                    .get({ key })
-                    .then(({ res }) => res ?? null);
-            });
+            const value = await this.#readThrough(key, bypassBase).catch(
+                (e: Error) => {
+                    console.warn(
+                        `[metering] buffered read failed, reading through: ${e.message}`,
+                    );
+                    return this.stores.kv
+                        .get({ key })
+                        .then(({ res }) => res ?? null);
+                },
+            );
             return { res: value };
         }
 
@@ -996,7 +1051,7 @@ export class MeteringBufferStore extends PuterStore {
         reads.forEach((read, i) => {
             if (read.status === 'fulfilled') {
                 const { delta, base } = read.value;
-                if (Object.keys(base).length > 0) {
+                if (!bypassBase && Object.keys(base).length > 0) {
                     results[i] = mergedOrNull(base, delta);
                     return;
                 }
@@ -1019,10 +1074,10 @@ export class MeteringBufferStore extends PuterStore {
                 BUFFER_IO_CONCURRENCY,
                 async (i, idx) => {
                     const read = fetched[idx]!;
-                    results[i] = mergedOrNull(
-                        await this.#seedFromRead(keys[i]!, read),
-                        read.buffered,
-                    );
+                    const persisted = bypassBase
+                        ? flattenAmounts(read.stored)
+                        : await this.#cacheBase(keys[i]!, read);
+                    results[i] = mergedOrNull(persisted, read.buffered);
                 },
             );
         }
@@ -1144,7 +1199,7 @@ export class MeteringBufferStore extends PuterStore {
             cacheKey,
             maxAgeMs,
             compute: async () => {
-                const { res } = await this.get({ key: keys });
+                const { res } = await this.get({ key: keys, bypassBase: true });
                 return sumResults(res as (unknown | null)[]);
             },
         });
@@ -1320,7 +1375,7 @@ export class MeteringBufferStore extends PuterStore {
             lua: INTENT_SCRIPT,
         });
         client.defineCommand('meterSettle', {
-            numberOfKeys: 7,
+            numberOfKeys: 9,
             lua: SETTLE_SCRIPT,
         });
         client.defineCommand('meterRetire', {
@@ -1396,27 +1451,31 @@ export class MeteringBufferStore extends PuterStore {
      * first cycle; reads are the cheap direction and it is over within
      * seconds.
      *
-     * Returns the counter's total as of `snapshot`, the increment's own view of
-     * the buffer: the store is read in order with it, or a flush landing in
-     * between would be counted from both.
+     * Returns what the store holds and what is still buffered as of `snapshot`,
+     * the caller's own view of the buffer: the store is read in order with it,
+     * or a flush landing in between would be counted from both.
      */
-    async #seedBase(key: string, snapshot: BufferedRead): Promise<FlatAmounts> {
+    async #seedBase(
+        key: string,
+        snapshot: BufferedRead,
+    ): Promise<{ persisted: FlatAmounts; buffered: FlatAmounts }> {
         const [read] = await this.#readStoreAndBuffer(key, [snapshot]);
-        return addAmounts(await this.#seedFrom(key, read!), read!.buffered);
+        return {
+            persisted: await this.#cacheBase(key, read!),
+            buffered: read!.buffered,
+        };
     }
 
-    /**
-     * Caches what a store read returned as the counter's base, when no write
-     * was out across it, and returns those amounts. Reads seed too, so a
-     * counter only read here costs one store read per base lifetime.
-     */
-    async #seedFrom(
+    async #cacheBase(
         key: string,
         { stored, seedToken }: StoreAndBufferRead,
     ): Promise<FlatAmounts> {
         const persisted = flattenAmounts(stored);
-        if (seedToken !== null && Object.keys(persisted).length > 0) {
-            const tag = bucketTag(key);
+        if (seedToken === null || Object.keys(persisted).length === 0)
+            return persisted;
+
+        const tag = bucketTag(key);
+        try {
             await this.#redis.meterSeed(
                 baseKey(tag, key),
                 tokenKey(tag),
@@ -1424,23 +1483,14 @@ export class MeteringBufferStore extends PuterStore {
                 seedToken,
                 ...toScriptArgs(persisted),
             );
-        }
-        return persisted;
-    }
-
-    /** A read's seed: one that fails only costs the next read a store read. */
-    async #seedFromRead(
-        key: string,
-        read: StoreAndBufferRead,
-    ): Promise<FlatAmounts> {
-        try {
-            return await this.#seedFrom(key, read);
         } catch (e) {
+            // A flush may already have persisted the increment. Retrying it
+            // through the write-through fallback would charge it twice.
             console.warn(
                 `[metering] could not cache the base of ${key}: ${(e as Error).message}`,
             );
-            return flattenAmounts(read.stored);
         }
+        return persisted;
     }
 
     // -- Internals: reads ---------------------------------------------
@@ -1463,15 +1513,18 @@ export class MeteringBufferStore extends PuterStore {
         );
     }
 
-    async #readThrough(key: string): Promise<unknown | null> {
+    async #readThrough(
+        key: string,
+        bypassBase = false,
+    ): Promise<unknown | null> {
         const snapshot = await this.#readBuffered(key);
         const { delta, base } = snapshot;
-        if (Object.keys(base).length > 0) return mergedOrNull(base, delta);
-        const [read] = await this.#readStoreAndBuffer(key, [snapshot]);
-        return mergedOrNull(
-            await this.#seedFromRead(key, read!),
-            read!.buffered,
-        );
+        if (!bypassBase && Object.keys(base).length > 0)
+            return mergedOrNull(base, delta);
+        // Seeded, or every read of a counter this node never increments would
+        // reach the store.
+        const { persisted, buffered } = await this.#seedBase(key, snapshot);
+        return mergedOrNull(persisted, buffered);
     }
 
     /**
@@ -1568,8 +1621,10 @@ export class MeteringBufferStore extends PuterStore {
 
     #scheduleFlush(): void {
         if (this.#stopped) return;
+        const configured = this.config.meteringBufferFlushMs;
         const delay =
-            FLUSH_INTERVAL_MS + (Math.random() * 2 - 1) * FLUSH_JITTER_MS;
+            (configured && configured > 0 ? configured : FLUSH_INTERVAL_MS) +
+            (Math.random() * 2 - 1) * FLUSH_JITTER_MS;
         this.#flushTimer = setTimeout(() => {
             this.flushCycle()
                 .catch((e) => {
@@ -1986,6 +2041,8 @@ export class MeteringBufferStore extends PuterStore {
             trackedKey(tag),
             baseSeqKey(tag, key),
             claimedKey(tag),
+            legacyBaseKey(tag, key),
+            legacyBaseSeqKey(tag, key),
             nonce,
             String(BASE_TTL_MS),
             String(seq),

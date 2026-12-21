@@ -31,7 +31,7 @@ Puter என்பது மேம்பட்ட, ஓப்பன் சோர�
 
 ### டெவலப்பர்களுக்கு
 
-வெப் செயலிகளையும் கேம்களையும் உருவாக்கி வெளியிட தேவையான அனைத்தையும் Puter வழங்குகிறது. [AI](https://developer.puter.com/ai/), [கிளவுட் ஸ்டோரேஜ்](https://developer.puter.com/object-storage/), [டேட்டாபேஸ்](https://developer.puter.com/key-value-database/) முதல் [Serverless Workers](https://developer.puter.com/serverless-workers/) வரை அனைத்தும் Puter-இல் உள்ளன. பயனர்களைப் பெறவும் Puter உதவுகிறது! உங்கள் செயலியை உருவாக்கிய பிறகு, எங்கள் [App Store](https://apps.puter.com/)-இல் வெளியிட்டு பயனர்களைச் சென்றடையலாம், அதன் மூலம் வருமானமும் ஈட்டலாம்.
+வெப் செயலிகளையும் கேம்களையும் உருவாக்கி வெளியிட தேவையான அனைத்தையும் Puter வழங்குகிறது. [AI](https://developer.puter.com/ai/), [கிளவுட் ஸ்டோரேஜ்](https://developer.puter.com/object-storage/), [டேட்டாபேஸ்](https://developer.puter.com/key-value-database/) முதல் [Serverless Workers](https://developer.puter.com/serverless-workers/) வரை அனைத்தும் Puter-இல் உள்ளன.
 
 <br/>
 

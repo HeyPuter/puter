@@ -26,9 +26,12 @@ import { Controller } from '../../core/http/decorators.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
 import { assertNotUserSession } from '../../core/http/middleware/gates.js';
 import { assertActorMeetsReputation } from '../../core/reputation.js';
+import { teamFeatureOfDriver } from '../../core/teamFeatures.js';
+import { assertTeamFeature } from '../../core/teamPolicy.js';
 import {
     acquireDriverConcurrent,
     checkDriverRateLimit,
+    driverRateRefusedRecently,
 } from '../../core/http/middleware/rateLimit.js';
 import type { PuterRouter } from '../../core/http/PuterRouter.js';
 import type { LifecycleRejectStatus } from '../../clients/event/types.js';
@@ -379,6 +382,11 @@ export class DriverController extends PuterController {
             }
         }
 
+        // Ahead of the plan and the limits: no upgrade or wait changes it.
+        const teamFeature = teamFeatureOfDriver(ifaceName, method);
+        if (teamFeature)
+            await assertTeamFeature(req.actor, teamFeature, this.stores);
+
         // Methods that ask for a trusted-enough account. Declared per-driver
         // (`requireReputation`) for the same reason the
         // subscription block is. Checked ahead of the plan and rate-limit
@@ -428,9 +436,44 @@ export class DriverController extends PuterController {
         // work has settled, so streamed responses hold it until the stream
         // drains and work that continues after a disconnect still counts.
         const rateLimitSpec = resolvePerMethod(driverMeta?.rateLimit, method);
-        if (
-            !(await checkDriverRateLimit(req, ifaceName, method, rateLimitSpec))
-        ) {
+        const concurrentSpec = resolvePerMethod(driverMeta?.concurrent, method);
+        // Asked together, except for a caller this node refused within the
+        // window: it is checked first, so an over-limit caller doesn't hold an
+        // in-flight slot others could use. A slot a refused call took is
+        // given back at once. Only acquire when the driver declared a cap, so
+        // the unbounded case attaches no release listeners.
+        const acquire = () =>
+            concurrentSpec
+                ? acquireDriverConcurrent(
+                      req,
+                      ifaceName,
+                      method,
+                      concurrentSpec,
+                  )
+                : null;
+        const checkRate = () =>
+            checkDriverRateLimit(req, ifaceName, method, rateLimitSpec);
+        let allowed: boolean;
+        let handle: Awaited<ReturnType<typeof acquire>> = null;
+        if (driverRateRefusedRecently(req, ifaceName, method)) {
+            allowed = await checkRate();
+            if (allowed) handle = await acquire();
+        } else {
+            const [rate, slotTaken] = await Promise.allSettled([
+                checkRate(),
+                acquire(),
+            ]);
+            if (slotTaken.status === 'fulfilled') handle = slotTaken.value;
+            if (rate.status === 'rejected' || slotTaken.status === 'rejected') {
+                if (handle?.ok) void handle.release();
+                throw rate.status === 'rejected'
+                    ? rate.reason
+                    : (slotTaken as PromiseRejectedResult).reason;
+            }
+            allowed = rate.value;
+        }
+        if (!allowed) {
+            if (handle?.ok) void handle.release();
             // Deliberately unalarmed: a caller spending its own budget is
             // the limit working, not an incident. The 429 is the signal.
             throw new HttpError(429, 'Too many requests.', {
@@ -438,19 +481,7 @@ export class DriverController extends PuterController {
             });
         }
 
-        const concurrentSpec = resolvePerMethod(driverMeta?.concurrent, method);
-        // Only acquire (and attach release listeners) when the driver
-        // actually declared a concurrency cap. Skipping in the unbounded
-        // case keeps the hot path free of needless event-listener churn
-        // and avoids requiring `res.once` on test stubs that mock only
-        // the response surface they care about.
-        if (concurrentSpec) {
-            const handle = await acquireDriverConcurrent(
-                req,
-                ifaceName,
-                method,
-                concurrentSpec,
-            );
+        if (handle) {
             if (!handle.ok) {
                 // Unalarmed for the same reason as the rate-limit rejection
                 // above: hitting a declared cap is the cap doing its job.

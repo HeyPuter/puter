@@ -527,15 +527,12 @@ export class EventsController extends PuterController {
             res.json({ deployed: true });
             return;
         }
-        // `failed`, `throttled` and `busy` are worth another attempt: the rest
+        // `throttled`, `failed` and `busy` are worth another attempt: the rest
         // say this script is not what the app's handlers currently are.
-        res.status(
-            outcome === 'failed' ||
-                outcome === 'throttled' ||
-                outcome === 'busy'
-                ? 502
-                : 404,
-        ).json({
+        let status = 404;
+        if (outcome === 'throttled') status = 429;
+        else if (outcome === 'failed' || outcome === 'busy') status = 502;
+        res.status(status).json({
             deployed: false,
             reason: outcome,
         });

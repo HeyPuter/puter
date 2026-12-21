@@ -27,7 +27,7 @@ import { DatabaseClientFactory } from './index.js';
 import { SqliteDatabaseClient } from './SqliteDatabaseClient.js';
 
 /** Highest schema version the migration table can reach. */
-const CURRENT_SCHEMA_VERSION = 102;
+const CURRENT_SCHEMA_VERSION = 104;
 
 /**
  * These suites migrate real files on disk. Idle they finish in well under a
@@ -691,6 +691,16 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         }
     });
 
+    it('applies 0107 and 0108 as empty files', async () => {
+        const columns = (
+            (await client.read(
+                "SELECT name FROM pragma_table_info('group')",
+            )) as { name: string }[]
+        ).map((row) => row.name);
+        expect(columns).not.toContain('seat_cap');
+        expect(columns).not.toContain('directory_version');
+    });
+
     it('fills a share row missing its entry owner from 0103, invites left alone', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-share-owner-'));
         const path = join(dir, 'puter.sqlite');
@@ -721,8 +731,8 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
                     '`recipient_email`) VALUES (?, ?, ?)',
                 ['share-invite', user.id, 'invite@test.local'],
             );
-            // The full schema as it stood before 0103, so 0103 reruns; 0104
-            // is undone so it can apply again after it.
+            // The full schema as it stood before 0103, so 0103 reruns; the
+            // columns added since are undone so they can apply again after it.
             await before.write('DROP INDEX idx_user_signup_tls_fingerprint');
             await before.write(
                 'ALTER TABLE `user` DROP COLUMN `signup_tls_fingerprint`',
@@ -1170,6 +1180,29 @@ describe('SqliteDatabaseClient — query interface', () => {
         await expect(
             client.read('SELECT `name` FROM `widget` ORDER BY `id`'),
         ).resolves.toEqual([{ name: 'one' }, { name: 'two' }]);
+    });
+
+    it('answers a batch write with each statement`s result', async () => {
+        await client.write('INSERT INTO `widget` (`name`) VALUES (?)', ['a']);
+        const results = await client.batchWrite([
+            {
+                statement: 'UPDATE `widget` SET `name` = ? WHERE `name` = ?',
+                values: ['b', 'a'],
+            },
+            {
+                statement: 'DELETE FROM `widget` WHERE `name` = ?',
+                values: ['missing'],
+            },
+        ]);
+        expect(
+            results.map(({ affectedRows, anyRowsAffected }) => ({
+                affectedRows,
+                anyRowsAffected,
+            })),
+        ).toEqual([
+            { affectedRows: 1, anyRowsAffected: true },
+            { affectedRows: 0, anyRowsAffected: false },
+        ]);
     });
 
     it('rolls the whole batch back when one statement fails', async () => {

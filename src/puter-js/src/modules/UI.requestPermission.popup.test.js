@@ -42,6 +42,41 @@ afterEach(() => {
     delete globalThis.puter;
 });
 
+describe('ui.requestPermissionGrant_ on a website', () => {
+    const TEAM_PERMISSION = 'team-members:4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d:manage';
+
+    const answer = (data) => {
+        const msg_id = lastUrl().searchParams.get('msg_id');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { msg: 'permissionGranted', original_msg_id: msg_id, ...data },
+            origin: GUI_ORIGIN,
+            source: popup,
+        }));
+    };
+
+    it('resolves to what the GUI granted in place of a team pick', async () => {
+        const result = makeUI().requestPermissionGrant_({ permission: 'team-members:pick:manage' });
+        await vi.waitFor(() => expect(window.open).toHaveBeenCalledTimes(1));
+        expect(lastUrl().searchParams.getAll('permission')).toEqual(['team-members:pick:manage']);
+
+        answer({ granted: true, permissions: [TEAM_PERMISSION] });
+        await expect(result).resolves.toEqual([TEAM_PERMISSION]);
+    });
+
+    it('resolves to what was asked when the GUI names nothing, and null when denied', async () => {
+        const ui = makeUI();
+        const granted = ui.requestPermissionGrant_({ permission: 'events:background' });
+        await vi.waitFor(() => expect(window.open).toHaveBeenCalledTimes(1));
+        answer({ granted: true, permissions: 'not-a-list' });
+        await expect(granted).resolves.toEqual(['events:background']);
+
+        const denied = ui.requestPermissionGrant_({ permission: 'events:background' });
+        await vi.waitFor(() => expect(window.open).toHaveBeenCalledTimes(2));
+        answer({ granted: false, permissions: [TEAM_PERMISSION] });
+        await expect(denied).resolves.toBeNull();
+    });
+});
+
 describe('ui.requestPermission popup launch on a website', () => {
     it('opens the popup directly under a user gesture, with no dialog', async () => {
         const ui = makeUI();

@@ -31,7 +31,7 @@ Puterの目標は、仕事、創作、遊びに必要なものをすべて一つ
 
 ### 開発者の方へ
 
-Puterは、Webアプリやゲームの構築と公開に必要なものをすべて提供します。[AI](https://developer.puter.com/ai/)から[クラウドストレージ](https://developer.puter.com/object-storage/)、[データベース](https://developer.puter.com/key-value-database/)、[サーバーレスワーカー](https://developer.puter.com/serverless-workers/)まで、Puterにおまかせください。Puterはユーザーの獲得もサポートします。アプリを作ったら、[App Store](https://apps.puter.com/)で公開して、ユーザーに届け、収益化できます。
+Puterは、Webアプリやゲームの構築と公開に必要なものをすべて提供します。[AI](https://developer.puter.com/ai/)から[クラウドストレージ](https://developer.puter.com/object-storage/)、[データベース](https://developer.puter.com/key-value-database/)、[サーバーレスワーカー](https://developer.puter.com/serverless-workers/)まで、Puterにおまかせください。
 
 <br/>
 

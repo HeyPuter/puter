@@ -1,28 +1,25 @@
-import { fetchAllPages, iteratePages } from '../../../lib/pagination.js';
+import { iteratePages } from '../../../lib/pagination.js';
 import { PuterJSError } from '../../../lib/PuterJSError.js';
 import { req } from './req.js';
 
 /**
- * The three list forms every `puter.teams` list method shares, over a `/teams`
- * route instead of a driver call: a plain array by default, the
- * `{ items, cursor? }` envelope once `cursor` or `includeTotal` is passed, and
- * an async iterator of envelopes under `stream: true`. Matches
- * `puter.apps.list()`.
+ * The two list forms every `puter.teams` list method shares: one
+ * `{ items, cursor?, total? }` page, or an async iterator of pages under
+ * `stream: true`.
  *
- * The `/teams` routes are keyset-only, so `offset` is refused rather than sent
- * and quietly ignored — a rejected call is easier to diagnose than page one
- * returned four times.
+ * The `/teams` routes are keyset-only, so `offset` is refused rather than
+ * sent and ignored.
  *
  * @param {import('../../../index.js').Puter} puter
  * @param {string} route
- * @param {import('../../../lib/types.js').ListPaginationOptions | import('../../../lib/types.js').ListStreamOptions} [options]
+ * @param {import('../types.js').TeamListOptions | import('../types.js').TeamStreamOptions} [options]
  * @param {string} [operation]
- * @returns {Promise<unknown[]> | Promise<import('../../../lib/types.js').ListPage<unknown>> | AsyncIterableIterator<import('../../../lib/types.js').ListPage<unknown>>}
+ * @param {Record<string, unknown>} [extraQuery] Sent with every page request.
+ * @returns {Promise<import('../../../lib/types.js').ListPage<unknown>> | AsyncIterableIterator<import('../../../lib/types.js').ListPage<unknown>>}
  */
-export function listRoute (puter, route, options, operation) {
-    const opts = typeof options === 'object' && options !== null ? options : {};
-    const { limit, offset, cursor, includeTotal, stream } = opts;
-    const hasCursor = Object.prototype.hasOwnProperty.call(opts, 'cursor');
+export function listRoute (puter, route, options, operation, extraQuery = {}) {
+    const opts = /** @type {Record<string, unknown>} */ (typeof options === 'object' && options !== null ? options : {});
+    const { limit, offset, cursor, includeTotal, stream, search } = opts;
 
     if ( offset !== undefined ) {
         throw new PuterJSError(
@@ -31,31 +28,25 @@ export function listRoute (puter, route, options, operation) {
         );
     }
 
-    const toPage = result => (Array.isArray(result) ? { items: result } : (result ?? { items: [] }));
     const fetchPage = pageParams => req(puter, 'GET', route, {
-        query: { limit, ...pageParams },
+        query: { ...extraQuery, limit, search, ...pageParams },
         operation,
     });
+    const first = {
+        cursor: /** @type {string | null} */ (cursor ?? null),
+        ...(includeTotal === true ? { includeTotal: true } : {}),
+    };
 
     if ( stream === true ) {
-        return iteratePages(fetchPage, { cursor, includeTotal: includeTotal === true });
+        return iteratePages(fetchPage, first);
     }
-
-    if ( hasCursor || includeTotal !== undefined ) {
-        return (async () => toPage(await req(puter, 'GET', route, {
-            query: {
-                limit,
-                ...(hasCursor ? { cursor } : {}),
-                ...(includeTotal !== undefined ? { includeTotal } : {}),
-            },
-            operation,
-        })))();
-    }
-
-    // `limit` alone still resolves to an array, capped at one page.
-    if ( limit !== undefined ) {
-        return (async () => toPage(await fetchPage({ cursor: null })).items)();
-    }
-
-    return fetchAllPages(fetchPage);
+    return (async () => toPage(await fetchPage(first)))();
 }
+
+/**
+ * @param {unknown} result
+ * @returns {import('../../../lib/types.js').ListPage<unknown>}
+ */
+const toPage = result => /** @type {import('../../../lib/types.js').ListPage<unknown>} */ (
+    Array.isArray(result) ? { items: result } : (result ?? { items: [] })
+);

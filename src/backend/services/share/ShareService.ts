@@ -42,8 +42,13 @@ import {
     isSameAddress,
     isStorableEmail,
 } from '../../util/email.js';
+import type { EventMap } from '../../clients/event/types';
 import type { FSEntry } from '../../stores/fs/FSEntry';
 import type { UserUserAuditFilter } from '../../stores/permission/PermissionStore';
+import {
+    assertTeamSharing,
+    type ShareAudience,
+} from '../../core/teamPolicy.js';
 import { type TeamRow } from '../../core/teams.js';
 import type { UserRow } from '../../stores/user/UserStore';
 import type { AclMode } from '../acl/ACLService';
@@ -91,6 +96,12 @@ export interface ShareRecipient {
     /** Anyone with the link: every signed-in account that can name the item. */
     anyone?: boolean;
 }
+
+type ResolvedRecipient =
+    | { kind: 'user'; user: UserRow }
+    | { kind: 'pending'; email: string }
+    | { kind: 'team'; team: TeamRow }
+    | { kind: 'anyone' };
 
 export interface ShareTarget {
     path?: string;
@@ -230,6 +241,35 @@ const SHAREABLE_MODES: ReadonlySet<string> = new Set([
     'write',
     'manage',
 ]);
+
+/** The one mode `rows` hold, or null when they hold none or several. */
+const soleMode = (rows: Array<{ mode?: unknown }>): string | null => {
+    const modes = new Set(rows.map((row) => String(row.mode ?? '')));
+    const [mode] = modes;
+    return modes.size === 1 && mode ? mode : null;
+};
+
+/** The address an invite row was aimed at, as the sharer typed it. */
+const invitedAddress = (row: {
+    data?: unknown;
+    recipient_email?: string;
+}): string | undefined =>
+    (row.data as { invitedAddress?: string } | null)?.invitedAddress ??
+    row.recipient_email;
+
+/** Who a share to this recipient reaches, as a team's rules see it. */
+const audienceOf = (recipient: ResolvedRecipient): ShareAudience => {
+    switch (recipient.kind) {
+        case 'user':
+            return { kind: 'user', userId: recipient.user.id };
+        case 'team':
+            return { kind: 'team', teamUid: recipient.team.uid };
+        case 'anyone':
+            return { kind: 'link' };
+        default:
+            return { kind: 'outside' };
+    }
+};
 
 /** What a link share may grant: access to the item, never authority over it. */
 const ANYONE_MODES: ReadonlySet<string> = new Set(['read', 'write']);
@@ -1007,6 +1047,7 @@ export class ShareService extends PuterService {
             );
         }
         const resolved = await this.#resolveRecipient(input.recipient);
+        await assertTeamSharing(actor, audienceOf(resolved), this.stores);
 
         if (resolved.kind === 'anyone') {
             return this.#shareWithAnyone(actor, issuerId, entry, mode);
@@ -1051,15 +1092,15 @@ export class ShareService extends PuterService {
             this.#assertNotBlocked(issuerId, holder),
             this.stores.share.listByFsentry(entry.id),
         ]);
-        const indexed = existing.some(
-            (row: { holder_user_id: number; issuer_user_id: number }) =>
+        const indexed: ShareIndexRow | undefined = existing.find(
+            (row: ShareIndexRow) =>
                 row.holder_user_id === holder.id &&
                 row.issuer_user_id === issuerId,
         );
         // A grant can predate the index, so the index alone can't say whether
         // this recipient already had reach here.
         const hadAccess =
-            indexed || (await this.#hasGrantFrom(entry, holder.id, issuerId));
+            !!indexed || (await this.#hasGrantFrom(entry, holder.id, issuerId));
         // Not new reach, so not the share budget -- but still a write.
         const releaseQuota = hadAccess
             ? await this.#reserveRemodeQuota(issuerId)
@@ -1085,6 +1126,20 @@ export class ShareService extends PuterService {
                 issuerAppUid: this.#actingAppUid(actor),
             });
             this.#ownerShared(entry.userId);
+            this.#announceGranted(
+                {
+                    entry,
+                    issuerUserId: issuerId,
+                    recipient: {
+                        kind: 'user',
+                        userId: holder.id,
+                        username: holder.username,
+                    },
+                    mode,
+                    isNew: !hadAccess,
+                },
+                indexed?.mode,
+            );
             return {
                 ...this.#resolve(row, entry, actor, holder),
                 holderId: holder.id,
@@ -1104,6 +1159,27 @@ export class ShareService extends PuterService {
                 );
             }
             throw err;
+        }
+    }
+
+    /** Best effort, and nothing when the mode is the one already held. */
+    #announceGranted(
+        data: EventMap['share.granted'],
+        formerMode: string | null | undefined,
+    ): void {
+        if (formerMode === data.mode) return;
+        try {
+            this.clients.event.emit('share.granted', data, {});
+        } catch (err) {
+            console.warn('[ShareService] share.granted emit failed', err);
+        }
+    }
+
+    #announceWithdrawn(data: EventMap['share.withdrawn']): void {
+        try {
+            this.clients.event.emit('share.withdrawn', data, {});
+        } catch (err) {
+            console.warn('[ShareService] share.withdrawn emit failed', err);
         }
     }
 
@@ -1373,11 +1449,7 @@ export class ShareService extends PuterService {
         if (resolved.kind === 'anyone') {
             await this.#assertCanManage(actor, entry);
             this.#assertOwnsLinkShare(actor, entry, issuerId);
-            const removed = await this.stores.share.deleteAnyone(
-                entry.id,
-                entry.uuid,
-            );
-            return { revoked: removed ? 1 : 0 };
+            return this.#withdrawLink(entry, issuerId);
         }
         // Nothing was granted, so there is only the invitation to take back.
         if (resolved.kind === 'pending') {
@@ -1410,13 +1482,16 @@ export class ShareService extends PuterService {
             });
         }
 
+        // Leaving also takes back what the user re-shared, so it is theirs to
+        // do in person.
+        if (isLeaving && actingApp) return { revoked: 0 };
+
         // An owner may clear any issuer's share of their node; anyone else may
         // clear the ones they issued, or their own access. An app is held to
         // the rows it issued itself, the same bound `revokeSharedByMe` puts on
-        // a row addressed by uid — dropping the user's own access is still
-        // theirs to drop.
+        // a row addressed by uid.
         const isOwner = entry.userId === issuerId;
-        const appScoped = Boolean(actingApp) && !isLeaving;
+        const appScoped = Boolean(actingApp);
         const rows = (await this.stores.share.listByFsentry(entry.id)).filter(
             (row: ShareIndexRow) =>
                 row.holder_user_id === holder.id &&
@@ -1468,7 +1543,32 @@ export class ShareService extends PuterService {
         }
         if (issuers.length === 0) issuers = [issuerId];
 
-        return this.#withdrawGrants(actor, entry, holder, issuers);
+        return this.#withdrawGrants(
+            actor,
+            entry,
+            holder,
+            issuers,
+            soleMode(rows),
+        );
+    }
+
+    async #withdrawLink(
+        entry: FSEntry,
+        userId: number,
+        mode: string | null = null,
+    ): Promise<{ revoked: number }> {
+        const removed = await this.stores.share.deleteAnyone(
+            entry.id,
+            entry.uuid,
+        );
+        if (!removed) return { revoked: 0 };
+        this.#announceWithdrawn({
+            entry,
+            actorUserId: userId,
+            recipient: { kind: 'anyone' },
+            mode,
+        });
+        return { revoked: 1 };
     }
 
     /**
@@ -1482,6 +1582,7 @@ export class ShareService extends PuterService {
         entry: FSEntry,
         holder: { id: number; username: string },
         issuers: number[],
+        mode: string | null,
     ): Promise<{ revoked: number }> {
         // Whatever the holder re-shared goes with them, and this has to run
         // first: when the holder is the actor, clearing their own grants would
@@ -1515,6 +1616,18 @@ export class ShareService extends PuterService {
                     issuerUserId: issuer,
                 });
             }
+        }
+        if (revoked > 0) {
+            this.#announceWithdrawn({
+                entry,
+                actorUserId: this.#requireUserId(actor),
+                recipient: {
+                    kind: 'user',
+                    userId: holder.id,
+                    username: holder.username,
+                },
+                mode,
+            });
         }
         return { revoked };
     }
@@ -1902,10 +2015,21 @@ export class ShareService extends PuterService {
         ]);
         if (!entry || !holder || typeof issuerId !== 'number') return;
 
-        await this.stores.share.deleteActive({
+        const removed = await this.stores.share.deleteActive({
             holderUserId: holder.id,
             fsentryId: entry.id,
             issuerUserId: issuerId,
+        });
+        if (!removed) return;
+        this.#announceWithdrawn({
+            entry,
+            actorUserId: issuerId,
+            recipient: {
+                kind: 'user',
+                userId: holder.id,
+                username: holder.username,
+            },
+            mode: parseFsEntryPermission(permission)?.mode ?? null,
         });
     }
 
@@ -2355,11 +2479,7 @@ export class ShareService extends PuterService {
         if (row.anyone) {
             await this.#assertCanManage(actor, entry);
             this.#assertOwnsLinkShare(actor, entry, userId);
-            const removed = await this.stores.share.deleteAnyone(
-                entry.id,
-                entry.uuid,
-            );
-            return { revoked: removed ? 1 : 0 };
+            return this.#withdrawLink(entry, userId, row.mode as string);
         }
 
         // Not an invite: deleting the row alone leaves every member's access.
@@ -2384,7 +2504,14 @@ export class ShareService extends PuterService {
         // recipient-addressed revocation would never find it.
         if (!row.holder_user_id) {
             const removed = await this.stores.share.deleteByUid(row.uid);
-            return { revoked: removed ? 1 : 0 };
+            if (!removed) return { revoked: 0 };
+            this.#announceWithdrawn({
+                entry,
+                actorUserId: userId,
+                recipient: { kind: 'email', email: invitedAddress(row) ?? '' },
+                mode: row.mode as string,
+            });
+            return { revoked: 1 };
         }
 
         const holder = await this.stores.user.getById(
@@ -2399,9 +2526,13 @@ export class ShareService extends PuterService {
             });
         }
 
-        return this.#withdrawGrants(actor, entry, holder, [
-            Number(row.issuer_user_id),
-        ]);
+        return this.#withdrawGrants(
+            actor,
+            entry,
+            holder,
+            [Number(row.issuer_user_id)],
+            row.mode as string,
+        );
     }
 
     /**
@@ -2943,6 +3074,12 @@ export class ShareService extends PuterService {
                     await this.stores.share.deleteByUid(row.uid);
                     continue;
                 }
+                // Refused, the invite waits: the team may allow it later.
+                await assertTeamSharing(
+                    issuerActor,
+                    { kind: 'user', userId: holderUserId },
+                    this.stores,
+                );
 
                 // The row is claimed before the grant is written. In this
                 // order, losing the race to a concurrent cancel means no grant
@@ -2983,6 +3120,20 @@ export class ShareService extends PuterService {
                     throw err;
                 }
 
+                this.#announceGranted(
+                    {
+                        entry,
+                        issuerUserId: issuer.id,
+                        recipient: {
+                            kind: 'user',
+                            userId: holder.id,
+                            username: holder.username,
+                        },
+                        mode: row.mode as string,
+                        isNew: true,
+                    },
+                    null,
+                );
                 claimed.push({
                     ...this.#resolve(applied, entry, issuerActor, holder),
                     holderId: holderUserId,
@@ -3023,6 +3174,14 @@ export class ShareService extends PuterService {
         for (const row of rows) {
             if (await this.stores.share.deleteByUid(row.uid)) revoked += 1;
         }
+        if (revoked > 0) {
+            this.#announceWithdrawn({
+                entry,
+                actorUserId: issuerId,
+                recipient: { kind: 'email', email },
+                mode: soleMode(rows),
+            });
+        }
         return { revoked };
     }
 
@@ -3033,19 +3192,21 @@ export class ShareService extends PuterService {
      * Spends daily quota: an invite is reach the issuer is handing out, and
      * exempting it would make the limit optional.
      */
-    /** Whether this issuer already grants this team anything here. */
-    async #hasGroupGrantFrom(
+    /** The modes this issuer already grants this team here. */
+    async #groupModesFrom(
         entry: FSEntry,
         groupUid: string,
         issuer: Actor,
-    ): Promise<boolean> {
+    ): Promise<Array<{ mode: string | null }>> {
         const perms =
             await this.services.permission.queryIssuerGroupPermissionsByPrefixes(
                 issuer,
                 groupUid,
                 fsEntryPrefixes(entry.uuid),
             );
-        return perms.length > 0;
+        return perms.map((permission) => ({
+            mode: parseFsEntryPermission(permission)?.mode ?? null,
+        }));
     }
 
     /**
@@ -3091,6 +3252,16 @@ export class ShareService extends PuterService {
                 issuerAppUid: this.#actingAppUid(actor),
             });
             this.#ownerShared(entry.userId);
+            this.#announceGranted(
+                {
+                    entry,
+                    issuerUserId: issuerId,
+                    recipient: { kind: 'anyone' },
+                    mode,
+                    isNew: !existing,
+                },
+                existing?.mode,
+            );
             return {
                 ...this.#resolve(row, entry, actor, { username: null }),
                 anyone: true,
@@ -3156,11 +3327,8 @@ export class ShareService extends PuterService {
     ): Promise<ResolvedShare> {
         // No self / owner check: a team is not a person.
         const userActor = userRelatedActor(actor);
-        const hadAccess = await this.#hasGroupGrantFrom(
-            entry,
-            team.uid,
-            userActor,
-        );
+        const held = await this.#groupModesFrom(entry, team.uid, userActor);
+        const hadAccess = held.length > 0;
         const releaseQuota = hadAccess
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
@@ -3181,6 +3349,20 @@ export class ShareService extends PuterService {
                 issuerAppUid: this.#actingAppUid(actor),
             });
             this.#ownerShared(entry.userId);
+            this.#announceGranted(
+                {
+                    entry,
+                    issuerUserId: issuerId,
+                    recipient: {
+                        kind: 'team',
+                        teamUid: team.uid,
+                        name: team.name ?? null,
+                    },
+                    mode,
+                    isNew: !hadAccess,
+                },
+                soleMode(held),
+            );
             return {
                 ...this.#resolve(row, entry, actor, { username: null }),
                 holderTeam: {
@@ -3309,6 +3491,24 @@ export class ShareService extends PuterService {
                 manageable,
             );
         }
+        if (revoked > 0) {
+            this.#announceWithdrawn({
+                entry,
+                actorUserId: issuerId,
+                recipient: {
+                    kind: 'team',
+                    teamUid: team.uid,
+                    name: team.name ?? null,
+                },
+                mode: soleMode(
+                    groupShares.filter(
+                        (row) =>
+                            Number(row.holder_group_id) === team.id &&
+                            issuerSet.has(Number(row.issuer_user_id)),
+                    ),
+                ),
+            });
+        }
         return { revoked };
     }
 
@@ -3348,8 +3548,8 @@ export class ShareService extends PuterService {
         // dialog — so it rides along in the row's data.
         const canonical = cleanEmail(email);
         const existing = await this.stores.share.listPendingByEmail(canonical);
-        const already = existing.some(
-            (row: { fsentry_id: number; issuer_user_id: number }) =>
+        const already: OutboundShareRow | undefined = existing.find(
+            (row: OutboundShareRow) =>
                 Number(row.fsentry_id) === entry.id &&
                 Number(row.issuer_user_id) === issuerId,
         );
@@ -3367,6 +3567,16 @@ export class ShareService extends PuterService {
                 issuerAppUid: this.#actingAppUid(actor),
             });
             this.#ownerShared(entry.userId);
+            this.#announceGranted(
+                {
+                    entry,
+                    issuerUserId: issuerId,
+                    recipient: { kind: 'email', email },
+                    mode,
+                    isNew: created,
+                },
+                already?.mode,
+            );
             return {
                 ...this.#resolve(row, entry, actor, { username: null }),
                 pending: true,
@@ -3455,12 +3665,7 @@ export class ShareService extends PuterService {
                       ...(opts.inviteAddress === false
                           ? {}
                           : {
-                                recipientEmail:
-                                    (
-                                        row.data as {
-                                            invitedAddress?: string;
-                                        } | null
-                                    )?.invitedAddress ?? row.recipient_email,
+                                recipientEmail: invitedAddress(row),
                             }),
                   }
                 : {}),
@@ -3676,12 +3881,7 @@ export class ShareService extends PuterService {
 
     async #resolveRecipient(
         recipient: ShareRecipient,
-    ): Promise<
-        | { kind: 'user'; user: UserRow }
-        | { kind: 'pending'; email: string }
-        | { kind: 'team'; team: TeamRow }
-        | { kind: 'anyone' }
-    > {
+    ): Promise<ResolvedRecipient> {
         if (recipient?.anyone === true) return { kind: 'anyone' };
         // Before email and username, and never falling through to them.
         const team = await this.#resolveTeamRecipient(recipient);

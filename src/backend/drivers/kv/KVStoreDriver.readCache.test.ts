@@ -48,27 +48,23 @@ describe('KVStoreDriver read-cache metering', () => {
     /** Cache fills are not awaited by the read that triggers them. */
     const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
-    it('prices a cached read at a tenth of the rate an uncached one pays', () => {
+    it('prices a cached read at a fifth of the rate an uncached one pays', () => {
         expect(KV_COSTS['kv:read:cached']).toBeCloseTo(
-            KV_COSTS['kv:read'] * 0.1,
+            KV_COSTS['kv:read'] * 0.2,
             10,
         );
     });
 
     it('charges the cached rate for the read the cache answered', async () => {
         const actor = actorFor();
-        const increment = vi.spyOn(
-            server.services.metering,
-            'batchIncrementUsages',
-        );
-        const reads = () =>
-            increment.mock.calls
-                .flatMap(([, usages]) => usages)
-                .filter((usage) => usage.usageType === 'kv:read');
         const buffer = vi.spyOn(
             server.services.metering,
             'bufferIncrementUsages',
         );
+        const reads = () =>
+            buffer.mock.calls
+                .flatMap(([, usages]) => usages)
+                .filter((usage) => usage.usageType === 'kv:read');
 
         // A key that was never written: the absence is what gets cached, so no
         // write is involved and the second read is free to be served from it.
@@ -80,7 +76,7 @@ describe('KVStoreDriver read-cache metering', () => {
         expect(uncached!.costOverride).toBe(KV_COSTS['kv:read'] * units);
 
         await settle();
-        increment.mockClear();
+        buffer.mockClear();
         await runWithContext({ actor }, () => target.get({ key: 'absent' }));
 
         // Nothing consumed capacity, so nothing is charged at the read rate.
@@ -90,6 +86,7 @@ describe('KVStoreDriver read-cache metering', () => {
                 usageType: 'kv:read:cached',
                 usageAmount: units,
                 costOverride: KV_COSTS['kv:read:cached'] * units,
+                count: 1,
             },
         ]);
     });

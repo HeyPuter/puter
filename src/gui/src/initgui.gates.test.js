@@ -31,6 +31,16 @@ describe('the verification gates in initgui', () => {
         expect(countGates('requires_password_change')).toBe(2);
     });
 
+    it('asks for 2FA setup once, after the account is stored and before the desktop', () => {
+        // The token-in-URL path runs into the session-restore one, and the
+        // setup reads the stored account.
+        expect(countGates('requires2faSetup')).toBe(1);
+        const gate = src.indexOf('whoami.requires2faSetup');
+        const restored = src.slice(0, gate).lastIndexOf('await window.update_auth_data(');
+        expect(src.slice(restored, gate)).toContain('whoami.token || window.auth_token');
+        expect(src.indexOf('await postAuthActions(action, { switchedAccount });')).toBeGreaterThan(gate);
+    });
+
     it('loops each gate until it is cleared, so none can be dismissed', () => {
         // Every gate is a `do { ... } while (!x)`; a plain `if` would let the
         // window close and the account through.
@@ -48,7 +58,7 @@ describe('the popup token hand-off in postAuthActions', () => {
         src.indexOf('window.initgui = async'),
     );
     const gate = postAuthActions.indexOf(
-        'if (deliversTokenAtBoot(action) && !consented)',
+        'if (deliversTokenAtBoot(action) && !window.popup_signin_consent)',
     );
 
     it('asks for consent on every action that hands over a token at boot', () => {
@@ -149,6 +159,14 @@ describe('the permission popup and browser push', () => {
         expect(requestPermission).not.toContain('setTimeout');
     });
 
+    it('tells the opener which team the dialog granted when the user picked one', () => {
+        const dialog = requestPermission.indexOf('await UIPermissionDialog({');
+        const taken = requestPermission.indexOf('granted_permissions = permissions;');
+        const answered = requestPermission.indexOf("msg: 'permissionGranted'");
+        expect(taken).toBeGreaterThan(dialog);
+        expect(requestPermission.slice(answered)).toContain('{ permissions: granted_permissions }');
+    });
+
     it('skips the permission dialog only for a push grant that reaches Puter devices', () => {
         const held = requestPermission.indexOf('await appHoldsForPuter(permissions, window.host_app_uid');
         expect(held).toBeGreaterThan(-1);
@@ -195,24 +213,5 @@ describe('the permission popup and browser push', () => {
         expect(answered).toBeGreaterThan(dialog);
         expect(closed).toBeGreaterThan(answered);
         expect(enablePush).toContain('const origin = window.openerOrigin;');
-    });
-});
-
-describe('the account pickers in a popup', () => {
-    const PICKER = 'picked_a_user_for_sdk_login = await UIAuthAccountPicker(';
-
-    it('record that they were shown', () => {
-        // A dismissed picker has to outrank an existing relationship, so the
-        // relationship check needs to know one was shown.
-        const chunks = src.split(PICKER);
-        expect(chunks.length - 1).toBe(2);
-        for (const before of chunks.slice(0, -1)) {
-            expect(before.trimEnd()).toMatch(/showed_account_picker = true;$/);
-        }
-    });
-
-    it('only let the relationship stand in when no picker was shown', () => {
-        expect(src).toContain('showedAccountPicker: showed_account_picker');
-        expect(src).not.toMatch(/if \(window\.userAppToken\) \{\s*window\.popup_signin_consent = true;/);
     });
 });

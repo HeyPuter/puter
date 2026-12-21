@@ -36,6 +36,7 @@ import { TOTP } from 'otpauth';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EventClient } from '../../clients/event/EventClient.js';
+import type { EventMap } from '../../clients/event/types.js';
 import { PreludeRequestError } from '../../clients/prelude/PreludeClient.js';
 import { RedisClient } from '../../clients/redis/RedisClient.js';
 import { makeActor, type Actor } from '../../core/actor.js';
@@ -67,6 +68,7 @@ import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { resetCardVerificationStatusCache } from '../../util/cardFallback.js';
 import { FS_READ_LIMIT } from '../fs/limits.js';
+import { credentialFingerprint } from '../../util/credentials.js';
 
 // ── Test harness ────────────────────────────────────────────────────
 
@@ -1607,7 +1609,7 @@ describe('AuthController.handleLoginOtp + handleLoginRecoveryCode', () => {
         });
         const otpJwt = server.services.token.sign(
             'otp',
-            { user_uid: seeded!.uuid, purpose: 'otp-login' },
+            passwordChallenge(seeded!),
             { expiresIn: '5m' },
         );
 
@@ -1641,7 +1643,7 @@ describe('AuthController.handleLoginOtp + handleLoginRecoveryCode', () => {
 
         const otpJwt = server.services.token.sign(
             'otp',
-            { user_uid: seeded!.uuid, purpose: 'otp-login' },
+            passwordChallenge(seeded!),
             { expiresIn: '5m' },
         );
 
@@ -2164,6 +2166,49 @@ describe('AuthController grant flows', () => {
         expect(
             (rows as Array<{ permission: string }>).map((r) => r.permission),
         ).toContain(permission);
+    });
+
+    it('grant-user-app: takes one team per team-members grant, by uuid', async () => {
+        const app = await server.stores.app.create(
+            {
+                name: `tgt-${uuidv4()}`,
+                title: 'TestGrantTeamApp',
+                index_url: 'https://example.test/index.html',
+            },
+            { ownerUserId: issuer.id },
+        );
+        const grant = (permission: string) =>
+            inCtx(issuerActor, () =>
+                controller.handleGrantUserApp(
+                    makeReq(
+                        { app_uid: app.uid, permission },
+                        { actor: issuerActor },
+                    ),
+                    makeRes(),
+                ),
+            );
+        const teamUid = uuidv4();
+
+        for (const refused of [
+            'team-members:not-a-uuid:manage',
+            `team-members:${teamUid}`,
+            `team-members:${teamUid}:manage:extra`,
+        ]) {
+            await expect(grant(refused)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'permission_not_grantable',
+            });
+        }
+
+        const permission = `team-members:${teamUid}:manage`;
+        await grant(permission);
+        expect(
+            await server.stores.permission.hasUserAppPerm(
+                issuer.id,
+                app.id,
+                permission,
+            ),
+        ).toBeTruthy();
     });
 
     it('grant-user-app: grants and revokes notifications:push for an app', async () => {
@@ -3580,6 +3625,30 @@ describe('AuthController.handleGrantUserApp `create` flag', () => {
         expect(perms).toContain(`fs:${entry!.uuid}:read`);
     });
 
+    it('grants nothing when a later entry names a path the user cannot reach', async () => {
+        const goodPath = path(`reachable-${rand()}`);
+        await server.services.fs.mkdir(user.id, {
+            path: goodPath,
+            createMissingParents: true,
+        });
+        const good = await server.stores.fsEntry.getEntryByPath(goodPath);
+        const privatePath = `/${target.username}/private-${rand()}`;
+        await server.services.fs.mkdir(target.id, {
+            path: privatePath,
+            createMissingParents: true,
+        });
+
+        await expect(
+            grant({
+                permissions: [`fs:${goodPath}:read`, `fs:${privatePath}:read`],
+                create: false,
+            }),
+        ).rejects.toMatchObject({ legacyCode: 'permission_denied' });
+        expect(await grantedPermissions()).not.toContain(
+            `fs:${good!.uuid}:read`,
+        );
+    });
+
     it('creates and grants nothing when a later entry fails phase-A validation', async () => {
         const goodPath = path(`.batchmail-${rand()}`);
         await expect(
@@ -4658,6 +4727,14 @@ describe('AuthController.handleCreateAccessToken + handleRevokeAccessToken', () 
 // ── Helpers shared by the rest of the test groups ───────────────────
 
 const uniq = () => Math.random().toString(36).slice(2, 10);
+
+/** The claims `/login` puts in the challenge of a 2FA account. */
+const passwordChallenge = (user: { uuid: string; password?: unknown }) => ({
+    user_uid: user.uuid,
+    purpose: 'otp-login',
+    origin: 'password',
+    pwf: credentialFingerprint(user.password as string | null),
+});
 
 const makeUserAndActor = async (overrides: Record<string, unknown> = {}) => {
     const username = `u_${uniq()}`;
@@ -7066,6 +7143,68 @@ describe('AuthController.handleConfirmEmail', () => {
 });
 
 describe('AuthController.handleSaveAccount address conflicts', () => {
+    it('leaves a seat its address when the save loses its username at the last moment', async () => {
+        const email = `save-${uniq()}@test.local`;
+        const seatName = `save_seat_${uniq()}`;
+        await controller.handleSignup(
+            makeReq({
+                username: seatName,
+                email,
+                password: 'correct-horse-battery',
+            }),
+            makeRes(),
+        );
+        const seat = (await server.stores.user.getByUsername(seatName))!;
+        installSeatStub(server as never, [seat.id]);
+
+        const tempRes = makeRes();
+        await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
+        const tempRow = (await server.stores.user.getByUuid(
+            (tempRes.body as { user: { uuid: string } }).user.uuid,
+        ))!;
+        const actor = {
+            user: {
+                id: tempRow.id,
+                uuid: tempRow.uuid,
+                username: tempRow.username,
+                email: null,
+                email_confirmed: false,
+            },
+        } as Actor;
+        const username = `save_race_${uniq()}`;
+        const take = server.stores.user.takeEmail.bind(server.stores.user);
+        vi.spyOn(server.stores.user, 'takeEmail').mockImplementationOnce(
+            async (...args) => {
+                await server.stores.user.create({
+                    username,
+                    uuid: uuidv4(),
+                    password: null,
+                    email: null,
+                });
+                return take(...args);
+            },
+        );
+        try {
+            await expect(
+                controller.handleSaveAccount(
+                    makeReq(
+                        { username, email, password: 'another-strong-password' },
+                        { actor },
+                    ),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'username_already_in_use',
+            });
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(
+            (await server.stores.user.getById(seat.id, { force: true }))!.email,
+        ).toBe(email);
+    });
+
     it('refuses to promote a temp account onto a taken address', async () => {
         const email = `save-${Math.random().toString(36).slice(2, 10)}@test.local`;
         await controller.handleSignup(
@@ -8063,6 +8202,45 @@ describe('AuthController user-protected mutations (validation paths)', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
+    it('signup and change-email: 400 for an address outside latin1, and nothing written', async () => {
+        const username = `nl_${uniq()}`;
+        await expect(
+            controller.handleSignup(
+                makeReq({
+                    username,
+                    email: '\u7528\u6237@example.com',
+                    password: 'correct-horse-battery',
+                }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            fields: { field: 'email' },
+        });
+        expect(await server.stores.user.getByUsername(username)).toBeNull();
+
+        const { user, actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await expect(
+            controller.handleChangeEmail(
+                makeReq({ new_email: `\u011f${uniq()}@example.com` }, { actor }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            fields: { field: 'email' },
+        });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after?.email).toBe(user.email);
+        expect(after?.unconfirmed_change_email ?? null).toBeNull();
+    });
+
     it('change-email: accepts an address that resolves back to the caller', async () => {
         // `foo+tag@gmail.com` canonicalizes to the caller's own row, so the
         // collision check has to exclude them — otherwise Puter reports your
@@ -8205,6 +8383,53 @@ describe('AuthController user-protected mutations (validation paths)', () => {
         } finally {
             cfg.blockedEmailDomains = prev;
         }
+    });
+
+    it('change_email/confirm: asks the address check again when the link is used', async () => {
+        const { user, actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        const newEmail = `cha_${uniq()}@test.local`;
+        await controller.handleChangeEmail(
+            makeReq({ new_email: newEmail }, { actor }),
+            makeRes(),
+        );
+        const staged = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        const req = makeReq({});
+        (req as unknown as { query: Record<string, string> }).query = {
+            token: server.services.token.sign(
+                'otp',
+                {
+                    token: staged!.change_email_confirm_token,
+                    user_id: user.id,
+                    purpose: 'change-email',
+                },
+                { expiresIn: '1h' },
+            ),
+        };
+        const heard: unknown[] = [];
+        const refuse = (_key: string, event: unknown) => {
+            const check = event as EventMap['email.validate'];
+            if (check.user_id !== user.id) return;
+            heard.push([check.source, check.email, check.current_email]);
+            check.allow = false;
+        };
+        eventClient.on('email.validate', refuse);
+        try {
+            await expect(
+                controller.handleChangeEmailConfirm(req, makeRes()),
+            ).rejects.toMatchObject({ statusCode: 400 });
+        } finally {
+            eventClient.off('email.validate', refuse);
+        }
+        expect(heard).toEqual([['change_email', newEmail, user.email]]);
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.email).toBe(user.email);
     });
 
     it('change_email/confirm: completes the swap when the token matches the staged row', async () => {
@@ -9587,7 +9812,7 @@ describe('AuthController 2FA flows', () => {
 
         const otpJwt = server.services.token.sign(
             'otp',
-            { user_uid: user.uuid, purpose: 'otp-login' },
+            passwordChallenge(user),
             { expiresIn: '5m' },
         );
         const res = makeRes();
@@ -12475,6 +12700,93 @@ describe('AuthController — a seat address nobody confirmed', () => {
         expect(await emailOf(tempRow!.id)).toBe(seat.email);
         expect(await emailOf(seat.id)).toBeNull();
     });
+
+    /** Stages `newEmail` on `user` and follows the confirmation link. */
+    const changeEmailTo = async (userId: number, newEmail: string) => {
+        const token = uuidv4();
+        await server.stores.user.update(userId, {
+            unconfirmed_change_email: newEmail,
+            change_email_confirm_token: token,
+        });
+        const req = makeReq({});
+        (req as unknown as { query: Record<string, string> }).query = {
+            token: server.services.token.sign(
+                'otp',
+                { token, user_id: userId, purpose: 'change-email' },
+                { expiresIn: '1h' },
+            ),
+        };
+        await controller.handleChangeEmailConfirm(req, makeRes());
+    };
+
+    it("a confirmed change of email takes a released seat's address", async () => {
+        const seat = await makeSeat();
+        const { user } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await changeEmailTo(user.id, seat.email!);
+        expect(await emailOf(user.id)).toBe(seat.email);
+        expect(await emailOf(seat.id)).toBeNull();
+    });
+
+    it('signup, saving a temp account and a change of email all refuse an address the seat holds', async () => {
+        const seat = await makeSeat();
+        installSeatStub(server as never, [seat.id], { addressAnswer: 'held' });
+        await expect(
+            controller.handleSignup(
+                makeReq({
+                    username: `own_${uniq()}`,
+                    email: seat.email!,
+                    password: 'correct-horse-battery',
+                }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+
+        const tempRes = makeRes();
+        await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
+        const tempUuid = (tempRes.body as { user: { uuid: string } }).user.uuid;
+        const tempRow = (await server.stores.user.getByUuid(tempUuid))!;
+        await expect(
+            controller.handleSaveAccount(
+                makeReq(
+                    {
+                        username: `save_${uniq()}`,
+                        email: seat.email!,
+                        password: 'another-strong-password',
+                    },
+                    {
+                        actor: {
+                            user: {
+                                id: tempRow.id,
+                                uuid: tempRow.uuid,
+                                username: tempRow.username,
+                                email: null,
+                                email_confirmed: false,
+                            },
+                        } as Actor,
+                    },
+                ),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
+
+        const { user, actor } = await makeUserAndActor({
+            email_confirmed: 1,
+            requires_email_confirmation: 0,
+        });
+        await expect(
+            controller.handleChangeEmail(
+                makeReq({ new_email: seat.email! }, { actor }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ legacyCode: 'email_already_in_use' });
+        await expect(changeEmailTo(user.id, seat.email!)).rejects.toMatchObject(
+            { legacyCode: 'email_already_in_use' },
+        );
+        expect(await emailOf(seat.id)).toBe(seat.email);
+    });
 });
 
 describe('AuthController account mail streams', () => {
@@ -12535,8 +12847,8 @@ describe('AuthController account mail streams', () => {
             );
             expect(send).toHaveBeenCalledWith(
                 newEmail,
-                'email_verification_link',
-                expect.anything(),
+                'change_email_link',
+                expect.objectContaining({ username: user.username }),
                 { stream: 'auth' },
             );
             expect(sendRaw).toHaveBeenCalledWith(
@@ -12574,5 +12886,336 @@ describe('AuthController account mail streams', () => {
         } finally {
             send.mockRestore();
         }
+    });
+});
+
+describe('AuthController password replaced during a sign-in', () => {
+    /** Replaces the password right after the session row is written. */
+    const replaceOnSessionCreate = (userId: number) => {
+        const created: string[] = [];
+        const original = server.services.auth.createSessionToken.bind(
+            server.services.auth,
+        );
+        vi.spyOn(server.services.auth, 'createSessionToken').mockImplementation(
+            async (...args: Parameters<typeof original>) => {
+                const out = await original(...args);
+                created.push(String((out.session as { uuid: string }).uuid));
+                await server.stores.user.update(userId, {
+                    password: await bcrypt.hash('another-password-9', 4),
+                });
+                return out;
+            },
+        );
+        return created;
+    };
+
+    it('a password login refuses, and drops its session, when the password changed meanwhile', async () => {
+        const { user } = await makeUserAndActor();
+        const created = replaceOnSessionCreate(user.id);
+        try {
+            await expect(
+                controller.handleLogin(
+                    makeReq({
+                        username: user.username,
+                        password: 'correct-horse-battery',
+                    }),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 401,
+                legacyCode: 'password_mismatch',
+            });
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(created).toHaveLength(1);
+        expect(await server.stores.session.getByUuid(created[0])).toBeNull();
+    });
+
+    it('a password login refuses when the password was removed meanwhile', async () => {
+        const { user } = await makeUserAndActor();
+        const original = server.services.auth.createSessionToken.bind(
+            server.services.auth,
+        );
+        vi.spyOn(server.services.auth, 'createSessionToken').mockImplementation(
+            async (...args: Parameters<typeof original>) => {
+                const out = await original(...args);
+                await server.stores.user.update(user.id, { password: null });
+                return out;
+            },
+        );
+        try {
+            await expect(
+                controller.handleLogin(
+                    makeReq({
+                        username: user.username,
+                        password: 'correct-horse-battery',
+                    }),
+                    makeRes(),
+                ),
+            ).rejects.toMatchObject({ statusCode: 401 });
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('the second factor refuses a login whose password changed after it was checked', async () => {
+        const { user } = await makeUserAndActor();
+        const secret = otpCreateSecret(user.username).secret;
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: secret,
+        });
+        const first = makeRes();
+        await controller.handleLogin(
+            makeReq({
+                username: user.username,
+                password: 'correct-horse-battery',
+            }),
+            first,
+        );
+        const token = (first.body as { otp_jwt_token: string }).otp_jwt_token;
+        await server.stores.user.update(user.id, {
+            password: await bcrypt.hash('another-password-9', 4),
+        });
+        await expect(
+            controller.handleLoginOtp(
+                makeReq({ token, code: liveTotp(user.username, secret) }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 401,
+            legacyCode: 'password_mismatch',
+        });
+    });
+
+    it('drops the new session when the password check after it fails to run', async () => {
+        const { user } = await makeUserAndActor();
+        const created: string[] = [];
+        const original = server.services.auth.createSessionToken.bind(
+            server.services.auth,
+        );
+        vi.spyOn(server.services.auth, 'createSessionToken').mockImplementation(
+            async (...args: Parameters<typeof original>) => {
+                const out = await original(...args);
+                created.push(String((out.session as { uuid: string }).uuid));
+                return out;
+            },
+        );
+        vi.spyOn(server.stores.user, 'passwordFromPrimary').mockRejectedValueOnce(
+            new Error('primary down'),
+        );
+        try {
+            await expect(
+                controller.handleLogin(
+                    makeReq({
+                        username: user.username,
+                        password: 'correct-horse-battery',
+                    }),
+                    makeRes(),
+                ),
+            ).rejects.toThrow('primary down');
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(created).toHaveLength(1);
+        expect(await server.stores.session.getByUuid(created[0])).toBeNull();
+    });
+
+    /** A 2FA account with one recovery code, and its challenge. */
+    const recoveryLogin = async () => {
+        const { user } = await makeUserAndActor();
+        const { hashRecoveryCode } =
+            await import('../../services/auth/OTPUtil.js');
+        const plain = `last-code-${uniq()}`;
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: otpCreateSecret(user.username).secret,
+            otp_recovery_codes: hashRecoveryCode(plain),
+        });
+        const token = server.services.token.sign(
+            'otp',
+            { ...passwordChallenge(user), jti: uuidv4() },
+            { expiresIn: '5m' },
+        );
+        const codesLeft = async () =>
+            (await server.stores.user.getById(user.id, { force: true }))!
+                .otp_recovery_codes;
+        return { user, plain, token, codesLeft };
+    };
+
+    it('keeps the last recovery code when the password changed after the first leg', async () => {
+        const { user, plain, token, codesLeft } = await recoveryLogin();
+        const before = await codesLeft();
+        await server.stores.user.update(user.id, {
+            password: await bcrypt.hash('another-password-9', 4),
+        });
+        await expect(
+            controller.handleLoginRecoveryCode(
+                makeReq({ token, code: plain }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 401 });
+        expect(await codesLeft()).toBe(before);
+    });
+
+    it('keeps the last recovery code when the password check fails to run', async () => {
+        const { plain, token, codesLeft } = await recoveryLogin();
+        const before = await codesLeft();
+        vi.spyOn(server.stores.user, 'passwordFromPrimary').mockRejectedValueOnce(
+            new Error('primary down'),
+        );
+        try {
+            await expect(
+                controller.handleLoginRecoveryCode(
+                    makeReq({ token, code: plain }),
+                    makeRes(),
+                ),
+            ).rejects.toThrow('primary down');
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(await codesLeft()).toBe(before);
+        // Still good for the sign-in that follows.
+        const res = makeRes();
+        await controller.handleLoginRecoveryCode(
+            makeReq({ token, code: plain }),
+            res,
+        );
+        expect(isCompleteLoginResponse(res.body)).toBe(true);
+    });
+
+    const challengeFor = (user: Parameters<typeof passwordChallenge>[0]) =>
+        server.services.token.sign(
+            'otp',
+            { ...passwordChallenge(user), jti: uuidv4() },
+            { expiresIn: '5m' },
+        );
+
+    it('keeps the last recovery code when the final password check fails to run', async () => {
+        const { user, plain, token, codesLeft } = await recoveryLogin();
+        const before = await codesLeft();
+        const store = server.stores.user;
+        const original = store.passwordFromPrimary.bind(store);
+        vi.spyOn(store, 'passwordFromPrimary')
+            .mockImplementationOnce(original)
+            .mockRejectedValueOnce(new Error('primary down'));
+        try {
+            await expect(
+                controller.handleLoginRecoveryCode(
+                    makeReq({ token, code: plain }),
+                    makeRes(),
+                ),
+            ).rejects.toThrow('primary down');
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(await codesLeft()).toBe(before);
+        const res = makeRes();
+        await controller.handleLoginRecoveryCode(
+            makeReq({ token: challengeFor(user), code: plain }),
+            res,
+        );
+        expect(isCompleteLoginResponse(res.body)).toBe(true);
+        expect(await codesLeft()).toBe('');
+    });
+
+    it('signs in only one of two requests redeeming the same code at once', async () => {
+        const { user, plain, token, codesLeft } = await recoveryLogin();
+        const responses = [makeRes(), makeRes()];
+        await Promise.all([
+            controller.handleLoginRecoveryCode(
+                makeReq({ token, code: plain }),
+                responses[0],
+            ),
+            controller.handleLoginRecoveryCode(
+                makeReq({ token: challengeFor(user), code: plain }),
+                responses[1],
+            ),
+        ]);
+        const bodies = responses.map((r) => r.body);
+        expect(bodies.filter((b) => isCompleteLoginResponse(b))).toHaveLength(1);
+        expect(bodies).toContainEqual({ proceed: false });
+        expect(await codesLeft()).toBe('');
+    });
+
+    it.each([
+        ['a password challenge without its password', { origin: 'password' }],
+        ['an unmarked challenge without a password', {}],
+    ])('refuses %s', async (_name, claims) => {
+        const { user } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: otpCreateSecret(user.username).secret,
+        });
+        const token = server.services.token.sign(
+            'otp',
+            {
+                user_uid: user.uuid,
+                purpose: 'otp-login',
+                jti: uuidv4(),
+                ...claims,
+            },
+            { expiresIn: '5m' },
+        );
+        await expect(
+            controller.handleLoginOtp(
+                makeReq({ token, code: '000000' }),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400, legacyCode: 'token_expired' });
+    });
+
+    it('takes an identity provider challenge without a password', async () => {
+        const { user } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            otp_enabled: 1,
+            otp_secret: otpCreateSecret(user.username).secret,
+        });
+        const token = server.services.token.sign(
+            'otp',
+            {
+                user_uid: user.uuid,
+                purpose: 'otp-login',
+                origin: 'oidc',
+                jti: uuidv4(),
+            },
+            { expiresIn: '5m' },
+        );
+        const res = makeRes();
+        await controller.handleLoginOtp(makeReq({ token, code: '000000' }), res);
+        expect(res.body).toEqual({ proceed: false });
+    });
+
+    it('change-password refuses with 409 when the password changed after the request was let in', async () => {
+        const { user, actor } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            password: await bcrypt.hash('another-password-9', 4),
+        });
+        const req = makeReq({ new_pass: 'yet-another-password' }, { actor });
+        (req as unknown as { userProtected: unknown }).userProtected = { user };
+        await expect(
+            controller.handleChangePassword(req, makeRes()),
+        ).rejects.toMatchObject({ statusCode: 409, legacyCode: 'conflict' });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(
+            await bcrypt.compare('another-password-9', after!.password!),
+        ).toBe(true);
+    });
+
+    it('change-password refuses with 409 when the password was removed after the request was let in', async () => {
+        const { user, actor } = await makeUserAndActor();
+        await server.stores.user.update(user.id, { password: null });
+        const req = makeReq({ new_pass: 'yet-another-password' }, { actor });
+        (req as unknown as { userProtected: unknown }).userProtected = { user };
+        await expect(
+            controller.handleChangePassword(req, makeRes()),
+        ).rejects.toMatchObject({ statusCode: 409 });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.password).toBeNull();
     });
 });

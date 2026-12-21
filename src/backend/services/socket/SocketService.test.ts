@@ -39,6 +39,7 @@ import {
     setupTestServer,
     type TestUserCredentials,
 } from '../../testUtil.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { ORG_SEAT_FREE } from '../../data/subPolicies/orgSeatFreePolicy.js';
 import type { AuthResult } from '../auth/AuthService.js';
 import type { UploadProgressTrackerLike } from '../fs/types.js';
@@ -1073,6 +1074,81 @@ describe('SocketService (live socket.io)', () => {
             authenticate.mockRestore();
             warn.mockRestore();
             socket.disconnect();
+        }
+    });
+
+    it("while a team's 2FA rule can't be read, refuses new sockets and keeps open ones", async () => {
+        const user = await createTestUser(server, {
+            username: 'sock-rule-down',
+            password: 'sock-rule-down-password',
+        });
+        const row = await server.stores.user.getByUsername(user.username);
+        const auth = { auth_token: `Bearer ${user.token}` };
+        const open = await connect(auth);
+        const restore = installSeatStub(server as never, [row!.id], {
+            require2fa: true,
+        });
+        const read = vi
+            .spyOn(server.stores.team!, 'standingOf')
+            .mockRejectedValue(new Error('cache and database down'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            // The client reads the code as "try again", and no cause leaks.
+            await expect(connect(auth)).rejects.toMatchObject({
+                message: 'socket auth temporarily unavailable',
+                data: { code: 'socket_auth_unavailable' },
+            });
+            await socketService.reauthenticateSockets();
+            await new Promise((r) => setTimeout(r, 200));
+            expect(open.connected).toBe(true);
+
+            // The next sweep that gets an answer applies the rule.
+            read.mockRestore();
+            await socketService.reauthenticateSockets();
+            await vi.waitFor(() => expect(open.connected).toBe(false), {
+                timeout: 5_000,
+            });
+        } finally {
+            read.mockRestore();
+            warn.mockRestore();
+            restore();
+            open.disconnect();
+        }
+    });
+
+    it("checks an account's connections again when its team's limits change", async () => {
+        const [held, other] = await Promise.all(
+            ['sock-held', 'sock-not-held'].map((username) =>
+                createTestUser(server, {
+                    username,
+                    password: `${username}-password`,
+                }),
+            ),
+        );
+        const row = await server.stores.user.getByUsername(held.username);
+        const [heldSocket, otherSocket] = await Promise.all(
+            [held, other].map((user) =>
+                connect({ auth_token: `Bearer ${user.token}` }),
+            ),
+        );
+        installSeatStub(server as never, [row!.id], { require2fa: true });
+        const authenticate = vi.spyOn(server.services.auth, 'authenticate');
+        try {
+            server.clients.event.emit(
+                'outer.pubsub.team.limitsChanged',
+                { userIds: [row!.id] },
+                {},
+            );
+            await vi.waitFor(() => expect(heldSocket.connected).toBe(false), {
+                timeout: 5_000,
+            });
+            expect(otherSocket.connected).toBe(true);
+            expect(authenticate.mock.calls.map(([token]) => token)).toEqual([
+                held.token,
+            ]);
+        } finally {
+            authenticate.mockRestore();
+            otherSocket.disconnect();
         }
     });
 

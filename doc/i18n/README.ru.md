@@ -31,7 +31,7 @@ Puter — это передовой интернет-компьютер с от�
 
 ### Для разработчиков
 
-Puter предоставляет всё необходимое для создания и публикации веб-приложений и игр. От [ИИ](https://developer.puter.com/ai/) до [облачного хранилища](https://developer.puter.com/object-storage/), [базы данных](https://developer.puter.com/key-value-database/) и [serverless-воркеров](https://developer.puter.com/serverless-workers/) — в Puter есть всё. Puter также помогает привлекать пользователей! Создав приложение, вы можете опубликовать его в нашем [App Store](https://apps.puter.com/), чтобы найти пользователей и зарабатывать на них.
+Puter предоставляет всё необходимое для создания и публикации веб-приложений и игр. От [ИИ](https://developer.puter.com/ai/) до [облачного хранилища](https://developer.puter.com/object-storage/), [базы данных](https://developer.puter.com/key-value-database/) и [serverless-воркеров](https://developer.puter.com/serverless-workers/) — в Puter есть всё.
 
 <br/>
 

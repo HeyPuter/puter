@@ -327,6 +327,65 @@ describe('GeminiImageProvider.generate Flash path (generateContent)', () => {
         },
     };
 
+    it('normalizes the MIME hint of an input image whose type is not detectable', async () => {
+        generateContentMock.mockResolvedValueOnce(inlineImageResponse);
+        await withTestActor(() =>
+            makeProvider().generate({
+                model: 'gemini-3.1-flash-lite-image',
+                prompt: 'edit',
+                input_image: 'UNRECOGNIZED',
+                input_image_mime_type: ' Image/PNG ',
+            }),
+        );
+        expect(generateContentMock.mock.calls[0]![0].contents).toContainEqual({
+            inlineData: { mimeType: 'image/png', data: 'UNRECOGNIZED' },
+        });
+    });
+
+    it('ignores a MIME hint that is not an image type', async () => {
+        await expect(
+            withTestActor(() =>
+                makeProvider().generate({
+                    model: 'gemini-3.1-flash-lite-image',
+                    prompt: 'edit',
+                    input_image: 'UNRECOGNIZED',
+                    input_image_mime_type: 'text/plain',
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(generateContentMock).not.toHaveBeenCalled();
+    });
+
+    it('takes a missing prompt count from the reported total', async () => {
+        const charged = async (usageMetadata: Record<string, unknown>) => {
+            batchIncrementUsagesSpy.mockClear();
+            generateContentMock.mockResolvedValueOnce({
+                ...inlineImageResponse,
+                usageMetadata,
+            });
+            await withTestActor(() =>
+                makeProvider().generate({
+                    model: 'gemini-3.1-flash-lite-image',
+                    prompt: 'edit',
+                }),
+            );
+            return batchIncrementUsagesSpy.mock.calls.map((call) =>
+                call.slice(1),
+            );
+        };
+        const { promptTokenCount: _omitted, ...withoutPrompt } =
+            inlineImageResponse.usageMetadata;
+
+        const reported = await charged({
+            ...withoutPrompt,
+            promptTokenCount: 900,
+        });
+        expect(reported.length).toBeGreaterThan(0);
+        expect(
+            await charged({ ...withoutPrompt, totalTokenCount: 2400 }),
+        ).toEqual(reported);
+    });
+
     it.each(['gemini-3-pro-image-preview', 'gemini-3.1-flash-image-preview'])(
         'routes %s to its stable endpoint and accepts equivalent pixel ratios',
         async (model) => {

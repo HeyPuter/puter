@@ -1,18 +1,23 @@
-import { req, requireSegment } from './lib/req.js';
-
 /**
- * Restores an account previously suspended with `disableMember()`. Owner
- * account only.
+ * @overload
+ * @param {string} uid
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TeamMember>}
+ */
+/**
+ * Restores an account previously suspended with `disableMember()`. The
+ * team's owner or an admin only, and an admin only for ordinary members.
+ * Same as `updateMember(uid, userUuid, { disabled: false })`.
+ *
+ * From an app, works only for an app Puter allows to manage teams, for the
+ * team's owner or an admin, once the owner turns `appsManageEnabled` on; a
+ * manager otherwise gets `app_management_disabled`.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
- * @param {string} username
- * @returns {Promise<void>}
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').TeamMember>}
  */
-export async function enableMember (uid, username) {
-    const teamSegment = requireSegment(uid, 'uid');
-    const userSegment = requireSegment(username, 'username');
-    await req(this.puter, 'POST', `/teams/${teamSegment}/members/${userSegment}/enable`, {
-        operation: 'enableMember',
-    });
+export async function enableMember (uid, userUuid) {
+    return await this.updateMember(uid, userUuid, { disabled: false });
 }

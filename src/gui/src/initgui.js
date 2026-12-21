@@ -114,10 +114,8 @@ import { ProcessService } from './services/ProcessService.js';
 // factory name so a bare `privacy_aware_path(path)` call in this module can't
 // silently resolve to the factory — use `window.privacy_aware_path` instead.
 import { privacy_aware_path as privacy_aware_path_factory } from './util/desktop.js';
-import { resolveAPIOrigin } from './util/apiOrigin.js';
 import {
     deliversTokenAtBoot,
-    relationshipIsConsent,
     relaysTokenAtBoot,
     resolveOpenerOrigin,
     reusablePopupUser,
@@ -406,21 +404,16 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
 
         // Signing the opener in is something the user has to have asked for.
         // The gates upstream record that decision — picking an account,
-        // finishing signup, or already holding a token for this opener — and
-        // a first visit that mints a throwaway temp user has no existing
-        // account to hand over. Without this check the hand-off below runs
-        // unconditionally, so a popup that showed the user nothing still
-        // ended in a token: dismissing the account picker skipped only the
-        // early exchange, not the delivery.
+        // or finishing a login or signup form. Without this check the
+        // hand-off below runs unconditionally, so a popup that showed the user
+        // nothing still ended in a token: dismissing the account picker
+        // skipped only the early exchange, not the delivery.
         //
         // Applies to every popup that hands over a token at boot. The
         // file-picker actions answer for themselves (the token waits for the
         // user's pick) and every other action hands over nothing; see
         // util/popupAuth.js.
-        const consented =
-            window.popup_signin_consent ||
-            (window.attempt_temp_user_creation && window.first_visit_ever);
-        if (deliversTokenAtBoot(action) && !consented) {
+        if (deliversTokenAtBoot(action) && !window.popup_signin_consent) {
             console.error(
                 'popup sign-in was not consented to; not delivering a token',
             );
@@ -521,7 +514,7 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
                     }, window.openerOrigin);
                 }
                 // close popup
-                if ( !action || action === 'sign-in' ) {
+                if ( deliver_token_to_opener ) {
                     window.close();
                     window.open('', '_self').close();
                 }
@@ -869,6 +862,8 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
 
         // The browser registration Allow begins; the answer is posted before it is waited on.
         let push_enable = null;
+        // What the dialog wrote, which names the team when the user picked one.
+        let granted_permissions;
         if ( permissions.includes(PUSH_PERMISSION) ) {
             startPushWorker();
         }
@@ -910,6 +905,9 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
                 on_push_enable: (enabling) => {
                     push_enable = enabling;
                 },
+                on_grant: (permissions) => {
+                    granted_permissions = permissions;
+                },
             });
         } catch (e) {
             console.error('request-permission action failed', e);
@@ -929,6 +927,7 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
             messageTarget?.postMessage({
                 msg: 'permissionGranted',
                 granted: granted === true,
+                ...(granted === true && granted_permissions ? { permissions: granted_permissions } : {}),
                 original_msg_id: msg_id,
             }, target_origin);
         } catch (e) {
@@ -1563,38 +1562,19 @@ window.initgui = async function (options) {
     installAppIconFallback();
 
     let picked_a_user_for_sdk_login = false;
-    // Whether a popup put an account picker in front of the user.
-    let showed_account_picker = false;
     // The `/whoami` a sign-in popup read before its account picker.
     let popup_whoami = null;
     // The opener's `/auth/check-app` for a saved account a framed popup runs as.
     let borrowed_relationship = null;
 
+    // Before any token reaches the SDK: it sends one to its API origin at once.
+    if (window.api_origin && puter.APIOrigin !== window.api_origin) {
+        puter.setAPIOrigin(window.api_origin);
+    }
     // update SDK if auth_token is different from the one in the SDK
     if (window.auth_token && puter.authToken !== window.auth_token) {
         puter.setAuthToken(window.auth_token);
     }
-    // Point the SDK at this deployment's own API. Anywhere but a Puter served
-    // off the developer's own machine, that is the only origin we'll use — see
-    // resolveAPIOrigin for why, and for the dev flow that is the exception.
-    if (window.api_origin) {
-        const api_origin = resolveAPIOrigin({
-            configuredOrigin: window.api_origin,
-            guiOrigin: window.location.origin,
-            urlOrigin: window.url_query_params.get('api_origin'),
-            storedOrigin: localStorage.getItem('api_origin'),
-        });
-        if (api_origin === window.api_origin) {
-            localStorage.removeItem('api_origin');
-        } else {
-            // Sticks for the rest of the session: only the boot that carried
-            // the parameter has it in the URL.
-            localStorage.setItem('api_origin', api_origin);
-            window.api_origin = api_origin;
-        }
-        if (puter.APIOrigin !== api_origin) puter.setAPIOrigin(api_origin);
-    }
-
     // Print the version to the console
     puter.os
         .version()
@@ -1986,9 +1966,12 @@ window.initgui = async function (options) {
             // same account picker too: leaving it out meant the one popup
             // shape that shows the user nothing was also the one that minted
             // a token for the opener without being asked.
+            //
+            // A first visit asking for a temporary user gets the picker as
+            // well: the session can outlive this browser's storage, and then
+            // there is an account to choose rather than one to create.
             (action === 'sign-in' || !action) &&
-            window.is_auth() &&
-            !(window.attempt_temp_user_creation && window.first_visit_ever)
+            window.is_auth()
         ) {
             // Ensure current user is in logged_in_users (e.g. after OIDC redirect we have token but no user in list)
             let currentUserUuid = window.user?.uuid ?? null;
@@ -2032,7 +2015,6 @@ window.initgui = async function (options) {
                 await exchangeUserAppTokenEarly();
             } else {
                 // Show session list so user can pick which account to use
-                showed_account_picker = true;
                 picked_a_user_for_sdk_login = await UIAuthAccountPicker({
                     reload_on_success: false,
                     page: true,
@@ -2109,7 +2091,12 @@ window.initgui = async function (options) {
         if (!window.is_auth()) {
             opts.page = true;
         }
-        await UIAuthLogin(opts);
+        // A reload would drop the popup's parameters, and its opener with them.
+        opts.reload_on_success = !window.embedded_in_popup;
+        if ((await UIAuthLogin(opts)) && window.embedded_in_popup) {
+            window.popup_signin_consent = true;
+            await exchangeUserAppTokenEarly();
+        }
     }
     //--------------------------------------------------------------------------------------
     // Action: Password recovery
@@ -2128,7 +2115,11 @@ window.initgui = async function (options) {
             opts.page = true;
         }
         opts.send_confirmation_code = true;
-        await UIAuthSignup(opts);
+        opts.reload_on_success = !window.embedded_in_popup;
+        if ((await UIAuthSignup(opts)) && window.embedded_in_popup) {
+            window.popup_signin_consent = true;
+            await exchangeUserAppTokenEarly();
+        }
     }
     const url_token_param = page_token_param();
 
@@ -2138,8 +2129,8 @@ window.initgui = async function (options) {
     // if not, we need to ask the user for confirmation before proceeding BUT only if the action is a file-picker action
     // -------------------------------------------------------------------------------------
     if (window.embedded_in_popup && window.openerOrigin) {
-        // An account picked above already answers both questions below, the
-        // picker and the consent. Signup in the popup is not a pick.
+        // An account picked above needs no second picker. Signup in the popup
+        // is not a pick.
         if (!picked_a_user_for_sdk_login) {
             let response =
                 borrowed_relationship ??
@@ -2148,38 +2139,26 @@ window.initgui = async function (options) {
         }
 
         // A framed picker or upgrade already holds the framing page's user,
-        // so it doesn't offer to switch.
+        // so it doesn't offer to switch. A login or signup form is the whole
+        // answer, completed or dismissed.
         if (
             !picked_a_user_for_sdk_login &&
+            action !== 'login' &&
+            action !== 'signup' &&
             !(window.embedded_in_frame && framesHostUser(action)) &&
             window.logged_in_users.length > 1 &&
             (!window.userAppToken ||
                 window.url_query_params.get('request_auth'))
         ) {
-            showed_account_picker = true;
             picked_a_user_for_sdk_login = await UIAuthAccountPicker({
                 reload_on_success: false,
                 page: true,
             });
-            if (picked_a_user_for_sdk_login) {
-                window.popup_signin_consent = true;
-            }
+            // A dismissed picker is a no, also after a signup in this popup.
+            window.popup_signin_consent = !!picked_a_user_for_sdk_login;
         }
-
-        // An opener the user has already signed in to before does not need to
-        // be re-approved on every visit — that grant is what
-        // `checkUserSiteRelationship` reports. This is also what keeps the
-        // file-picker and permission popups, which never show an account
-        // picker, from being blocked by the gate in `postAuthActions`. A
-        // picker the user dismissed here still means no.
-        if (
-            relationshipIsConsent({
-                hasRelationship: !!window.userAppToken,
-                showedAccountPicker: showed_account_picker,
-            })
-        ) {
-            window.popup_signin_consent = true;
-        }
+        // The relationship alone is not consent to sign the opener in: a
+        // permission prompt creates it before the user has answered.
     }
     // -------------------------------------------------------------------------------------
     // A token provided in the URL, use it to log in. `auth_token` normally;
@@ -2517,6 +2496,10 @@ window.initgui = async function (options) {
         // Single-flighted in the helper; unknown codes are a no-op.
         await openVerificationGateWindow(body?.code);
     });
+    // What the desktop asks for through puter.js. Only 2FA: the callers that
+    // can meet another gate open it themselves.
+    puter.openVerificationGate_ = async (code) =>
+        code === 'two_factor_required' && openVerificationGateWindow(code);
 
     // -------------------------------------------------------------------------------------
     // Authed
@@ -2676,6 +2659,11 @@ window.initgui = async function (options) {
                 whoami.token || window.auth_token,
                 whoami,
             );
+            // After the account is stored, which the setup reads.
+            if (whoami.requires2faSetup) {
+                // false = logging out, which leaves this page.
+                if (!(await openVerificationGateWindow('two_factor_required'))) return;
+            }
 
             await fs_cache_check;
             await postAuthActions(action, { switchedAccount });

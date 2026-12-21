@@ -19,7 +19,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
-import { SYSTEM_ACTOR, type Actor } from '../../core/actor.js';
+import { makeActor, SYSTEM_ACTOR, type Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { extensionStore } from '../../extensions.js';
 import { PuterServer } from '../../server.js';
@@ -1945,6 +1945,93 @@ describe('AppDriver.select additional branches', () => {
     });
 });
 
+// -- null fields on update --
+
+describe('AppDriver.update null fields', () => {
+    it.each(['name', 'title', 'index_url'])(
+        'refuses a null `%s` with 400 and keeps the stored value',
+        async (key) => {
+            const { actor } = await makeUser();
+            const created = await withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('null-field'),
+                        title: 't',
+                        index_url: uniqueIndexUrl(),
+                    },
+                }),
+            );
+
+            for (const method of ['update', 'upsert'] as const) {
+                await expect(
+                    withActor(actor, () =>
+                        driver[method]({
+                            uid: created.uid,
+                            object: { [key]: null },
+                        }),
+                    ),
+                ).rejects.toMatchObject({
+                    statusCode: 400,
+                    legacyCode: 'bad_request',
+                });
+            }
+
+            const stored = await withActor(actor, () =>
+                driver.read({ uid: created.uid }),
+            );
+            expect(stored[key]).toBe(created[key]);
+        },
+    );
+
+    it('still clears a nullable field', async () => {
+        const { actor } = await makeUser();
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('null-desc'),
+                    title: 't',
+                    description: 'd',
+                    index_url: uniqueIndexUrl(),
+                },
+            }),
+        );
+        const updated = await withActor(actor, () =>
+            driver.update({ uid: created.uid, object: { description: null } }),
+        );
+        expect(updated.description).toBeNull();
+    });
+});
+
+// -- null params --
+
+describe('AppDriver null params', () => {
+    it('reads and lists as if `params` were absent', async () => {
+        const { actor } = await makeUser();
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('null-params'),
+                    title: 't',
+                    index_url: uniqueIndexUrl(),
+                },
+            }),
+        );
+
+        const [read, readNull, list, listNull] = await withActor(actor, () =>
+            Promise.all([
+                driver.read({ uid: created.uid }),
+                driver.read({ uid: created.uid, params: null }),
+                driver.select({}),
+                driver.select({ params: null }),
+            ]),
+        );
+
+        expect(readNull).toEqual(read);
+        expect(listNull).toHaveLength(1);
+        expect(listNull).toEqual(list);
+    });
+});
+
 // -- select pagination --
 
 describe('AppDriver.select pagination', () => {
@@ -2515,6 +2602,85 @@ describe('AppDriver custom-domain index_url', () => {
 
 describe('AppDriver hosted-subdomain ownership check', () => {
     const hostedUrl = (sub: string) => `https://${sub}.site.puter.localhost/`;
+
+    describe('called by an app', () => {
+        /** A user, an app acting for them, and one of their sites. */
+        const setup = async ({ createdByApp }: { createdByApp: boolean }) => {
+            const { actor, userId } = await makeUser();
+            const app = (await server.stores.app.create(
+                {
+                    name: uniqueName('caller'),
+                    title: 'Caller',
+                    index_url: uniqueIndexUrl(),
+                },
+                { ownerUserId: userId },
+            )) as { uid: string; id: number };
+            const sub = uniqueName('site');
+            await server.stores.subdomain.create({
+                userId,
+                subdomain: sub,
+                appOwner: createdByApp ? app.id : null,
+            });
+            const asApp = makeActor({
+                ...actor,
+                app: { uid: app.uid, id: app.id },
+            });
+            const create = (as: Actor, index_url = hostedUrl(sub)) =>
+                withActor(as, () =>
+                    driver.create({
+                        object: {
+                            name: uniqueName('hosted'),
+                            title: 'Hosted',
+                            index_url,
+                        },
+                    }),
+                );
+            return { actor, app, asApp, sub, create };
+        };
+
+        it("refuses the user's site it did not create, on create and update", async () => {
+            const { actor, asApp, sub, create } = await setup({
+                createdByApp: false,
+            });
+            const refusal = { statusCode: 403, legacyCode: 'forbidden' };
+            await expect(create(asApp)).rejects.toMatchObject(refusal);
+
+            const created = await create(asApp, uniqueIndexUrl());
+            await expect(
+                withActor(asApp, () =>
+                    driver.update({
+                        uid: created.uid,
+                        object: { index_url: hostedUrl(sub) },
+                    }),
+                ),
+            ).rejects.toMatchObject(refusal);
+
+            expect((await create(actor)).uid).toEqual(expect.any(String));
+        });
+
+        it('accepts a site it created', async () => {
+            const { asApp, create } = await setup({ createdByApp: true });
+            expect((await create(asApp)).uid).toEqual(expect.any(String));
+        });
+
+        it('accepts any of the user sites with write access to them, not read', async () => {
+            const { actor, app, asApp, create } = await setup({
+                createdByApp: false,
+            });
+            const grant = (access: string) =>
+                server.services.permission.grantUserAppPermission(
+                    actor,
+                    app.uid,
+                    `subdomains-of-user:${actor.user!.uuid}:${access}`,
+                );
+            await grant('read');
+            await expect(create(asApp)).rejects.toMatchObject({
+                statusCode: 403,
+            });
+            await grant('write');
+            expect((await create(asApp)).uid).toEqual(expect.any(String));
+        });
+    });
 
     it('accepts a hosted index_url when the subdomain row has not reached the replica yet', async () => {
         const { actor, userId } = await makeUser();

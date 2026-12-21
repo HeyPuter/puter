@@ -31,7 +31,7 @@
 
 ### ഡെവലപ്പർമാർക്ക്
 
-വെബ് ആപ്പുകളും ഗെയിമുകളും നിർമ്മിക്കാനും പ്രസിദ്ധീകരിക്കാനും ആവശ്യമായതെല്ലാം Puter നൽകുന്നു. [AI](https://developer.puter.com/ai/), [ക്ലൗഡ് സ്റ്റോറേജ്](https://developer.puter.com/object-storage/), [ഡാറ്റാബേസ്](https://developer.puter.com/key-value-database/), [സെർവർലെസ് വർക്കേഴ്സ്](https://developer.puter.com/serverless-workers/) എന്നിവ വരെ എല്ലാം Puter-ൽ ലഭ്യമാണ്. ഉപയോക്താക്കളെ നേടാനും Puter സഹായിക്കും! നിങ്ങളുടെ ആപ്പ് നിർമ്മിച്ച ശേഷം, ഞങ്ങളുടെ [App Store](https://apps.puter.com/)-ൽ പ്രസിദ്ധീകരിച്ച് ഉപയോക്താക്കളിലേക്ക് എത്താനും വരുമാനം നേടാനും കഴിയും.
+വെബ് ആപ്പുകളും ഗെയിമുകളും നിർമ്മിക്കാനും പ്രസിദ്ധീകരിക്കാനും ആവശ്യമായതെല്ലാം Puter നൽകുന്നു. [AI](https://developer.puter.com/ai/), [ക്ലൗഡ് സ്റ്റോറേജ്](https://developer.puter.com/object-storage/), [ഡാറ്റാബേസ്](https://developer.puter.com/key-value-database/), [സെർവർലെസ് വർക്കേഴ്സ്](https://developer.puter.com/serverless-workers/) എന്നിവ വരെ എല്ലാം Puter-ൽ ലഭ്യമാണ്.
 
 <br/>
 

@@ -32,6 +32,7 @@ interface FakeConnection {
     commit: ReturnType<typeof vi.fn>;
     rollback: ReturnType<typeof vi.fn>;
     release: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
 }
 
 interface FakePool {
@@ -83,6 +84,7 @@ const { createPoolMock, createdPools } = vi.hoisted(() => {
                             commit: vi.fn(async () => {}),
                             rollback: vi.fn(async () => {}),
                             release: vi.fn(),
+                            destroy: vi.fn(),
                         };
                         pool.connections.push(conn);
                         return conn;
@@ -667,8 +669,12 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
     it('runs every statement on one connection inside a transaction', async () => {
         const client = await startClient();
         const pool = createdPools[0];
+        pool.respond = (sql) => [
+            { affectedRows: sql.startsWith('UPDATE') ? 2 : 0, insertId: 0 },
+            undefined,
+        ];
 
-        await client.batchWrite([
+        const results = await client.batchWrite([
             { statement: 'UPDATE `user` SET `x` = ?', values: [1] },
             {
                 statement: 'DELETE FROM `sessions` WHERE `uuid` = ?',
@@ -686,6 +692,15 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
         expect(conn.commit).toHaveBeenCalledTimes(1);
         expect(conn.rollback).not.toHaveBeenCalled();
         expect(conn.release).toHaveBeenCalledTimes(1);
+        expect(
+            results.map(({ affectedRows, anyRowsAffected }) => ({
+                affectedRows,
+                anyRowsAffected,
+            })),
+        ).toEqual([
+            { affectedRows: 2, anyRowsAffected: true },
+            { affectedRows: 0, anyRowsAffected: false },
+        ]);
     });
 
     it('rolls back and releases the connection when a statement fails', async () => {
@@ -730,10 +745,380 @@ describe('MySQLDatabaseClient — batchWrite transactions', () => {
         expect(pool.connections[0].release).toHaveBeenCalledTimes(1);
     });
 
+    it('sends a batch again on a lock conflict when asked to, up to three tries', async () => {
+        const entry = { statement: 'UPDATE `user` SET `x` = ?', values: [1] };
+        const client = await startClient();
+        const pool = createdPools[0];
+        let failures = 1;
+        pool.respond = () => {
+            if (failures-- > 0) throw codedError('ER_LOCK_DEADLOCK');
+            return [{ affectedRows: 1, insertId: 0 }, undefined];
+        };
+        await expect(
+            client.batchWrite([entry], { retryLockConflicts: true }),
+        ).resolves.toHaveLength(1);
+        expect(pool.connections).toHaveLength(2);
+        expect(pool.connections[0].rollback).toHaveBeenCalledTimes(1);
+        expect(pool.connections[1].commit).toHaveBeenCalledTimes(1);
+
+        failures = 5;
+        await expect(
+            client.batchWrite([entry], { retryLockConflicts: true }),
+        ).rejects.toMatchObject({ code: 'ER_LOCK_DEADLOCK' });
+        expect(pool.connections).toHaveLength(5);
+
+        failures = 1;
+        await expect(client.batchWrite([entry])).rejects.toMatchObject({
+            code: 'ER_LOCK_DEADLOCK',
+        });
+        expect(pool.connections).toHaveLength(6);
+    });
+
     it('never acquires a connection for an empty batch', async () => {
         const client = await startClient();
         await client.batchWrite([]);
         expect(createdPools[0].connections).toHaveLength(0);
+    });
+});
+
+describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
+    const header = (affectedRows: number, insertId = 0) => ({
+        affectedRows,
+        insertId,
+    });
+    const MODE_SQL = 'SELECT @@SESSION.sql_mode AS mode';
+    const DEFAULT_MODE =
+        'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,' +
+        'NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+    const isBatch = (sql: string) => sql.startsWith('START TRANSACTION');
+
+    /**
+     * A client whose pool answers the sql_mode probe with `mode`, a text batch
+     * with one header per statement (or `batchAnswer`), and anything else
+     * with one header.
+     */
+    const start = async (
+        opts: { mode?: string; batchAnswer?: (sql: string) => unknown } = {},
+    ) => {
+        const client = await startClient();
+        const pool = createdPools[0]!;
+        pool.respond = (sql) => {
+            if (sql === MODE_SQL) {
+                return [[{ mode: opts.mode ?? DEFAULT_MODE }], undefined];
+            }
+            if (isBatch(sql)) {
+                if (opts.batchAnswer) return opts.batchAnswer(sql);
+                const count = sql.split(';\n').length;
+                return [
+                    Array.from({ length: count }, (_, i) =>
+                        header(i === 0 || i === count - 1 ? 0 : i),
+                    ),
+                    undefined,
+                ];
+            }
+            return [header(1), undefined];
+        };
+        return { client, pool };
+    };
+    const batchQueries = (pool: FakePool) =>
+        pool.connections.flatMap((c) =>
+            c.query.mock.calls.filter(([sql]) => isBatch(sql as string)),
+        );
+
+    it('sends the transaction as one query and answers each entry', async () => {
+        const { client, pool } = await start({
+            batchAnswer: () => [
+                [header(0), header(1), header(2, 9), header(0)],
+                undefined,
+            ],
+        });
+
+        const results = await client.batchWrite(
+            [
+                { statement: 'UPDATE `group` SET `v` = `v` + 1', values: [] },
+                {
+                    statement: 'INSERT INTO `t` (`a`) VALUES (?);',
+                    values: [1],
+                },
+            ],
+            { singleRoundTrip: true },
+        );
+
+        const conn = pool.connections[0]!;
+        expect(conn.query.mock.calls).toEqual([
+            [MODE_SQL],
+            [
+                'START TRANSACTION;\nUPDATE `group` SET `v` = `v` + 1;\n' +
+                    'INSERT INTO `t` (`a`) VALUES (?);\nCOMMIT',
+                [1],
+            ],
+        ]);
+        expect(conn.execute).not.toHaveBeenCalled();
+        expect(conn.beginTransaction).not.toHaveBeenCalled();
+        expect(conn.release).toHaveBeenCalledTimes(1);
+        expect(results).toEqual([
+            {
+                insertId: 0,
+                affectedRows: 1,
+                anyRowsAffected: true,
+                warningStatus: undefined,
+            },
+            {
+                insertId: 9,
+                affectedRows: 2,
+                anyRowsAffected: true,
+                warningStatus: undefined,
+            },
+        ]);
+    });
+
+    it('reads the sql_mode once per pool', async () => {
+        const { client, pool } = await start();
+        for (let i = 0; i < 3; i++) {
+            await client.batchWrite(
+                [{ statement: 'UPDATE `x` SET `a` = ?', values: [i] }],
+                { singleRoundTrip: true },
+            );
+        }
+        const probes = pool.calls.filter(({ sql }) => sql === MODE_SQL);
+        expect(probes).toHaveLength(1);
+        expect(batchQueries(pool)).toHaveLength(3);
+    });
+
+    it.each([
+        ['NO_BACKSLASH_ESCAPES', `${DEFAULT_MODE},NO_BACKSLASH_ESCAPES`],
+        ['ANSI_QUOTES', `REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE`],
+    ])('uses prepared statements when the sql_mode has %s', async (_, mode) => {
+        const { client, pool } = await start({ mode });
+        const results = await client.batchWrite(
+            [{ statement: 'UPDATE `x` SET `a` = ?', values: [1] }],
+            { singleRoundTrip: true },
+        );
+        expect(batchQueries(pool)).toEqual([]);
+        expect(pool.connections[0]!.execute).toHaveBeenCalledTimes(1);
+        expect(pool.connections[0]!.commit).toHaveBeenCalledTimes(1);
+        expect(results.map((r) => r.affectedRows)).toEqual([1]);
+    });
+
+    it('uses prepared statements while the sql_mode is unknown', async () => {
+        const { client, pool } = await start();
+        const respond = pool.respond;
+        let failProbe = true;
+        pool.respond = (sql, values) => {
+            if (sql === MODE_SQL && failProbe) {
+                failProbe = false;
+                throw new Error('connection reset');
+            }
+            return respond(sql, values);
+        };
+        const entry = { statement: 'UPDATE `x` SET `a` = ?', values: [1] };
+        await client.batchWrite([entry], { singleRoundTrip: true });
+        expect(batchQueries(pool)).toEqual([]);
+        // Not cached: the next batch looks again.
+        await client.batchWrite([entry], { singleRoundTrip: true });
+        expect(batchQueries(pool)).toHaveLength(1);
+    });
+
+    it('rolls back, rethrows the driver error and releases on a failure', async () => {
+        const duplicate = Object.assign(new Error('Duplicate entry'), {
+            code: 'ER_DUP_ENTRY',
+            errno: 1062,
+        });
+        const { client, pool } = await start({
+            batchAnswer: () => {
+                throw duplicate;
+            },
+        });
+
+        await expect(
+            client.batchWrite(
+                [
+                    { statement: 'UPDATE `x` SET `a` = 1', values: [] },
+                    { statement: 'INSERT INTO `y` VALUES (?)', values: [1] },
+                ],
+                { singleRoundTrip: true },
+            ),
+        ).rejects.toBe(duplicate);
+
+        const conn = pool.connections[0]!;
+        expect(conn.rollback).toHaveBeenCalledTimes(1);
+        expect(conn.commit).not.toHaveBeenCalled();
+        expect(conn.release).toHaveBeenCalledTimes(1);
+        expect(conn.destroy).not.toHaveBeenCalled();
+    });
+
+    it('destroys the connection instead of pooling it when the rollback fails', async () => {
+        const { client, pool } = await start({
+            batchAnswer: () => {
+                throw new Error('statement blew up');
+            },
+        });
+
+        const original = client.batchWrite(
+            [{ statement: 'UPDATE `x` SET `a` = 1', values: [] }],
+            { singleRoundTrip: true },
+        );
+        await Promise.resolve();
+        pool.connections[0]?.rollback.mockRejectedValue(
+            new Error('rollback blew up'),
+        );
+
+        await expect(original).rejects.toThrow('statement blew up');
+        expect(pool.connections[0]!.destroy).toHaveBeenCalledTimes(1);
+        expect(pool.connections[0]!.release).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['one result short (no COMMIT)', () => [[header(0), header(1)], undefined]],
+        ['one result too many', () => [[header(0), header(1), header(0), header(0)], undefined]],
+        ['a row set in place of a header', () => [[header(0), [], header(0)], undefined]],
+        ['no result array', () => [header(0), undefined]],
+    ])('rolls back, destroys the connection and throws on %s', async (_, batchAnswer) => {
+        const { client, pool } = await start({ batchAnswer });
+        await expect(
+            client.batchWrite(
+                [{ statement: 'UPDATE `x` SET `a` = 1', values: [] }],
+                { singleRoundTrip: true },
+            ),
+        ).rejects.toThrow(/unexpected results/);
+        const conn = pool.connections[0]!;
+        expect(conn.rollback).toHaveBeenCalledTimes(1);
+        expect(conn.destroy).toHaveBeenCalledTimes(1);
+        expect(conn.release).not.toHaveBeenCalled();
+    });
+
+    it('refuses an entry holding several statements before connecting', async () => {
+        const { client, pool } = await start();
+        for (const statement of [
+            'UPDATE `x` SET `a` = 1; DELETE FROM `y`',
+            'UPDATE `x` SET `a` = 1;; UPDATE `x` SET `a` = 2',
+            "UPDATE `x` SET `a` = 'a'; SELECT 1",
+        ]) {
+            await expect(
+                client.batchWrite([{ statement, values: [] }], {
+                    singleRoundTrip: true,
+                }),
+            ).rejects.toThrow(/one statement per entry/);
+        }
+        expect(pool.connections).toHaveLength(0);
+        // A semicolon inside a literal, or trailing ones, are not a second
+        // statement.
+        await client.batchWrite(
+            [
+                { statement: "UPDATE `x` SET `a` = 'a;b'", values: [] },
+                { statement: 'DELETE FROM `x`;; ', values: [] },
+            ],
+            { singleRoundTrip: true },
+        );
+        expect(batchQueries(pool)).toHaveLength(1);
+    });
+
+    // Each falls back to exactly what the call does without the option.
+    it.each([
+        ['a trailing -- comment', { statement: 'UPDATE `x` SET `a` = ? -- note', values: [1] }],
+        ['a trailing # comment', { statement: 'UPDATE `x` SET `a` = ? # note', values: [1] }],
+        ['a block comment', { statement: 'UPDATE /* x */ `x` SET `a` = ?', values: [1] }],
+        ['more values than placeholders', { statement: 'UPDATE `x` SET `a` = ?', values: [1, 2] }],
+        ['fewer values than placeholders', { statement: 'UPDATE `x` SET `a` = ?, `b` = ?', values: [1] }],
+        ['an undefined value', { statement: 'UPDATE `x` SET `a` = ?', values: [undefined] }],
+        ['a double-quoted literal', { statement: 'UPDATE `x` SET `a` = "b" WHERE `c` = ?', values: [1] }],
+        ['a ? inside a quoted literal', { statement: "UPDATE `x` SET `a` = 'why?' WHERE `c` = ?", values: [1] }],
+        ['a ? inside backticks', { statement: 'UPDATE `x?` SET `a` = ?', values: [1] }],
+        ['an identifier placeholder', { statement: 'UPDATE ?? SET `a` = ?', values: ['x', 1] }],
+        ['a CALL', { statement: 'CALL `p`(?)', values: [1] }],
+        ['a SELECT', { statement: 'SELECT ? FROM `x`', values: [1] }],
+        ['an unclosed quote', { statement: "UPDATE `x` SET `a` = 'b WHERE `c` = ?", values: [1] }],
+    ])('falls back to prepared statements for %s', async (_, entry) => {
+        const ok = { statement: 'UPDATE `y` SET `z` = ?', values: [2] };
+        const run = async (opts?: { singleRoundTrip: boolean }) => {
+            createdPools.length = 0;
+            const { client, pool } = await start();
+            const results = await client.batchWrite([ok, entry], opts);
+            const conn = pool.connections[0]!;
+            return {
+                results,
+                execute: conn.execute.mock.calls,
+                begin: conn.beginTransaction.mock.calls.length,
+                commit: conn.commit.mock.calls.length,
+                release: conn.release.mock.calls.length,
+                batches: batchQueries(pool).length,
+            };
+        };
+        const withOption = await run({ singleRoundTrip: true });
+        expect(withOption.batches).toBe(0);
+        expect(withOption).toEqual(await run());
+    });
+
+    it('fails a falling-back batch exactly as without the option', async () => {
+        const run = async (opts?: { singleRoundTrip: boolean }) => {
+            createdPools.length = 0;
+            const { client, pool } = await start();
+            const respond = pool.respond;
+            pool.respond = (sql, values) => {
+                if (sql.startsWith('CALL')) throw new Error('procedure failed');
+                return respond(sql, values);
+            };
+            let error: unknown;
+            try {
+                await client.batchWrite(
+                    [
+                        { statement: 'UPDATE `y` SET `z` = ?', values: [2] },
+                        { statement: 'CALL `p`(?)', values: [1] },
+                    ],
+                    opts,
+                );
+            } catch (e) {
+                error = e;
+            }
+            const conn = pool.connections[0]!;
+            return {
+                message: (error as Error | undefined)?.message,
+                rollback: conn.rollback.mock.calls.length,
+                commit: conn.commit.mock.calls.length,
+                release: conn.release.mock.calls.length,
+            };
+        };
+        const withOption = await run({ singleRoundTrip: true });
+        expect(withOption.message).toBe('procedure failed');
+        expect(withOption).toEqual(await run());
+    });
+
+    it('hands the driver the same values as write(), escaped the same way', async () => {
+        const { client, pool } = await start();
+        const values = [
+            "it's",
+            'back\\slash',
+            null,
+            Buffer.from([0, 39, 92]),
+            new Date(Date.UTC(2026, 0, 2, 3, 4, 5)),
+        ];
+        const statement = `INSERT INTO \`t\` VALUES (${values.map(() => '?').join(', ')})`;
+
+        await client.write(statement, values);
+        const viaWrite = pool.calls.find(({ sql }) => sql.includes('INSERT'))!;
+
+        await client.batchWrite([{ statement, values }], {
+            singleRoundTrip: true,
+        });
+        const [[sql, sent]] = batchQueries(pool) as [[string, unknown[]]];
+        expect(sent).toEqual(values);
+        expect(viaWrite.values).toEqual(values);
+
+        const { format } =
+            await vi.importActual<typeof import('mysql2')>('mysql2');
+        const one = format(statement, values);
+        expect(format(sql, sent)).toBe(`START TRANSACTION;\n${one};\nCOMMIT`);
+        expect(format(viaWrite.sql, viaWrite.values)).toContain(one);
+    });
+
+    it('is off by default: existing callers keep prepared statements', async () => {
+        const { client, pool } = await start();
+        await client.batchWrite([
+            { statement: 'UPDATE `x` SET `a` = ?', values: [1] },
+        ]);
+        const conn = pool.connections[0]!;
+        expect(conn.execute).toHaveBeenCalledTimes(1);
+        expect(conn.query).not.toHaveBeenCalled();
     });
 });
 

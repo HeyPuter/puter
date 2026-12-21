@@ -31,6 +31,7 @@ import { syncBrowserPush } from './pushSync.js';
 import { offerAppTabLaunch } from './appTabLaunch.js';
 import { BUILTIN_PREFIX, appLaunchUrl, appendLaunchContext } from './appLaunchUrl.js';
 import { fetchUserAppTokenForLaunch, reportAppOpen } from './appLaunchApi.js';
+import { teamAllowsApp } from './teamPolicy.js';
 
 const normalizePrivateAccessDecision = (privateAccess) => {
     if ( !privateAccess || typeof privateAccess !== 'object' ) {
@@ -233,6 +234,24 @@ const runLaunch = async (options) => {
         };
         endLaunchTransaction(transaction, 'denied-private-access');
         return { launchResult: deniedLaunchResult };
+    }
+
+    if ( ! teamAllowsApp(app_info) ) {
+        newTab?.close();
+        await UIAlert(i18n('app_launch_team_blocked', [], false));
+        endLaunchTransaction(transaction, 'blocked-by-team');
+        return {
+            launchResult: {
+                launched: false,
+                requestedAppName,
+                openedAppName: null,
+                appInstanceID: null,
+                appUid: null,
+                redirectedToFallback: privateLaunchRedirectDepth > 0,
+                deniedPrivateAccess: false,
+                privateAccess: privateAccessDecision ?? undefined,
+            },
+        };
     }
 
     //-----------------------------------
@@ -524,9 +543,13 @@ const runLaunch = async (options) => {
             // The alert shows on this page, which a blank tab in front would hide.
             newTab?.close();
             const tokenErrorAppTitle = app_info?.title ?? app_info?.name ?? options?.name;
-            await UIAlert(tokenErrorAppTitle
-                ? i18n('app_launch_failed_retry', { app: tokenErrorAppTitle }, false)
-                : i18n('app_launch_failed_retry_unnamed', [], false));
+            // Blocked since the account was last read: trying again won't help.
+            const teamBlocked = tokenResult?.responseCode === 'team_app_not_allowed';
+            await UIAlert(teamBlocked
+                ? tokenResult.responseMessage
+                : tokenErrorAppTitle
+                    ? i18n('app_launch_failed_retry', { app: tokenErrorAppTitle }, false)
+                    : i18n('app_launch_failed_retry_unnamed', [], false));
 
             const tokenFailureLaunchResult = {
                 launched: false,

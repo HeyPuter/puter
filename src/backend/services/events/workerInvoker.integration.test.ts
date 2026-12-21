@@ -50,6 +50,7 @@ import {
 } from './limits.js';
 import type { Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { setupPuterTestEnv, type PuterTestEnv } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { EVENTS_BACKGROUND_PERMISSION } from './authorization.js';
@@ -762,6 +763,29 @@ describe('the call an owed delivery makes', () => {
                 appUid,
                 EVENTS_BACKGROUND_PERMISSION,
             );
+        }
+    });
+
+    it("holds a delivery while the holder's team blocks the app", async () => {
+        const subId = await subscribe();
+        const restore = installSeatStub(env.server, [userId], {
+            policy: { apps: { mode: 'block', uids: [appUid] } },
+        });
+        const mint = vi.spyOn(env.server.services.auth, 'createWorkerAppToken');
+        try {
+            await touch('blocked-app.txt');
+            await waitUntil(async () =>
+                expect(await pending().depth(subId)).toBe(1),
+            );
+            // Long enough for a delivery to have gone out.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            expect(calls).toEqual([]);
+            expect(mint).not.toHaveBeenCalled();
+            expect((await durable().getBySubId(subId))?.suspendedAt).toBeNull();
+        } finally {
+            mint.mockRestore();
+            restore();
         }
     });
 

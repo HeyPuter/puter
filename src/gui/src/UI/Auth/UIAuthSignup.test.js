@@ -24,6 +24,7 @@ const gates = vi.hoisted(() => ({ email: vi.fn(), phone: vi.fn(), card: vi.fn() 
 vi.mock('../UIWindowEmailConfirmationRequired.js', () => ({ default: gates.email }));
 vi.mock('../UIWindowPhoneVerificationRequired.js', () => ({ default: gates.phone }));
 vi.mock('../UIWindowCardVerificationRequired.js', () => ({ default: gates.card }));
+vi.mock('../Dashboard/UITwoFactorRequired.js', () => ({ default: vi.fn() }));
 
 const { activeAuthFlow } = await import('./authFlow.js');
 const { default: UIAuthSignup, signupRedirectUrl } = await import('./UIAuthSignup.js');
@@ -40,6 +41,12 @@ const fillForm = () => {
     $('[name="email"]').val('someone@example.com');
     $('[name="password"]').val('a-Strong-pass-1');
     $('[name="confirm_password"]').val('a-Strong-pass-1');
+};
+
+/** Continues past the address to the rest of the form. */
+const toDetails = async () => {
+    $('.signup-form').trigger('submit');
+    await vi.waitFor(() => expect($('.signup-btn').text()).toBe('create_free_account'));
 };
 
 const captureAjax = () => {
@@ -89,6 +96,7 @@ describe('signup when only OIDC signups are open', () => {
         const calls = captureAjax();
         $('.signup-with-email-btn').trigger('click');
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
         calls[0].error({ responseText: JSON.stringify({ code: 'signup_oidc_only', message: 'closed' }) });
@@ -117,7 +125,7 @@ describe('signup when only OIDC signups are open', () => {
         vi.advanceTimersByTime(1500);
         vi.useRealTimers();
         expect($('.signup-form').prop('hidden')).toBe(false);
-        $('[name="username"]').val('started');
+        $('[name="email"]').val('started');
         answer(reply(200, { providers: ['google'] }));
         await vi.waitFor(() => expect($('.oidc-google-btn')).toHaveLength(1));
         expect($('.signup-form').prop('hidden')).toBe(false);
@@ -176,19 +184,31 @@ describe('signup form', () => {
     });
 
     it.each([
-        [{}, 'username_required', 'username'],
-        [{ username: 'a' }, 'email_required', 'email'],
-        [{ username: 'a', email: 'nope' }, 'email_invalid', 'email'],
-        [{ username: 'a', email: 'a@b.c' }, 'password_required', 'password'],
-        [{ username: 'a', email: 'a@b.c', password: 'weak' }, 'password_strength_error', 'password'],
-        [{ username: 'a', email: 'a@b.c', password: 'a-Strong-pass-1' }, 'confirm_password_required', 'confirm_password'],
-        [{ username: 'a', email: 'a@b.c', password: 'a-Strong-pass-1', confirm_password: 'other' }, 'passwords_do_not_match', 'confirm_password'],
-    ])('checks %j before sending', (values, message, field) => {
-        const calls = captureAjax();
+        [{}, 'email_required', 'email'],
+        [{ email: 'nope' }, 'email_invalid', 'email'],
+    ])('checks the address %j before anything else', (values, message, field) => {
         void UIAuthSignup();
         for ( const [name, value] of Object.entries(values) ) $(`[name="${name}"]`).val(value);
         $('.signup-form').trigger('submit');
         expect(screen().find('.dashboard-form-status').text()).toBe(message);
+        expect($(`[name="${field}"]`).attr('aria-invalid')).toBe('true');
+        expect(globalThis.fetch).not.toHaveBeenCalledWith('https://puter.test/auth/sign-in-options', expect.anything());
+    });
+
+    it.each([
+        [{}, 'username_required', 'username'],
+        [{ username: 'a' }, 'password_required', 'password'],
+        [{ username: 'a', password: 'weak' }, 'password_strength_error', 'password'],
+        [{ username: 'a', password: 'a-Strong-pass-1' }, 'confirm_password_required', 'confirm_password'],
+        [{ username: 'a', password: 'a-Strong-pass-1', confirm_password: 'other' }, 'passwords_do_not_match', 'confirm_password'],
+    ])('checks %j before sending', async (values, message, field) => {
+        const calls = captureAjax();
+        void UIAuthSignup();
+        $('[name="email"]').val('a@b.c');
+        await toDetails();
+        for ( const [name, value] of Object.entries(values) ) $(`[name="${name}"]`).val(value);
+        $('.signup-form').trigger('submit');
+        await vi.waitFor(() => expect(screen().find('.dashboard-form-status').text()).toBe(message));
         expect($(`[name="${field}"]`).attr('aria-invalid')).toBe('true');
         expect(calls).toHaveLength(0);
     });
@@ -200,6 +220,7 @@ describe('signup form', () => {
         void UIAuthSignup();
         expect(window.turnstile.render).toHaveBeenCalledWith($('.cf-turnstile').get(0), expect.objectContaining({ sitekey: 'key' }));
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await tick();
         expect(screen().find('.dashboard-form-status').text()).toBe('captcha_checking');
@@ -218,6 +239,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         void UIAuthSignup();
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await tick();
         window.turnstile.render.mock.calls[0][1]['unsupported-callback']();
@@ -232,6 +254,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         void UIAuthSignup({ referrer: 'app-x', send_confirmation_code: true });
         fillForm();
+        await toDetails();
         $('.p102xyzname').val('bot');
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -251,6 +274,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         void UIAuthSignup();
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
         calls[0].error({ responseText: JSON.stringify({ code: 'bonus_code_invalid' }) });
@@ -264,6 +288,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         void UIAuthSignup();
         fillForm();
+        await toDetails();
         $('[name="confirm_password"]').get(0).focus();
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -277,6 +302,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         void UIAuthSignup();
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
         calls[0].error({ responseText: JSON.stringify({ code: 'signup_blocked', message: '<i>No</i>' }) });
@@ -291,6 +317,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         const result = UIAuthSignup({ reload_on_success: false, send_confirmation_code: true });
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
         calls[0].success({ token: 't', user: { requires_phone_verification: true, requires_card_verification: true } });
@@ -316,6 +343,7 @@ describe('signup form', () => {
         const calls = captureAjax();
         const result = UIAuthSignup({ page, reload_on_success: false, send_confirmation_code: true });
         fillForm();
+        await toDetails();
         $('.signup-form').trigger('submit');
         await vi.waitFor(() => expect(calls).toHaveLength(1));
         calls[0].success({ token: 't', user: { requires_phone_verification: true, requires_card_verification: true } });
@@ -330,6 +358,7 @@ describe('signup form', () => {
             const calls = captureAjax();
             const result = UIAuthSignup(options);
             fillForm();
+            await toDetails();
             $('.signup-form').trigger('submit');
             await vi.waitFor(() => expect(calls).toHaveLength(1));
             calls[0].success({ token: 't', user: { requires_phone_verification: true } });

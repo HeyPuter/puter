@@ -36,6 +36,7 @@ import {
     acquireConcurrent,
     checkRateLimit,
 } from '../../core/http/middleware/rateLimit.js';
+import { teamAppNotAllowed } from '../../core/teamPolicy.js';
 import { PRESENCE_NO_APP } from '../../stores/events/PresenceStore.js';
 import type { UploadProgressTrackerLike } from '../fs/types.js';
 import {
@@ -67,6 +68,12 @@ export const buildSocketReauthError = (reauth: {
     return err;
 };
 
+/** The client opens the socket again later; nothing is wrong with its token. */
+const buildSocketAuthUnavailableError = (): Error =>
+    Object.assign(new Error('socket auth temporarily unavailable'), {
+        data: { code: 'socket_auth_unavailable' },
+    });
+
 /** Pure decision from an `AuthResult` to a socket-side accept/reject. */
 export type SocketAuthDecision = { accept: Actor } | { reject: Error };
 
@@ -87,7 +94,8 @@ export interface SocketAuthOptions {
  *
  * 1. `reauth` → structured `reauth_required` error so the client can drive the
  *    same migration / re-login flow it does for HTTP.
- * 2. Missing actor → generic `socket auth failed`.
+ * 2. An app the account's team blocks → `team_app_not_allowed`; a missing actor →
+ *    generic `socket auth failed`.
  * 3. Scoped access-token actor → rejected; a full-access one is the account's own
  *    reach and is admitted like a session. App-under-user actor → rejected
  *    unless `allowAppActors`, since a subscription feed is the only thing an
@@ -108,6 +116,7 @@ export const decideSocketAuth = (
     if (result.reauth) {
         return { reject: buildSocketReauthError(result.reauth) };
     }
+    if (result.blocked?.team) return { reject: teamAppNotAllowed() };
     const actor = result.actor;
     if (!actor || !actor.user) {
         return { reject: new Error('socket auth failed') };
@@ -700,15 +709,16 @@ export class SocketService extends PuterService {
         return { allowAppActors: this.config.events?.enabled === true };
     }
 
-    /** Resolves the seat read here so `decideSocketAuth` stays pure. */
-    async #authOptionsFor(actor?: Actor): Promise<SocketAuthOptions> {
+    /** Resolves the team's 2FA rule here so `decideSocketAuth` stays pure. */
+    async #authOptionsFor({
+        actor,
+        teamLimits,
+    }: AuthResult): Promise<SocketAuthOptions> {
         const base = this.#authOptions();
         const id = actor?.user?.id;
         if (typeof id !== 'number' || actor?.user?.otp_enabled) return base;
-        const seat = await this.stores.team
-            ?.getOrgSeat?.(id)
-            .catch((): null => null);
-        return { ...base, teamRequires2fa: Number(seat?.require_2fa) === 1 };
+        const standing = teamLimits ?? (await this.stores.team?.standingOf(id));
+        return { ...base, teamRequires2fa: standing?.requires2fa === true };
     }
 
     #installAuthMiddleware(): void {
@@ -768,7 +778,7 @@ export class SocketService extends PuterService {
 
                 const decision = decideSocketAuth(
                     result,
-                    await this.#authOptionsFor(result.actor),
+                    await this.#authOptionsFor(result),
                 );
                 if ('reject' in decision) {
                     next(decision.reject);
@@ -789,12 +799,9 @@ export class SocketService extends PuterService {
                 ]);
                 next();
             } catch (err) {
+                // Refusals are decisions; a throw is a lookup that failed.
                 console.warn('[socket] auth error', err);
-                next(
-                    err instanceof Error
-                        ? err
-                        : new Error('socket auth failed'),
-                );
+                next(buildSocketAuthUnavailableError());
             }
         });
     }
@@ -979,14 +986,17 @@ export class SocketService extends PuterService {
         return this.#reauthSweep;
     }
 
-    async #sweepSockets(): Promise<void> {
+    /** Every socket, or only those of `userIds`. */
+    async #sweepSockets(userIds?: ReadonlySet<number>): Promise<void> {
         const io = this.#io;
         const authService = this.services.auth as AuthService | undefined;
         if (!io || !authService) return;
 
-        const sockets = [
-            ...io.sockets.sockets.values(),
-        ] as AuthenticatedSocket[];
+        const sockets = (
+            [...io.sockets.sockets.values()] as AuthenticatedSocket[]
+        ).filter(
+            (socket) => !userIds || userIds.has(Number(socket.actor?.user?.id)),
+        );
         const tokens = new Set<string>();
         for (const socket of sockets) {
             // Nothing to re-check against — it can't be shown to still be
@@ -1005,7 +1015,7 @@ export class SocketService extends PuterService {
                 });
                 return decideSocketAuth(
                     result,
-                    await this.#authOptionsFor(result.actor),
+                    await this.#authOptionsFor(result),
                 );
             },
         );
@@ -1228,6 +1238,17 @@ export class SocketService extends PuterService {
                         console.error('[socket] session eviction failed', err);
                     },
                 );
+            },
+        );
+
+        this.clients.event.on(
+            'outer.pubsub.team.limitsChanged',
+            async (_key: string, data: { userIds: number[] }) => {
+                try {
+                    await this.#sweepSockets(new Set(data.userIds));
+                } catch (err) {
+                    console.error('[socket] team limits recheck failed', err);
+                }
             },
         );
 

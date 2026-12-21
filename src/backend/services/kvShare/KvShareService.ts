@@ -37,6 +37,7 @@ import {
     userRelatedActor,
     type Actor,
 } from '../../core/actor.js';
+import { assertTeamSharing } from '../../core/teamPolicy.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
 import {
     checkRateLimit,
@@ -1236,6 +1237,7 @@ export class KvShareService extends PuterService {
             async (plan) => {
                 try {
                     await this.#assertNewShareFor(
+                        actor,
                         ownerUserId,
                         plan.grantee,
                         regionFor(plan.grantee),
@@ -1293,9 +1295,11 @@ export class KvShareService extends PuterService {
 
     /**
      * What a new share to this holder must pass beyond the caps: not yourself,
-     * no case-variant prefix, not blocked, and under the per-holder cap.
+     * let by your team, no case-variant prefix, not blocked, and under the
+     * per-holder cap.
      */
     async #assertNewShareFor(
+        actor: Actor,
         ownerUserId: number,
         grantee: Grantee,
         region: FindLiveKvShareHandleInput,
@@ -1305,6 +1309,11 @@ export class KvShareService extends PuterService {
                 'cannot grant permissions to yourself',
                 'bad_request',
             );
+        await assertTeamSharing(
+            actor,
+            { kind: 'user', userId: grantee.id },
+            this.stores,
+        );
         // Read together, refused in this order.
         const [caseVariant, refuses, held] = await Promise.all([
             this.stores.kvShareHandle.hasLiveCaseVariant(region),
@@ -1519,6 +1528,12 @@ export class KvShareService extends PuterService {
             levelRank(wanted.permission) > levelRank(existing.permission);
         const relabels = labelChanges && wanted.label !== null;
         const startsNotifying = notifyChanges && wanted.notify === true;
+        if (raises)
+            await assertTeamSharing(
+                actor,
+                { kind: 'user', userId: holder.id },
+                this.stores,
+            );
         if (
             (raises || relabels || startsNotifying) &&
             (await refusesSharesFrom(

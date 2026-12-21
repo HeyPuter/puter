@@ -19,10 +19,17 @@
 
 import type { Request } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import type { EventMetadata } from '../../clients/event/types.js';
+import type {
+    EmailValidateSource,
+    EventMap,
+    EventMetadata,
+} from '../../clients/event/types.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
-import { isOwnedEmailConflict } from '../../stores/user/UserStore.js';
+import {
+    fitsUserEmail,
+    isOwnedEmailConflict,
+} from '../../stores/user/UserStore.js';
 import {
     generateEmailConfirmCode,
     hashPassword,
@@ -44,6 +51,20 @@ import {
     provisionUser,
 } from '../../util/userProvisioning.js';
 import { PuterService } from '../types.js';
+
+const emailTaken = () =>
+    new HttpError(
+        400,
+        'This email already exists in our database. Please use another one.',
+        { legacyCode: 'bad_request' },
+    );
+
+/** How another account may treat an address its holder has; see `holderAnswer`. */
+export type EmailHolderAnswer = 'held' | 'release' | 'claimable';
+type EmailHolder = Pick<
+    UserRow,
+    'id' | 'email' | 'email_confirmed' | 'password'
+>;
 
 const EMAIL_STREAM_NAME = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
 
@@ -134,9 +155,21 @@ export class SignupService extends PuterService {
     /**
      * Puter mailbox addresses, the config blocklist (suffix match on the
      * cleaned address), then the `email.validate` hook. Throws 400 on
-     * rejection.
+     * rejection. `context` tells listeners what the address is for.
      */
-    async validateEmail(email: string): Promise<void> {
+    async validateEmail(
+        email: string,
+        context: {
+            source?: EmailValidateSource;
+            user?: Pick<UserRow, 'id' | 'email'>;
+        } = {},
+    ): Promise<void> {
+        if (!fitsUserEmail(email)) {
+            throw new HttpError(400, 'Please enter a valid email address.', {
+                legacyCode: 'bad_request',
+                fields: { field: 'email' },
+            });
+        }
         // A Puter mailbox can't be an account's own email: it is reached
         // through an account in the first place.
         if (isPuterEmailAddress(email.trim())) {
@@ -152,12 +185,11 @@ export class SignupService extends PuterService {
             });
         }
 
-        const validateEvent: {
-            email: string;
-            allow: boolean;
-            message: string | null;
-        } = {
+        const validateEvent: EventMap['email.validate'] = {
             email: cleanEmail(email),
+            source: context.source ?? null,
+            user_id: context.user?.id ?? null,
+            current_email: context.user?.email ?? null,
             allow: true,
             message: null,
         };
@@ -369,11 +401,9 @@ export class SignupService extends PuterService {
                 const existing = await this.stores.user.findEmailOwner(
                     body.email,
                 );
-                claimable = Boolean(
-                    existing &&
-                    !existing.email_confirmed &&
-                    existing.password === null,
-                );
+                claimable =
+                    existing !== null &&
+                    (await this.holderAnswer(existing)) === 'claimable';
             }
             if (!claimable) {
                 throw new HttpError(403, 'User registration is disabled.', {
@@ -468,12 +498,12 @@ export class SignupService extends PuterService {
 
         // The validate hook and bcrypt take long enough for a concurrent
         // signup to take the address or claim the same placeholder row.
+        let releaseIds: number[] = [];
         if (!isTemp) {
-            pseudoUser = await this.#resolveSignupEmailClaim(body.email, {
-                force: true,
-                releaseSeat: true,
-            });
+            ({ placeholder: pseudoUser, releaseIds } =
+                await this.#lastSignupEmailCheck(body.email));
         }
+        const release = { email: body.email as string, ids: releaseIds };
 
         let user: UserRow;
         if (pseudoUser) {
@@ -483,6 +513,7 @@ export class SignupService extends PuterService {
             try {
                 claimed = await this.stores.user.claimPlaceholder(
                     pseudoUser.id,
+                    release.email,
                     {
                         username: body.username,
                         password: passwordHash,
@@ -500,6 +531,7 @@ export class SignupService extends PuterService {
                         requires_card_verification:
                             gate.requiresCardVerification ? 1 : 0,
                     },
+                    release.ids,
                 );
             } catch (e) {
                 if (
@@ -590,6 +622,7 @@ export class SignupService extends PuterService {
                     isTemp
                         ? this.config.default_temp_group
                         : this.config.default_user_group,
+                    { release },
                 );
             } catch (e) {
                 // Lost the race between the re-check above and the insert.
@@ -819,52 +852,63 @@ export class SignupService extends PuterService {
     /**
      * Confirm the account's current address, for the code and the link routes
      * alike. Re-runs the email checks (the address may have been blocked since
-     * signup), refuses an address another account already confirmed, and takes
-     * it off every other row. Another account's pending change to this address
-     * needs no cleanup: `/change_email/confirm` refuses an address a confirmed
-     * account owns.
+     * signup), refuses an address another account holds (`holderAnswer`), and
+     * takes it off every other row. Another account's pending change to this
+     * address needs no cleanup: `/change_email/confirm` refuses an address a
+     * confirmed account owns. `dropPassword`, for an address proven some other
+     * way, removes the password in the same write. Refused with 409 when the
+     * address changed meanwhile.
      */
     async confirmEmail(
         user: UserRow,
-        { originalClientSocketId }: { originalClientSocketId?: unknown } = {},
+        {
+            originalClientSocketId,
+            dropPassword = false,
+        }: { originalClientSocketId?: unknown; dropPassword?: boolean } = {},
     ): Promise<void> {
         const email = user.email as string;
-        await this.validateEmail(email);
+        await this.validateEmail(email, { source: 'confirm_email', user });
 
-        const canonical = cleanEmail(email);
-        const confirmedRival = await this.stores.user.findConfirmedOtherByEmail(
-            user.id,
+        const { held, release, claimable } = await this.emailHolders(
             email,
-            canonical,
+            user.id,
         );
-        if (confirmedRival) {
+        if (held.some((rival) => rival.email_confirmed)) {
             throw new HttpError(
                 400,
                 'This email was confirmed on a different account.',
                 { legacyCode: 'email_already_in_use' as never },
             );
         }
+        if (held.length > 0) {
+            throw new HttpError(400, 'This email is already in use.', {
+                legacyCode: 'email_already_in_use' as never,
+            });
+        }
 
         // Only one row may own an address once this one is confirmed, so the
-        // others lose it first.
-        await this.stores.user.unconfirmOthersByEmail(
-            user.id,
-            email,
-            canonical,
-        );
+        // others lose it in the same write.
+        let confirmed: boolean;
         try {
-            await this.stores.user.update(user.id, {
-                email_confirmed: 1,
-                requires_email_confirmation: 0,
-                email_confirm_code: null,
-                email_confirm_token: null,
-            });
+            confirmed = await this.stores.user.confirmEmailIfCurrent(
+                user.id,
+                email,
+                {
+                    dropPassword,
+                    releaseIds: [...release, ...claimable].map(({ id }) => id),
+                },
+            );
         } catch (e) {
             // An owner the checks above don't strip, such as a variant
             // spelling the index's collation folds together.
             if (!isOwnedEmailConflict(e)) throw e;
             throw new HttpError(400, 'This email is already in use.', {
                 legacyCode: 'email_already_in_use' as never,
+            });
+        }
+        if (!confirmed) {
+            throw new HttpError(409, 'The email address changed. Try again.', {
+                legacyCode: 'conflict',
             });
         }
         await this.announceEmailConfirmed(user, { originalClientSocketId });
@@ -897,42 +941,70 @@ export class SignupService extends PuterService {
     }
 
     /**
-     * The account holding `email` that a signup has to contend with. A seat
-     * whose address its team typed and nobody confirmed doesn't count; with
-     * `releaseSeat` the seat gives the address up so the signup can take it.
+     * What another account that wants `holder`'s address may do: leave it
+     * (`held`), clear it off `holder` and take it (`release`), or convert the
+     * password-less placeholder row (`claimable`). A confirmed address is held;
+     * `email.holder` listeners answer for an unconfirmed one, and without an
+     * answer a password holds it.
      */
-    async signupEmailHolder(
-        email: string,
-        opts: { force?: boolean; releaseSeat?: boolean } = {},
-    ): Promise<UserRow | null> {
-        return (await this.#emailHolder(email, opts)).holder;
+    async holderAnswer(holder: EmailHolder): Promise<EmailHolderAnswer> {
+        if (holder.email_confirmed) return 'held';
+        const answer = await this.askHolder(holder);
+        if (answer) return answer;
+        return holder.password !== null ? 'held' : 'claimable';
     }
 
-    /** `seated`: an unconfirmed holder that still holds a team seat. */
-    async #emailHolder(
-        email: string,
-        opts: { force?: boolean; releaseSeat?: boolean },
-    ): Promise<{ holder: UserRow | null; seated: boolean }> {
-        let force = opts.force;
-        for (;;) {
-            const holder = await this.stores.user.findEmailOwner(email, {
-                force,
-            });
-            if (!holder || holder.email_confirmed) {
-                return { holder, seated: false };
-            }
-            if (!(await this.stores.team?.getOrgSeat(holder.id))) {
-                return { holder, seated: false };
-            }
-            if (!opts.releaseSeat) return { holder: null, seated: false };
-            if (
-                !(await this.services.team?.releaseUnconfirmedSeatEmail(
-                    holder.id,
-                ))
-            )
-                return { holder, seated: true };
-            force = true;
+    /**
+     * The `email.holder` listeners' answer about an unconfirmed holder, or
+     * null. Throws a retryable 503 when a listener failed: nobody may take the
+     * address on a guess.
+     */
+    async askHolder(
+        holder: EmailHolder,
+    ): Promise<Exclude<EmailHolderAnswer, 'claimable'> | null> {
+        const event: EventMap['email.holder'] = {
+            email: holder.email ?? '',
+            userId: holder.id,
+            answer: null,
+        };
+        const meta: EventMetadata = {};
+        try {
+            await this.clients.event?.emitAndWait('email.holder', event, meta);
+        } catch (e) {
+            meta.listener_failed = true;
+            console.error('[email-holder] hook failed:', e);
         }
+        if (meta.listener_failed) {
+            throw new HttpError(
+                503,
+                'The email address could not be checked. Please try again.',
+                { legacyCode: 'service_unavailable' },
+            );
+        }
+        return event.answer === 'held' || event.answer === 'release'
+            ? event.answer
+            : null;
+    }
+
+    /** Every account but `exceptUserId` holding `email`, by `holderAnswer`. */
+    async emailHolders(
+        email: string,
+        exceptUserId: number | null = null,
+    ): Promise<Record<EmailHolderAnswer, UserRow[]>> {
+        const rows = await this.stores.user.listEmailHolders(
+            email,
+            exceptUserId,
+        );
+        const answers = await Promise.all(
+            rows.map((row) => this.holderAnswer(row)),
+        );
+        const sorted: Record<EmailHolderAnswer, UserRow[]> = {
+            held: [],
+            release: [],
+            claimable: [],
+        };
+        rows.forEach((row, i) => sorted[answers[i]].push(row));
+        return sorted;
     }
 
     /**
@@ -940,25 +1012,27 @@ export class SignupService extends PuterService {
      * row it should convert instead of inserting a new one. Throws when a live
      * account owns the address.
      */
-    async #resolveSignupEmailClaim(
-        email: string,
-        opts: { force?: boolean; releaseSeat?: boolean } = {},
-    ): Promise<UserRow | null> {
-        const { holder: existing, seated } = await this.#emailHolder(
-            email,
-            opts,
-        );
+    async #resolveSignupEmailClaim(email: string): Promise<UserRow | null> {
+        const existing = await this.stores.user.findEmailOwner(email);
         if (!existing) return null;
-        // A provisioned account looks exactly like a claimable placeholder,
-        // but claiming it hands a stranger that team's membership.
-        if (existing.email_confirmed || existing.password !== null || seated) {
-            throw new HttpError(
-                400,
-                'This email already exists in our database. Please use another one.',
-                { legacyCode: 'bad_request' },
-            );
-        }
-        return existing;
+        const answer = await this.holderAnswer(existing);
+        if (answer === 'held') throw emailTaken();
+        return answer === 'claimable' ? existing : null;
+    }
+
+    /**
+     * The check right before the write, from the primary: the placeholder to
+     * convert, and the holders the write takes the address off.
+     */
+    async #lastSignupEmailCheck(
+        email: string,
+    ): Promise<{ placeholder: UserRow | null; releaseIds: number[] }> {
+        const { held, release, claimable } = await this.emailHolders(email);
+        if (held.length > 0) throw emailTaken();
+        return {
+            placeholder: claimable[0] ?? null,
+            releaseIds: release.map(({ id }) => id),
+        };
     }
 
     #emitEmailConfirmed(user: UserRow): void {

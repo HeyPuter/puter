@@ -2,6 +2,46 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 19, 2026
+
+- Changed every `puter.teams` list method, such as [`puter.teams.list()`](/Teams/list/), [`puter.teams.listDirectory()`](/Teams/listDirectory/) and [`puter.teams.listMembers()`](/Teams/listMembers/), to resolve one page `{ items, cursor, total }` instead of an array. Read `items`, or pass `stream: true` to get every page.
+- Changed the member methods [`puter.teams.disableMember()`](/Teams/disableMember/), [`puter.teams.enableMember()`](/Teams/enableMember/), [`puter.teams.setMemberRole()`](/Teams/setMemberRole/) and [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) to take the account's `uuid` instead of its username. The first three resolve the [`TeamMember`](/Objects/teammember/), and [`puter.teams.setMemberRole()`](/Teams/setMemberRole/) takes `'member'` for an ordinary member. A username and a `null` role still work for now, and are deprecated. Added [`puter.teams.getMember()`](/Teams/getMember/) and [`puter.teams.updateMember()`](/Teams/updateMember/).
+- Changed [`puter.teams.listMembers()`](/Teams/listMembers/) to the team owner and admins only. Other members and apps get `not_a_team_admin` or `forbidden`, and list a team's people with [`puter.teams.listDirectory()`](/Teams/listDirectory/).
+- Removed `isOwner` from the [`Team`](/Objects/team/) object. Check `role === 'owner'` instead. Added `features`, which says which team features the team can use, and changed `createdAt` on [`Team`](/Objects/team/) and [`TeamMember`](/Objects/teammember/) to epoch milliseconds.
+- Removed `puter.teams.getAppData()`, `puter.teams.setAppData()` and `puter.teams.deleteAppData()`. Use [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/) and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/).
+- Renamed the team activity log methods to `listActivity()`, `listOwnActivity()`, `placeActivityHold()`, `releaseActivityHold()`, `getActivitySettings()` and `updateActivitySettings()`, and removed `listAudit()`. `reportActivity()` takes the team's uid first. See [Activity log](/Teams/administration/activity-log/).
+- Changed Teams error codes so each condition has one code. A closed directory rejects an app with `team_directory_closed`, a worker's change with `user_session_required`, a scoped token with `scoped_token_not_allowed`, a plan gate with `team_plan_required`, and a feature that can't be used right now with `team_feature_unavailable`, both with `feature`. Conditions that rejected with `conflict` have their own codes. See [Team administration API](/Teams/administration/#conventions).
+- Added the `'teamMembers'` resource to [`puter.perms.request()`](/Perms/request/) and [`puter.perms.check()`](/Perms/check/). An app that isn't on Puter's list of apps that manage teams asks the team owner or an admin for consent per team, and gets `app_management_consent_required` until they allow it. Without a `team`, the user picks the team in the prompt, and the request resolves to its uid. See [Manage members from an app](/Teams/appManagement/).
+- Added the `role` field to [`TeamSubteamMember`](/Objects/teamsubteammember/) and `memberRole` to [`TeamSubteam`](/Objects/teamsubteam/), and `puter.teams.setSubteamMemberRole()` and `puter.teams.listSubteamCandidates()`, so a subteam can have admins who manage its members and narrow the settings no manager set, and `teamRole` to its member rows. A subteam's settings carry `managerKeys`, the keys a subteam admin can't change (`team_policy_set_by_manager`). A team's settings now hold a subteam's admins and the team's owner as they do other accounts, and settings the owner set on an admin are `locked`. See [Subteams](/Teams/administration/subteams/#subteam-admins).
+- Changed the `teamPolicy` field of the [`User`](/Objects/user/) object so a team's owner has it too. The owner is held to what the team sets for everyone, so calls the team turned off reject with `team_feature_disabled` for the owner as well.
+
+## December 18, 2026
+
+- Added [`puter.teams.listSubteams()`](/Teams/listSubteams/), [`puter.teams.getSubteam()`](/Teams/getSubteam/), and [`puter.teams.listSubteamMembers()`](/Teams/listSubteamMembers/). A subteam is a named group of a team's members. An app gets the subteams the user is in and their members, once the team's directory is open to apps.
+- Added a way for an app Puter allows to manage a team's members for the team owner or an admin, once the owner turns it on. [`puter.teams.get()`](/Teams/get/), [`puter.teams.listMembers()`](/Teams/listMembers/), [`puter.teams.disableMember()`](/Teams/disableMember/), [`puter.teams.enableMember()`](/Teams/enableMember/), [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) and [`puter.teams.setMemberRole()`](/Teams/setMemberRole/) work from such an app, the [`Team`](/Objects/team/) object has `appsManageEnabled` for the owner and admins, and calls reject with `app_management_disabled` while the owner hasn't turned it on. See [Manage members from an app](/Teams/appManagement/).
+
+## December 17, 2026
+
+- Added [`puter.teams.getAppConfig()`](/Teams/getAppConfig/), [`puter.teams.setAppConfig()`](/Teams/setAppConfig/), and [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/). [`getAppConfig()`](/Teams/getAppConfig/) resolves to `{ config, setByOwner }`, which says whether the team's owner saved the config.
+- Deprecated `puter.teams.getAppData()`, `puter.teams.setAppData()`, and `puter.teams.deleteAppData()`. Use the `AppConfig` methods, which work on the same record. The old methods return what they did before.
+- Added the `ifVersion` option and the `version` field to [`puter.teams.listDirectory()`](/Teams/listDirectory/). A page carries the directory's `version`, a hint that grows when the list may have changed, and a call with `ifVersion` resolves to `{ unchanged: true, version }` without the list while the version is the same. Apps that keep a copy should still read the whole list now and then; see [Watch for changes](/Teams/listDirectory/#watch-for-changes).
+
+## December 16, 2026
+
+- Added [`puter.teams.getDirectoryEntry()`](/Teams/getDirectoryEntry/) to get one member of a team, and the `role` field to [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/).
+- Added `puter.teams.getAppData()`, `puter.teams.setAppData()`, and `puter.teams.deleteAppData()`. An app can keep one small object for a team, which the app can read for every member.
+- Changed [`puter.auth.signIn()`](/Auth/signIn/) with `attempt_temp_user_creation: true` to show the account picker when the browser is already signed in to Puter. A temporary user is created only when nobody is signed in.
+- Added the `teamPolicy` field to the [`User`](/Objects/user/) object from [`puter.auth.getUser()`](/Auth/getUser/). It says what a team lets an account it created do. Calls that use something the team turned off reject with `team_feature_disabled`, and calls from an app the team doesn't allow reject with `team_app_not_allowed`.
+
+## December 15, 2026
+
+- Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) so an app can set `indexURL` to a website hosted on Puter only if the app created that website or has write access to `'subdomains'` from [`puter.perms.request()`](/Perms/request/). Other calls fail with the code `forbidden`.
+- Changed [`puter.fs.unshare()`](/FS/unshare/) so an app can't leave a share for its user. The call reports `revoked: 0`, and the user can leave the share in person.
+- Changed the largest stored thumbnail from 2 MiB to 256 KiB. [`puter.fs.upload()`](/FS/upload/) saves a file with a larger `thumbnail` without it.
+- Fixed [`puter.perms.request()`](/Perms/request/) granting the first file permissions in an array when the user can't reach the path of a later one. Nothing is granted.
+- Fixed [`puter.fs.move()`](/FS/move/) returning the owner's real path in `old_path` for an item someone else shared. It is a masked path, as [`puter.fs.listShared()`](/FS/listShared/) describes.
+- Fixed [`puter.ai.txt2img()`](/AI/txt2img/) refusing an `input_image_mime_type` with spaces or capital letters for Gemini models.
+
 ## December 14, 2026
 
 - Fixed [`puter.kv.list()`](/KV/list/) returning a cursor that the next call refused with `bad_request` when a listing with `endBefore`, or a reversed listing with `startAfter`, was paged up to an excluded key that had expired. The listing ends without a cursor.

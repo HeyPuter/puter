@@ -31,7 +31,7 @@ Matlamat Puter adalah untuk menyediakan segala yang anda perlukan untuk bekerja,
 
 ### Untuk Pembangun
 
-Puter menyediakan segala yang anda perlukan untuk membina dan menerbitkan apl web dan permainan. Daripada [AI](https://developer.puter.com/ai/) kepada [Storan Awan](https://developer.puter.com/object-storage/), [Pangkalan Data](https://developer.puter.com/key-value-database/) dan [Pekerja Tanpa Pelayan](https://developer.puter.com/serverless-workers/), Puter menyediakan semuanya. Puter turut membantu anda mendapatkan pengguna! Setelah anda membina apl anda, anda boleh menerbitkannya di [App Store](https://apps.puter.com/) kami untuk menjangkau pengguna dan menjana pendapatan.
+Puter menyediakan segala yang anda perlukan untuk membina dan menerbitkan apl web dan permainan. Daripada [AI](https://developer.puter.com/ai/) kepada [Storan Awan](https://developer.puter.com/object-storage/), [Pangkalan Data](https://developer.puter.com/key-value-database/) dan [Pekerja Tanpa Pelayan](https://developer.puter.com/serverless-workers/), Puter menyediakan semuanya.
 
 <br/>
 

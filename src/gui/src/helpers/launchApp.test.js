@@ -77,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
     delete window.is_dashboard_mode;
+    delete window.user;
     vi.unstubAllGlobals();
     vi.clearAllMocks();
 });
@@ -229,6 +230,29 @@ describe('launch_app with a new tab', () => {
         expect(outcome.launchResult.launched).toBe(false);
         expect(UIAlert).toHaveBeenCalledOnce();
         expect(tabClosedAtAlert).toBe(true);
+    });
+
+    it('does not ask for a token for an app the team blocks', async () => {
+        window.user = { teamPolicy: { apps: { mode: 'block', uids: [app.uid] } } };
+        const tab = { location: { href: '' }, close: vi.fn() };
+        const outcome = await launch_app({ name: 'notes', app_obj: { ...app }, newTab: tab });
+
+        expect(outcome.launchResult.launched).toBe(false);
+        expect(UIAlert).toHaveBeenCalledExactlyOnceWith('app_launch_team_blocked');
+        expect(tab.close).toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('shows why the server refused an app it blocks (godmode: %s)', async (godmode) => {
+        fetch.mockResolvedValue({
+            ok: false,
+            status: 403,
+            json: async () => ({ code: 'team_app_not_allowed', message: 'Not this one.' }),
+        });
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        await launch_app({ name: 'notes', app_obj: { ...app, godmode } });
+        log.mockRestore();
+        expect(UIAlert).toHaveBeenCalledExactlyOnceWith('Not this one.');
     });
 
     it('closes the tab and opens a built-in app in-page', async () => {

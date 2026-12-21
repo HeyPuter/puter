@@ -26,9 +26,13 @@ import {
     it,
     vi,
 } from 'vitest';
-import { isSendingUndo } from '../../clients/redis/commandTimeout.ts';
+import {
+    isSendingUndo,
+    REDIS_UNAVAILABLE_MESSAGE,
+} from '../../clients/redis/commandTimeout.ts';
 import { PuterServer } from '../../server.ts';
 import { setupTestServer } from '../../testUtil.ts';
+import type { IConfig } from '../../types.ts';
 import {
     INCR_EXPRESSION_BUDGET_BYTES,
     incrExpressionBytes,
@@ -38,6 +42,7 @@ import {
     BASE_TTL_MS,
     bucketTag,
     chunkAmounts,
+    IncrNotAppliedError,
     flattenAmounts,
     isBilledCounter,
     pairsToAmounts,
@@ -384,6 +389,92 @@ describe('MeteringBufferStore', () => {
             expect((res as { total: number }).total).toBe(9);
             expect(await storedTotal(key)).toBe(9);
             boom.mockRestore();
+        });
+
+        /** A store error as the AWS SDK shapes one. */
+        const storeError = (httpStatusCode?: number, attempts = 1) =>
+            Object.assign(new Error('store down'), {
+                $metadata: { httpStatusCode, attempts },
+            });
+
+        it('reports an increment neither write applied as safe to resend', async () => {
+            const redis = server.clients.redis as unknown as {
+                meterIncr: () => Promise<never>;
+            };
+            const unsent = vi
+                .spyOn(redis, 'meterIncr')
+                .mockRejectedValue(new Error(REDIS_UNAVAILABLE_MESSAGE));
+            const down = vi
+                .spyOn(kv, 'incr')
+                .mockRejectedValue(storeError(400));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                await expect(
+                    target.incr({ key, pathAndAmountMap: { total: 3 } }),
+                ).rejects.toBeInstanceOf(IncrNotAppliedError);
+            } finally {
+                unsent.mockRestore();
+                down.mockRestore();
+                warn.mockRestore();
+            }
+        });
+
+        it.each([
+            ['timed out', storeError(undefined)],
+            ['failed on the server', storeError(500)],
+            ['was refused after a retry', storeError(400, 2)],
+            ['failed without a status', new Error('socket hang up')],
+        ])(
+            'does not call an increment unapplied when its direct write %s',
+            async (_case, writeError) => {
+                const redis = server.clients.redis as unknown as {
+                    meterIncr: () => Promise<never>;
+                };
+                const unsent = vi
+                    .spyOn(redis, 'meterIncr')
+                    .mockRejectedValue(new Error(REDIS_UNAVAILABLE_MESSAGE));
+                const down = vi.spyOn(kv, 'incr').mockRejectedValue(writeError);
+                const warn = vi
+                    .spyOn(console, 'warn')
+                    .mockImplementation(() => {});
+                let failure: unknown = null;
+                try {
+                    await target.incr({ key, pathAndAmountMap: { total: 3 } });
+                } catch (e) {
+                    failure = e;
+                } finally {
+                    unsent.mockRestore();
+                    down.mockRestore();
+                    warn.mockRestore();
+                }
+                expect(failure).toBeInstanceOf(Error);
+                expect(failure).not.toBeInstanceOf(IncrNotAppliedError);
+            },
+        );
+
+        it('does not call an increment unapplied when its buffering may land', async () => {
+            const redis = server.clients.redis as unknown as {
+                meterIncr: () => Promise<never>;
+            };
+            const late = vi
+                .spyOn(redis, 'meterIncr')
+                .mockRejectedValue(new Error('Command timed out'));
+            const down = vi.spyOn(kv, 'incr').mockRejectedValue(storeError(400));
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                let failure: unknown = null;
+                try {
+                    await target.incr({ key, pathAndAmountMap: { total: 3 } });
+                } catch (e) {
+                    failure = e;
+                }
+                expect(failure).toBeInstanceOf(Error);
+                expect(failure).not.toBeInstanceOf(IncrNotAppliedError);
+            } finally {
+                late.mockRestore();
+                down.mockRestore();
+                warn.mockRestore();
+            }
         });
 
         it('counts an increment once when its buffering times out but lands', async () => {
@@ -950,28 +1041,35 @@ describe('MeteringBufferStore', () => {
             expect(await readTotal()).toBe(15);
         });
 
-        it('writes an increment through when its base cannot be cached', async () => {
-            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
-            const redis = server.clients.redis as unknown as {
-                meterSeed: (...args: string[]) => Promise<number>;
-            };
-            const seed = vi
-                .spyOn(redis, 'meterSeed')
-                .mockRejectedValueOnce(new Error('cache unavailable'));
-            try {
-                const { res, exact } = await target.incr({
-                    key,
-                    pathAndAmountMap: { total: 5 },
-                });
-                expect(exact).toBe(true);
-                expect((res as { total: number }).total).toBe(15);
-                expect(await storedTotal(key)).toBe(15);
-            } finally {
-                seed.mockRestore();
-            }
-            await target.flushCycle();
-            expect(await storedTotal(key)).toBe(15);
-        });
+        for (const flush of [false, true]) {
+            it(`keeps a buffered increment once when seeding fails ${flush ? 'after' : 'before'} a flush`, async () => {
+                await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+                const redis = server.clients.redis as unknown as {
+                    meterSeed: (...args: string[]) => Promise<number>;
+                };
+                const seed = vi
+                    .spyOn(redis, 'meterSeed')
+                    .mockImplementationOnce(async () => {
+                        if (flush) await target.flushCycle();
+                        throw new Error('cache unavailable');
+                    });
+                try {
+                    const { res, exact } = await target.incr({
+                        key,
+                        pathAndAmountMap: { total: 5 },
+                    });
+                    expect(seed).toHaveBeenCalledOnce();
+                    expect(res).toEqual({ total: 15 });
+                    expect(exact).toBe(false);
+                    expect(await storedTotal(key)).toBe(flush ? 15 : 10);
+                    await target.flushCycle();
+                    expect(await storedTotal(key)).toBe(15);
+                    expect(await readTotal()).toBe(15);
+                } finally {
+                    seed.mockRestore();
+                }
+            });
+        }
 
         it('answers a read from the store when its base cannot be cached', async () => {
             await kv.incr({ key, pathAndAmountMap: { total: 10 } });
@@ -1023,16 +1121,14 @@ describe('MeteringBufferStore', () => {
             }
         });
 
-        it('caches what a read fetched, so a counter only read here reads the store once', async () => {
-            await kv.incr({ key, pathAndAmountMap: { total: 3 } });
-            const get = vi.spyOn(kv, 'get');
-            try {
-                expect(await readTotal()).toBe(3);
-                expect(await readTotal()).toBe(3);
-                expect(get).toHaveBeenCalledTimes(1);
-            } finally {
-                get.mockRestore();
-            }
+        it('can bypass a cached base while retaining pending increments', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            await target.incr({ key, pathAndAmountMap: { total: 2 } });
+            await kv.incr({ key, pathAndAmountMap: { total: 5 } });
+
+            expect(await readTotal()).toBe(12);
+            const { res } = await target.get({ key, bypassBase: true });
+            expect(res).toEqual({ total: 17 });
         });
 
         it('caches what an array read fetched for each counter', async () => {
@@ -1607,6 +1703,21 @@ describe('MeteringBufferStore', () => {
     });
 
     describe('getSummed / forgetSummed', () => {
+        it('rebuilds a sum from replicated usage and pending increments even with a cached base', async () => {
+            const shard = `${key}:a`;
+            await kv.incr({ key: shard, pathAndAmountMap: { total: 10 } });
+            await target.get({ key: shard });
+            await kv.incr({ key: shard, pathAndAmountMap: { total: 5 } });
+            await target.incr({ key: shard, pathAndAmountMap: { total: 2 } });
+
+            const summed = await target.getSummed({
+                keys: [shard],
+                cacheKey: key,
+                maxAgeMs: BASE_TTL_MS,
+            });
+            expect(summed).toEqual({ total: 17 });
+        });
+
         it('sums several counters into one value', async () => {
             const a = `${key}:a`;
             const b = `${key}:b`;
@@ -1870,6 +1981,35 @@ describe('MeteringBufferStore', () => {
             expect((res as { total: number }).total).toBe(115);
         });
 
+        it('seeds the base on a read, so the next one stays off the store', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const read = vi.spyOn(kv, 'get');
+            try {
+                for (let i = 0; i < 3; i++) {
+                    const { res } = await target.get({ key });
+                    expect((res as { total: number }).total).toBe(10);
+                }
+                expect(read).toHaveBeenCalledTimes(1);
+            } finally {
+                read.mockRestore();
+            }
+        });
+
+        it('drops the base a node on the earlier key names holds when it settles', async () => {
+            const tag = bucketTag(key);
+            const legacy = [
+                `meter:b:{${tag}}:${key}`,
+                `meter:bq:{${tag}}:${key}`,
+            ];
+            await server.clients.redis.hset(legacy[0]!, 'total', '80');
+            await server.clients.redis.set(legacy[1]!, '7');
+
+            await target.incr({ key, pathAndAmountMap: { total: 15 } });
+            await target.flushCycle();
+
+            expect(await server.clients.redis.exists(...legacy)).toBe(0);
+        });
+
         it('maintains the base from what the store returned', async () => {
             await target.incr({ key, pathAndAmountMap: { total: 10 } });
             await target.flushCycle();
@@ -2009,6 +2149,19 @@ describe('MeteringBufferStore', () => {
     describe('flush timer', () => {
         // Its own backend, because this is the one test that needs the flush
         // loop the server installs at boot to be left running.
+        it('runs at the configured interval', async () => {
+            const own = await setupTestServer({
+                meteringBufferFlushMs: 24 * 60 * 60 * 1000,
+            } as IConfig);
+            try {
+                const flush = vi.spyOn(own.stores.meteringBuffer, 'flushCycle');
+                await new Promise((resolve) => setTimeout(resolve, 6_500));
+                expect(flush).not.toHaveBeenCalled();
+            } finally {
+                await own.shutdown();
+            }
+        }, 25_000);
+
         it('writes buffered counters onward on its own', async () => {
             const own = await setupTestServer();
             try {

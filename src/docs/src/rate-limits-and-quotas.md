@@ -9,7 +9,7 @@ Three independent checks can stop a request:
 
 | Check             | What it limits                                                   | Resets                                  | Error                         |
 | ----------------- | ---------------------------------------------------------------- | --------------------------------------- | ----------------------------- |
-| **Usage credit**  | What usage costs (AI, egress, KV, storage operations, workers)   | Monthly, per plan                       | `402` `insufficient_funds`    |
+| **Usage credit**  | What usage costs (AI, requests, egress, KV, storage, workers)    | Monthly, per plan                       | `402` `insufficient_funds`    |
 | **Rate limit**    | How many requests are made in a window                           | Rolling window (10 s, 1 min or 1 h)     | `429` `too_many_requests`     |
 | **Storage quota** | How many bytes are stored                                        | When the user deletes files or upgrades | `413` `storage_limit_reached` |
 
@@ -75,6 +75,7 @@ When the allowance and purchased credits are both spent, calls that cost credit 
 The reserve covers these calls:
 
 - The key-value methods [`get()`](/KV/get/), [`set()`](/KV/set/), [`update()`](/KV/update/), [`add()`](/KV/add/), [`incr()`](/KV/incr/), [`decr()`](/KV/decr/), [`expire()`](/KV/expire/) and [`expireAt()`](/KV/expireAt/), and [`list()`](/KV/list/) when it returns values or a total. While the reserve lasts, [`remove()`](/KV/remove/) resolves to the updated value. The methods [`del()`](/KV/del/), [`remove()`](/KV/remove/), [`flush()`](/KV/flush/) and a keys-only [`list()`](/KV/list/) need no credit at all.
+- [`puter.teams.getAppConfig()`](/Teams/getAppConfig/) and [`puter.teams.setAppConfig()`](/Teams/setAppConfig/). [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/) needs no credit at all.
 - Reading, writing and copying files with [`puter.fs.read()`](/FS/read/), [`puter.fs.write()`](/FS/write/), [`puter.fs.upload()`](/FS/upload/) and [`puter.fs.copy()`](/FS/copy/), signing file URLs, and reading a file through a URL from [`puter.fs.getReadURL()`](/FS/getReadURL/).
 
 Only these calls spend the reserve. Other usage, such as a hosted site's traffic or AI calls, never draws on it.
@@ -82,6 +83,7 @@ Only these calls spend the reserve. Other usage, such as a hosted site's traffic
 The main costs:
 
 - **Egress**: every byte sent to a client, on all responses, not just file downloads. This is the one developers underestimate.
+- **Requests**: a small flat cost per request, whatever its size.
 - **AI**: priced per model. `puter.ai.listModels()` lists the models, and `GET /metering/allCosts` returns the per-model rates.
 - **KV and storage operations**: small per-operation costs. Reads served from cache cost a fraction of uncached reads.
 
@@ -412,6 +414,7 @@ Per minute unless stated:
 | Signed-URL writes | 600/min | Per network |
 | Signed-URL write body | 1 file, 5 GiB per file, 16 fields, 64 KiB per field, 5 GiB + 2 MiB total | Per request |
 | Signed-URL concurrent requests | 60 | Per network |
+| Stored thumbnail | 256 KiB. The file is saved without a larger one | Per file |
 | Thumbnail read URLs | Valid for at least 6 days and 23 hours, refreshed hourly | Per URL |
 | `getReadURL()` (shared with all access-token creation) | 20/hour | |
 | `revokeReadURL()` | 60/min | |
@@ -437,7 +440,7 @@ The Puter desktop makes PDF upload thumbnails locally within these budgets. Goin
 | Intermediate canvas area | 4,194,304 pixels |
 | Image resize budget passed to PDF.js | 16 MiB |
 | Output | First page, at most 128 × 128 pixels, aspect ratio preserved |
-| Thumbnail payload | 2 MiB |
+| Thumbnail payload | 256 KiB |
 | Thumbnail transfer | 5 seconds each |
 
 The Puter desktop makes a PSD or PSB upload thumbnail from the preview image stored in the document, within these budgets. For a document saved without a preview, the desktop scales down the document's merged image, which it can read from RGB and grayscale documents with 8 or 16 bits per channel. A document over a budget, or one with neither image, keeps its file icon.
@@ -574,6 +577,7 @@ These apply to signing in to Puter itself, through the sign-in screen or [`puter
 | ----- | ----- | ----- |
 | Password sign-in requests | 10 per 15 min | Per network |
 | Password sign-in requests | 50 per 15 min | Per IP address |
+| Checks of which sign-in an email address uses | 300 per 15 min | Per IP address |
 | Sign-in requests through a provider (Google, Apple, Microsoft) | 30/min | Per network |
 | Sign-in requests through a provider (Google, Apple, Microsoft) | 120/min | Per IP address |
 | Wrong passwords | 20/hour, 50/day | Per account being signed into |
@@ -730,28 +734,45 @@ A push to three of the user's devices counts three times. A push that didn't rea
 
 ### Teams
 
-Available only where the deployment has teams turned on; elsewhere `puter.teams` rejects with `not_found`.
-
 | Limit                                      | Value |
 | ------------------------------------------ | ----- |
 | Team mutations                             | 60/min, 500/day |
+| Team changes made by apps                  | 30/min, 300/day |
 | Team reads                                 | 600/min |
 | Teams one account may own                  | 1 |
 | Seats per team, free owner                 | 3 |
 | Seats per team, paid owner                 | Set by the owner's plan; 40 if the plan sets none |
 | Member password resets                     | 20/day |
+| Changes from an app that manages members   | 30/min, 300/day, on top of the mutation budget |
+| Activity log downloads                     | 10/min, on top of the read budget |
+| Activity log holds and releases            | 60/min |
+| SIEM export tests                          | 10/min, on top of the mutation budget |
+| SCIM requests                              | 500 per 10 seconds for each key |
+| App config reads                           | 30/min |
+| App config changes                         | 10/min, 100/day |
+| Config one app keeps for a team            | 8 KB |
+| Subteams per team                          | 500 |
+| Subteams of one team an account can be in  | 100 |
 
-The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget.
+The mutation and read budgets are per user, per app, not per team: administering several teams spends one budget. Subteam reads and changes spend them too. The app config budgets are per user across every team and app. Changes an app makes for a user, as described in [Manage members from an app](/Teams/appManagement/), also count against the budget for team changes made by apps, which is per user and shared by every app.
 
-- **Seats.** A seat is a Puter account the team creates and its owner pays for. Over the seat limit, provisioning fails with `seat_limit_reached`; over the team limit, creation fails with `team_limit_reached`. Both errors include the limit in `fields.limit`.
+| App config call              | Cost                       | Charged to |
+| ---------------------------- | -------------------------- | ---------- |
+| A read                       | 50 µ¢ ($0.50 per million)  | The user reading |
+| A save or a delete           | 250 µ¢ ($2.50 per million) | The user saving or deleting |
+
+A read costs the same whether or not it's served from cache. A save that changes nothing is charged too. A refused call isn't charged.
+
+- **Seats.** A seat is a Puter account the team creates and its owner pays for. Over the seat limit, provisioning fails with `seat_limit_reached`; over the team limit, creation fails with `team_limit_reached`. Both errors include the limit in `limit`.
 - **Seat plan.** A seat on a team with no paid tier is on the `org_seat_free` plan, which gets **half** the free allowance and the free rate limits. A seat on a paid team tier gets that tier. A seat beyond the owner's current seat limit is on `org_seat_over_cap`, which has no allowance: only purchased credit can be spent.
 - **Changing the seat limit.** The limit follows the owner's plan, so upgrading raises it immediately. Lowering it disables no one, but a team over the new limit can't add seats, and its newest seats beyond the limit lose their allowance until the team is back under or the owner upgrades. Seats count oldest first, a suspended seat included, and a change reaches seats within about a minute.
-- **Deployment config.** `max_seats_per_team_free` and `max_seats_per_team_paid` set the two seat limits; a plan registered with `teamSeatCap` uses its own instead. `max_seats_per_team` sets one flat limit that overrides all of them. `max_teams_per_user` sets the team limit. These apply to every team on the deployment.
+- **Seat limit.** The limit follows the owner's plan, unless the team has a fixed limit. The current limit is `seats.limit` in `GET /teams/:uid`.
 - **Password resets.** A reset returns a temporary password once, valid for 24 hours. Until the member sets their own password, every request except signing in fails with `password_change_required`.
-- **Required 2FA.** A team can require two-factor authentication for the accounts it created (not for members who joined with their own accounts). Until a seat sets it up, every request except signing in and setting up 2FA fails with `two_factor_required`. The owner needs 2FA to turn this on, and can clear a member's second factor if they lose their device; the reset is logged and the member is emailed.
+- **Required 2FA.** A team can require two-factor authentication for the accounts it created, its admins and its owner (not for other members who joined with their own accounts). Until one of them sets it up, every request except signing in and setting up 2FA fails with `two_factor_required`. The owner, and the admin turning this on, need 2FA first. The owner or an admin can clear a member's second factor if they lose their device; the reset is logged and the member is emailed.
+- **Subteams.** Over the subteam limit, creating one fails with `subteam_limit_reached` and the limit in `fields.limit`. Adding an account that is already in 100 of the team's subteams is refused with the same code: a `409` on the single-account route, and a refused result with `limit` in a batch. While subteams are temporarily unavailable, calls fail with `503` `team_feature_unavailable` and `feature` set to `subteams`. See [Subteams](/Teams/administration/subteams/).
 - **Deleting a team** frees the owner's team slot but not the seats. Its accounts are disabled, not removed, and keep their files and usernames.
 - **Deleting a seat** requires disabling it first (`account_must_be_disabled_first` otherwise). Deletion is permanent, with no restore window: files, username and credentials are all removed. Disabled accounts are never deleted automatically.
-- **No sharing policy.** A team is configured only by its name, its handle, and whether its directory is open to apps. Members share like any other account.
+- **Policies.** A team can turn features off and choose which apps its accounts can open. See [Policies](/Teams/administration/policies/).
 
 ### Events
 

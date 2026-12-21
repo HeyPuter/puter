@@ -1,6 +1,12 @@
 const redirects = {
     '/Introduction': '/',
 
+    // Replaced by the `AppConfig` methods.
+    '/Teams/getAppData': '/Teams/getAppConfig',
+    '/Teams/setAppData': '/Teams/setAppConfig',
+    '/Teams/deleteAppData': '/Teams/deleteAppConfig',
+    '/Teams/administration/groups': '/Teams/administration/subteams',
+
     // `puter.perms` collapsed one-method-per-task into `request(resource,
     // details)`, so these pages went. Every one of them shipped, which is the
     // reason for the redirect: an external link or a bookmark would otherwise

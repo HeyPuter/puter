@@ -161,6 +161,8 @@ describe('ShareService: sharing with a team', () => {
             created_at: '2026-01-01 00:00:00',
             directory_enabled: 0,
             require_2fa: 0,
+            seat_cap: null,
+            apps_manage_enabled: 0,
         };
         teams.set(team.id, team);
         members.set(team.id, new Set(people.map((person) => person.id)));
@@ -222,6 +224,34 @@ describe('ShareService: sharing with a team', () => {
         });
         expect(again.isNew).toBe(false);
         expect(again.uid).toBe(first.uid);
+    });
+
+    it('announces a team share once, its mode change, and its withdrawal', async () => {
+        const { owner, team, file } = await scene();
+        const seen: Array<[string, unknown, unknown]> = [];
+        const note = (
+            key: string,
+            data: { recipient: unknown; mode: unknown },
+        ) => {
+            seen.push([key, data.recipient, data.mode]);
+        };
+        server.clients.event.on('share.granted', note);
+        server.clients.event.on('share.withdrawn', note);
+        try {
+            const recipient = { team: team.uid };
+            for (const mode of ['read', 'read', 'manage'])
+                await share(owner.actor, { uid: file.uuid, recipient, mode });
+            await unshare(owner.actor, { uid: file.uuid, recipient });
+        } finally {
+            server.clients.event.off('share.granted', note);
+            server.clients.event.off('share.withdrawn', note);
+        }
+        const named = { kind: 'team', teamUid: team.uid, name: 'Design' };
+        expect(seen).toEqual([
+            ['share.granted', named, 'read'],
+            ['share.granted', named, 'manage'],
+            ['share.withdrawn', named, 'manage'],
+        ]);
     });
 
     it('refuses a team the sharer is not in, an unknown team, and a doubly named one', async () => {

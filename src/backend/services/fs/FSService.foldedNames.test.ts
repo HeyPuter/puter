@@ -1158,6 +1158,160 @@ describe.each(engines.filter((engine) => !engine.skip))(
             expect(await names(dir)).toEqual(['📁 Work']);
         });
 
+        // Replica reads answer each row in `stale` with the row it replaced,
+        // as a replica does that hasn't caught up; primary reads see the new
+        // one. Plain reads also leave out `unseen` rows, for a lookup that
+        // missed before a hard read found the stale row.
+        const withStaleReplica = async <T>(
+            stale: Map<string, Record<string, unknown>>,
+            run: () => Promise<T>,
+            unseen = new Set<string>(),
+        ): Promise<T> => {
+            const db = server.clients.db as unknown as Record<string, unknown>;
+            const read = db.read as (
+                sql: string,
+                params?: unknown[],
+            ) => Promise<Array<Record<string, unknown>>>;
+            const replica = async (
+                sql: string,
+                params?: unknown[],
+                hide = new Set<string>(),
+            ) =>
+                (await read.call(db, sql, params))
+                    .filter((row) => !hide.has(row.uuid as string))
+                    .map((row) => {
+                    const before = stale.get(row.uuid as string);
+                    if (!before) return row;
+                    const swapped = { ...row };
+                    for (const key of Object.keys(row)) {
+                        if (key in before) swapped[key] = before[key];
+                    }
+                    return swapped;
+                });
+            const patched = {
+                read: (sql: string, params?: unknown[]) =>
+                    replica(sql, params, unseen),
+                replicaRead: (sql: string, params?: unknown[]) =>
+                    replica(sql, params),
+                // SQLite's pread goes through read.
+                pread: (sql: string, params?: unknown[]) =>
+                    read.call(db, sql, params),
+                hasReadReplica: () => true,
+            };
+            const own = Object.keys(patched).filter((key) =>
+                Object.hasOwn(db, key),
+            );
+            const saved = Object.fromEntries(own.map((key) => [key, db[key]]));
+            Object.assign(db, patched);
+            try {
+                return await run();
+            } finally {
+                for (const key of Object.keys(patched)) delete db[key];
+                Object.assign(db, saved);
+            }
+        };
+
+        it('returns the folder a mkdir raced, not one the replica still shows after its removal', async () => {
+            const dir = await freshDir();
+            const removed = await fs.mkdir(userId, { path: `${dir}/Work` });
+            const [removedRow] = (await server.clients.db.pread(
+                'SELECT * FROM fsentries WHERE uuid = ?',
+                [removed.uuid],
+            )) as Array<Record<string, unknown>>;
+            // SQLite hands a removed row's id to the next row, which MySQL never does.
+            await write(`${dir}/later.txt`, 'later');
+            await runWithContext({ actor }, () =>
+                fs.remove(userId, { entry: removed, recursive: true }),
+            );
+            const current = await fs.mkdir(userId, { path: `${dir}/Work` });
+            await server.clients.redis.flushall();
+
+            const made = await withStaleReplica(
+                new Map([[current.uuid, removedRow!]]),
+                () => fs.mkdir(userId, { path: `${dir}/Work` }),
+                new Set([current.uuid]),
+            );
+            expect(made.uuid).toBe(current.uuid);
+        });
+
+        it('replaces an occupant on an overwriting move while the replica still shows the one it replaced', async () => {
+            const dest = await freshDir();
+            const src = await freshDir();
+            const removed = await write(`${dest}/report.txt`, 'removed');
+            // SQLite hands a removed row's id to the next row, which MySQL never does.
+            await write(`${dest}/later.txt`, 'later');
+            const [removedRow] = (await server.clients.db.pread(
+                'SELECT * FROM fsentries WHERE uuid = ?',
+                [removed.uuid],
+            )) as Array<Record<string, unknown>>;
+            await runWithContext({ actor }, () =>
+                fs.remove(userId, { entry: removed }),
+            );
+            const occupant = await write(`${dest}/report.txt`, 'occupant');
+            const moving = await write(`${src}/REPORT.txt`, 'moving');
+            const destination = (await at(dest))!;
+            await server.clients.redis.flushall();
+
+            const moved = await withStaleReplica(
+                new Map([[occupant.uuid, removedRow!]]),
+                () =>
+                    runWithContext({ actor }, () =>
+                        fs.move(userId, {
+                            source: moving,
+                            destinationParent: destination,
+                            overwrite: true,
+                        }),
+                    ),
+            );
+            expect(moved.uuid).toBe(moving.uuid);
+            expect(await names(dest)).toEqual(['REPORT.txt', 'later.txt']);
+            expect(await readBack((await at(`${dest}/REPORT.txt`))!)).toBe(
+                'moving',
+            );
+        });
+
+        it.each(['move', 'copy'] as const)(
+            'keeps an entry renamed away from the name an overwriting %s takes, while the replica still shows it there',
+            async (op) => {
+                const dest = await freshDir();
+                const src = await freshDir();
+                const renamed = await write(`${dest}/report.txt`, 'kept');
+                const [staleRow] = (await server.clients.db.pread(
+                    'SELECT * FROM fsentries WHERE uuid = ?',
+                    [renamed.uuid],
+                )) as Array<Record<string, unknown>>;
+                await runWithContext({ actor }, () =>
+                    fs.rename(userId, renamed, 'archive.txt'),
+                );
+                const occupant = await write(`${dest}/report.txt`, 'occupant');
+                const incoming = await write(`${src}/report.txt`, 'incoming');
+                const destination = (await at(dest))!;
+                await server.clients.redis.flushall();
+
+                await withStaleReplica(
+                    new Map([[occupant.uuid, staleRow!]]),
+                    () =>
+                        runWithContext({ actor }, () =>
+                            fs[op](userId, {
+                                source: incoming,
+                                destinationParent: destination,
+                                overwrite: true,
+                            }),
+                        ),
+                );
+                expect(await names(dest)).toEqual([
+                    'archive.txt',
+                    'report.txt',
+                ]);
+                expect(
+                    await readBack((await at(`${dest}/archive.txt`))!),
+                ).toBe('kept');
+                expect(
+                    await readBack((await at(`${dest}/report.txt`))!),
+                ).toBe('incoming');
+            },
+        );
+
         it('treats a folder only the collation matches as missing, not as holding the name', async () => {
             const dir = await freshDir();
             const file = await write(`${dir}/😀dir/file.txt`, 'original', {

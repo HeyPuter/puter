@@ -231,7 +231,7 @@ export class AppDriver extends PuterDriver {
         const customSite = await this.#customSiteForIndexUrl(fields.index_url);
         await this.#ensurePuterSiteSubdomainIsOwned(
             fields.index_url,
-            actor.user,
+            actor,
             customSite,
         );
         const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
@@ -305,7 +305,9 @@ export class AppDriver extends PuterDriver {
         return this.#toClient(app, actor);
     }
 
-    async read({ uid, id, params = {}, ...rest } = {}) {
+    async read({ uid, id, params: rawParams, ...rest } = {}) {
+        // Clients may send a null `params`, which a default wouldn't cover.
+        const params = rawParams ?? {};
         const actor = requireContextActor();
         const app =
             !uid && id?.url !== undefined
@@ -350,7 +352,7 @@ export class AppDriver extends PuterDriver {
      * reachable only by name or uid, through `read` and `/query/app`.
      */
     async select(args = {}) {
-        const { params = {} } = args;
+        const params = args.params ?? {};
         const actor = requireContextActor();
         this.#requireUserOrAppActor(actor);
 
@@ -454,7 +456,7 @@ export class AppDriver extends PuterDriver {
             );
             await this.#ensurePuterSiteSubdomainIsOwned(
                 fields.index_url,
-                actor.user,
+                actor,
                 customSite,
             );
             const joinedApp = await this.#maybeJoinOwnedHostedIndexUrlApp({
@@ -610,17 +612,15 @@ export class AppDriver extends PuterDriver {
     async #validateInput(object, { isCreate, existing }) {
         const out = {};
 
+        // `name`, `title` and `index_url` can be left out of an update, but
+        // never cleared: a null one is refused like a missing one on create.
         if (isCreate || object.name !== undefined) {
             out.name = validateString(object.name, {
                 key: 'name',
                 maxLen: APP_NAME_MAX_LEN,
                 regex: APP_NAME_REGEX,
-                required: isCreate,
             });
-            if (
-                out.name !== existing?.name &&
-                isReservedAppName(out.name ?? '')
-            ) {
+            if (out.name !== existing?.name && isReservedAppName(out.name)) {
                 throw new HttpError(400, '`name` is reserved', {
                     legacyCode: 'bad_request',
                 });
@@ -630,7 +630,6 @@ export class AppDriver extends PuterDriver {
             out.title = validateString(object.title, {
                 key: 'title',
                 maxLen: APP_TITLE_MAX_LEN,
-                required: isCreate,
             });
         }
         if (object.description !== undefined) {
@@ -645,7 +644,6 @@ export class AppDriver extends PuterDriver {
             out.index_url = validateUrl(object.index_url, {
                 key: 'index_url',
                 maxLen: 3000,
-                required: isCreate,
                 protocols: WEB_AND_EXTENSION_PROTOCOLS,
             });
             if (out.index_url) {
@@ -1087,7 +1085,13 @@ export class AppDriver extends PuterDriver {
             : Promise.resolve(null);
     }
 
-    async #ensurePuterSiteSubdomainIsOwned(indexUrl, user, customSite) {
+    /**
+     * The site behind `indexUrl` must belong to the caller. An app may use only
+     * the sites it created, unless the user let it manage all of theirs: the
+     * same bound SubdomainDriver puts on changing one.
+     */
+    async #ensurePuterSiteSubdomainIsOwned(indexUrl, actor, customSite) {
+        const user = actor.user;
         if (!user) return;
         const subdomain =
             customSite?.subdomain ??
@@ -1116,6 +1120,22 @@ export class AppDriver extends PuterDriver {
                         ? { hostname: customSite.host }
                         : { subdomain },
                 },
+            );
+        }
+        if (
+            !actorOwnsRow(actor, {
+                ownerUserId: row.user_id,
+                appOwnerId: row.app_owner,
+            }) &&
+            !(await this.permService.check(
+                actor,
+                `subdomains-of-user:${user.uuid}:write`,
+            ))
+        ) {
+            throw new HttpError(
+                403,
+                'This app needs write access to your websites to use this site',
+                { legacyCode: 'forbidden' },
             );
         }
     }

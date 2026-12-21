@@ -28,6 +28,7 @@
  *     | 'backgroundEvents'
  *     | 'pushNotifications'
  *     | 'kvShare'
+ *     | 'teamMembers'
  *     | 'permission'} PermsResource
  */
 
@@ -80,6 +81,17 @@
  */
 
 /**
+ * Details for `'teamMembers'`: let this app act as the user in one team, reading
+ * its member list and managing its members. Only the team's owner or an admin
+ * is asked.
+ *
+ * @typedef {Object} PermsTeamMembersRequest
+ * @property {string} [team] - The team's uid. Leave it out to let the user pick
+ *   one of the teams they own or administer; `request` then resolves to the
+ *   picked team's uid. `check` needs it.
+ */
+
+/**
  * Details for `'appData'` — another app's key-value namespace and AppData files.
  *
  * @typedef {Object} PermsAppDataRequest
@@ -110,7 +122,7 @@
  *
  * @deprecated Use the resource the string names: `'fs'`, `'email'`, `'apps'`,
  *   `'subdomains'`, `'appData'`, `'appRootDir'`, `'backgroundEvents'`,
- *   `'pushNotifications'`, or `'kvShare'`.
+ *   `'pushNotifications'`, `'kvShare'`, or `'teamMembers'`.
  *
  * @typedef {Object} PermsPermissionRequest
  * @property {string} [permission] - One permission string.
@@ -128,6 +140,7 @@
  *     | PermsFsRequest
  *     | PermsFolderRequest
  *     | PermsKvShareRequest
+ *     | PermsTeamMembersRequest
  *     | PermsAppDataRequest
  *     | PermsAppRootDirRequest
  *     | PermsPermissionRequest} PermsRequestDetails
@@ -141,6 +154,7 @@
  *     | ({ resource: 'fs' } & PermsFsRequest)
  *     | ({ resource: 'folder' } & PermsFolderRequest)
  *     | ({ resource: 'kvShare' } & PermsKvShareRequest)
+ *     | ({ resource: 'teamMembers' } & PermsTeamMembersRequest)
  *     | ({ resource: 'apps' | 'subdomains' } & PermsAccessRequest)
  *     | ({ resource: 'appData' } & PermsAppDataRequest)
  *     | ({ resource: 'appRootDir' } & PermsAppRootDirRequest)

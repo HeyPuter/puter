@@ -19,8 +19,14 @@
 
 import { onTestFinished } from 'vitest';
 
+import type { EventClient } from '../clients/event/EventClient.js';
+import type { EventMap } from '../clients/event/types.js';
+
+import { TEAM_FEATURE_NAMES } from '../core/teamFeatures.js';
 import type {
     OrgSeatRow,
+    TeamPolicy,
+    TeamRole,
     TeamServiceContract,
     TeamStoreContract,
 } from '../core/teams.js';
@@ -35,17 +41,27 @@ export interface SeatStubOptions {
     require2fa?: boolean;
     teamUid?: string;
     teamName?: string | null;
-    /** What `releaseUnconfirmedSeatEmail` reports back. */
-    released?: boolean;
-    /** Called with the id the signup path asked to release. */
-    onRelease?: (userId: number) => void;
+    /** What the team lets the seats do, if it limits them at all. */
+    policy?: Partial<TeamPolicy>;
+    /** Whether another account is in the team too. */
+    members?: number[];
+    role?: TeamRole;
+    ownerUserId?: number;
+    /**
+     * What the stub answers `email.holder` with for its seats: `release` by
+     * default, as Teams does for a seat's unconfirmed address.
+     */
+    addressAnswer?: 'held' | 'release';
 }
 
 interface Registries {
-    stores: Record<string, unknown> & {
-        user?: { clearUnconfirmedEmail?: (id: number) => Promise<boolean> };
-    };
+    stores: Record<string, unknown>;
     services: Record<string, unknown>;
+    /**
+     * Absent in unit tests that pass bare stores; no address is asked about
+     * there.
+     */
+    clients?: { event: EventClient };
 }
 
 /** Installs the stub for `seatUserIds`; call the result to put it back. */
@@ -67,14 +83,20 @@ export const installSeatStub = (
                   username: `seat-${userId}`,
                   team_uid: opts.teamUid ?? 'team-stub',
                   team_name: opts.teamName ?? 'Acme',
-                  owner_user_id: 0,
+                  owner_user_id: opts.ownerUserId ?? 0,
                   require_2fa: opts.require2fa ? 1 : 0,
+                  role: opts.role ?? null,
               } as OrgSeatRow)
             : null;
 
     const storeStub: TeamStoreContract = {
+        standingOf: async (userId: number) => ({
+            seat: seatFor(userId),
+            requires2fa: opts.require2fa === true && seats.has(userId),
+        }),
         getOrgSeat: async (userId: number) => seatFor(userId),
-        isMember: async () => false,
+        isMember: async (_teamUid, userId) =>
+            (opts.members ?? []).includes(userId),
         getByUid: async () => null,
         getByHandle: async () => null,
         getByIdIncludingDeleted: async () => null,
@@ -92,20 +114,27 @@ export const installSeatStub = (
         emitSeatDeleted: () => undefined,
         forgetSeat: async () => undefined,
         recordPasswordSelfChange: async () => undefined,
-        releaseUnconfirmedSeatEmail: async (userId: number) => {
-            opts.onRelease?.(userId);
-            if (!seats.has(userId)) return false;
-            if (opts.released === false) return false;
-            seats.delete(userId);
-            // The real one clears the address; callers observe that, not the
-            // boolean.
-            return (
-                (await server.stores.user?.clearUnconfirmedEmail?.(userId)) ??
-                true
-            );
-        },
     };
     server.services.team = serviceStub;
+    const answerHolder = (_key: string, data: EventMap['email.holder']) => {
+        if (seats.has(data.userId) && data.answer !== 'held')
+            data.answer = opts.addressAnswer ?? 'release';
+    };
+    server.clients?.event.on('email.holder', answerHolder);
+    const previousPolicies = server.stores.teamPolicies;
+    if (opts.policy) {
+        // Read each time: a test may change the policy it passed.
+        const effectiveFor = async () => ({
+            ...Object.fromEntries(
+                TEAM_FEATURE_NAMES.map((name) => [name, true]),
+            ),
+            sharing: 'on',
+            publicLinks: true,
+            apps: { mode: 'all', uids: [] as string[] },
+            ...opts.policy,
+        });
+        server.stores.teamPolicies = { enabled: true, effectiveFor };
+    }
 
     // Deleted rather than set undefined: shutdown walks the registry values.
     const restore = () => {
@@ -113,6 +142,9 @@ export const installSeatStub = (
         else server.stores.team = previousStore;
         if (previousService === undefined) delete server.services.team;
         else server.services.team = previousService;
+        if (previousPolicies === undefined) delete server.stores.teamPolicies;
+        else server.stores.teamPolicies = previousPolicies;
+        server.clients?.event.off('email.holder', answerHolder);
     };
     // Put back when the test ends, so a caller need not unwind it.
     onTestFinished(restore);

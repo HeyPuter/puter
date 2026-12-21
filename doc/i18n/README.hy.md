@@ -31,7 +31,7 @@ Puter-ի նպատակն է մեկ տանիքի տակ տալ ձեզ այն ամ�
 
 ### Մշակողների համար
 
-Puter-ը տրամադրում է այն ամենը, ինչ պետք է վեբ հավելվածներ և խաղեր ստեղծելու և հրապարակելու համար։ [Արհեստական բանականությունից](https://developer.puter.com/ai/) և [ամպային պահոցից](https://developer.puter.com/object-storage/) մինչև [տվյալների բազա](https://developer.puter.com/key-value-database/) և [Serverless Workers](https://developer.puter.com/serverless-workers/)՝ Puter-ն ամեն ինչ ունի։ Puter-ն օգնում է նաև օգտատերեր գտնել։ Երբ ձեր հավելվածը պատրաստ է, կարող եք հրապարակել այն մեր [App Store](https://apps.puter.com/)-ում՝ օգտատերերին հասնելու և եկամուտ ստանալու համար։
+Puter-ը տրամադրում է այն ամենը, ինչ պետք է վեբ հավելվածներ և խաղեր ստեղծելու և հրապարակելու համար։ [Արհեստական բանականությունից](https://developer.puter.com/ai/) և [ամպային պահոցից](https://developer.puter.com/object-storage/) մինչև [տվյալների բազա](https://developer.puter.com/key-value-database/) և [Serverless Workers](https://developer.puter.com/serverless-workers/)՝ Puter-ն ամեն ինչ ունի։
 
 <br/>
 

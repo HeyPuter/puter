@@ -21,16 +21,22 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runWithContext } from '../../core/context.js';
+import { v4 as uuidv4 } from 'uuid';
+import type { EventMap } from '../../clients/event/types.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
 import { cleanEmail } from '../../util/email.js';
 import { generate_identifier } from '../../util/identifier.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import {
     OIDCService as OIDCServiceClass,
+    SIGN_IN_UNAVAILABLE,
     type OIDCService,
 } from './OIDCService.js';
 import { signRevalidation } from '../../core/http/middleware/userProtected.js';
+import { HttpError } from '../../core/http/HttpError.js';
+import { resolutionErrorCode } from '../../controllers/auth/ssoRedirects.js';
 
 const TEST_ORIGIN = 'http://test.local';
 const MS_CLIENT_ID = 'ms-client';
@@ -210,6 +216,7 @@ describe('OIDCService.getUserInfo (microsoft)', () => {
             sub: 'ms-sub-1',
             email: 'someone@outlook.com',
             email_verified: true,
+            tid: MSA_TENANT,
         });
         expect(fetchedUrls).not.toContain(MS_USERINFO);
     });
@@ -485,14 +492,33 @@ describe('OIDCService.linkProviderToUser', () => {
         expect(result.error).toMatch(/verify/i);
     });
 
-    it('links when the provider attests email_verified: true', async () => {
+    it('links when the provider attests email_verified: true for the account address', async () => {
         const userId = await makeConfirmedUser();
+        const { email } = (await server.stores.user.getById(userId, {
+            force: true,
+        }))!;
         const result = await oidc().linkProviderToUser(userId, 'custom-idp', {
             sub: `legit-${crypto.randomBytes(4).toString('hex')}`,
-            email: 'anything@corp.example',
+            email: email!.toUpperCase(),
             email_verified: true,
         });
         expect(result.success).toBe(true);
+    });
+
+    it('links nothing once the account has another address', async () => {
+        const userId = await makeConfirmedUser();
+        const sub = `moved-${crypto.randomBytes(4).toString('hex')}`;
+        const result = await oidc().linkProviderToUser(userId, 'custom-idp', {
+            sub,
+            email: 'someone-else@corp.example',
+            email_verified: true,
+        });
+        expect(result.success).toBe(false);
+        expect(
+            await server.stores.oidc.getByProviderSub('custom-idp', sub, {
+                primary: true,
+            }),
+        ).toBeNull();
     });
 });
 
@@ -895,7 +921,9 @@ describe('OIDCService — state tokens', () => {
 
     it('does not accept a revalidation token as a state', () => {
         expect(
-            oidc().verifyState(signRevalidation(server.services.token, 'user-uuid-1')),
+            oidc().verifyState(
+                signRevalidation(server.services.token, 'user-uuid-1'),
+            ),
         ).toBeNull();
     });
 });
@@ -1138,6 +1166,370 @@ describe('OIDCService — user lookup', () => {
         );
 
         expect(await oidc().findUserByEmail('nobody@example.com')).toBeNull();
+    });
+});
+
+describe('OIDCService.resolveOrCreateUser — account listeners', () => {
+    type AccountEvent = EventMap['oidc.account.validate'];
+
+    const makeUser = async (confirmed = true) => {
+        const username = `oah-${Math.random().toString(36).slice(2, 10)}`;
+        return server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: 'hash',
+            email: `${username}@example.com`,
+            clean_email: `${username}@example.com`,
+            email_confirmed: confirmed,
+        } as never);
+    };
+    const withListener = async <T>(
+        listener: (event: AccountEvent) => void | Promise<void>,
+        run: () => Promise<T>,
+    ): Promise<T> => {
+        const fn = (_key: string, event: unknown) =>
+            listener(event as AccountEvent);
+        server.clients.event.on('oidc.account.validate', fn);
+        try {
+            return await run();
+        } finally {
+            server.clients.event.off('oidc.account.validate', fn);
+        }
+    };
+
+    it('refuses an identity before it is linked, with the listener code', async () => {
+        const user = await makeUser();
+        const result = await withListener(
+            (event) => {
+                event.allow = false;
+                event.message = 'no';
+                event.code = 'organization_account_required';
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub: `refused-${user.uuid}`,
+                    email: user.email,
+                    email_verified: true,
+                }),
+        );
+        expect(result).toEqual({
+            error: 'no',
+            code: 'organization_account_required',
+        });
+        expect(await server.stores.oidc.listByUserId(user.id)).toHaveLength(0);
+    });
+
+    it('hands the listener the claims and the linked account without credentials', async () => {
+        const user = await makeUser();
+        const sub = `linked-${user.uuid}`;
+        await server.stores.oidc.link(user.id, 'google', sub, null);
+        let seen: AccountEvent | undefined;
+        const result = await withListener(
+            (event) => {
+                seen = { ...event };
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub,
+                    email: 'work@corp.example',
+                    email_verified: true,
+                    hd: 'corp.example',
+                }),
+        );
+        expect(result).toMatchObject({ user: { id: user.id } });
+        expect(seen).toMatchObject({
+            provider: 'google',
+            sub,
+            email: 'work@corp.example',
+            email_verified: true,
+            claims: { hd: 'corp.example' },
+            user: { id: user.id, uuid: user.uuid },
+        });
+        expect(seen!.user).not.toHaveProperty('password');
+    });
+
+    it('links an account the listener made ready', async () => {
+        const user = await makeUser(false);
+        const result = await withListener(
+            async (event) => {
+                await server.stores.user.update(user.id, {
+                    email_confirmed: 1,
+                });
+                event.accounts_changed = true;
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub: `ready-${user.uuid}`,
+                    email: user.email,
+                    email_verified: true,
+                }),
+        );
+        expect(result).toMatchObject({ user: { id: user.id } });
+    });
+
+    it('ignores what a listener that throws had set', async () => {
+        const user = await makeUser();
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const result = await withListener(
+                (event) => {
+                    event.allow = false;
+                    throw new Error('listener down');
+                },
+                () =>
+                    oidc().resolveOrCreateUser('google', {
+                        sub: `throws-${user.uuid}`,
+                        email: user.email,
+                        email_verified: true,
+                    }),
+            );
+            expect(result).toMatchObject({ user: { id: user.id } });
+        } finally {
+            error.mockRestore();
+        }
+    });
+});
+
+describe('OIDCService.resolveOrCreateUser — holder checks', () => {
+    it('answers a holder check that could not run with a code to try again', async () => {
+        const username = `oh-${Math.random().toString(36).slice(2, 10)}`;
+        const email = `${username}@example.com`;
+        await server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: 'hash',
+            email,
+            clean_email: email,
+        } as never);
+        const holders = vi
+            .spyOn(server.services.signup, 'emailHolders')
+            .mockRejectedValue(
+                new HttpError(503, 'Try again', {
+                    legacyCode: 'service_unavailable',
+                }),
+            );
+        try {
+            const result = await oidc().resolveOrCreateUser('google', {
+                sub: `holder-${username}`,
+                email,
+                email_verified: true,
+            });
+            expect(result).toMatchObject({ code: SIGN_IN_UNAVAILABLE });
+            expect(resolutionErrorCode(SIGN_IN_UNAVAILABLE)).toBe(
+                SIGN_IN_UNAVAILABLE,
+            );
+        } finally {
+            holders.mockRestore();
+        }
+    });
+});
+
+describe('OIDCStore.linkWhileAddress on an identity linked already', () => {
+    const rand = () => Math.random().toString(36).slice(2, 10);
+    const confirmedUser = async () => {
+        const username = `lw-${rand()}`;
+        const email = `${username}@example.com`;
+        const user = await server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: null,
+            email,
+            clean_email: email,
+            email_confirmed: true,
+        } as never);
+        return { id: user.id, email };
+    };
+    const linkOf = (sub: string) =>
+        server.stores.oidc.getByProviderSub('google', sub, { primary: true });
+
+    it('answers true for the same account still at the address', async () => {
+        const { id, email } = await confirmedUser();
+        const sub = `same-${rand()}`;
+        await server.stores.oidc.link(id, 'google', sub, null);
+        expect(
+            await server.stores.oidc.linkWhileAddress(
+                id,
+                'google',
+                sub,
+                email,
+            ),
+        ).toBe(true);
+    });
+
+    it('answers false when the account moved off the address after the insert failed', async () => {
+        const { id, email } = await confirmedUser();
+        const sub = `moved-${rand()}`;
+        await server.stores.oidc.link(id, 'google', sub, null);
+        const read = server.stores.oidc.getLinkHoldingAddress.bind(
+            server.stores.oidc,
+        );
+        vi.spyOn(server.stores.oidc, 'getLinkHoldingAddress').mockImplementationOnce(
+            async (...args) => {
+                const elsewhere = `elsewhere-${rand()}@example.com`;
+                await server.stores.user.update(id, {
+                    email: elsewhere,
+                    clean_email: elsewhere,
+                });
+                return read(...args);
+            },
+        );
+        try {
+            expect(
+                await server.stores.oidc.linkWhileAddress(
+                    id,
+                    'google',
+                    sub,
+                    email,
+                ),
+            ).toBe(false);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('relinks nothing an address change removed after the insert failed', async () => {
+        const { id, email } = await confirmedUser();
+        const sub = `gone-${rand()}`;
+        await server.stores.oidc.link(id, 'google', sub, null);
+        const read = server.stores.oidc.getLinkHoldingAddress.bind(
+            server.stores.oidc,
+        );
+        vi.spyOn(server.stores.oidc, 'getLinkHoldingAddress').mockImplementationOnce(
+            async (...args) => {
+                // As a directory's change of address does.
+                await server.stores.oidc.unlinkAllByUserId(id);
+                const elsewhere = `elsewhere-${rand()}@example.com`;
+                await server.stores.user.update(id, {
+                    email: elsewhere,
+                    clean_email: elsewhere,
+                });
+                return read(...args);
+            },
+        );
+        try {
+            expect(
+                await server.stores.oidc.linkWhileAddress(
+                    id,
+                    'google',
+                    sub,
+                    email,
+                ),
+            ).toBe(false);
+        } finally {
+            vi.restoreAllMocks();
+        }
+        expect(await linkOf(sub)).toBeNull();
+    });
+
+    it("refuses another account's identity", async () => {
+        const owner = await confirmedUser();
+        const other = await confirmedUser();
+        const sub = `theirs-${rand()}`;
+        await server.stores.oidc.link(owner.id, 'google', sub, null);
+        await expect(
+            server.stores.oidc.linkWhileAddress(
+                other.id,
+                'google',
+                sub,
+                other.email,
+            ),
+        ).rejects.toMatchObject({ statusCode: 409 });
+    });
+});
+
+describe('OIDCService.resolveOrCreateUser — linked seats', () => {
+    const rand = () => Math.random().toString(36).slice(2, 10);
+    /** A confirmed account linked to `sub`, at `email`. */
+    const linkedAccount = async () => {
+        const username = `ls-${rand()}`;
+        const email = `${username}@example.com`;
+        const user = await server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: null,
+            email,
+            clean_email: email,
+            email_confirmed: true,
+        } as never);
+        const sub = `seat-${rand()}`;
+        await server.stores.oidc.link(user.id, 'google', sub, null);
+        return { id: user.id, email, sub };
+    };
+    /** What a replica that hasn't seen the unlink still answers. */
+    const staleReplica = (userId: number) => {
+        const read = server.stores.oidc.getByProviderSub.bind(
+            server.stores.oidc,
+        );
+        return vi
+            .spyOn(server.stores.oidc, 'getByProviderSub')
+            .mockImplementation(async (provider, sub, opts) =>
+                opts?.primary
+                    ? read(provider, sub, opts)
+                    : { user_id: userId, provider, provider_sub: sub },
+            );
+    };
+    const signIn = (sub: string, email: string) =>
+        runWithContext(
+            { req: { headers: {}, body: {}, ip: '127.0.0.1' } as never },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub,
+                    email,
+                    email_verified: true,
+                }),
+        );
+
+    it.each([
+        ['the link is gone', true],
+        ['the link is still there', false],
+    ])(
+        'does not sign a seat in on its old address when %s',
+        async (_name, unlinked) => {
+            const seat = await linkedAccount();
+            const restore = installSeatStub(server as never, [seat.id]);
+            const moved = `moved-${rand()}@example.com`;
+            await server.stores.user.update(seat.id, {
+                email: moved,
+                clean_email: moved,
+            });
+            if (unlinked) await server.stores.oidc.unlinkAllByUserId(seat.id);
+            staleReplica(seat.id);
+            try {
+                const result = await signIn(seat.sub, seat.email);
+                expect(
+                    'user' in result ? result.user.id : null,
+                ).not.toBe(seat.id);
+            } finally {
+                vi.restoreAllMocks();
+                restore();
+            }
+        },
+    );
+
+    it('signs a seat in on its link and address, read from the primary', async () => {
+        const seat = await linkedAccount();
+        const restore = installSeatStub(server as never, [seat.id]);
+        const primary = vi.spyOn(server.stores.oidc, 'getLinkHoldingAddress');
+        try {
+            const result = await signIn(seat.sub, seat.email);
+            expect(result).toMatchObject({ user: { id: seat.id } });
+            expect(primary).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.restoreAllMocks();
+            restore();
+        }
+    });
+
+    it("keeps the replica's answer for an account that is no seat", async () => {
+        const account = await linkedAccount();
+        const primary = vi.spyOn(server.stores.oidc, 'getLinkHoldingAddress');
+        try {
+            const result = await signIn(account.sub, account.email);
+            expect(result).toMatchObject({ user: { id: account.id } });
+            expect(primary).not.toHaveBeenCalled();
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });
 

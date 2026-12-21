@@ -30,6 +30,7 @@ import { HttpError } from '../../core/http/HttpError.js';
 import type { UserRow, UserStore } from '../../stores/user/UserStore.js';
 import type { IConfig } from '../../types.js';
 import { sessionCookieFlags } from '../../util/cookieFlags.js';
+import { credentialFingerprint } from '../../util/credentials.js';
 import {
     isCardOnFileStep,
     isPhoneOnFileStep,
@@ -73,9 +74,23 @@ export async function startWebSession(
         config: IConfig;
         auth: AuthService;
         signIn: SignInService;
-        user: Pick<UserStore, 'getById'>;
+        user: Pick<UserStore, 'getById' | 'passwordFromPrimary'>;
     } & KnownDeviceDeps,
     method: SignInInput['method'],
+    {
+        oidcProvider = null,
+        standing,
+        passwordFingerprint,
+        beforeKeep,
+    }: Pick<SignInInput, 'oidcProvider' | 'standing'> & {
+        /** The password hash the sign-in verified, by `credentialFingerprint`. */
+        passwordFingerprint?: string;
+        /**
+         * Runs once the new session passed every check, before its cookie is
+         * set. A throw revokes the session.
+         */
+        beforeKeep?: () => Promise<void>;
+    } = {},
 ): Promise<SignInResult> {
     // A temporary account has no credential to guard or address to notify.
     // A cross-site POST (a provider's form_post callback) can't carry the
@@ -93,6 +108,8 @@ export async function startWebSession(
         req,
         user,
         method,
+        oidcProvider,
+        standing,
         device,
         openSession: async (sessionUser) => {
             const owesProof = owesProofOnFile(sessionUser);
@@ -124,15 +141,54 @@ export async function startWebSession(
             }
             // The proof signs every other session out. One that lands while
             // this sign-in runs would miss this session, so a sign-in that
-            // finds the gate gone isn't kept, and gets no session cookie.
-            if (owesProof) {
-                const fresh = await deps.user.getById(user.id, { force: true });
-                if (!fresh || !owesProofOnFile(fresh)) {
+            // finds the gate gone isn't kept, and gets no session cookie. A
+            // password replaced or removed while it was checked counts the same.
+            if (owesProof || passwordFingerprint !== undefined) {
+                let fresh: UserRow | null = null;
+                let password: string | null;
+                try {
+                    fresh = owesProof
+                        ? await deps.user.getById(user.id, { force: true })
+                        : null;
+                    password = owesProof
+                        ? (fresh?.password ?? null)
+                        : await deps.user.passwordFromPrimary(user.id);
+                } catch (e) {
+                    // Unchecked, so not kept.
+                    try {
+                        await deps.auth.revokeSession(String(session.uuid));
+                    } catch (revokeError) {
+                        console.warn(
+                            '[auth] unchecked session not revoked:',
+                            revokeError,
+                        );
+                    }
+                    throw e;
+                }
+                if (
+                    passwordFingerprint !== undefined &&
+                    (!password ||
+                        credentialFingerprint(password) !== passwordFingerprint)
+                ) {
+                    await deps.auth.revokeSession(String(session.uuid));
+                    throw new HttpError(401, 'Incorrect password.', {
+                        legacyCode: 'password_mismatch',
+                    });
+                }
+                if (owesProof && (!fresh || !owesProofOnFile(fresh))) {
                     await deps.auth.revokeSession(String(session.uuid));
                     throw new HttpError(409, 'Please sign in again.', {
                         legacyCode: 'conflict',
                         code: 'signin_retry',
                     });
+                }
+            }
+            if (beforeKeep) {
+                try {
+                    await beforeKeep();
+                } catch (e) {
+                    await deps.auth.revokeSession(String(session.uuid));
+                    throw e;
                 }
             }
             res.cookie(deps.config.cookie_name ?? 'puter_token', token, {

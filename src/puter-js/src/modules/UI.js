@@ -7,7 +7,7 @@ import { hasUserActivation } from '../lib/auth-popup.js';
 import { appIDOf } from '../lib/upgradePrompt.js';
 import { topUpUrl, upgradeUrl } from './UsageLimitDialog.js';
 import { checkPermissions } from './perms/lib/holds.js';
-import { PUSH_NOTIFICATIONS_PERMISSION } from './perms/lib/permissionStrings.js';
+import { PUSH_NOTIFICATIONS_PERMISSION, TEAM_MEMBERS_PICK_PERMISSION } from './perms/lib/permissionStrings.js';
 
 
 /**
@@ -2310,6 +2310,8 @@ export class UIModule extends EventListener {
         }
         // A desktop that says so answers push itself: it tells a website's own grant apart.
         if ( this.desktopAnswersPush_() && requested.includes(PUSH_NOTIFICATIONS_PERMISSION) ) return false;
+        // Only the prompt knows which team the user will pick.
+        if ( requested.includes(TEAM_MEMBERS_PICK_PERMISSION) ) return false;
         let expiry;
         try {
             const held = await Promise.race([
@@ -2352,6 +2354,18 @@ export class UIModule extends EventListener {
      *   `puter.perms.request('fs', { path, access })`.
      */
     async requestPermission (options) {
+        return (await this.requestPermissionGrant_(options)) !== null;
+    }
+
+    /**
+     * Backs `requestPermission` and `puter.perms.request()`: the permissions
+     * granted, with the team the user picked in place of the pick placeholder,
+     * or null when denied.
+     * @internal
+     * @param {{ permission?: string, permissions?: string[], create?: boolean | 'dir' | 'file' }} options
+     * @returns {Promise<string[] | null>}
+     */
+    async requestPermissionGrant_ (options) {
         const create = options?.create;
         if ( create !== undefined
             && create !== true && create !== false
@@ -2361,14 +2375,26 @@ export class UIModule extends EventListener {
 
         // Only where a prompt would be raised. Elsewhere this answers false
         // without asking anyone, and a check must not turn that into a grant.
+        const requested = Array.isArray(options?.permissions)
+            ? options.permissions
+            : [options?.permission];
+        // A desktop that picked for the user says what it granted; an older
+        // one granted exactly what was asked.
+        const grantedList = (granted) =>
+            Array.isArray(granted)
+            && granted.length > 0
+            && granted.every(p => typeof p === 'string' && p !== '')
+                ? granted
+                : requested;
+
         if ( ( this.env === 'app' || this.env === 'web' )
             && await this.#alreadyHeld(options) ) {
-            return true;
+            return requested;
         }
 
         if ( this.env === 'app' ) {
             const result = await this.#postMessageAsync('requestPermission', { options });
-            return result.granted === true;
+            return result.granted === true ? grantedList(result.permissions) : null;
         }
 
         // The popup flow is for third-party websites only. In every other
@@ -2378,23 +2404,20 @@ export class UIModule extends EventListener {
         // permission to Puter's own origin. Those callers keep the previous
         // behavior of resolving false.
         if ( this.env !== 'web' ) {
-            return false;
+            return null;
         }
         if ( ! globalThis.open || ! globalThis.document ) {
-            return false;
+            return null;
         }
         // The popup carries the request in its URL, so cap the list: a link is
         // attacker-supplied, and an unbounded one could stack an unreadable
         // consent prompt in front of the user (and overflow the URL).
-        const requested = Array.isArray(options?.permissions)
-            ? options.permissions
-            : [options?.permission];
         if (
             requested.length === 0 ||
             requested.length > MAX_REQUESTED_PERMISSIONS ||
             requested.some(p => typeof p !== 'string' || p === '')
         ) {
-            return false;
+            return null;
         }
 
         // How long to wait, after the popup is observed closed, for a
@@ -2414,7 +2437,7 @@ export class UIModule extends EventListener {
         try {
             gui_origin = new URL(puter.defaultGUIOrigin).origin;
         } catch (e) {
-            return false;
+            return null;
         }
 
         return new Promise((resolve) => {
@@ -2465,11 +2488,11 @@ export class UIModule extends EventListener {
                 consentDialog = null;
             };
 
-            const settle = (granted) => {
+            const settle = (granted, permissions) => {
                 if ( settled ) return;
                 settled = true;
                 cleanup();
-                resolve(granted);
+                resolve(granted ? grantedList(permissions) : null);
             };
 
             const messageHandler = (e) => {
@@ -2488,7 +2511,7 @@ export class UIModule extends EventListener {
                     return;
                 }
                 if ( e.data?.msg !== 'permissionGranted' ) return;
-                settle(e.data.granted === true);
+                settle(e.data.granted === true, e.data.permissions);
             };
             window.addEventListener('message', messageHandler);
 
@@ -2574,6 +2597,11 @@ export class UIModule extends EventListener {
                 // would skip the request and the loop would just burn its whole
                 // timeout before answering — so answer now.
                 if ( ! puter.authToken ) {
+                    settle(false);
+                    return;
+                }
+                // The server can't say which team was picked.
+                if ( requested.includes(TEAM_MEMBERS_PICK_PERMISSION) ) {
                     settle(false);
                     return;
                 }

@@ -58,3 +58,19 @@ The email address to use when your app sends mail for the user, such as the Repl
 #### `subscribed` (Boolean)
 
 A boolean value indicating whether the user is subscribed.
+
+#### `teamPolicy` (Object)
+
+What the user's team lets this account do. Accounts that a team created have it, and so does a team's owner, who is held to what the team sets for everyone. For any other account it's missing and nothing is limited. Use it to hide the parts of your app that the user can't use.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `ai` | `Boolean` | Whether the account can use the [AI](/AI/) functions. |
+| `sharing` | `String` | Who the account can share with. One of `'on'` (anyone), `'team'` (only people in the team), or `'off'` (nobody). |
+| `publicLinks` | `Boolean` | Whether the account can share with anyone who has the link. |
+| `email` | `Boolean` | Whether the account can send [email](/Email/). |
+| `hosting` | `Boolean` | Whether the account can create and change [websites](/Hosting/). |
+| `workers` | `Boolean` | Whether the account can create and deploy [workers](/Workers/). |
+| `apiTokens` | `Boolean` | Whether the account can create API tokens. |
+
+A call that uses something the team turned off rejects with the code `team_feature_disabled`. If the team doesn't allow your app, every call your app makes for the user rejects with the code `team_app_not_allowed`.

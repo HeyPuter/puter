@@ -31,6 +31,8 @@ import { ancestorsAllowGuiEmbed, canFrameGuiEmbed, showPopupFrame } from '../lib
  *   any other account its email once confirmed. Apps get it only with access
  *   to the user's email.
  * @property {boolean} [subscribed] Whether the user is subscribed.
+ * @property {import('./teams/types.js').OwnTeamPolicy} [teamPolicy] What the
+ *   user's team lets this account do. Only on accounts a team created.
  */
 
 /**

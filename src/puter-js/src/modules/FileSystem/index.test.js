@@ -225,6 +225,26 @@ describe('server hang-up', () => {
         expect(fs.socket).toBe(socket);
     });
 
+    it('tries again when the server could not check the token, and only then', () => {
+        const fs = makeModule('app');
+        const { socket } = fs;
+
+        emit(socket, 'connect_error', { data: { code: 'reauth_required' } });
+        emit(socket, 'connect_error', new Error('socket auth failed'));
+        vi.advanceTimersByTime(120_000);
+        expect(socket.connect).not.toHaveBeenCalled();
+
+        const unavailable = { data: { code: 'socket_auth_unavailable' } };
+        emit(socket, 'connect_error', unavailable);
+        vi.advanceTimersByTime(1000);
+        expect(socket.connect).toHaveBeenCalledOnce();
+        emit(socket, 'connect_error', unavailable);
+        vi.advanceTimersByTime(1999);
+        expect(socket.connect).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(1);
+        expect(socket.connect).toHaveBeenCalledTimes(2);
+    });
+
     it('leaves a dropped transport to socket.io', () => {
         const fs = makeModule('app');
 

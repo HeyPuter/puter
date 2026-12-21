@@ -31,7 +31,7 @@ Puterin tavoitteena on tarjota kaikki, mitä tarvitset työskentelyyn, luomiseen
 
 ### Kehittäjille
 
-Puter tarjoaa kaiken, mitä tarvitset verkkosovellusten ja pelien rakentamiseen ja julkaisemiseen. [Tekoälystä](https://developer.puter.com/ai/) [pilvitallennukseen](https://developer.puter.com/object-storage/), [tietokantaan](https://developer.puter.com/key-value-database/) ja [Serverless Workerseihin](https://developer.puter.com/serverless-workers/), Puter kattaa tarpeesi. Puter auttaa myös löytämään käyttäjiä! Kun sovelluksesi on valmis, voit julkaista sen [App Storessamme](https://apps.puter.com/) tavoittaaksesi käyttäjiä ja ansaitaksesi sillä.
+Puter tarjoaa kaiken, mitä tarvitset verkkosovellusten ja pelien rakentamiseen ja julkaisemiseen. [Tekoälystä](https://developer.puter.com/ai/) [pilvitallennukseen](https://developer.puter.com/object-storage/), [tietokantaan](https://developer.puter.com/key-value-database/) ja [Serverless Workerseihin](https://developer.puter.com/serverless-workers/), Puter kattaa tarpeesi.
 
 <br/>
 

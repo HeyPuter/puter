@@ -22,7 +22,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { setupTestServer } from '../../testUtil.ts';
 import { PuterServer } from '../../server.ts';
 import { cleanEmail } from '../../util/email.ts';
-import { isOwnedEmailConflict } from './UserStore.ts';
+import { EMAIL_HOLDERS_LIMIT, isOwnedEmailConflict } from './UserStore.ts';
 
 describe('UserStore', () => {
     let server: PuterServer;
@@ -268,12 +268,18 @@ describe('UserStore', () => {
             shared,
         );
 
-        await server.stores.user.unconfirmOthersByEmail(
+        const holders = await server.stores.user.listEmailHolders(
+            shared,
             winner.id,
-            shared,
-            shared,
         );
-        await server.stores.user.update(winner.id, { email_confirmed: true });
+        expect(holders.map((row) => row.id)).toEqual([loser.id]);
+        expect(
+            await server.stores.user.confirmEmailIfCurrent(
+                winner.id,
+                shared,
+                { releaseIds: [loser.id] },
+            ),
+        ).toBe(true);
 
         const strippedLoser = await server.stores.user.getById(loser.id);
         expect(strippedLoser?.email).toBeNull();
@@ -381,7 +387,7 @@ describe('UserStore', () => {
         // the unique index has nothing to catch. Only the guard stops the
         // second write from overwriting the first.
         const claim = (username: string) =>
-            server.stores.user.claimPlaceholder(placeholder.id, {
+            server.stores.user.claimPlaceholder(placeholder.id, email, {
                 username,
                 password: `hash-${username}`,
                 uuid: uuidv4(),
@@ -398,6 +404,56 @@ describe('UserStore', () => {
         });
         expect(fresh?.username).toBe('winner');
         expect(fresh?.password).toBe('hash-winner');
+    });
+
+    it('claims no placeholder that lost its address, with or without rows to release', async () => {
+        const rand = () => Math.random().toString(36).slice(2, 10);
+        for (const releasing of [false, true]) {
+            const email = `lost-${rand()}@test.local`;
+            const placeholder = await server.stores.user.create({
+                username: `ul-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email,
+                clean_email: email,
+            });
+            const rival = releasing
+                ? await server.stores.user.create({
+                      username: `ur-${rand()}`,
+                      uuid: uuidv4(),
+                      password: null,
+                      email,
+                      clean_email: email,
+                  })
+                : null;
+            // Another acquisition took the address off the placeholder.
+            await server.stores.user.update(placeholder.id, {
+                email: null,
+                clean_email: null,
+            });
+            expect(
+                await server.stores.user.claimPlaceholder(
+                    placeholder.id,
+                    email,
+                    {
+                        username: `un-${rand()}`,
+                        password: 'hashed',
+                        uuid: uuidv4(),
+                    },
+                    rival ? [rival.id] : [],
+                ),
+            ).toBe(false);
+            const fresh = await server.stores.user.getById(placeholder.id, {
+                force: true,
+            });
+            expect(fresh?.password).toBeNull();
+            if (rival) {
+                expect(
+                    (await server.stores.user.getById(rival.id, { force: true }))
+                        ?.email,
+                ).toBe(email);
+            }
+        }
     });
 
     it('retires the placeholder username once the claim converts the row', async () => {
@@ -417,7 +473,7 @@ describe('UserStore', () => {
         );
 
         expect(
-            await server.stores.user.claimPlaceholder(placeholder.id, {
+            await server.stores.user.claimPlaceholder(placeholder.id, email, {
                 username: newName,
                 password: 'hashed',
                 uuid: uuidv4(),
@@ -526,6 +582,344 @@ describe('UserStore', () => {
         expect(
             await server.stores.user.countOthersByPhone('+19995550000', -1),
         ).toBe(0);
+    });
+
+    describe('handing an address over', () => {
+        const rand = () => Math.random().toString(36).slice(2, 10);
+        /** An account that signed up with `email` and never confirmed it. */
+        const unconfirmedHolder = (email: string) =>
+            server.stores.user.create({
+                username: `uh-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email,
+                clean_email: cleanEmail(email),
+            });
+        const emailOf = async (id: number) =>
+            (await server.stores.user.getById(id, { force: true }))?.email;
+
+        it('takeEmail clears the rival and writes the taker together', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            expect(
+                await server.stores.user.takeEmail(email, [rival.id], taker.id, {
+                    email,
+                    clean_email: cleanEmail(email),
+                    email_confirmed: 1,
+                }),
+            ).toBe(true);
+            expect(await emailOf(rival.id)).toBeNull();
+            expect(await emailOf(taker.id)).toBe(email);
+        });
+
+        it('takeEmail leaves the rival its address when the taker write is refused', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const other = await server.stores.user.create({
+                username: `uo-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email: null,
+            });
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            // A username another account holds: the database refuses the write.
+            await expect(
+                server.stores.user.takeEmail(email, [rival.id], taker.id, {
+                    email,
+                    clean_email: cleanEmail(email),
+                    email_confirmed: 1,
+                    username: other.username,
+                }),
+            ).rejects.toThrow();
+            expect(await emailOf(rival.id)).toBe(email);
+            expect(await emailOf(taker.id)).toBeNull();
+        });
+
+        it('takeEmail with onlyIfNoEmail writes nothing to a taker that has an address', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: `own-${rand()}@test.local`,
+            });
+            expect(
+                await server.stores.user.takeEmail(
+                    email,
+                    [rival.id],
+                    taker.id,
+                    { email, clean_email: cleanEmail(email) },
+                    { onlyIfNoEmail: true },
+                ),
+            ).toBe(false);
+            expect(await emailOf(rival.id)).toBe(email);
+            expect(await emailOf(taker.id)).toBe(taker.email);
+        });
+
+        it('confirmEmailIfCurrent leaves the rival its address when the taker moved on', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: `elsewhere-${rand()}@test.local`,
+            });
+            expect(
+                await server.stores.user.confirmEmailIfCurrent(
+                    taker.id,
+                    email,
+                    { releaseIds: [rival.id] },
+                ),
+            ).toBe(false);
+            expect(await emailOf(rival.id)).toBe(email);
+        });
+
+        it('takeEmail locks the taker and the rival before clearing anyone', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            // Password-less, so both can hold the unconfirmed address.
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email,
+                clean_email: cleanEmail(email),
+            });
+            const db = server.clients.db;
+            const original = db.batchWrite.bind(db);
+            // Runs the batch's locks, then moves the taker off the address,
+            // then the rest: the clears must see the move.
+            const spy = vi
+                .spyOn(db, 'batchWrite')
+                .mockImplementationOnce(async (entries, opts) => {
+                    const first = await original(entries.slice(0, 2), opts);
+                    await db.write(
+                        'UPDATE `user` SET `email` = ?, `clean_email` = ? WHERE `id` = ?',
+                        [`moved-${email}`, `moved-${email}`, taker.id],
+                    );
+                    return [
+                        ...first,
+                        ...(await original(entries.slice(2), opts)),
+                    ];
+                });
+            try {
+                expect(
+                    await server.stores.user.confirmEmailIfCurrent(
+                        taker.id,
+                        email,
+                        { releaseIds: [rival.id] },
+                    ),
+                ).toBe(false);
+                const [entries] = spy.mock.calls[0]!;
+                expect(entries.slice(0, 2)).toEqual(
+                    [rival.id, taker.id].map((id) => ({
+                        statement: 'UPDATE `user` SET `id` = `id` WHERE `id` = ?',
+                        values: [id],
+                    })),
+                );
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await emailOf(rival.id)).toBe(email);
+        });
+
+        it('takeEmail locks every row it writes in ascending id order', async () => {
+            const db = server.clients.db;
+            const spy = vi.spyOn(db, 'batchWrite');
+            try {
+                // Once with the taker newer than its rivals, once older.
+                for (const takerFirst of [false, true]) {
+                    const email = `take-${rand()}@test.local`;
+                    const newTaker = () =>
+                        server.stores.user.create({
+                            username: `ut-${rand()}`,
+                            uuid: uuidv4(),
+                            password: 'hashed',
+                            email: null,
+                        });
+                    const early = takerFirst ? await newTaker() : null;
+                    // Password-less, so two can hold the unconfirmed address.
+                    const placeholder = () =>
+                        server.stores.user.create({
+                            username: `up-${rand()}`,
+                            uuid: uuidv4(),
+                            password: null,
+                            email,
+                            clean_email: cleanEmail(email),
+                        });
+                    const rivals = [await placeholder(), await placeholder()];
+                    const taker = early ?? (await newTaker());
+                    spy.mockClear();
+                    expect(
+                        await server.stores.user.takeEmail(
+                            email,
+                            [rivals[1]!.id, rivals[0]!.id],
+                            taker.id,
+                            { email, clean_email: cleanEmail(email) },
+                        ),
+                    ).toBe(true);
+                    const [entries] = spy.mock.calls[0]!;
+                    const ids = [taker.id, ...rivals.map(({ id }) => id)].sort(
+                        (a, b) => a - b,
+                    );
+                    expect(entries.slice(0, 3)).toEqual(
+                        ids.map((id) => ({
+                            statement:
+                                'UPDATE `user` SET `id` = `id` WHERE `id` = ?',
+                            values: [id],
+                        })),
+                    );
+                    // The clears follow in the same order, the taker's write last.
+                    expect(
+                        entries.slice(3, 5).map(({ values }) => values.at(-3)),
+                    ).toEqual(rivals.map(({ id }) => id));
+                }
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        const deadlock = () =>
+            Object.assign(new Error('Deadlock found when trying to get lock'), {
+                code: 'ER_LOCK_DEADLOCK',
+                errno: 1213,
+            });
+
+        it('takeEmail has the client retry its batch on lock conflicts', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            const db = server.clients.db;
+            const spy = vi.spyOn(db, 'batchWrite');
+            try {
+                expect(
+                    await server.stores.user.takeEmail(
+                        email,
+                        [rival.id],
+                        taker.id,
+                        { email, clean_email: cleanEmail(email) },
+                    ),
+                ).toBe(true);
+                expect(spy).toHaveBeenCalledTimes(1);
+                expect(spy.mock.calls[0]![1]).toEqual({
+                    retryLockConflicts: true,
+                });
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await emailOf(rival.id)).toBeNull();
+            expect(await emailOf(taker.id)).toBe(email);
+        });
+
+        it('takeEmail answers 409 for a lock conflict the retries did not clear', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taker = await server.stores.user.create({
+                username: `ut-${rand()}`,
+                uuid: uuidv4(),
+                password: 'hashed',
+                email: null,
+            });
+            const db = server.clients.db;
+            const spy = vi
+                .spyOn(db, 'batchWrite')
+                .mockImplementation(async () => {
+                    throw deadlock();
+                });
+            try {
+                await expect(
+                    server.stores.user.takeEmail(email, [rival.id], taker.id, {
+                        email,
+                        clean_email: cleanEmail(email),
+                    }),
+                ).rejects.toMatchObject({
+                    statusCode: 409,
+                    legacyCode: 'conflict',
+                });
+                expect(spy).toHaveBeenCalledTimes(1);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await emailOf(rival.id)).toBe(email);
+            expect(await emailOf(taker.id)).toBeNull();
+        });
+
+        it('create leaves the rival its address when the insert is refused', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const taken = await server.stores.user.create({
+                username: `uo-${rand()}`,
+                uuid: uuidv4(),
+                password: null,
+                email: null,
+            });
+            await expect(
+                server.stores.user.create(
+                    {
+                        username: taken.username,
+                        uuid: uuidv4(),
+                        password: 'hashed',
+                        email,
+                        clean_email: cleanEmail(email),
+                        email_confirmed: 1,
+                    },
+                    { release: { email, ids: [rival.id] } },
+                ),
+            ).rejects.toThrow();
+            expect(await emailOf(rival.id)).toBe(email);
+        });
+
+        it('create with a release takes the address off the rival', async () => {
+            const email = `take-${rand()}@test.local`;
+            const rival = await unconfirmedHolder(email);
+            const created = await server.stores.user.create(
+                {
+                    username: `un-${rand()}`,
+                    uuid: uuidv4(),
+                    password: 'hashed',
+                    email,
+                    clean_email: cleanEmail(email),
+                    email_confirmed: 1,
+                },
+                { release: { email, ids: [rival.id] } },
+            );
+            expect(await emailOf(rival.id)).toBeNull();
+            expect(await emailOf(created.id)).toBe(email);
+        });
+
+        it('listEmailHolders refuses rather than answer from a truncated list', async () => {
+            const email = `crowd-${rand()}@test.local`;
+            for (let i = 0; i < EMAIL_HOLDERS_LIMIT; i++) {
+                await server.stores.user.create({
+                    username: `uc-${rand()}`,
+                    uuid: uuidv4(),
+                    password: null,
+                    email,
+                    clean_email: email,
+                });
+            }
+            await expect(
+                server.stores.user.listEmailHolders(email, -1),
+            ).rejects.toMatchObject({ statusCode: 400 });
+        });
     });
 });
 
@@ -782,6 +1176,43 @@ describe('UserStore batched and uncached lookups', () => {
         });
     });
 
+    it('announces every write that names a username, once each', async () => {
+        const user = await makeUser();
+        const renamed = `${user.username}-2`;
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        try {
+            await server.stores.user.update(user.id, {
+                username: user.username,
+            });
+            await server.stores.user.update(user.id, { username: renamed });
+            await server.stores.user.update(user.id, { free_storage: 1 });
+            expect(
+                emit.mock.calls.filter(([e]) => e === 'user.username-changed'),
+            ).toEqual([
+                [
+                    'user.username-changed',
+                    {
+                        user_id: user.id,
+                        old_username: user.username,
+                        new_username: user.username,
+                    },
+                    {},
+                ],
+                [
+                    'user.username-changed',
+                    {
+                        user_id: user.id,
+                        old_username: user.username,
+                        new_username: renamed,
+                    },
+                    {},
+                ],
+            ]);
+        } finally {
+            emit.mockRestore();
+        }
+    });
+
     describe('guarded moderation flags', () => {
         it('claims a suspension once, over a replaceable one only, and announces it', async () => {
             const user = await makeUser();
@@ -824,6 +1255,77 @@ describe('UserStore batched and uncached lookups', () => {
             expect(
                 (await server.stores.user.getById(seat.id))?.suspended_reason,
             ).toBe('other');
+        });
+
+        describe('with a record that must land with the write', () => {
+            const rows = async (userId: number) =>
+                (
+                    (await server.clients.db.read(
+                        'SELECT `user_id` FROM `test_guarded_record` WHERE `user_id` = ?',
+                        [userId],
+                    )) as unknown[]
+                ).length;
+            const recording = (userId: number) => ({
+                lockFirst: [],
+                recordIfWritten: (where: {
+                    sql: string;
+                    values: readonly unknown[];
+                }) => ({
+                    statement:
+                        'INSERT INTO `test_guarded_record` (`user_id`) ' +
+                        `SELECT ? FROM \`user\` WHERE ${where.sql}`,
+                    values: [userId, ...where.values],
+                }),
+            });
+            beforeAll(async () => {
+                await server.clients.db.write(
+                    'CREATE TABLE IF NOT EXISTS `test_guarded_record` (`user_id` INTEGER)',
+                );
+            });
+
+            it('records a claimed suspension once, and none that is refused', async () => {
+                const user = await makeUser();
+                const claim = (extra = {}) =>
+                    server.stores.user.claimSuspension(user.id, {
+                        reason: 'phishing',
+                        ...recording(user.id),
+                        ...extra,
+                    });
+                expect(
+                    await claim({ onlyIf: { sql: '1 = 0', values: [] } }),
+                ).toBe(false);
+                expect(await rows(user.id)).toBe(0);
+                expect(await claim()).toBe(true);
+                expect(await claim()).toBe(false);
+                expect(await rows(user.id)).toBe(1);
+            });
+
+            it('holds a suspension made for another reason, once', async () => {
+                const user = await makeUser();
+                const hold = (extra = {}) =>
+                    server.stores.user.holdSuspension(user.id, 'heldHere', {
+                        exceptReason: 'ours',
+                        ...recording(user.id),
+                        ...extra,
+                    });
+                // Active: nothing to hold.
+                expect(await hold()).toBe(false);
+                await server.stores.user.claimSuspension(user.id, {
+                    reason: 'ours',
+                });
+                expect(await hold()).toBe(false);
+                await server.stores.user.update(user.id, {
+                    suspended_reason: 'phishing',
+                });
+                expect(
+                    await hold({ onlyIf: { sql: '1 = 0', values: [] } }),
+                ).toBe(false);
+                expect(await hold()).toBe(true);
+                expect(await hold()).toBe(false);
+                expect(await rows(user.id)).toBe(1);
+                const row = await server.stores.user.getById(user.id);
+                expect(row?.metadata?.heldHere).toBe(true);
+            });
         });
 
         it('holds an account that is being deleted suspended', async () => {
@@ -1071,46 +1573,90 @@ describe('UserStore batched and uncached lookups', () => {
         ).toBe(false);
     });
 
-    it('clearUnconfirmedEmail removes an unconfirmed address and its demand', async () => {
-        const user = await makeUser();
-        await server.stores.user.update(user.id, {
-            requires_email_confirmation: true,
-            email_confirm_code: '123456',
-            email_confirm_token: 'tok',
-        });
-
-        expect(await server.stores.user.clearUnconfirmedEmail(user.id)).toBe(
-            true,
-        );
-
-        const row = await server.stores.user.getById(user.id, { force: true });
-        expect(row).toMatchObject({
-            email: null,
-            clean_email: null,
-            requires_email_confirmation: false,
-            email_confirm_code: null,
-            email_confirm_token: null,
-        });
-        expect(await server.stores.user.getByEmail(user.email!)).toBeNull();
-    });
-
-    it('clearUnconfirmedEmail leaves a confirmed address, and an account with none', async () => {
-        const confirmed = await makeUser();
-        await server.stores.user.update(confirmed.id, {
-            email_confirmed: true,
-        });
+    it('confirmEmailIfCurrent confirms only the address it was given, dropping the password', async () => {
+        const user = await makeUser({ password: 'hashed' });
         expect(
-            await server.stores.user.clearUnconfirmedEmail(confirmed.id),
+            await server.stores.user.confirmEmailIfCurrent(
+                user.id,
+                'moved@test.local',
+                { dropPassword: true },
+            ),
         ).toBe(false);
         expect(
-            (await server.stores.user.getById(confirmed.id, { force: true }))
-                ?.email,
-        ).toBe(confirmed.email);
+            await server.stores.user.getById(user.id, { force: true }),
+        ).toMatchObject({ email_confirmed: false, password: 'hashed' });
 
-        const noEmail = await makeUser({ email: null });
-        expect(await server.stores.user.clearUnconfirmedEmail(noEmail.id)).toBe(
-            false,
-        );
+        expect(
+            await server.stores.user.confirmEmailIfCurrent(
+                user.id,
+                user.email!,
+                { dropPassword: true },
+            ),
+        ).toBe(true);
+        expect(
+            await server.stores.user.getById(user.id, { force: true }),
+        ).toMatchObject({ email_confirmed: true, password: null });
+    });
+
+    it('markForDeletion suspends the account only while it is the one expected', async () => {
+        const user = await makeUser({ password: 'hashed' });
+        for (const expected of [
+            { uuid: uuidv4(), password: 'hashed' },
+            { uuid: user.uuid, password: 'other' },
+            { uuid: user.uuid, password: null },
+        ])
+            expect(
+                await server.stores.user.markForDeletion(user.id, expected),
+            ).toBe(false);
+        expect(
+            (await server.stores.user.getById(user.id, { force: true }))
+                ?.suspended,
+        ).toBeFalsy();
+        expect(
+            await server.stores.user.markForDeletion(user.id, {
+                uuid: user.uuid,
+                password: 'hashed',
+            }),
+        ).toBe(true);
+        expect(
+            await server.stores.user.getById(user.id, { force: true }),
+        ).toMatchObject({
+            suspended: true,
+            suspended_reason: 'pending_deletion',
+        });
+    });
+
+    it('retargetUnconfirmedEmail never leaves a confirmed account without a password claimable', async () => {
+        const target = {
+            email: 'next@test.local',
+            cleanEmail: 'next@test.local',
+            code: null,
+            token: null,
+        };
+        const passwordless = await makeUser({ email: null });
+        await server.stores.user.update(passwordless.id, {
+            email_confirmed: 1,
+        });
+        expect(
+            await server.stores.user.retargetUnconfirmedEmail(
+                passwordless.id,
+                target,
+            ),
+        ).toBe(false);
+
+        const withPassword = await makeUser({
+            email: null,
+            password: 'hashed',
+        });
+        await server.stores.user.update(withPassword.id, {
+            email_confirmed: 1,
+        });
+        expect(
+            await server.stores.user.retargetUnconfirmedEmail(
+                withPassword.id,
+                target,
+            ),
+        ).toBe(true);
     });
 
     it('markDeletedById tombstones every key the cached copy names', async () => {
@@ -1281,15 +1827,20 @@ describe('UserStore address lookups under a folding collation', () => {
         const fold = (params: unknown[] = []) =>
             params.map((p) => (p === typed ? stored : p));
         const realRead = db.read.bind(db);
+        const realPread = db.pread.bind(db);
         const realWrite = db.write.bind(db);
         const read = vi
             .spyOn(db, 'read')
             .mockImplementation((q, p) => realRead(q, fold(p)));
+        const pread = vi
+            .spyOn(db, 'pread')
+            .mockImplementation((q, p) => realPread(q, fold(p)));
         const write = vi
             .spyOn(db, 'write')
             .mockImplementation((q, p) => realWrite(q, fold(p)));
         return () => {
             read.mockRestore();
+            pread.mockRestore();
             write.mockRestore();
         };
     };
@@ -1353,11 +1904,9 @@ describe('UserStore address lookups under a folding collation', () => {
 
         const restore = foldOnto(typed, `${local}@exámple.org`);
         try {
-            await server.stores.user.unconfirmOthersByEmail(
-                taker.id,
-                typed,
-                typed,
-            );
+            expect(
+                await server.stores.user.listEmailHolders(typed, taker.id),
+            ).toEqual([]);
         } finally {
             restore();
         }

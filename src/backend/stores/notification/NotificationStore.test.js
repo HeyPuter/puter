@@ -230,6 +230,40 @@ describe('NotificationStore', () => {
         expect(rows.map((r) => r.uid)).toEqual([a.uid]);
     });
 
+    it('lists newest first, ties by id, whatever the size of a value', async () => {
+        const u = await makeUser();
+        const setCreatedAt = (row, at) =>
+            server.clients.db.write(
+                'UPDATE `notification` SET `created_at` = ? WHERE `uid` = ?',
+                [at, row.uid],
+            );
+        const newest = await store.create({ userId: u.id, value: { n: 1 } });
+        const large = await store.create({
+            userId: u.id,
+            value: { blob: 'x'.repeat(600_000) },
+        });
+        const tied = await store.create({ userId: u.id, value: { n: 3 } });
+        const oldest = await store.create({ userId: u.id, value: { n: 4 } });
+        await Promise.all([
+            setCreatedAt(newest, '2025-09-01 09:00:00'),
+            setCreatedAt(large, '2025-08-31 06:00:00'),
+            setCreatedAt(tied, '2025-08-31 06:00:00'),
+            setCreatedAt(oldest, '2025-08-30 06:00:00'),
+        ]);
+
+        const rows = await store.listByUserId(u.id);
+        expect(rows.map((r) => r.uid)).toEqual([
+            newest.uid,
+            tied.uid,
+            large.uid,
+            oldest.uid,
+        ]);
+        expect(rows[2].value.blob).toHaveLength(600_000);
+        expect(
+            (await store.listByUserId(u.id, { limit: 2 })).map((r) => r.uid),
+        ).toEqual([newest.uid, tied.uid]);
+    });
+
     it('filters by acknowledged / unacknowledged / unseen', async () => {
         const u = await makeUser();
         const acked = await store.create({ userId: u.id, value: { n: 'a' } });

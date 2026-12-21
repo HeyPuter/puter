@@ -31,7 +31,7 @@ Puter 的目标是让你在一个地方完成工作、创作和娱乐。从简�
 
 ### 面向开发者
 
-Puter 提供构建和发布 Web 应用与游戏所需的一切。从 [AI](https://developer.puter.com/ai/)、[云存储](https://developer.puter.com/object-storage/)、[数据库](https://developer.puter.com/key-value-database/)到[无服务器 Worker](https://developer.puter.com/serverless-workers/)，Puter 都能满足你的需求。Puter 还能帮你获取用户！应用构建完成后，你可以将它发布到我们的 [App Store](https://apps.puter.com/)，触达用户并实现变现。
+Puter 提供构建和发布 Web 应用与游戏所需的一切。从 [AI](https://developer.puter.com/ai/)、[云存储](https://developer.puter.com/object-storage/)、[数据库](https://developer.puter.com/key-value-database/)到[无服务器 Worker](https://developer.puter.com/serverless-workers/)，Puter 都能满足你的需求。
 
 <br/>
 

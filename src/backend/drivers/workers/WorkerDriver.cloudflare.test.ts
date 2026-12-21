@@ -55,6 +55,7 @@ import {
     INTERNAL_DEPLOY_TARGET,
     WorkerDriver,
 } from './WorkerDriver.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 
 const ACCOUNT_ID = 'cf-account';
 const AUTH_KEY = 'cf-auth-key';
@@ -1811,6 +1812,33 @@ describe('WorkerDriver hot reload', () => {
         expect((payload as { title: string }).title).toContain(
             'script too large',
         );
+    });
+
+    it('does not redeploy an edited worker of a seat whose team turned workers off', async () => {
+        const { user, actor, path } = await deployWorker();
+        const restore = installSeatStub(server as never, [user.id], {
+            policy: { workers: false },
+        });
+        const notifySpy = vi.spyOn(server.services.notification, 'notify');
+        fetchSpy.mockClear();
+
+        await writeSource(actor, user.id, path, 'v2');
+        await waitFor(
+            () => notifySpy.mock.calls.length > 0,
+            'refused redeploy notification',
+        );
+        const [, payload] = notifySpy.mock.calls[0]!;
+        expect((payload as { title: string }).title).toContain(
+            'Your team has turned off workers.',
+        );
+        expect(putCalls()).toEqual([]);
+
+        // What was already up comes back when a suspension lifts.
+        await server.stores.user.update(user.id, { suspended: 1 });
+        fetchSpy.mockClear();
+        await server.stores.user.update(user.id, { suspended: 0 });
+        await waitFor(() => putCalls().length > 0, 'unsuspension redeploy');
+        restore();
     });
 
     it('tears the worker down when its source file is deleted', async () => {

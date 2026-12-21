@@ -24,8 +24,8 @@ export async function req (puter, method, route, opts = {}) {
 }
 
 /**
- * Rejects a blank or non-string path segment before it reaches the wire, where
- * an empty `uid` or `username` would silently address a different route.
+ * Rejects a blank, non-string or dot path segment before it reaches the wire,
+ * where it would silently address a different route.
  *
  * @param {unknown} value
  * @param {string} name
@@ -34,6 +34,9 @@ export async function req (puter, method, route, opts = {}) {
 export function requireSegment (value, name) {
     if ( typeof value !== 'string' || value.trim() === '' ) {
         throw new PuterJSError(`\`${name}\` is required`, 'invalid_request');
+    }
+    if ( value === '.' || value === '..' ) {
+        throw new PuterJSError(`\`${name}\` is invalid`, 'invalid_request');
     }
     return encodeURIComponent(value);
 }

@@ -21,7 +21,7 @@ To share a file with everyone on a team, call
 [`puter.fs.share()`](/FS/share/) with `{ team }` set to the team's `uid`:
 
 ```js
-const [team] = await puter.teams.list();
+const { items: [team] } = await puter.teams.list();
 
 await puter.fs.share('drafts/proposal.md', { team: team.uid }, 'write');
 ```
@@ -44,7 +44,7 @@ people on the team with [`puter.teams.listDirectory()`](/Teams/listDirectory/)
 and use each `username` as an option:
 
 ```js
-const colleagues = await puter.teams.listDirectory(team.uid);
+const { items: colleagues } = await puter.teams.listDirectory(team.uid);
 
 for (const { username, uuid } of colleagues) {
     addOption({ label: username, value: username, id: uuid });
@@ -64,22 +64,21 @@ change their username, but their `uuid` stays the same.
 ## Fall back to typing a username
 
 Some users have no team list to pick from. [`puter.teams.list()`](/Teams/list/)
-returns an empty array when the user is not on a team, and
+returns a page with no items when the user is not on a team, and
 [`puter.teams.listDirectory()`](/Teams/listDirectory/) rejects with
-`team_not_found` when the team owner has not turned on the directory. In both
-cases, show a field where the user types a username, and share with what they
-type:
+`team_directory_closed` when the team's directory is off. In both cases, show a field
+where the user types a username, and share with what they type:
 
 ```js
 async function getShareOptions() {
-    const [team] = await puter.teams.list();
+    const { items: [team] } = await puter.teams.list();
     if (!team) return { mode: 'type-a-username' };
 
     try {
-        const colleagues = await puter.teams.listDirectory(team.uid);
+        const { items: colleagues } = await puter.teams.listDirectory(team.uid);
         return { mode: 'pick', team, colleagues };
     } catch (e) {
-        if (e.code === 'team_not_found') return { mode: 'type-a-username' };
+        if (e.code === 'team_not_found' || e.code === 'team_directory_closed') return { mode: 'type-a-username' };
         throw e;
     }
 }

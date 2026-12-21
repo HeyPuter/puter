@@ -29,7 +29,8 @@ const toFailure = (result) => ({
  *
  * The item's owner can withdraw any share of it, whoever granted it. Anyone
  * else can withdraw the shares they granted, or their own access — pass
- * yourself as the recipient to leave a share someone else gave you.
+ * yourself as the recipient to leave a share someone else gave you, which an
+ * app can't do for you.
  *
  * Resolves with the number of grants actually removed, which is `0` when there
  * was nothing to withdraw, and the recipient/item pairs that were refused. A

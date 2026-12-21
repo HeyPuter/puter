@@ -17,7 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { Team2faLookup } from '../../core/http/middleware/gates.js';
 import { compare as bcryptCompare } from 'bcrypt';
 import type { Request, Response } from 'express';
 import { lookup as lookupMime } from 'mime-types';
@@ -303,7 +302,7 @@ export class WebDAVController extends PuterController {
         // filesystem over the `dav` subdomain, bypassing the gates.
         assertNotSuspended(actor.user);
         assertVerifiedAccount(actor.user);
-        await assertTeam2fa(actor.user, this.stores.team as Team2faLookup);
+        await assertTeam2fa(actor.user, this.stores.team);
 
         // The actor was absent when the auth probe ran, so anything that reads
         // it off the request or the context — shared-path masking, egress
@@ -544,6 +543,7 @@ export class WebDAVController extends PuterController {
             return null;
         }
 
+        if (client.recent) await this.#checkContinued(req, user);
         const signedIn = client.recent
             ? user
             : await this.#signIn(req, res, user, basePassword, client.known);
@@ -552,6 +552,18 @@ export class WebDAVController extends PuterController {
         // gates in #context see every flag (requires_password_change,
         // otp_enabled, the verification flags) rather than a hand-picked few.
         return this.services.auth.buildPasswordActor(signedIn);
+    }
+
+    /** Counted like {@link #signIn}'s refusals, so a retrying client stops. */
+    async #checkContinued(req: Request, user: UserRow): Promise<void> {
+        try {
+            await this.services.signIn.checkContinued(user);
+        } catch (e) {
+            if (e instanceof SignInRefusedError) {
+                await this.#recordAuthFailure(req, user.username);
+            }
+            throw e;
+        }
     }
 
     /**
@@ -680,6 +692,7 @@ export class WebDAVController extends PuterController {
         const rangeHeader = req.headers.range;
         const result = await this.services.fs.readContent(entry, {
             range: rangeHeader,
+            announce: true,
         });
         if (result.contentType) res.set('Content-Type', result.contentType);
         if (result.contentRange) {

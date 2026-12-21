@@ -50,10 +50,12 @@ const BUTTON_TYPES = new Set(['primary', 'danger', 'quiet']);
  * @param {jQuery} [opts.$container] Where the overlay mounts; defaults to body.
  * @param {boolean} [opts.aboveWindows] Stack over every window, the
  *   dashboard's included, for a dialog any window can open.
+ * @param {boolean} [opts.dismissible] False leaves the buttons as the only
+ *   ways out. Defaults to true.
  * @param {HTMLElement} [opts.returnFocusTo] Where focus goes on close.
  * @returns {Promise<unknown>}
  */
-export default function UIDashboardDialog ({ title, message, tone, buttons, input, $container, aboveWindows, returnFocusTo }) {
+export default function UIDashboardDialog ({ title, message, tone, buttons, input, $container, aboveWindows, dismissible = true, returnFocusTo }) {
     const { html_encode } = window;
     const id = window.uuidv4?.() ?? String(Date.now());
     const toneClass = TONES.has(tone) ? ` dashboard-dialog-${tone}` : '';
@@ -67,7 +69,7 @@ export default function UIDashboardDialog ({ title, message, tone, buttons, inpu
     if ( title ) {
         h += '<div class="dashboard-dialog-header">';
         h += `<span class="dashboard-dialog-title" id="dashboard-dialog-title-${id}">${html_encode(title)}</span>`;
-        h += `<button type="button" class="dashboard-dialog-close" aria-label="${html_encode(i18n('close', [], false))}">${ICONS.close}</button>`;
+        if ( dismissible ) h += `<button type="button" class="dashboard-dialog-close" aria-label="${html_encode(i18n('close', [], false))}">${ICONS.close}</button>`;
         h += '</div>';
     }
     h += '<div class="dashboard-dialog-body">';
@@ -94,14 +96,17 @@ export default function UIDashboardDialog ({ title, message, tone, buttons, inpu
             html: h,
             $container,
             returnFocusTo,
+            canDismiss: () => dismissible,
             onDismiss: () => resolve(false),
         });
         if ( aboveWindows ) $overlay.addClass('dashboard-dialog-above-windows');
 
         const $input = $overlay.find('.dashboard-dialog-input');
-        // A prompt wants the text; anything else, the safest button.
+        // A prompt wants the text; anything else, the safest button, which is
+        // the quiet one unless the dialog has to be answered.
         const $first = $input.length
             ? $input
+            : ! dismissible ? $overlay.find('.dashboard-dialog-btn-primary').first()
             : $overlay.find('.dashboard-dialog-btn-quiet').first().add($overlay.find('.dashboard-dialog-btn').first()).first();
         ($first.get(0) ?? $overlay.find('.dashboard-dialog').get(0))?.focus({ preventScroll: true });
         if ( $input.length ) $input.get(0).select();
