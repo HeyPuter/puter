@@ -125,6 +125,7 @@ import {
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { syncSessionCookie } from './util/sessionAuth.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
+import { urlLaunchApp } from './helpers/urlLaunchApp.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
 
@@ -2049,15 +2050,13 @@ window.initgui = async function (options) {
     // set fullpage mode now so we can skip loading the desktop background and items.
     // Dashboard mode never reaches the fetch (it sets is_fullpage_mode itself): app
     // landings open in the dashboard regardless of fullpage_on_landing — the flag only
-    // matters for the boots that still go through the desktop flow (embeds, popups).
+    // matters for the boots that still go through the desktop flow (popups). A framed
+    // desktop launches nothing from its address.
     //--------------------------------------------------------------------------------------
-    if (
-        !window.is_fullpage_mode &&
-        window.url_paths[0]?.toLocaleLowerCase() === 'app' &&
-        window.url_paths[1]
-    ) {
+    const url_app_name = urlLaunchApp({ urlPaths: window.url_paths, inIframe: window.is_embedded });
+    if (!window.is_fullpage_mode && url_app_name) {
         try {
-            const app_info = await puter.apps.get(window.url_paths[1], {
+            const app_info = await puter.apps.get(url_app_name, {
                 icon_size: 64,
             });
             if (app_info?.metadata?.fullpage_on_landing) {
@@ -3071,13 +3070,10 @@ window.initgui = async function (options) {
         // -------------------------------------------------------------------------------------
         // Early check for fullpage mode from app metadata (after login)
         // -------------------------------------------------------------------------------------
-        if (
-            !window.is_fullpage_mode &&
-            window.url_paths[0]?.toLocaleLowerCase() === 'app' &&
-            window.url_paths[1]
-        ) {
+        const url_app_name = urlLaunchApp({ urlPaths: window.url_paths, inIframe: window.is_embedded });
+        if (!window.is_fullpage_mode && url_app_name) {
             try {
-                const app_info = await puter.apps.get(window.url_paths[1], {
+                const app_info = await puter.apps.get(url_app_name, {
                     icon_size: 64,
                 });
                 if (app_info?.metadata?.fullpage_on_landing) {
