@@ -1661,6 +1661,20 @@ export class LegacyFSController extends PuterController {
         }
 
         const callerActor = this.#requireActor(req);
+        // The route runs no gate chain, so the caller checks the session
+        // routes apply run here. Deletes and renames stay open to an account
+        // out of budget, as on the unsigned routes.
+        assertNotSuspended(callerActor.user);
+        assertVerifiedAccount(callerActor.user);
+        await assertTeam2fa(callerActor.user, this.stores.team);
+        if (operation === 'write' || operation === 'copy') {
+            await assertActorCanUseStorage(
+                this.services.metering,
+                callerActor,
+                this.config,
+                { req },
+            );
+        }
         if (operation === 'write') {
             const body = asRecord(req.body);
             let targetPath: string;
