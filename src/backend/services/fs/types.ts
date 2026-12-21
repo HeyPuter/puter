@@ -102,6 +102,8 @@ export interface CompleteWriteResponse {
     fsEntry: FSEntry;
     wasOverwrite: boolean;
     requestedThumbnail?: string | null;
+    /** Server-side only: the session key the thumbnail upload was bound to. */
+    thumbnailSessionKey?: string;
 }
 
 export interface BinaryPayload {
@@ -130,6 +132,8 @@ export interface WriteResponse {
     wasOverwrite: boolean;
     requestedThumbnail?: string | null;
     contentHashSha256?: string | null;
+    /** Set for an upload session's completion; see CompleteWriteResponse. */
+    thumbnailSessionKey?: string;
 }
 
 export interface NormalizedWriteInput {

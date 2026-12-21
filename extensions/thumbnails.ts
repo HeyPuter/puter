@@ -57,6 +57,11 @@ const isUuid = (value: unknown): value is string =>
 const mintThumbnailKey = (entryUuid: string): string =>
     `${THUMBNAIL_KEY_PREFIX}${entryUuid}/${crypto.randomUUID()}`;
 
+// A presigned upload's key, named after the upload session that may complete
+// with it, so the session's end can find and delete it.
+const sessionThumbnailKey = (entryUuid: string, sessionKey: string): string =>
+    `${THUMBNAIL_KEY_PREFIX}${entryUuid}/${sessionKey}`;
+
 /**
  * Extract the object key from a stored thumbnail pointer, or null when the
  * pointer isn't one this extension minted.
@@ -195,10 +200,21 @@ async function decodeAndValidateThumbnail(
 async function vetUploadedThumbnail(
     pointer: string,
     entryUuid: unknown,
+    sessionKey: unknown,
     deps: { s3: S3Client; bucketName: string },
 ): Promise<string | null> {
     const key = resolveThumbnailKey(pointer);
-    if (!key || thumbnailKeyOwner(key) !== entryUuid) return null;
+    if (!key || !isUuid(entryUuid) || thumbnailKeyOwner(key) !== entryUuid) {
+        return null;
+    }
+    // A completing upload session takes only the key minted for it.
+    if (
+        sessionKey !== undefined &&
+        (!isUuid(sessionKey) ||
+            key !== sessionThumbnailKey(entryUuid, sessionKey))
+    ) {
+        return null;
+    }
 
     let size: number | undefined;
     try {
@@ -256,7 +272,12 @@ export async function handleThumbnailCreated(
             // waiting for its delete.
             const key = resolveThumbnailKey(url);
             const wasQueued = key ? deps.deletes?.keep(key) : false;
-            event.url = await vetUploadedThumbnail(url, event.uuid, deps);
+            event.url = await vetUploadedThumbnail(
+                url,
+                event.uuid,
+                event.sessionKey,
+                deps,
+            );
             if (!event.url && key && wasQueued) deps.deletes?.add(key);
         }
         return;
@@ -318,9 +339,9 @@ export const handleThumbnailUploadPrepare = async (
             size > MAX_THUMBNAIL_BYTES
         )
             continue;
-        if (!isUuid(item.item_uid)) continue;
+        if (!isUuid(item.item_uid) || !isUuid(item.sessionKey)) continue;
 
-        const key = mintThumbnailKey(item.item_uid);
+        const key = sessionThumbnailKey(item.item_uid, item.sessionKey);
         const command = new PutObjectCommand({
             Bucket: deps.bucketName,
             Key: key,
@@ -825,6 +846,18 @@ export const handleFsRemoveNodeThumbnail = (
     deps.deletes.add(key);
 };
 
+/** Queues the thumbnails of upload sessions that ended uncompleted; no I/O. */
+export const handleThumbnailUploadDiscarded = (
+    payload: { items?: Array<{ uuid?: unknown; sessionKey?: unknown }> },
+    deps: { deletes: ThumbnailDeleteQueue },
+): void => {
+    if (!Array.isArray(payload?.items)) return;
+    for (const item of payload.items) {
+        if (!isUuid(item?.uuid) || !isUuid(item.sessionKey)) continue;
+        deps.deletes.add(sessionThumbnailKey(item.uuid, item.sessionKey));
+    }
+};
+
 const thumbnailDeletes = new ThumbnailDeleteQueue(() => {
     const s3 = getClient();
     return { s3, bucketName: thumbnailBucketName };
@@ -903,6 +936,15 @@ extension.on('fs.remove.node', (_key, payload) => {
         deletes: thumbnailDeletes,
         bucketEndpoint: extensionBucketEndpoint,
     });
+});
+
+// -- thumbnail.upload.discarded --------------------------------------
+// An upload session was aborted or expired; delete the thumbnail it may have
+// uploaded.
+
+extension.on('thumbnail.upload.discarded', (_key, payload) => {
+    resolveClients();
+    handleThumbnailUploadDiscarded(payload, { deletes: thumbnailDeletes });
 });
 
 // -- thumbnail.discarded ---------------------------------------------

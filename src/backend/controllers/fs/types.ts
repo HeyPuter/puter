@@ -52,6 +52,8 @@ export interface ThumbnailUploadPrepareItem {
     uploadUrl?: string;
     thumbnailUrl?: string;
     item_uid: string;
+    /** The upload session the minted key is bound to. */
+    sessionKey: string;
 }
 
 export interface ThumbnailUploadPreparePayload {

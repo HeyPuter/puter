@@ -3679,6 +3679,7 @@ export class FSService extends PuterService {
         }
         assertSessionCompletable(session);
         if (session.expiresAt < Date.now()) {
+            this.#discardSessionThumbnails([session]);
             try {
                 await this.stores.fsEntry.markPendingEntryFailed(
                     session.sessionId,
@@ -3776,6 +3777,7 @@ export class FSService extends PuterService {
                 fsEntry,
                 wasOverwrite: Boolean(session.overwriteTargetUid),
                 requestedThumbnail,
+                thumbnailSessionKey: session.objectKey,
             };
         } catch (error) {
             try {
@@ -3858,6 +3860,7 @@ export class FSService extends PuterService {
         }
 
         if (expiredSessions.length > 0) {
+            this.#discardSessionThumbnails(expiredSessions);
             try {
                 await this.stores.fsEntry.markPendingEntriesFailed(
                     expiredSessions.map((session) => session.sessionId),
@@ -4060,6 +4063,7 @@ export class FSService extends PuterService {
                     completionItem.session.overwriteTargetUid,
                 ),
                 requestedThumbnail: completionItem.requestedThumbnail,
+                thumbnailSessionKey: completionItem.session.objectKey,
             });
         }
 
@@ -4091,6 +4095,7 @@ export class FSService extends PuterService {
         // A completed session's object now backs a live entry, and its
         // reservation is already settled — nothing left for abort to undo.
         if (session.status === 'completed') return;
+        this.#discardSessionThumbnails([session]);
 
         try {
             const bucket = session.bucket;
@@ -5963,6 +5968,27 @@ export class FSService extends PuterService {
      * issue time) and per-flavor `fs.move.file` (move already emits
      * `fs.move.node`).
      */
+    /**
+     * Announce sessions ending without a completion, so the thumbnail an upload
+     * session may have been handed an upload URL for is deleted.
+     */
+    #discardSessionThumbnails(sessions: PendingUploadSession[]): void {
+        try {
+            this.clients.event.emit(
+                'thumbnail.upload.discarded',
+                {
+                    items: sessions.map((session) => ({
+                        uuid: session.overwriteTargetUid ?? session.objectKey,
+                        sessionKey: session.objectKey,
+                    })),
+                },
+                {},
+            );
+        } catch (error) {
+            console.warn('[fs] failed to announce discarded uploads', error);
+        }
+    }
+
     #emitFsEvent<T extends EventKey>(
         name: T,
         entry: FSEntry,

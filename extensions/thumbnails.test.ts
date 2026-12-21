@@ -233,6 +233,31 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         expect(await objectExists(s3, key)).toBe(true);
     });
 
+    it('keeps only the key minted for the completing upload session', async () => {
+        const entryUuid = crypto.randomUUID();
+        const sessionKey = crypto.randomUUID();
+        const own = `thumbnails/${entryUuid}/${sessionKey}`;
+        const other = mintedKey(entryUuid);
+        await putObject(s3, own, Buffer.from(TINY_PNG_BASE64, 'base64'));
+        await putObject(s3, other, Buffer.from(TINY_PNG_BASE64, 'base64'));
+        const completed = async (key: string) => {
+            const event: Record<string, unknown> = {
+                url: `s3://${BUCKET}/${key}`,
+                uuid: entryUuid,
+                sessionKey,
+            };
+            await handleThumbnailCreated(event, {
+                s3,
+                bucketName: BUCKET,
+                bucketEndpoint: BUCKET_ENDPOINT,
+            });
+            return event.url;
+        };
+
+        expect(await completed(own)).toBe(`s3://${BUCKET}/${own}`);
+        expect(await completed(other)).toBeNull();
+    });
+
     it('drops a pointer whose object was never uploaded', async () => {
         const entryUuid = crypto.randomUUID();
         expect(
@@ -344,12 +369,28 @@ describe('thumbnails extension — handleThumbnailUploadPrepare', () => {
         expect(item.thumbnailUrl).toBeUndefined();
     });
 
-    it('mints a size-bound upload URL for a key bound to the entry', async () => {
+    it('skips items with no upload session to bind the key to', async () => {
+        const item: Record<string, unknown> = {
+            contentType: 'image/png',
+            size: 1024,
+            item_uid: crypto.randomUUID(),
+        };
+        await handleThumbnailUploadPrepare(
+            { items: [item] },
+            { s3Presign, bucketName: BUCKET },
+        );
+        expect(item.uploadUrl).toBeUndefined();
+        expect(item.thumbnailUrl).toBeUndefined();
+    });
+
+    it('mints a size-bound upload URL for a key bound to the entry and session', async () => {
         const entryUuid = crypto.randomUUID();
+        const sessionKey = crypto.randomUUID();
         const item: Record<string, unknown> = {
             contentType: 'image/png',
             size: 1024,
             item_uid: entryUuid,
+            sessionKey,
         };
         await handleThumbnailUploadPrepare(
             { items: [item] },
@@ -357,12 +398,9 @@ describe('thumbnails extension — handleThumbnailUploadPrepare', () => {
         );
         expect(typeof item.uploadUrl).toBe('string');
         expect((item.uploadUrl as string).startsWith('http')).toBe(true);
-        expect(typeof item.thumbnailUrl).toBe('string');
-        expect(
-            (item.thumbnailUrl as string).startsWith(
-                `s3://${BUCKET}/thumbnails/${entryUuid}/`,
-            ),
-        ).toBe(true);
+        expect(item.thumbnailUrl).toBe(
+            `s3://${BUCKET}/thumbnails/${entryUuid}/${sessionKey}`,
+        );
         // A signed `content-length` makes the store refuse any other body size.
         const signedHeaders = new URL(
             item.uploadUrl as string,
@@ -375,6 +413,7 @@ describe('thumbnails extension — handleThumbnailUploadPrepare', () => {
             contentType: 'image/png',
             size: 1024,
             item_uid: crypto.randomUUID(),
+            sessionKey: crypto.randomUUID(),
         })) as Array<Record<string, unknown>>;
         let turned = false;
         setImmediate(() => {
@@ -1597,13 +1636,18 @@ describe('thumbnails extension — signed batch upload through /fs', () => {
         thumbnailData: (
             started: ClientSignedWriteResponse,
         ) => string | undefined,
+        overwrite = false,
     ) => {
         const [started] = (await call<SignedWriteRequest[]>(
             actor,
             controller.startBatchWrites,
             [
                 {
-                    fileMetadata: { path, size: 4 },
+                    fileMetadata: {
+                        path,
+                        size: 4,
+                        ...(overwrite ? { overwrite: true } : {}),
+                    },
                     thumbnailMetadata: {
                         contentType: 'image/png',
                         size: png.length,
@@ -1665,6 +1709,75 @@ describe('thumbnails extension — signed batch upload through /fs', () => {
             attacker.actor,
             `/${attacker.username}/Documents/decoy.png`,
             () => victimEntry.thumbnail!,
+        );
+
+        expect(entry.thumbnail).toBeNull();
+    });
+
+    it('deletes the thumbnail of an aborted upload', async () => {
+        const { actor, username } = await makeActor();
+        const s3 = server.clients.s3.get();
+        const [started] = (await call<SignedWriteRequest[]>(
+            actor,
+            controller.startBatchWrites,
+            [
+                {
+                    fileMetadata: {
+                        path: `/${username}/Documents/aborted.png`,
+                        size: 4,
+                    },
+                    thumbnailMetadata: {
+                        contentType: 'image/png',
+                        size: png.length,
+                    },
+                },
+            ],
+        )) as ClientSignedWriteResponse[];
+        await fetch(started!.thumbnailUploadUrl!, {
+            method: 'PUT',
+            body: png,
+            headers: { 'content-type': 'image/png' },
+        });
+        const key = started!.thumbnailUrl!.slice(`s3://${BUCKET}/`.length);
+        expect(await objectExists(s3, key)).toBe(true);
+
+        await call(actor, controller.abortWrite, {
+            uploadId: started!.sessionId,
+        });
+
+        await vi.waitFor(async () => {
+            expect(await objectExists(s3, key)).toBe(false);
+        });
+    });
+
+    it('drops a thumbnail uploaded for another session on the same entry', async () => {
+        const { actor, username } = await makeActor();
+        const path = `/${username}/Documents/twice.png`;
+        await upload(actor, path, () => undefined);
+        const [first] = (await call<SignedWriteRequest[]>(
+            actor,
+            controller.startBatchWrites,
+            [
+                {
+                    fileMetadata: { path, size: 4, overwrite: true },
+                    thumbnailMetadata: {
+                        contentType: 'image/png',
+                        size: png.length,
+                    },
+                },
+            ],
+        )) as ClientSignedWriteResponse[];
+        await fetch(first!.thumbnailUploadUrl!, {
+            method: 'PUT',
+            body: png,
+            headers: { 'content-type': 'image/png' },
+        });
+
+        const { entry } = await upload(
+            actor,
+            path,
+            () => first!.thumbnailUrl,
+            true,
         );
 
         expect(entry.thumbnail).toBeNull();
