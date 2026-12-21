@@ -956,6 +956,22 @@ export class ShareStore extends PuterStore {
         }
     }
 
+    /**
+     * Delete an invite only while it is still unclaimed: once a claim has
+     * named a holder, its grant is being written and the row has to stay to
+     * show it.
+     *
+     * @param {string} uid
+     */
+    async deletePendingByUid(uid) {
+        const result = await this.clients.db.write(
+            'DELETE FROM `share` WHERE `uid` = ? AND `holder_user_id` IS NULL ' +
+                'AND `holder_group_id` IS NULL AND `anyone` IS NULL',
+            [uid],
+        );
+        return result.anyRowsAffected;
+    }
+
     async deleteByUid(uid) {
         const result = await this.clients.db.write(
             'DELETE FROM `share` WHERE `uid` = ?',

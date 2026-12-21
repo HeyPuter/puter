@@ -6393,6 +6393,73 @@ describe('ShareService', () => {
                 [],
             );
         });
+
+        it('keeps the share an invite became when its revoke loses to the claim', async () => {
+            const owner = await makeUser();
+            const file = await makeFile(owner.user);
+            const email = `revoke-${Math.random().toString(36).slice(2, 8)}@test.local`;
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            const [invite] = await server.stores.share.listPendingByEmail(email);
+
+            const claimer = await makeUser();
+            await server.stores.user.update(claimer.user.id, {
+                email,
+                clean_email: email,
+            });
+
+            // The revoke read the row while it was still an invite, and lands
+            // between the claim marking the row and writing the grant.
+            const store = server.stores.share;
+            const realApply = store.applyPending.bind(store);
+            let revoked: { revoked: number } | undefined;
+            const apply = vi
+                .spyOn(store, 'applyPending')
+                .mockImplementation(async (input) => {
+                    const applied = await realApply(input);
+                    const getByUid = vi
+                        .spyOn(store, 'getByUid')
+                        .mockResolvedValueOnce({ ...invite });
+                    try {
+                        revoked = await runWithContext(
+                            { actor: owner.actor },
+                            () =>
+                                server.services.share.revokeSharedByMe(
+                                    owner.actor,
+                                    invite.uid,
+                                ),
+                        );
+                    } finally {
+                        getByUid.mockRestore();
+                    }
+                    return applied;
+                });
+            let claimed;
+            try {
+                claimed = await server.services.share.claimPendingShares(
+                    claimer.user.id,
+                    email,
+                );
+            } finally {
+                apply.mockRestore();
+            }
+
+            expect(revoked).toEqual({ revoked: 0 });
+            expect(claimed).toHaveLength(1);
+            // The grant the claim wrote is one the owner can see and withdraw.
+            expect(await canRead(claimer.actor, file.path)).toBe(true);
+            const shares = await runWithContext({ actor: owner.actor }, () =>
+                server.services.share.listSharesOf(owner.actor, {
+                    uid: file.uuid,
+                }),
+            );
+            expect(shares.map((s) => s.holder.username)).toEqual([
+                claimer.user.username,
+            ]);
+        });
     });
 
     // An invite names a third party who never agreed to be named. The listing

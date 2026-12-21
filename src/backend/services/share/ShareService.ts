@@ -2527,7 +2527,9 @@ export class ShareService extends PuterService {
         // been registered but never claimed: no holder, no grant, so
         // recipient-addressed revocation would never find it.
         if (!row.holder_user_id) {
-            const removed = await this.stores.share.deleteByUid(row.uid);
+            // A claim racing this has already named a holder, and the row
+            // stays to show the grant it writes.
+            const removed = await this.stores.share.deletePendingByUid(row.uid);
             if (!removed) return { revoked: 0 };
             this.#announceWithdrawn({
                 entry,
@@ -3223,7 +3225,9 @@ export class ShareService extends PuterService {
         );
         let revoked = 0;
         for (const row of rows) {
-            if (await this.stores.share.deleteByUid(row.uid)) revoked += 1;
+            if (await this.stores.share.deletePendingByUid(row.uid)) {
+                revoked += 1;
+            }
         }
         if (revoked > 0) {
             this.#announceWithdrawn({
