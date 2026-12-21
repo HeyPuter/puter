@@ -2861,6 +2861,35 @@ describe('AuthService (integration)', () => {
             ).resolves.toBe(realUid);
         });
 
+        it('matches an external app on its own port and never downgrades to http', async () => {
+            const user = await makeUser();
+            const insertApp = async (index_url: string) => {
+                const uid = `app-${uuidv4()}`;
+                await server.clients.db.write(
+                    'INSERT INTO `apps` (`uid`, `name`, `title`, `index_url`, `owner_user_id`) VALUES (?, ?, ?, ?, ?)',
+                    [uid, `ext-${uuidv4()}`, 'External', index_url, user.id],
+                );
+                return uid;
+            };
+            const host = `ext-${uuidv4()}.example.com`;
+            const httpsUid = await insertApp(`https://${host}/`);
+
+            expect(await authService.appUidFromOrigin(`https://${host}`)).toBe(
+                httpsUid,
+            );
+            for (const origin of [`https://${host}:8443`, `http://${host}`]) {
+                expect(await authService.appUidFromOrigin(origin)).not.toBe(
+                    httpsUid,
+                );
+            }
+
+            const legacyHost = `ext-${uuidv4()}.example.com`;
+            const httpUid = await insertApp(`http://${legacyHost}/`);
+            expect(
+                await authService.appUidFromOrigin(`https://${legacyHost}`),
+            ).toBe(httpUid);
+        });
+
         it.each([
             'javascript:alert(document.domain)',
             'data:text/html,<script>alert(1)</script>',
