@@ -47,6 +47,7 @@ import {
     openIdCursor,
     sealCursor,
 } from '../../util/pagination.js';
+import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { isReservedAppName } from '../../util/reservedAppNames.js';
 import {
     validateArrayOfStrings,
@@ -108,6 +109,9 @@ const NEW_APP_PLACEHOLDER_INDEX_URL =
 // carrying it are reserved for migration-seeded builtins — a user app
 // claiming it would load its code same-origin with the desktop.
 const BUILTIN_APPS_HOST = 'builtins.namespaces.puter.com';
+
+// Workers are served at `<name>.puter.work` (see WorkerDriver).
+const WORKER_HOSTING_DOMAIN = 'puter.work';
 
 const systemHostError = () =>
     new HttpError(400, '`index_url` cannot point at a Puter system host', {
@@ -901,6 +905,22 @@ export class AppDriver extends PuterDriver {
         return extractPuterHostedSubdomain(indexUrl, this.config);
     }
 
+    /**
+     * The subdomain row (`workers.puter.<name>`) behind a worker origin
+     * `<name>.puter.work`, else null. A nested host keeps every label, so it
+     * names no worker and nobody owns it.
+     */
+    #extractWorkerSubdomain(indexUrl) {
+        const parsed = URL.parse(indexUrl);
+        if (parsed?.protocol !== 'https:' && parsed?.protocol !== 'http:') {
+            return null;
+        }
+        const host = canonicalHostname(parsed.hostname);
+        if (!host.endsWith(`.${WORKER_HOSTING_DOMAIN}`)) return null;
+        const name = host.slice(0, -(WORKER_HOSTING_DOMAIN.length + 1));
+        return name ? `${WORKER_SUBDOMAIN_PREFIX}${name}` : null;
+    }
+
     #isPuterHostedIndexUrl(indexUrl) {
         return !!this.#extractPuterHostedSubdomain(indexUrl);
     }
@@ -1097,9 +1117,13 @@ export class AppDriver extends PuterDriver {
     async #ensurePuterSiteSubdomainIsOwned(indexUrl, actor, customSite) {
         const user = actor.user;
         if (!user) return;
-        const subdomain =
+        const siteSubdomain =
             customSite?.subdomain ??
             this.#extractPuterHostedSubdomain(indexUrl);
+        const workerSubdomain = siteSubdomain
+            ? null
+            : this.#extractWorkerSubdomain(indexUrl);
+        const subdomain = siteSubdomain ?? workerSubdomain;
         if (!subdomain) return;
 
         let row = await this.stores.subdomain.getBySubdomain(subdomain);
@@ -1117,12 +1141,20 @@ export class AppDriver extends PuterDriver {
                 400,
                 customSite
                     ? 'Domain not owned by user'
-                    : 'Subdomain not owned by user',
+                    : workerSubdomain
+                      ? 'Worker not owned by user'
+                      : 'Subdomain not owned by user',
                 {
                     legacyCode: 'subdomain_not_owned',
                     fields: customSite
                         ? { hostname: customSite.host }
-                        : { subdomain },
+                        : workerSubdomain
+                          ? {
+                                worker: workerSubdomain.slice(
+                                    WORKER_SUBDOMAIN_PREFIX.length,
+                                ),
+                            }
+                          : { subdomain },
                 },
             );
         }
