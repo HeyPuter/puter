@@ -4240,6 +4240,10 @@ export class FSService extends PuterService {
             contentHashSha256 = uploadBody.finalizeContentHashSha256
                 ? uploadBody.finalizeContentHashSha256()
                 : uploadBody.contentHashSha256;
+            // `/fs/write` hands its JSON body over as the request.
+            if (typeof writeRequest.beforeCommit === 'function') {
+                await writeRequest.beforeCommit();
+            }
 
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
             rowsMayExist = true;

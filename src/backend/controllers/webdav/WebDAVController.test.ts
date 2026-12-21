@@ -1563,6 +1563,49 @@ describe('WebDAVController', () => {
             expect(payload.response?.id).toBe(payload.response?.uuid);
             expect(payload.response).not.toHaveProperty('userId');
         });
+
+        it('stores nothing when write access goes while the body streams', async () => {
+            const owner = await makeUser();
+            const holder = await makeUser();
+            const folder = await server.services.fs.mkdir(owner.userId, {
+                path: `/${owner.username}/Documents/dav-shared`,
+            });
+            const grant = (mode: string) => `fs:${folder.uuid}:${mode}`;
+            for (const mode of ['read', 'write']) {
+                await server.services.permission.grantUserUserPermission(
+                    owner.actor,
+                    holder.username,
+                    grant(mode),
+                    {},
+                );
+            }
+            const target = `${folder.path}/late.txt`;
+            async function* body() {
+                await server.services.permission.revokeUserUserPermission(
+                    owner.actor,
+                    holder.username,
+                    grant('write'),
+                );
+                yield Buffer.from('hello');
+            }
+            const { res, captured } = makeRes();
+            const req = Object.assign(
+                Readable.from(body()),
+                makeReq({
+                    method: 'PUT',
+                    path: target,
+                    headers: { 'content-length': '5' },
+                    actor: holder.actor,
+                }),
+            ) as Request;
+
+            await dispatchMiddleware(req, res, noop);
+
+            expect(captured.statusCode).toBe(403);
+            expect(
+                await server.stores.fsEntry.getEntryByPath(target),
+            ).toBeNull();
+        });
     });
 
     describe('DELETE', () => {

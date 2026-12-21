@@ -125,6 +125,12 @@ export interface WriteRequest {
     encoding?: 'utf8' | 'base64' | 'ascii' | 'latin1' | 'utf16le' | 'hex';
     thumbnailData?: string;
     guiMetadata?: WriteGuiMetadata;
+    /**
+     * Server-only. Runs once the body is stored and before the entry is
+     * written; throwing fails the write. A streamed body arrives for as long
+     * as the client takes, so access checked at its start is checked again.
+     */
+    beforeCommit?: () => Promise<void>;
 }
 
 export interface WriteResponse {

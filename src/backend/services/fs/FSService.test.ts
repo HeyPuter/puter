@@ -421,6 +421,34 @@ describe('FSService write payload handling', () => {
             })
             .then((result) => result.fsEntry);
 
+    it('runs beforeCommit once the body is stored, and writes nothing when it throws', async () => {
+        const path = `${user.home}/Documents/before-commit.bin`;
+        let streamed = false;
+        async function* body() {
+            yield Buffer.from('late');
+            streamed = true;
+        }
+        let sawBody = false;
+        await expect(
+            fs.write(user.userId, {
+                fileMetadata: { path, size: 0 },
+                fileContent: Readable.from(body()),
+                beforeCommit: async () => {
+                    sawBody = streamed;
+                    throw new HttpError(403, 'Access denied', {
+                        legacyCode: 'forbidden',
+                    });
+                },
+            }),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(sawBody).toBe(true);
+        expect(
+            await server.stores.fsEntry.getEntryByPath(path, {
+                skipCache: true,
+            }),
+        ).toBeFalsy();
+    });
+
     it('accepts a Buffer body and records its byte length', async () => {
         const entry = await write('buffer.bin', Buffer.from('buffered'));
         expect(entry.size).toBe(8);
