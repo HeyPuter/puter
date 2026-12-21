@@ -1855,6 +1855,34 @@ describe('WebDAVController', () => {
             expect(xml).toContain(lockToken);
         });
 
+        it('refuses refreshing a lock through a path it was not taken on', async () => {
+            const actor = {
+                user: { id: 1, uuid: 'test-uuid', username: 'test' },
+            };
+            const lockedPath = `/test/locked-elsewhere-${Date.now()}.txt`;
+            const { res: res1, captured: cap1 } = makeRes();
+            await dispatchMiddleware(
+                makeReq({ method: 'LOCK', path: lockedPath, actor }),
+                res1,
+                noop,
+            );
+            expect(cap1.statusCode).toBe(200);
+            const lockToken = cap1.headers['lock-token']!.replace(/[<>]/g, '');
+
+            const { res: res2, captured: cap2 } = makeRes();
+            await dispatchMiddleware(
+                makeReq({
+                    method: 'LOCK',
+                    path: `/test/other-${Date.now()}.txt`,
+                    headers: { if: `(<${lockToken}>)`, timeout: 'Second-300' },
+                    actor,
+                }),
+                res2,
+                noop,
+            );
+            expect(cap2.statusCode).toBe(403);
+        });
+
         it('grants and reports the requested Timeout, on create and refresh', async () => {
             const uniquePath = `/test/timeout-lock-${Date.now()}.txt`;
             const actor = {

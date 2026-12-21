@@ -1219,6 +1219,12 @@ export class WebDAVController extends PuterController {
                 throw new HttpError(412, 'Lock token not found', {
                     legacyCode: 'conflict',
                 });
+            // The access check above was for `davPath`, so only that path's
+            // lock is refreshed.
+            if (existing.path !== davPath)
+                throw new HttpError(403, 'Lock token does not match this path', {
+                    legacyCode: 'forbidden',
+                });
             await refreshLock(r, headerToken, timeoutSeconds);
             res.status(200)
                 .set({
