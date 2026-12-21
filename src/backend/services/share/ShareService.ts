@@ -44,6 +44,7 @@ import {
     isStorableEmail,
 } from '../../util/email.js';
 import type { EventMap } from '../../clients/event/types';
+import type { AppStore } from '../../stores/app/AppStore.js';
 import type { FSEntry } from '../../stores/fs/FSEntry';
 import type { UserUserAuditFilter } from '../../stores/permission/PermissionStore';
 import {
@@ -3044,7 +3045,15 @@ export class ShareService extends PuterService {
         );
         if (pending.length === 0) return [];
 
-        const holder = await this.stores.user.getById(holderUserId);
+        const [holder, issuingApps] = await Promise.all([
+            this.stores.user.getById(holderUserId),
+            // Every app that sent one of the invites, in one read.
+            this.stores.app.getByUids(
+                pending
+                    .map(issuedByApp)
+                    .filter((uid): uid is string => uid !== null),
+            ),
+        ]);
         if (!holder?.username) return [];
 
         const claimed: ResolvedShare[] = [];
@@ -3100,6 +3109,7 @@ export class ShareService extends PuterService {
                     !stillAllowed ||
                     !(await this.#issuingAppStillReaches(
                         row,
+                        issuingApps,
                         issuerActor,
                         entry,
                     ))
@@ -3189,12 +3199,13 @@ export class ShareService extends PuterService {
      */
     async #issuingAppStillReaches(
         row: { data?: unknown; mode?: unknown },
+        apps: Awaited<ReturnType<AppStore['getByUids']>>,
         issuerActor: Actor,
         entry: FSEntry,
     ): Promise<boolean> {
         const appUid = issuedByApp(row);
         if (!appUid) return true;
-        const app = await this.stores.app.getByUid(appUid);
+        const app = apps.get(appUid);
         if (typeof app?.id !== 'number') return false;
         const appActor = makeActor({
             user: issuerActor.user,

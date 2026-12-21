@@ -4078,6 +4078,48 @@ describe('ShareService', () => {
             ).toHaveLength(1);
         });
 
+        it('reads the issuing apps of all claimed invites at once', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const first = await makeFile(owner.user);
+            const second = await makeFile(owner.user);
+            const own = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            for (const file of [first, second]) {
+                await grantAppReach(owner, app, file);
+                await share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { email },
+                    mode: 'read',
+                });
+            }
+            await share(owner.actor, {
+                uid: own.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+
+            const claimer = await makeUser();
+            await server.stores.user.update(claimer.user.id, { email });
+            const byUids = vi.spyOn(server.stores.app, 'getByUids');
+            const byUid = vi.spyOn(server.stores.app, 'getByUid');
+            const claimed = await server.services.share.claimPendingShares(
+                claimer.user.id,
+                email,
+            );
+
+            expect(claimed).toHaveLength(3);
+            expect(byUids).toHaveBeenCalledTimes(1);
+            expect(new Set(byUids.mock.calls[0]?.[0])).toEqual(
+                new Set([app.uid]),
+            );
+            expect(byUid).not.toHaveBeenCalled();
+            byUids.mockRestore();
+            byUid.mockRestore();
+        });
+
         it('loses an invite it sent once its user takes the item back from it', async () => {
             const owner = await makeUser();
             const app = await makeApp(owner.user.id);
