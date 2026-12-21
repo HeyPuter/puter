@@ -23,8 +23,9 @@ import { selectServiceSpeed } from '../../../interfaces/chat/utils/serviceSpeed.
 
 afterEach(() => vi.useRealTimers());
 
-describe('GPT-6.2 catalog', () => {
+describe('GPT-6.2 and GPT-6.3 catalog', () => {
     it.each([
+        ['gpt-6.3-astra', '2026-05-18', 800, 40, 4000],
         ['gpt-6.2-astra', '2026-05-18', 800, 40, 4000],
         ['gpt-6.2-sol', '2026-06-01', 200, 10, 1000],
     ])('publishes %s with vendor pricing and capabilities', (id, knowledge, input, cached, output) => {
@@ -70,5 +71,21 @@ describe('GPT-6.2 catalog', () => {
             }
             expect(selected.model.costs.tokens).toBe(1_000_000);
         }
+    });
+
+    it('prices gpt-6.3-astra Fast at 2x and offers no Ultrafast tier', () => {
+        const model = OPEN_AI_MODELS.find((entry) => entry.id === 'gpt-6.3-astra')!;
+        const fast = selectServiceSpeed(model, {
+            messages: [{ role: 'user', content: 'Hello' }],
+            serviceSpeed: 'fast',
+        }, () => undefined);
+        expect(fast.speed).toBe('fast');
+        expect(fast.model.costs.prompt_tokens).toBe(1600);
+        expect(fast.model.costs.completion_tokens).toBe(8000);
+        const ultrafast = selectServiceSpeed(model, {
+            messages: [{ role: 'user', content: 'Hello' }],
+            serviceSpeed: 'ultrafast',
+        }, () => undefined);
+        expect(ultrafast.speed).not.toBe('ultrafast');
     });
 });
