@@ -330,6 +330,9 @@ export class ACLService extends PuterService {
             if (scan.value) return true;
         }
 
+        // An app reaches a link-shared node only through a grant, scanned above.
+        if (isAppActor(actor)) return false;
+
         // Last: a link share on the node or a folder above it. Nothing in the
         // permission tables stands behind one, so it is read on its own.
         return this.#anyoneWithLinkAllows(actor, ancestry, mode);

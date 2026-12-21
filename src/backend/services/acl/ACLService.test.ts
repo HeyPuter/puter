@@ -2362,6 +2362,40 @@ describe('ACLService.check — anyone with the link', () => {
         ).toBe(false);
     });
 
+    it('does not open the node to an app without a grant', async () => {
+        const made = makeService();
+        const service = linked(made, '/owner/docs', 'write');
+        // The app's user reaches the node through the link.
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'read'),
+        ).toBe(true);
+        const app = makeActor({
+            user: stranger.user,
+            app: { uid: 'app-1', id: 9 },
+        });
+        expect(
+            await service.check(app, resource('/owner/docs/a.txt'), 'read'),
+        ).toBe(false);
+        expect(
+            await service.check(app, resource('/owner/docs'), 'write'),
+        ).toBe(false);
+    });
+
+    it('opens the node to an app through a grant its user gave', async () => {
+        const made = makeService();
+        const service = linked(made, '/owner/docs', 'read');
+        made.stores.permission.readUserAppPerms.mockResolvedValue([
+            { permission: 'fs:uid\\C/owner/docs:read' },
+        ]);
+        const app = makeActor({
+            user: stranger.user,
+            app: { uid: 'app-1', id: 9 },
+        });
+        expect(
+            await service.check(app, resource('/owner/docs'), 'read'),
+        ).toBe(true);
+    });
+
     it('is not consulted before the cheaper answers', async () => {
         const made = makeService();
         await made.service.check(issuerActor, resource('/issuer/mine'), 'read');

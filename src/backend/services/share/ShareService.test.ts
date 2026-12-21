@@ -1442,6 +1442,39 @@ describe('ShareService', () => {
                 expect(await canRead(reader.actor, file.path)).toBe(false);
             }
         });
+
+        it('is not reached by an app its user never handed the item', async () => {
+            const owner = await makeUser();
+            paid.add(owner.user.uuid);
+            const holder = await makeUser();
+            const file = await makeFile(owner.user);
+            const app = await makeApp(holder.user.id);
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { username: holder.user.username },
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: anyone,
+                mode: 'write',
+            });
+            expect(await canWrite(holder.actor, file.path)).toBe(true);
+
+            const appActor = asApp(holder, app);
+            expect(await canRead(appActor, file.path)).toBe(false);
+            expect(await canWrite(appActor, file.path)).toBe(false);
+            const listed = await server.services.share.listSharedWithMe(
+                appActor,
+            );
+            expect(listed.items.map((i) => i.entryUid)).not.toContain(
+                file.uuid,
+            );
+
+            // A grant from its user is what opens it.
+            await grantAppReach(holder, app, file);
+            expect(await canRead(appActor, file.path)).toBe(true);
+        });
     });
 
     describe('the listing flag', () => {
