@@ -79,7 +79,11 @@ import {
     validateContextManagementEdits,
     type BetaFeatures,
 } from './anthropicPolicy.js';
-import { FILES_API_BETA, processPuterPathUploads } from './fileUpload.js';
+import {
+    estimatePuterFileTokens,
+    FILES_API_BETA,
+    processPuterPathUploads,
+} from './fileUpload.js';
 import { CLAUDE_MODELS } from './models.js';
 import {
     estimateTextTokens,
@@ -422,6 +426,15 @@ export class ClaudeProvider implements IChatProvider {
 
     models() {
         return CLAUDE_MODELS;
+    }
+
+    puterFileTokens(args: ICompleteArguments): Promise<number> {
+        return estimatePuterFileTokens(
+            args.messages ?? [],
+            this.#stores,
+            this.#fsService,
+            Context.get('actor'),
+        );
     }
 
     /** The model key this provider records usage under. */

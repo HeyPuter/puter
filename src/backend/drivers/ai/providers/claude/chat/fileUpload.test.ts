@@ -34,7 +34,16 @@ import { runWithContext } from '../../../../../core/context.js';
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { generateDefaultFsentries } from '../../../../../util/userProvisioning.js';
-import { FILES_API_BETA, processPuterPathUploads } from './fileUpload.js';
+import { buildPdf } from '../../../../../testFixtures/pdf.js';
+import {
+    estimateTextTokens,
+    UNMEASURED_ATTACHMENT_TOKENS,
+} from '../../../interfaces/chat/utils/usageEstimate.js';
+import {
+    estimatePuterFileTokens,
+    FILES_API_BETA,
+    processPuterPathUploads,
+} from './fileUpload.js';
 
 const CLAUDE_MAX_FILE_SIZE = 30 * 1_000_000;
 
@@ -431,5 +440,83 @@ describe('claude processPuterPathUploads rejection paths', () => {
 
         expect(part.type).toBe('text');
         expect('source' in part).toBe(false);
+    });
+});
+
+// -- Estimating ------------------------------------------------------
+
+describe('estimatePuterFileTokens', () => {
+    const estimate = (parts: Array<Record<string, unknown>>, actor: Actor) =>
+        estimatePuterFileTokens(
+            [{ content: parts }],
+            server.stores,
+            server.services.fs,
+            actor,
+        );
+
+    it('counts the pages of a PDF and the text of a text file', async () => {
+        const { actor, userId } = await makeUser();
+        const documents = `/${actor.user!.username!}/Documents`;
+        const text = 'word '.repeat(8000);
+        await writeFile(
+            actor,
+            userId,
+            `${documents}/a.pdf`,
+            buildPdf(40),
+            'application/pdf',
+        );
+        await writeFile(
+            actor,
+            userId,
+            `${documents}/a.txt`,
+            Buffer.from(text),
+            'text/plain',
+        );
+        await writeFile(
+            actor,
+            userId,
+            `${documents}/a.png`,
+            Buffer.alloc(300_000),
+            'image/png',
+        );
+
+        expect(
+            await estimate([{ puter_path: `${documents}/a.pdf` }], actor),
+        ).toBe(40 * 2500 - UNMEASURED_ATTACHMENT_TOKENS);
+        expect(
+            await estimate([{ puter_path: `${documents}/a.txt` }], actor),
+        ).toBe(estimateTextTokens(text) - UNMEASURED_ATTACHMENT_TOKENS);
+        expect(
+            await estimate(
+                [
+                    { puter_path: `${documents}/a.png` },
+                    { puter_path: `${documents}/missing.pdf` },
+                ],
+                actor,
+            ),
+        ).toBe(0);
+    });
+
+    it('leaves the upload nothing to read again', async () => {
+        const { actor, userId } = await makeUser();
+        const path = `/${actor.user!.username!}/Documents/a.pdf`;
+        await writeFile(actor, userId, path, buildPdf(2), 'application/pdf');
+        const { client, upload } = makeAnthropicStub();
+        const part: Record<string, unknown> = { puter_path: path };
+        const read = vi.spyOn(server.stores.s3Object, 'getObjectStream');
+        try {
+            await estimate([part], actor);
+            await processPuterPathUploads(
+                client,
+                [{ content: [part] }],
+                server.stores,
+                server.services.fs,
+                actor,
+            );
+            expect(upload).toHaveBeenCalledTimes(1);
+            expect(read).toHaveBeenCalledTimes(1);
+        } finally {
+            read.mockRestore();
+        }
     });
 });
