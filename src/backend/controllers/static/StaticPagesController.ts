@@ -29,8 +29,9 @@ import { unsubscribeTokenValid } from '../../util/unsubscribeLink.js';
  *
  * /robots.txt — static text /sitemap.xml — docs + approved apps /unsubscribe —
  * sets `user.unsubscribed` from a signed email link (GET confirms, POST
- * applies) /confirm-email-by-token — email-link confirmation flow (distinct
- * from the POST /confirm-email JSON API used by the in-app code-entry form)
+ * applies) /confirm-email-by-token — email-link confirmation flow (GET names
+ * the account, POST confirms; distinct from the POST /confirm-email JSON API
+ * used by the in-app code-entry form)
  *
  * All root-subdomain-only, all unauthenticated (the confirm/unsubscribe tokens
  * in the query string are the auth).
@@ -49,7 +50,21 @@ const TOKEN_LINK_LIMIT = {
 /** A sitemap holds at most 50,000 URLs; one goes to the docs. */
 const SITEMAP_MAX_APPS = 49_999;
 
-const protectUnsubscribeResponse = (res: Response) => {
+const escapeHtml = (value: string) =>
+    value.replace(
+        /[&<>"']/g,
+        (c) =>
+            ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;',
+            })[c] as string,
+    );
+
+/** Token-bearing link pages: never cached, never leaked as a Referer. */
+const protectTokenLinkResponse = (res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
 };
@@ -161,7 +176,7 @@ export class StaticPagesController extends PuterController {
             '/unsubscribe',
             { rateLimit: TOKEN_LINK_LIMIT },
             async (req, res) => {
-                protectUnsubscribeResponse(res);
+                protectTokenLinkResponse(res);
                 const link = signedLink(req);
                 if (!link) {
                     res.status(403).send(linkNotValid);
@@ -195,7 +210,7 @@ export class StaticPagesController extends PuterController {
             '/unsubscribe',
             { rateLimit: TOKEN_LINK_LIMIT },
             async (req, res) => {
-                protectUnsubscribeResponse(res);
+                protectTokenLinkResponse(res);
                 const link = signedLink(req);
                 if (!link) {
                     res.status(403).send(linkNotValid);
@@ -220,47 +235,75 @@ export class StaticPagesController extends PuterController {
         );
 
         // -- /confirm-email-by-token ---------------------------------
+        // GET only names the account and asks; the form's POST confirms, so
+        // a link fetched by a mail scanner or opened by someone else's hand
+        // confirms nothing.
+
+        /** The link's user and token, or the page to answer with instead. */
+        const confirmLink = async (req: Request) => {
+            const userUuid =
+                typeof req.query.user_uuid === 'string'
+                    ? req.query.user_uuid
+                    : undefined;
+            const token =
+                typeof req.query.token === 'string'
+                    ? req.query.token
+                    : undefined;
+            if (!userUuid) return { page: err('user_uuid is required') };
+            if (!token) return { page: err('token is required') };
+
+            const user = await this.stores.user.getByProperty(
+                'uuid',
+                userUuid,
+                { force: true },
+            );
+            if (!user) return { page: err('user not found.') };
+            if (user.email_confirmed) {
+                return { page: ok('Email already confirmed.') };
+            }
+            if (user.email_confirm_token !== token) {
+                return { page: err('invalid token.') };
+            }
+            return { user, userUuid, token };
+        };
+
         router.get(
             '/confirm-email-by-token',
             { rateLimit: TOKEN_LINK_LIMIT },
             async (req, res) => {
-                const userUuid =
-                    typeof req.query.user_uuid === 'string'
-                        ? req.query.user_uuid
-                        : undefined;
-                const token =
-                    typeof req.query.token === 'string'
-                        ? req.query.token
-                        : undefined;
-                if (!userUuid) {
-                    res.send(err('user_uuid is required'));
+                protectTokenLinkResponse(res);
+                const link = await confirmLink(req);
+                if ('page' in link) {
+                    res.send(link.page);
                     return;
                 }
-                if (!token) {
-                    res.send(err('token is required'));
-                    return;
-                }
-
-                const user = await this.stores.user.getByProperty(
-                    'uuid',
-                    userUuid,
-                    { force: true },
+                const username = escapeHtml(String(link.user.username ?? ''));
+                const formAction = `/confirm-email-by-token?user_uuid=${encodeURIComponent(link.userUuid)}&amp;token=${encodeURIComponent(link.token)}`;
+                res.send(
+                    page(
+                        '&#9993;',
+                        'Confirm your email',
+                        `Confirm this email address for the Puter account <strong>${username}</strong>? If you didn't create this account, ignore this page.`,
+                        '#3182ce',
+                        `<form method="post" action="${formAction}"><button type="submit">Confirm email</button></form>`,
+                    ),
                 );
-                if (!user) {
-                    res.send(err('user not found.'));
-                    return;
-                }
-                if (user.email_confirmed) {
-                    res.send(ok('Email already confirmed.'));
-                    return;
-                }
-                if (user.email_confirm_token !== token) {
-                    res.send(err('invalid token.'));
+            },
+        );
+
+        router.post(
+            '/confirm-email-by-token',
+            { rateLimit: TOKEN_LINK_LIMIT },
+            async (req, res) => {
+                protectTokenLinkResponse(res);
+                const link = await confirmLink(req);
+                if ('page' in link) {
+                    res.send(link.page);
                     return;
                 }
 
                 try {
-                    await this.services.signup.confirmEmail(user);
+                    await this.services.signup.confirmEmail(link.user);
                 } catch (e) {
                     if (!(e instanceof HttpError)) throw e;
                     res.send(err(e.message));
