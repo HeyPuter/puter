@@ -2900,9 +2900,17 @@ describe('FSService signed (direct-to-S3) writes', () => {
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
 
-        const error = await caught(() =>
-            fs.completeUrlWrite(user.userId, { uploadId: response.sessionId }),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: response.sessionId,
+                }),
+            );
+        });
+        expect(discards).toEqual([
+            { uuid: response.objectKey, sessionKey: response.objectKey },
+        ]);
         expect(error.statusCode).toBe(400);
         expect(error.legacyCode).toBe('bad_request');
         expect(error.message).toBe('Upload content was not received');
@@ -3794,15 +3802,21 @@ describe('FSService multipart part signing', () => {
             'markPendingEntryFailed',
         );
 
-        const error = await caught(() =>
-            fs.signMultipartParts(user.userId, {
-                uploadId: response.sessionId,
-                partNumbers: [1],
-            }),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.signMultipartParts(user.userId, {
+                    uploadId: response.sessionId,
+                    partNumbers: [1],
+                }),
+            );
+        });
 
         expect(error.statusCode).toBe(400);
         expect(error.legacyCode).toBe('session_required');
+        expect(discards).toEqual([
+            { uuid: response.objectKey, sessionKey: response.objectKey },
+        ]);
         expect(markFailed).toHaveBeenCalledWith(
             response.sessionId,
             'Upload session expired',
@@ -4065,15 +4079,24 @@ describe('FSService batch signed writes', () => {
             },
         ]);
 
-        const error = await caught(() =>
-            fs.batchCompleteUrlWrite(user.userId, [
-                { uploadId: responses[0]!.sessionId },
-            ]),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: responses[0]!.sessionId },
+                ]),
+            );
+        });
         expect(error.statusCode).toBe(400);
         expect(error.message).toBe(
             'Multipart upload completion requires parts',
         );
+        expect(discards).toEqual([
+            {
+                uuid: responses[0]!.objectKey,
+                sessionKey: responses[0]!.objectKey,
+            },
+        ]);
         expect(
             (
                 await server.stores.fsEntry.getPendingEntryBySessionId(
@@ -4113,13 +4136,22 @@ describe('FSService batch signed writes', () => {
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
 
-        const error = await caught(() =>
-            fs.batchCompleteUrlWrite(user.userId, [
-                { uploadId: responses[0]!.sessionId },
-                { uploadId: responses[1]!.sessionId },
-            ]),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: responses[0]!.sessionId },
+                    { uploadId: responses[1]!.sessionId },
+                ]),
+            );
+        });
         expect(error.statusCode).toBe(400);
+        expect(discards).toEqual([
+            {
+                uuid: responses[1]!.objectKey,
+                sessionKey: responses[1]!.objectKey,
+            },
+        ]);
 
         const sessionA = await server.stores.fsEntry.getPendingEntryBySessionId(
             responses[0]!.sessionId,
@@ -4147,6 +4179,78 @@ describe('FSService batch signed writes', () => {
         expect(stillRefusedB.statusCode).toBe(400);
 
         consoleWarn.mockRestore();
+    });
+
+    const startOverwriteAndNew = async (name: string) => {
+        const livePath = `${user.home}/Documents/${name}-live.txt`;
+        const existing = await writeFile(user, livePath, 'OLD');
+        const [overwrite, fresh] = await fs.batchStartUrlWrites(user.userId, [
+            { fileMetadata: { path: livePath, size: 3, overwrite: true } },
+            {
+                fileMetadata: {
+                    path: `${user.home}/Documents/${name}-new.txt`,
+                    size: 3,
+                },
+            },
+        ]);
+        await fetch(overwrite!.url!, { method: 'PUT', body: 'NEW' });
+        await fetch(fresh!.url!, { method: 'PUT', body: 'abc' });
+        return { existing, overwrite: overwrite!, fresh: fresh! };
+    };
+
+    it('discards every session thumbnail when a staged overwrite cannot be promoted', async () => {
+        const { existing, overwrite, fresh } =
+            await startOverwriteAndNew('bc-promote');
+        const documents = await entryAt(user, '/Documents');
+        await fs.move(user.userId, {
+            source: existing,
+            destinationParent: documents!,
+            newName: 'bc-promote-moved.txt',
+        });
+
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: overwrite.sessionId },
+                    { uploadId: fresh.sessionId },
+                ]),
+            );
+        });
+        expect(error.statusCode).toBe(409);
+        expect(discards).toEqual([
+            { uuid: existing.uuid, sessionKey: overwrite.objectKey },
+            { uuid: fresh.objectKey, sessionKey: fresh.objectKey },
+        ]);
+    });
+
+    it('discards only the spent sessions when the batch completion write fails', async () => {
+        const { existing, overwrite, fresh } =
+            await startOverwriteAndNew('bc-spent');
+        const complete = vi
+            .spyOn(server.stores.fsEntry, 'batchCompletePendingEntries')
+            .mockRejectedValueOnce(new Error('write refused'));
+
+        const discards = await collectUploadDiscards(async () => {
+            await expect(
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: overwrite.sessionId },
+                    { uploadId: fresh.sessionId },
+                ]),
+            ).rejects.toThrow('write refused');
+        });
+        complete.mockRestore();
+
+        // The new file's session stays pending for a retry.
+        expect(discards).toEqual([
+            { uuid: existing.uuid, sessionKey: overwrite.objectKey },
+        ]);
+        const freshSession =
+            await server.stores.fsEntry.getPendingEntryBySessionId(
+                fresh.sessionId,
+            );
+        expect(freshSession?.status).toBe('pending');
+        await fs.abortUrlWrite(user.userId, fresh.sessionId);
     });
 
     it('checks single-part objects before completing any multipart upload', async () => {

@@ -3199,6 +3199,7 @@ export class FSService extends PuterService {
             );
         }
         if (session.expiresAt < Date.now()) {
+            this.#discardSessionThumbnails([session]);
             try {
                 await this.stores.fsEntry.markPendingEntryFailed(
                     session.sessionId,
@@ -3320,10 +3321,7 @@ export class FSService extends PuterService {
     ): Promise<never> {
         this.#logUnreceivedUploads(sessions);
         try {
-            await this.stores.fsEntry.markPendingEntriesFailed(
-                sessions.map((session) => session.sessionId),
-                UPLOAD_NOT_RECEIVED,
-            );
+            await this.#failSessions(sessions, UPLOAD_NOT_RECEIVED);
         } finally {
             await this.#releaseSessionUploadReservations(sessions);
         }
@@ -3783,8 +3781,8 @@ export class FSService extends PuterService {
             };
         } catch (error) {
             try {
-                await this.stores.fsEntry.markPendingEntryFailed(
-                    session.sessionId,
+                await this.#failSessions(
+                    [session],
                     error instanceof Error
                         ? error.message
                         : 'Unknown error while completing upload',
@@ -3918,12 +3916,12 @@ export class FSService extends PuterService {
         if (failedMultipartItems.length > 0) {
             try {
                 await Promise.all(
-                    failedMultipartItems.map((item) => {
-                        return this.stores.fsEntry.markPendingEntryFailed(
-                            item.sessionId,
+                    failedMultipartItems.map((item) =>
+                        this.#failSessions(
+                            [item.session],
                             this.#toErrorMessage(item.reason),
-                        );
-                    }),
+                        ),
+                    ),
                 );
             } finally {
                 await this.#releaseSessionUploadReservations(
@@ -3994,8 +3992,8 @@ export class FSService extends PuterService {
             }
         } catch (error) {
             try {
-                await this.stores.fsEntry.markPendingEntriesFailed(
-                    completionItems.map((item) => item.session.sessionId),
+                await this.#failSessions(
+                    completionItems.map((item) => item.session),
                     this.#toErrorMessage(error),
                 );
             } finally {
@@ -4028,8 +4026,8 @@ export class FSService extends PuterService {
                 );
             if (spent.length > 0) {
                 try {
-                    await this.stores.fsEntry.markPendingEntriesFailed(
-                        spent.map((session) => session.sessionId),
+                    await this.#failSessions(
+                        spent,
                         this.#toErrorMessage(error),
                     );
                 } finally {
@@ -6000,25 +5998,11 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Emit one of the lifecycle events that `extension.on('fs.…')` consumers
-     * expect (cf-file-cache, future thumbnails-style extensions). Payload
-     * carries multiple aliases (`node` / `entry` / `uid`) so handlers using any
-     * existing calling convention just work.
-     *
-     * Currently emitted: fs.create.{file,directory,shortcut,symlink}
-     * fs.write.file — overwrite of an existing file fs.rename — in-place name
-     * change (move emits fs.move.node separately); both carry the path the node
-     * left via `movedFrom`.
-     *
-     * Skipped intentionally: `fs.pending.*` (no real entry yet at signed-URL
-     * issue time) and per-flavor `fs.move.file` (move already emits
-     * `fs.move.node`).
-     */
-    /**
      * Announce sessions ending without a completion, so the thumbnail an upload
      * session may have been handed an upload URL for is deleted.
      */
     #discardSessionThumbnails(sessions: PendingUploadSession[]): void {
+        if (sessions.length === 0) return;
         try {
             this.clients.event.emit(
                 'thumbnail.upload.discarded',
@@ -6035,6 +6019,35 @@ export class FSService extends PuterService {
         }
     }
 
+    /** Marks the sessions failed and discards the thumbnails of those it marked. */
+    async #failSessions(
+        sessions: PendingUploadSession[],
+        reason: string,
+    ): Promise<void> {
+        const marked = await this.stores.fsEntry.markPendingEntriesFailed(
+            sessions.map((session) => session.sessionId),
+            reason,
+        );
+        this.#discardSessionThumbnails(
+            sessions.filter((session) => marked.has(session.sessionId)),
+        );
+    }
+
+    /**
+     * Emit one of the lifecycle events that `extension.on('fs.…')` consumers
+     * expect (cf-file-cache, future thumbnails-style extensions). Payload
+     * carries multiple aliases (`node` / `entry` / `uid`) so handlers using any
+     * existing calling convention just work.
+     *
+     * Currently emitted: fs.create.{file,directory,shortcut,symlink}
+     * fs.write.file — overwrite of an existing file fs.rename — in-place name
+     * change (move emits fs.move.node separately); both carry the path the node
+     * left via `movedFrom`.
+     *
+     * Skipped intentionally: `fs.pending.*` (no real entry yet at signed-URL
+     * issue time) and per-flavor `fs.move.file` (move already emits
+     * `fs.move.node`).
+     */
     #emitFsEvent<T extends EventKey>(
         name: T,
         entry: FSEntry,
