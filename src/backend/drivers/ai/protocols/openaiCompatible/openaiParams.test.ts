@@ -285,7 +285,7 @@ describe('clampReasoningEffort', () => {
         ['gpt-5.5', 'max', 'xhigh'],
         ['gpt-5', 'high', 'high'],
         ['gpt-6-astra-1', 'none', 'low'],
-        ...(['gpt-6.2-astra', 'gpt-6.2-sol'] as const).flatMap((id) => [
+        ...(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol'] as const).flatMap((id) => [
             [id, 'none', 'low'] as const,
             [id, 'max', 'max'] as const,
         ]),
