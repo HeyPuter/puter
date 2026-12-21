@@ -577,13 +577,16 @@ export class ShareStore extends PuterStore {
         }
 
         // The primary: nothing else dedupes these, so a replica that hasn't
-        // seen a moment-old invite would let a second row in.
-        const existing = await this.clients.db.pread(
-            'SELECT * FROM `share` WHERE `recipient_email` = ? AND ' +
-                '`fsentry_id` = ? AND `issuer_user_id` = ? AND ' +
-                '`holder_user_id` IS NULL LIMIT 1',
-            [recipientEmail, fsentryId, issuerUserId],
-        );
+        // seen a moment-old invite would let a second row in. The collation
+        // also matches accent variants, which are other addresses.
+        const existing = (
+            await this.clients.db.pread(
+                'SELECT * FROM `share` WHERE `recipient_email` = ? AND ' +
+                    '`fsentry_id` = ? AND `issuer_user_id` = ? AND ' +
+                    '`holder_user_id` IS NULL',
+                [recipientEmail, fsentryId, issuerUserId],
+            )
+        ).filter((row) => isSameAddress(row.recipient_email, recipientEmail));
         // The key an active share uses, so one reader covers both.
         const attribution = this.#attribution(existing[0], issuerAppUid);
         const data = JSON.stringify({
