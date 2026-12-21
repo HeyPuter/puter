@@ -40,6 +40,7 @@ import {
     extractPuterHostedSubdomain,
     resolveCustomHostSubdomain,
 } from '../../util/hostedAppBacking.js';
+import { canonicalHostname } from '../../util/hosts.js';
 import {
     normalizeLimit,
     normalizeOffset,
@@ -766,12 +767,12 @@ export class AppDriver extends PuterDriver {
      * `<gui origin>/builtin/…` (see BUILTIN_APPS_HOST above). A subdomain an
      * extension has claimed is a system host too. Host comparison (rather than
      * full origin) deliberately also catches scheme/port variants of these
-     * hosts.
+     * hosts, and trailing-dot spellings.
      */
     #assertIndexUrlHostAllowed(indexUrl) {
         let hostname;
         try {
-            hostname = new URL(indexUrl).hostname;
+            hostname = canonicalHostname(new URL(indexUrl).hostname);
         } catch {
             // Unparseable values are rejected by `validateUrl` upstream.
             return;
@@ -792,7 +793,7 @@ export class AppDriver extends PuterDriver {
         for (const candidate of candidates) {
             if (!candidate) continue;
             try {
-                reserved.add(new URL(candidate).hostname);
+                reserved.add(canonicalHostname(new URL(candidate).hostname));
             } catch {
                 // Malformed config value — nothing to reserve from it.
             }
@@ -911,7 +912,7 @@ export class AppDriver extends PuterDriver {
      */
     async #withoutHostedTrailingDot(indexUrl) {
         const parsed = URL.parse(indexUrl);
-        const host = parsed?.hostname.replace(/\.+$/, '');
+        const host = parsed && canonicalHostname(parsed.hostname);
         if (!host || host === parsed.hostname) return indexUrl;
         parsed.hostname = host;
         const undotted = parsed.href;
@@ -932,7 +933,7 @@ export class AppDriver extends PuterDriver {
         if (parsed?.protocol !== 'https:' && parsed?.protocol !== 'http:') {
             return null;
         }
-        const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+        const host = canonicalHostname(parsed.hostname);
         const subdomain = await resolveCustomHostSubdomain(
             host,
             this.config,
@@ -1079,7 +1080,10 @@ export class AppDriver extends PuterDriver {
         if (indexUrl === NEW_APP_PLACEHOLDER_INDEX_URL) {
             return Promise.resolve(null);
         }
-        const host = URL.parse(indexUrl)?.host;
+        const parsed = URL.parse(indexUrl);
+        const hostname = parsed && canonicalHostname(parsed.hostname);
+        const host =
+            hostname && (parsed.port ? `${hostname}:${parsed.port}` : hostname);
         return host
             ? this.appStore.findGodmodeOnHost(host, { excludeAppId })
             : Promise.resolve(null);

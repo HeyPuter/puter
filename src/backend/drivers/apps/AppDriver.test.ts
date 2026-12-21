@@ -180,6 +180,9 @@ describe('AppDriver.create', () => {
         ['the GUI host on another port/scheme', 'http://puter.localhost:4100/evil.html'],
         ['the API host', 'https://api.puter.localhost/evil.html'],
         ['the builtin sentinel host', 'https://builtins.namespaces.puter.com/emulator'],
+        ['the GUI host with a trailing dot', 'https://puter.localhost./evil.html'],
+        ['the API host with a trailing dot', 'https://API.puter.localhost./evil.html'],
+        ['the builtin sentinel host with a trailing dot', 'https://builtins.namespaces.puter.com./emulator'],
     ])('rejects an index_url on %s with 400', async (_label, index_url) => {
         const { actor } = await makeUser();
         await expect(
@@ -249,6 +252,7 @@ describe('AppDriver.create', () => {
             ['at its root', `https://${host}/`],
             ['on another path', `https://${host}/other.html?puter.api_origin=x`],
             ['over http', `http://${host}/`],
+            ['with a trailing dot', `https://${host}./`],
         ])('rejects an index_url on it %s with 400', async (_label, index_url) => {
             const { actor } = await makeUser();
             await expect(
@@ -405,6 +409,7 @@ describe('AppDriver.create', () => {
                 `https://${claimed.toUpperCase()}.PUTER.localhost/`,
             ],
             ['with a port', `http://${claimed}.puter.localhost:4100/app.html`],
+            ['with a trailing dot', `https://${claimed}.puter.localhost./`],
         ])(
             'rejects an index_url on it %s with 400',
             async (_label, index_url) => {
