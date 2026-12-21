@@ -195,8 +195,8 @@ async function decodeAndValidateThumbnail(
     return { mimeType, data };
 }
 
-// A storage pointer a client hands back after a presigned upload is kept only
-// if it names a key minted for this entry and an object within the size bound.
+// A storage pointer a client hands back is kept only on the completion of the
+// upload session it was minted for, and only for an object within the size bound.
 async function vetUploadedThumbnail(
     pointer: string,
     entryUuid: unknown,
@@ -204,14 +204,11 @@ async function vetUploadedThumbnail(
     deps: { s3: S3Client; bucketName: string },
 ): Promise<string | null> {
     const key = resolveThumbnailKey(pointer);
-    if (!key || !isUuid(entryUuid) || thumbnailKeyOwner(key) !== entryUuid) {
-        return null;
-    }
-    // A completing upload session takes only the key minted for it.
     if (
-        sessionKey !== undefined &&
-        (!isUuid(sessionKey) ||
-            key !== sessionThumbnailKey(entryUuid, sessionKey))
+        !key ||
+        !isUuid(entryUuid) ||
+        !isUuid(sessionKey) ||
+        key !== sessionThumbnailKey(entryUuid, sessionKey)
     ) {
         return null;
     }

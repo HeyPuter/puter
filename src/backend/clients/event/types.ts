@@ -1298,7 +1298,8 @@ export type EventMap = {
     };
     /**
      * `uuid` is the entry the thumbnail belongs to. `sessionKey` is set when
-     * an upload session completes, and only its own thumbnail is accepted.
+     * an upload session completes; a stored pointer is kept only with it, and
+     * only the one minted for that session.
      */
     'thumbnail.created': { url: string; uuid: string; sessionKey?: string };
     /** A thumbnail `uuid`'s entry stopped pointing at; `url` is as stored. */

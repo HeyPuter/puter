@@ -49,6 +49,8 @@ const mintedKey = (entryUuid: string = crypto.randomUUID()) =>
     `thumbnails/${entryUuid}/${crypto.randomUUID()}`;
 // Minted before keys were bound to an entry.
 const legacyKey = () => `thumbnails/${crypto.randomUUID()}`;
+// A presigned upload's key ends in the session it was minted for.
+const sessionOf = (key: string) => key.split('/')[2];
 
 const putObject = async (s3: S3Client, key: string, body: Buffer) => {
     await s3.send(
@@ -90,8 +92,16 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         await server?.shutdown();
     });
 
-    const created = async (url: unknown, uuid?: unknown) => {
-        const event: Record<string, unknown> = { url, uuid };
+    const created = async (
+        url: unknown,
+        uuid?: unknown,
+        sessionKey?: string,
+    ) => {
+        const event: Record<string, unknown> = {
+            url,
+            uuid,
+            ...(sessionKey ? { sessionKey } : {}),
+        };
         await handleThumbnailCreated(event, {
             s3,
             bucketName: BUCKET,
@@ -184,8 +194,21 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         await putObject(s3, key, Buffer.from(TINY_PNG_BASE64, 'base64'));
 
         expect(
-            await created(`s3://client-named-bucket/${key}`, entryUuid),
+            await created(
+                `s3://client-named-bucket/${key}`,
+                entryUuid,
+                sessionOf(key),
+            ),
         ).toBe(`s3://${BUCKET}/${key}`);
+    });
+
+    it('drops a stored pointer on a write that completes no upload session', async () => {
+        const entryUuid = crypto.randomUUID();
+        const key = mintedKey(entryUuid);
+        await putObject(s3, key, Buffer.from(TINY_PNG_BASE64, 'base64'));
+
+        expect(await created(`s3://${BUCKET}/${key}`, entryUuid)).toBeNull();
+        expect(await objectExists(s3, key)).toBe(true);
     });
 
     it('keeps the object of a pointer handed back while its delete was queued', async () => {
@@ -205,6 +228,7 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         const event: Record<string, unknown> = {
             url: pointer,
             uuid: entryUuid,
+            sessionKey: sessionOf(key),
         };
         await handleThumbnailCreated(event, {
             s3,
@@ -228,7 +252,11 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         await putObject(s3, key, Buffer.from(TINY_PNG_BASE64, 'base64'));
 
         expect(
-            await created(`s3://${BUCKET}/${key}`, crypto.randomUUID()),
+            await created(
+                `s3://${BUCKET}/${key}`,
+                crypto.randomUUID(),
+                sessionOf(key) ?? crypto.randomUUID(),
+            ),
         ).toBeNull();
         expect(await objectExists(s3, key)).toBe(true);
     });
@@ -260,8 +288,9 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
 
     it('drops a pointer whose object was never uploaded', async () => {
         const entryUuid = crypto.randomUUID();
+        const key = mintedKey(entryUuid);
         expect(
-            await created(`s3://${BUCKET}/${mintedKey(entryUuid)}`, entryUuid),
+            await created(`s3://${BUCKET}/${key}`, entryUuid, sessionOf(key)),
         ).toBeNull();
     });
 
@@ -270,7 +299,9 @@ describe('thumbnails extension — handleThumbnailCreated', () => {
         const key = mintedKey(entryUuid);
         await putObject(s3, key, Buffer.alloc(256 * 1024 + 1));
 
-        expect(await created(`s3://${BUCKET}/${key}`, entryUuid)).toBeNull();
+        expect(
+            await created(`s3://${BUCKET}/${key}`, entryUuid, sessionOf(key)),
+        ).toBeNull();
         expect(await objectExists(s3, key)).toBe(false);
     });
 });
