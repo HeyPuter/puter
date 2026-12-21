@@ -8182,6 +8182,27 @@ describe('FSService — cross-app AppData access', () => {
                 closedFile.path,
             );
         });
+
+        it("leaves a closed app's root out of an app's plain listing", async () => {
+            const closedRoot = `${owner.home}/AppData/${closedUid}`;
+            const listings = async () => [
+                (await fs.listDirectory(appData.uuid)).map((e) => e.path),
+                (await fs.listDirectoryPage(appData.uuid)).entries.map(
+                    (e) => e.path,
+                ),
+            ];
+
+            for (const paths of await asCalendar(listings)) {
+                expect(paths).toContain(contactsRoot.path);
+                expect(paths).not.toContain(closedRoot);
+            }
+            for (const paths of await runWithContext(
+                { actor: owner.actor },
+                listings,
+            )) {
+                expect(paths).toContain(closedRoot);
+            }
+        });
     });
 });
 

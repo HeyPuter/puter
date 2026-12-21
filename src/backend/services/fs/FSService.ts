@@ -4411,7 +4411,9 @@ export class FSService extends PuterService {
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
     ): Promise<FSEntry[]> {
-        return this.stores.fsEntry.listChildren(parentUid, options);
+        return this.#withoutClosedAppData(
+            await this.stores.fsEntry.listChildren(parentUid, options),
+        );
     }
 
     async listDirectoryPage(
@@ -4423,7 +4425,14 @@ export class FSService extends PuterService {
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
     ): Promise<{ entries: FSEntry[]; cursor?: string }> {
-        return this.stores.fsEntry.listChildrenPage(parentUid, options);
+        const page = await this.stores.fsEntry.listChildrenPage(
+            parentUid,
+            options,
+        );
+        return {
+            ...page,
+            entries: await this.#withoutClosedAppData(page.entries),
+        };
     }
 
     /** A directory's children in name order, for listings with no paging. */
@@ -4465,24 +4474,29 @@ export class FSService extends PuterService {
             path,
             options,
         );
-        // Listing a home or AppData reaches into every app's AppData.
-        const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
-        if (!app) return page;
-        const closed = await closedAppDataOwners(
-            this.stores.app,
-            page.entries.map((entry) => entry.path),
-            app.uid,
-        );
-        if (closed.size === 0) return page;
         return {
             ...page,
-            entries: page.entries.filter(
-                (entry) =>
-                    !closed.has(
-                        appDataOwnerOf(entry.path)?.toLowerCase() ?? '',
-                    ),
-            ),
+            entries: await this.#withoutClosedAppData(page.entries),
         };
+    }
+
+    /**
+     * `entries` less another app's closed AppData, root included, when an app
+     * lists: a home or AppData listing reaches into every app's AppData.
+     */
+    async #withoutClosedAppData(entries: FSEntry[]): Promise<FSEntry[]> {
+        const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
+        if (!app) return entries;
+        const closed = await closedAppDataOwners(
+            this.stores.app,
+            entries.map((entry) => entry.path),
+            app.uid,
+        );
+        if (closed.size === 0) return entries;
+        return entries.filter(
+            (entry) =>
+                !closed.has(appDataOwnerOf(entry.path)?.toLowerCase() ?? ''),
+        );
     }
 
     async countDirectoryTree(
