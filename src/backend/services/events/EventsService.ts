@@ -2558,6 +2558,10 @@ export class EventsService extends PuterService {
                 { recipientOwnsApp: ownsApp },
             );
             if (!visible) return { items: [] };
+        } else if (actor.effectiveApp !== null) {
+            // The every-app slice mixes in other apps' rows, so its cursor
+            // would count them. An app reads its own slice instead.
+            return { items: [] };
         }
 
         const opened = openCursor(

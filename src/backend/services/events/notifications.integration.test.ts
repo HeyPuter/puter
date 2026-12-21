@@ -585,6 +585,35 @@ describe('notifications with the fold-in on', () => {
         expect(page.items.map((i) => i.appUid)).toContain(appUid);
     });
 
+    it("gives an app an empty, cursorless page for the every-app developer slice", async () => {
+        const user = await makeUser(state.server);
+        const ownApp = await makeApp(state.server, user.id);
+        const otherApp = await makeApp(state.server, user.id);
+        const appActor = {
+            user: { id: user.id, uuid: user.uuid, username: user.username },
+            app: { uid: ownApp },
+            effectiveApp: { uid: ownApp },
+        };
+
+        await state.server.services.notification.notify(
+            [user.id],
+            { title: 'another app' },
+            { type: 'app.worker.deployFailed', appUid: otherApp },
+        );
+
+        for (const from of [undefined, 'end'] as const) {
+            const page = await state.server.services.events.fetchMissed(
+                appActor as never,
+                {
+                    subject: `notif:${user.uuid}:developer`,
+                    limit: 1,
+                    ...(from ? { from } : {}),
+                },
+            );
+            expect(page).toEqual({ items: [] });
+        }
+    });
+
     it('refuses a mailbox slice the actor could never be shown', async () => {
         const owner = await makeUser(state.server);
         const other = await makeUser(state.server);
