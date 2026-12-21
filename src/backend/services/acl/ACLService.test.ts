@@ -2595,6 +2595,38 @@ describe('ACLService filesystem descriptors and refusals', () => {
         ).resolves.toMatchObject({ status: 403, legacyCode: 'access_denied' });
     });
 
+    it('refuses an app creating a closed app’s AppData root before it exists', async () => {
+        const { service, services, stores } = withChains();
+        const closed = `app-${uuidv4()}`;
+        stores.app.getByUids.mockImplementation(async (uids: string[]) =>
+            uids.includes(closed)
+                ? new Map([
+                      [
+                          closed,
+                          { uid: closed, metadata: { share_app_data: false } },
+                      ],
+                  ])
+                : new Map(),
+        );
+        grant(services, [['/issuer/AppData', 'write']]);
+        const app = appActor('issuer');
+
+        // The root's parent is visible to the app; a path inside the root isn't.
+        for (const [target, status] of [
+            [`/issuer/AppData/${closed}`, 403],
+            [`/issuer/AppData/${closed}/state.json`, 404],
+        ] as const) {
+            await expect(
+                refusedWith(() =>
+                    service.assertFsCreate(app, target, FS_ROUTE_REFUSAL),
+                ),
+            ).resolves.toMatchObject({ status });
+        }
+        await expect(
+            service.assertFsCreate(app, '/issuer/AppData/notes'),
+        ).resolves.toBeUndefined();
+    });
+
     it('maps a described refusal without asking anything else', () => {
         const notFound = aclRefusal({
             status: 404,

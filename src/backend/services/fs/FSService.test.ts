@@ -7979,6 +7979,48 @@ describe('FSService — cross-app AppData access', () => {
             ).toBeTruthy();
         });
 
+        it("refuses an app creating a closed app's root before its first launch", async () => {
+            const fresh = await makeRealApp(owner.userId, {
+                metadata: JSON.stringify({ share_app_data: false }),
+            });
+            const target = `${owner.home}/AppData/${fresh.uid}`;
+            const folder = await fs.mkdir(owner.userId, {
+                path: `${owner.home}/Documents/plant-${uuidv4().slice(0, 8)}`,
+            });
+
+            await expect(
+                asCalendar(() => writeFile(owner, target, 'x')),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    writeFile(owner, `${target}/state.json`, 'x', {
+                        createMissingParents: true,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    fs.copy(owner.userId, {
+                        source: folder,
+                        destinationParent: appData,
+                        newName: fresh.uid,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            expect(await entryAt(owner, `/AppData/${fresh.uid}`)).toBeFalsy();
+
+            // An app that shares its data has no such place to keep.
+            const open = await makeRealApp(owner.userId);
+            const copied = await asCalendar(() =>
+                fs.copy(owner.userId, {
+                    source: folder,
+                    destinationParent: appData,
+                    newName: open.uid,
+                }),
+            );
+            expect(copied.path).toBe(`${owner.home}/AppData/${open.uid}`);
+        });
+
         it('refuses an app moving or renaming it with only the write class', async () => {
             await fs.remove(owner.userId, {
                 entry: (await entryAt(owner, `/AppData/${closedUid}`))!,
@@ -8368,6 +8410,58 @@ describe('FSService AppData root guard', () => {
         expect((await entryAt(owner, `/AppData/${otherUid}`))?.uuid).toBe(
             otherRoot.uuid,
         );
+    });
+
+    it('refuses another account putting an entry in a root’s place', async () => {
+        const holder = await makeUser();
+        const holderActor = makeActor({ user: holder.actor.user });
+        const appData = (await entryAt(owner, '/AppData'))!;
+        const folder = await fs.mkdir(holder.userId, {
+            path: `${holder.home}/Documents/plant`,
+        });
+        // Write on the AppData folder reaches its roots, but naming one is
+        // still the account's.
+        await server.services.acl.setUserUser(
+            userActor,
+            holderActor,
+            {
+                path: appData.path,
+                resolveAncestors: () => fs.getAncestorChain(appData.path),
+            },
+            'write',
+        );
+
+        await expect(
+            as(holderActor, () =>
+                writeFile(holder, `${owner.home}/AppData/${otherUid}`, 'x'),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        await expect(
+            as(holderActor, () =>
+                fs.copy(holder.userId, {
+                    source: folder,
+                    destinationParent: appData,
+                    newName: otherUid,
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        await expect(
+            as(holderActor, () => fs.rename(holder.userId, root, otherUid)),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(await entryAt(owner, `/AppData/${otherUid}`)).toBeNull();
+
+        // The account itself still can.
+        const mine = await fs.mkdir(owner.userId, {
+            path: `${owner.home}/Documents/mine`,
+        });
+        const copied = await as(userActor, () =>
+            fs.copy(owner.userId, {
+                source: mine,
+                destinationParent: appData,
+                newName: otherUid,
+            }),
+        );
+        expect(copied.path).toBe(`${owner.home}/AppData/${otherUid}`);
     });
 
     it('still protects a root after its AppData folder is renamed to a different case', async () => {

@@ -526,6 +526,20 @@ export class ACLService extends PuterService {
         const parentDescriptor = this.fsDescriptor(
             parent === '/' ? targetPath : parent,
         );
+        // A target that doesn't exist yet isn't on the chain `check` reads, so
+        // another app's closed AppData is looked for in its path.
+        if (
+            isAppActor(actor) &&
+            (
+                await closedAppDataOwners(
+                    this.stores.app,
+                    [targetPath],
+                    actor.effectiveApp!.uid,
+                )
+            ).size > 0
+        ) {
+            throw await this.refusal(actor, parentDescriptor, 'write', options);
+        }
         if (await this.check(actor, parentDescriptor, 'write')) return;
         if (await this.check(actor, this.fsDescriptor(targetPath), 'write'))
             return;

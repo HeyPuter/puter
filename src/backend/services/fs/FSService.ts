@@ -33,6 +33,7 @@ import {
     isAccountContext,
     isAppActor,
     isPlainUserActor,
+    isSystemActor,
     viaWorkerOf,
 } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
@@ -952,6 +953,7 @@ export class FSService extends PuterService {
         const initialPaths = Array.from(
             new Set(inputs.map((input) => input.normalizedInput.path)),
         );
+        await this.#assertCreatesNoForeignAppData(...initialPaths);
         const initialEntries =
             await this.stores.fsEntry.getEntriesByPathsForUser(
                 userId,
@@ -5137,16 +5139,41 @@ export class FSService extends PuterService {
     /**
      * An AppData root's name is its app's uid, launch adopts whatever directory
      * holds that name, and grants on an entry follow it when it moves. So only
-     * the account itself may rename or move a root, or move an entry into a
-     * root's place.
+     * the account itself, in its own home, may rename or move a root, or put an
+     * entry in a root's place.
      */
     #assertAppDataRootsStay(...paths: string[]): void {
-        if (!paths.some(isAppDataRootPath)) return;
+        const roots = paths.filter(isAppDataRootPath);
+        if (roots.length === 0) return;
         const actor = Context.get('actor') as Actor | undefined;
-        if (!actor || isAccountContext(actor)) return;
+        if (!actor || isSystemActor(actor)) return;
+        const username = actor.user?.username;
+        if (
+            isAccountContext(actor) &&
+            roots.every((path) => path.split('/')[1] === username)
+        ) {
+            return;
+        }
         throw new HttpError(
             403,
             'Only the account owner can rename or move AppData folders',
+            { legacyCode: 'forbidden' },
+        );
+    }
+
+    /**
+     * Creating at `paths`: an app may not create inside another app's closed
+     * AppData, its root included, and anyone else may put an entry in a root's
+     * place only as {@link FSService.#assertAppDataRootsStay} allows.
+     */
+    async #assertCreatesNoForeignAppData(...paths: string[]): Promise<void> {
+        const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
+        if (!app) return this.#assertAppDataRootsStay(...paths);
+        const closed = await closedAppDataOwners(this.stores.app, paths, app.uid);
+        if (closed.size === 0) return;
+        throw new HttpError(
+            403,
+            "Cannot create an item in another app's private data",
             { legacyCode: 'forbidden' },
         );
     }
@@ -6416,6 +6443,9 @@ export class FSService extends PuterService {
 
         const name = input.newName ?? source.name;
         this.#assertUsableName(name);
+        await this.#assertCreatesNoForeignAppData(
+            childPath(destinationParent.path, name),
+        );
         const copy = () => this.#copyOnto(userId, input, name);
         try {
             if (!source.isDir || !input.overwrite) return await copy();
