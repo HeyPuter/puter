@@ -3772,6 +3772,56 @@ describe('ShareService', () => {
             expect(await canRead(recipient.actor, file.path)).toBe(true);
         });
 
+        it('does not share a Public file it reads only because it is public', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const publicDir = await server.stores.fsEntry.getEntryByPath(
+                `/${owner.user.username}/Public`,
+            );
+            if (!publicDir) throw new Error('Public folder missing');
+            const uuid = uuidv4();
+            const path = `${publicDir.path}/open-${uuid.slice(0, 8)}.txt`;
+            await server.clients.db.write(
+                'INSERT INTO `fsentries` (`uuid`, `name`, `path`, `user_id`, `is_dir`, `modified`, `parent_id`, `parent_uid`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    uuid,
+                    path.split('/').pop(),
+                    path,
+                    owner.user.id,
+                    server.clients.db.booleanValue(false),
+                    Math.floor(Date.now() / 1000),
+                    publicDir.id,
+                    publicDir.uuid,
+                ],
+            );
+            const file = await server.stores.fsEntry.getEntryByPath(path);
+            if (!file) throw new Error('fsentry not created');
+
+            const acl = server.services.acl as unknown as {
+                config: { enable_public_folders?: boolean };
+            };
+            const wasEnabled = acl.config.enable_public_folders;
+            acl.config.enable_public_folders = true;
+            try {
+                expect(await canRead(asApp(owner, app), file.path)).toBe(true);
+                const input = {
+                    uid: file.uuid,
+                    recipient: { username: recipient.user.username },
+                    mode: 'read',
+                };
+                await expect(
+                    share(asApp(owner, app), input),
+                ).rejects.toMatchObject({ statusCode: 403 });
+
+                await grantAppReach(owner, app, file);
+                const result = await share(asApp(owner, app), input);
+                expect(result.mode).toBe('read');
+            } finally {
+                acl.config.enable_public_folders = wasEnabled;
+            }
+        });
+
         // 403 rather than 404: the app can see the file, so there is no
         // existence to protect — only the wider mode is refused.
         it('cannot hand out more than it holds', async () => {

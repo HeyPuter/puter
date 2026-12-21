@@ -21,6 +21,7 @@ import { contentType as contentTypeFromMime } from 'mime-types';
 import { posix as pathPosix } from 'node:path';
 import {
     isAccountContext,
+    isAppActor,
     isPlainUserActor,
     makeActor,
     userRelatedActor,
@@ -4021,7 +4022,11 @@ export class ShareService extends PuterService {
         return new Set(checks.filter((uuid): uuid is string => uuid !== null));
     }
 
-    /** Whether the acting credential itself reaches `entry` at `mode`. */
+    /**
+     * Whether the acting credential itself reaches `entry` at `mode`. For an
+     * app that is its AppData and what it was granted: a Public folder opens
+     * an item to everyone, and a share resting on that would outlive it.
+     */
     async #hasOwnReach(
         actor: Actor,
         entry: FSEntry,
@@ -4029,7 +4034,9 @@ export class ShareService extends PuterService {
     ): Promise<boolean> {
         if (isPlainUserActor(actor)) return true;
         const acl = this.services.acl;
-        return acl.check(actor, acl.fsDescriptor(entry.path), mode);
+        return acl.check(actor, acl.fsDescriptor(entry.path), mode, {
+            publicFolders: !isAppActor(actor),
+        });
     }
 
     /** Re-issuing an existing share: its own budget, not the share one. */

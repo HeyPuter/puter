@@ -485,6 +485,23 @@ describe('ACLService.check — public folders', () => {
         ).toBe(true);
     });
 
+    it('leaves Public reach out when asked for the actor’s own', async () => {
+        const { service, stores } = publicService();
+        stores.user.getByUsername.mockResolvedValue({
+            username: 'owner',
+            email_confirmed: true,
+        });
+        const asked = resource('/owner/Public/index.html');
+        expect(await service.check(appActor('issuer'), asked, 'read')).toBe(
+            true,
+        );
+        expect(
+            await service.check(appActor('issuer'), asked, 'read', {
+                publicFolders: false,
+            }),
+        ).toBe(false);
+    });
+
     it('opens it for the admin account even without a confirmed email', async () => {
         const { service, stores } = publicService();
         stores.user.getByUsername.mockResolvedValue({

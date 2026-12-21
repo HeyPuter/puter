@@ -175,12 +175,14 @@ export class ACLService extends PuterService {
 
     /**
      * Returns true iff `actor` is allowed to perform `mode` access on
-     * `resource`.
+     * `resource`. With `publicFolders: false`, a Public folder's reach doesn't
+     * count for the actor asked about.
      */
     async check(
         actor: Actor,
         resource: ResourceDescriptor,
         mode: AclMode,
+        { publicFolders = true }: { publicFolders?: boolean } = {},
     ): Promise<boolean> {
         if (isSystemActor(actor)) return true;
         if (typeof resource?.path !== 'string') return false;
@@ -241,6 +243,7 @@ export class ACLService extends PuterService {
         // `/<user>/Public/...` can resolve a private `/<user>/public`, and the
         // asked path alone would pass it as public.
         if (
+            publicFolders &&
             this.config.enable_public_folders &&
             (PUBLIC_READ_MODES as AclMode[]).includes(mode) &&
             components.length > 1 &&
