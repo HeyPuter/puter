@@ -181,6 +181,23 @@ const expirePendingSession = async (sessionId: string): Promise<void> => {
     );
 };
 
+/** The `thumbnail.upload.discarded` items emitted while `fn` runs. */
+const collectUploadDiscards = async (
+    fn: () => Promise<unknown>,
+): Promise<Array<{ uuid: string; sessionKey: string }>> => {
+    const items: Array<{ uuid: string; sessionKey: string }> = [];
+    const listener = (_key: string, data: unknown) => {
+        items.push(...(data as { items: typeof items }).items);
+    };
+    server.clients.event.on('thumbnail.upload.discarded', listener);
+    try {
+        await fn();
+    } finally {
+        server.clients.event.off('thumbnail.upload.discarded', listener);
+    }
+    return items;
+};
+
 const entryAt = (user: TestUser, path: string) =>
     server.stores.fsEntry.getEntryByPath(`${user.home}${path}`, {
         useTryHardRead: true,
@@ -3578,6 +3595,44 @@ describe('FSService signed (direct-to-S3) writes', () => {
             ).rejects.toMatchObject({ name: 'NotFound' });
             expect(await liveSize(existing)).toBe(11);
         });
+    });
+
+    it('discards the thumbnail of an aborted session', async () => {
+        const response = await start(`${user.home}/Documents/abort-thumb.txt`);
+        const discards = await collectUploadDiscards(() =>
+            fs.abortUrlWrite(user.userId, response.sessionId),
+        );
+        expect(discards).toEqual([
+            { uuid: response.objectKey, sessionKey: response.objectKey },
+        ]);
+    });
+
+    it('keeps the thumbnail when a completion commits after the abort read the session', async () => {
+        const response = await start(`${user.home}/Documents/abort-race.txt`);
+        const stale = await server.stores.fsEntry.getPendingEntryBySessionId(
+            response.sessionId,
+        );
+        await fetch(response.url!, { method: 'PUT', body: '12345' });
+        await fs.completeUrlWrite(user.userId, {
+            uploadId: response.sessionId,
+        });
+        const read = vi
+            .spyOn(server.stores.fsEntry, 'getPendingEntryBySessionId')
+            .mockResolvedValueOnce(stale);
+
+        const discards = await collectUploadDiscards(() =>
+            fs.abortUrlWrite(user.userId, response.sessionId),
+        );
+        read.mockRestore();
+
+        expect(discards).toEqual([]);
+        const session = await server.stores.fsEntry.getPendingEntryBySessionId(
+            response.sessionId,
+        );
+        expect(session?.status).toBe('completed');
+        expect(
+            await readBack((await entryAt(user, '/Documents/abort-race.txt'))!),
+        ).toBe('12345');
     });
 
     it('ignores an abort for an unknown session and refuses a foreign one', async () => {

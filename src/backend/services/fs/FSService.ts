@@ -4097,7 +4097,6 @@ export class FSService extends PuterService {
         // A completed session's object now backs a live entry, and its
         // reservation is already settled — nothing left for abort to undo.
         if (session.status === 'completed') return;
-        this.#discardSessionThumbnails([session]);
 
         try {
             const bucket = session.bucket;
@@ -4129,10 +4128,12 @@ export class FSService extends PuterService {
             }
         } finally {
             try {
-                await this.stores.fsEntry.abortPendingEntry(
+                // A completion landing since the read keeps its thumbnail.
+                const aborted = await this.stores.fsEntry.abortPendingEntry(
                     session.sessionId,
                     'Upload aborted by caller',
                 );
+                if (aborted) this.#discardSessionThumbnails([session]);
             } finally {
                 await this.#releaseSessionUploadReservations([session]);
             }
