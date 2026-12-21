@@ -881,6 +881,11 @@ interface IConfigOptional {
      * cannot execute the TypeScript sources.
      */
     import_ts_extensions?: boolean;
+    /**
+     * List of extensions to disable. Entry names in an extensions directory
+     * (folder name, or file name without extension)
+     */
+    disable_extensions: string[];
     /** Optional dev-time frontend watcher overrides. */
     devwatch: IDevWatcherConfig;
 
