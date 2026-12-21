@@ -66,7 +66,7 @@ To participate, you must:
 
 1. **Report responsibly**: Provide detailed steps to reproduce the issue, including proof-of-concept code, screenshots, or a screen recording (see _Proof of Reproduction_ below).
 2. **Do no harm**: Do not exfiltrate, modify, or delete data. Only access your own account or test data.
-3. **Respect availability**: Do not perform denial-of-service attacks or automated scans that degrade service.
+3. **Respect availability**: Do not perform denial-of-service attacks or automated scans that degrade service. Use production only to verify bugs, not as a sandbox to probe, fuzz, or abuse; we treat that as abusive behaviour.
 4. **Identify your testing**: Test only from accounts you declared, with the identifying header on every request (see _Identify Your Testing_ below).
 5. **Follow disclosure policy**: Do not publicly disclose vulnerabilities until we have confirmed and patched the issue.
 6. **Act in good faith**: Make every effort to avoid privacy violations, destruction of data, and interruption or degradation of services.
@@ -83,6 +83,8 @@ Testing on `puter.com` and `api.puter.com` is authorized only when we can tell i
 - **Send the identifying header on every request.** Add `X-Bug-Bounty: <your handle>` to all requests your testing makes, from scripts, proxies, and scanners as well as the browser. Use the handle you declared.
 - **Test from addresses you control and keep them stable.** Do not rotate IP addresses, and do not route testing through residential proxies, anonymity networks, or other people's devices.
 - **Keep automated traffic small.** A few requests per second at most, and stop if you see errors or slow responses that your traffic may be causing.
+
+**Use production to verify, not to explore.** `puter.com` and `api.puter.com` are for confirming a bug you have already found. Do not use them as a sandbox to probe, fuzz, or abuse. We treat that as abusive behaviour: the accounts and addresses involved may be blocked without notice, and findings from it are not eligible for a reward.
 
 Testing your own self-hosted Puter instance needs none of this, and is the best place for anything noisy or destructive.
 
