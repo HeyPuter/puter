@@ -140,9 +140,11 @@ describe('phone and card verification against a provider that misbehaves', () =>
                 password: null,
                 email: `${username}@test.local`,
             });
+            // The card step waits for the phone one, so half start past it.
+            const phoneGated = index % 2 === 0;
             await stores.user.update(id, {
                 email_confirmed: true,
-                requires_phone_verification: 1,
+                requires_phone_verification: phoneGated ? 1 : 0,
                 requires_card_verification: 1,
             });
             const user = (await stores.user.getById(id, { force: true }))!;
@@ -193,11 +195,12 @@ describe('phone and card verification against a provider that misbehaves', () =>
                 if (status >= 500 && status !== 502 && status !== 503)
                     report(`${path} ${status}: ${errors.at(-1)}`);
             const after = (await stores.user.getById(id, { force: true }))!;
-            if (!after.requires_phone_verification) {
+            if (after.phone && !vouched.has(String(after.phone)))
+                report('stored an unproven number');
+            if (phoneGated && !after.requires_phone_verification) {
                 lifted.phone++;
-                if (!vouched.has(String(after.phone)))
-                    report('phone gate lifted for an unproven number');
-            } else if (after.phone) report('stored an unproven number');
+                if (!after.phone) report('phone gate lifted without a number');
+            }
             if (!after.requires_card_verification) {
                 lifted.card++;
                 if (!cardVerified) report('card gate lifted without a card');
