@@ -1182,6 +1182,10 @@ if (window.opener) {
                 });
             assertValidUsername(body.username);
         }
+        if (is_temp && typeof (body.email ?? '') !== 'string')
+            throw new HttpError(400, 'email must be a string.', {
+                legacyCode: 'bad_request',
+            });
         if (!is_temp) {
             if (!body.email)
                 throw new HttpError(400, 'Email is required', {
@@ -1412,8 +1416,8 @@ if (window.opener) {
     })
     async handleConfirmEmail(req: Request, res: Response): Promise<void> {
         const { code, original_client_socket_id } = req.body ?? {};
-        if (!code)
-            throw new HttpError(400, 'Missing `code`.', {
+        if (!code || typeof code === 'object')
+            throw new HttpError(400, 'Missing or invalid `code`.', {
                 legacyCode: 'bad_request',
             });
 
@@ -1970,8 +1974,8 @@ if (window.opener) {
     })
     async handleConfirmPhone(req: Request, res: Response): Promise<void> {
         const { code, original_client_socket_id } = req.body ?? {};
-        if (!code)
-            throw new HttpError(400, 'Missing `code`.', {
+        if (!code || typeof code === 'object')
+            throw new HttpError(400, 'Missing or invalid `code`.', {
                 legacyCode: 'bad_request',
             });
 
@@ -2643,6 +2647,11 @@ if (window.opener) {
                 legacyCode: 'token_missing' as never,
             });
         }
+        if (typeof password !== 'string') {
+            throw new HttpError(400, 'password must be a string.', {
+                legacyCode: 'bad_request',
+            });
+        }
         const minLen = this.config.min_pass_length || 6;
         if (password.length < minLen) {
             throw new HttpError(
@@ -2771,6 +2780,10 @@ if (window.opener) {
         const { new_pass } = req.body ?? {};
         if (!new_pass)
             throw new HttpError(400, 'Missing `new_pass`.', {
+                legacyCode: 'bad_request',
+            });
+        if (typeof new_pass !== 'string')
+            throw new HttpError(400, 'new_pass must be a string.', {
                 legacyCode: 'bad_request',
             });
         const minLen = this.config.min_pass_length || 6;
@@ -4088,9 +4101,14 @@ if (window.opener) {
                 { legacyCode: 'bad_request' },
             );
         }
+        if (typeof permission !== 'string') {
+            throw new HttpError(400, 'Invalid `permission`', {
+                legacyCode: 'bad_request',
+            });
+        }
         // Only unsharing retires the handle along with its grant; withdrawing
         // the grant alone would leave the share listed and dead.
-        if (typeof permission === 'string' && isKvSharePermission(permission))
+        if (isKvSharePermission(permission))
             throw new HttpError(
                 400,
                 'Stop a key-value share with `puter.kv.unshare()` (`DELETE /kv/shares/:handle`)',
@@ -4100,7 +4118,7 @@ if (window.opener) {
             req.actor!,
             target_username,
             permission,
-            meta,
+            meta ?? undefined,
         );
         // The share index is what listings read, so it has to go with the
         // grant — otherwise the item keeps reporting itself as shared.
@@ -4239,6 +4257,12 @@ if (window.opener) {
         // the app's own consent and stay answerable.
         const answerable: string[] = [];
         for (const permission of unique) {
+            // An object that can't convert to a string has no response key.
+            try {
+                String(permission);
+            } catch {
+                continue;
+            }
             if (
                 typeof permission === 'string' &&
                 isKvSharePermission(permission)
@@ -4471,8 +4495,8 @@ if (window.opener) {
             req.actor!,
             app_uid,
             permission,
-            extra,
-            meta,
+            extra ?? undefined,
+            meta ?? undefined,
         );
         res.json({});
     }
@@ -4504,14 +4528,14 @@ if (window.opener) {
             await this.services.permission.revokeDevAppAll(
                 req.actor!,
                 app_uid,
-                meta,
+                meta ?? undefined,
             );
         } else {
             await this.services.permission.revokeDevAppPermission(
                 req.actor!,
                 app_uid,
                 permission,
-                meta,
+                meta ?? undefined,
             );
         }
         res.json({});
@@ -4591,6 +4615,12 @@ if (window.opener) {
         }
         if (!app_uid) {
             throw new HttpError(400, 'Missing `app_uid` or `origin`', {
+                legacyCode: 'bad_request',
+            });
+        }
+
+        if (typeof app_uid !== 'string') {
+            throw new HttpError(400, 'Invalid `app_uid`', {
                 legacyCode: 'bad_request',
             });
         }
@@ -5303,7 +5333,7 @@ if (window.opener) {
 
         if (user.otp_enabled) {
             const code = req.body?.code;
-            if (!code)
+            if (!code || typeof code === 'object')
                 throw new HttpError(400, 'code is required.', {
                     legacyCode: 'bad_request',
                     fields: { factor: 'otp' },

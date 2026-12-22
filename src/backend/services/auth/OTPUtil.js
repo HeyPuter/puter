@@ -41,6 +41,9 @@ export function createRecoveryCode() {
 }
 
 export function verify(label, secret, code) {
+    // otpauth throws on a missing secret or a code with multibyte characters.
+    if (!secret || typeof code !== 'string' || !/^\d{6}$/.test(code))
+        return false;
     const totp = new TOTP({
         issuer: 'puter.com',
         label,
