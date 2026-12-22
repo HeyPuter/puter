@@ -523,6 +523,40 @@ describe('estimatePrompt', () => {
         expect(ceiling).toBe(tokens);
     });
 
+    it('marks a prompt with a document given by URL', async () => {
+        const url = 'https://example.com/a.pdf';
+        const unread = async (part: Record<string, unknown>) =>
+            (await estimatePrompt([{ role: 'user', content: [part] }]))
+                .unreadDocument;
+        const document = { type: 'document', source: { type: 'url', url } };
+
+        expect(await unread(document)).toBe(true);
+        expect(await unread({ type: 'tool_result', content: [document] })).toBe(
+            true,
+        );
+        expect(await unread({ type: 'input_file', file_url: url })).toBe(true);
+        expect(await unread({ type: 'file', file: { file_data: url } })).toBe(
+            true,
+        );
+
+        expect(
+            await unread({ type: 'image', source: { type: 'url', url } }),
+        ).toBe(false);
+        expect(
+            await unread({ type: 'image_url', image_url: { url } }),
+        ).toBe(false);
+        expect(await unread({ puter_path: '/user/a.pdf' })).toBe(false);
+    });
+
+    it('counts the pages of a PDF in an OpenAI file part', async () => {
+        const file_data = `data:application/pdf;base64,${buildPdf(40).toString('base64')}`;
+        const { tokens, unreadDocument } = await estimatePrompt([
+            { role: 'user', content: [{ type: 'file', file: { file_data } }] },
+        ]);
+        expect(tokens).toBe(40 * 2500);
+        expect(unreadDocument).toBe(false);
+    });
+
     it('counts the IDs, names and arguments of tool calls kept beside an assistant message’s text', async () => {
         const args = 'word '.repeat(1600);
         const toolCalls = [

@@ -26,6 +26,12 @@ import {
     resolvePuterFileParts,
     type PuterFilePart,
 } from '../../../interfaces/chat/utils/puterFileParts.js';
+import {
+    estimateAttachmentTokens,
+    estimatePdfPageTokens,
+    estimateTextTokens,
+    UNMEASURED_ATTACHMENT_TOKENS,
+} from '../../../interfaces/chat/utils/usageEstimate.js';
 
 export const FILES_API_BETA = 'files-api-2025-04-14';
 // Claude's documented per-file cap is 500MB, but pulling huge objects
@@ -68,13 +74,15 @@ export async function processPuterPathUploads(
     fsService: FSService,
     actor: Actor | undefined,
 ): Promise<ClaudeUploadResult> {
-    const files = await resolvePuterFileParts<ContentPart>(
-        messages,
-        stores,
-        fsService,
-        actor,
-        MAX_FILE_SIZE,
-    );
+    const files =
+        takeReadFiles(messages) ??
+        (await resolvePuterFileParts<ContentPart>(
+            messages,
+            stores,
+            fsService,
+            actor,
+            MAX_FILE_SIZE,
+        ));
     if (files.length === 0) return { fileIds: [], restore: () => {} };
 
     const fileIds: string[] = [];
@@ -137,6 +145,83 @@ async function processPart(
         const message = (err as Error)?.message || 'failed to read input file';
         setTextError(part, message);
     }
+}
+
+/** Files the estimate read, kept for the upload of the same parts. */
+const readFiles = new WeakMap<ContentPart, PuterFilePart<ContentPart>>();
+
+/** Every `puter_path` part's file from the estimate, or null if any is missing. */
+function takeReadFiles(
+    messages: Array<{ content?: unknown }>,
+): Array<PuterFilePart<ContentPart>> | null {
+    const files: Array<PuterFilePart<ContentPart>> = [];
+    let complete = true;
+    for (const { content } of messages) {
+        if (!Array.isArray(content)) continue;
+        for (const part of content as ContentPart[]) {
+            if (!part?.puter_path) continue;
+            const file = readFiles.get(part);
+            readFiles.delete(part);
+            if (file && file.path === part.puter_path) files.push(file);
+            else complete = false;
+        }
+    }
+    return complete ? files : null;
+}
+
+/**
+ * Prompt tokens the `puter_path` parts come to, past the
+ * `UNMEASURED_ATTACHMENT_TOKENS` each is already estimated at. A file that
+ * can't be read adds nothing: the upload reports it.
+ */
+export async function estimatePuterFileTokens(
+    messages: Array<{ content?: unknown }>,
+    stores: { fsEntry: FSEntryStore; s3Object: S3ObjectStore },
+    fsService: FSService,
+    actor: Actor | undefined,
+): Promise<number> {
+    let files: Array<PuterFilePart<ContentPart>>;
+    try {
+        files = await resolvePuterFileParts<ContentPart>(
+            messages,
+            stores,
+            fsService,
+            actor,
+            MAX_FILE_SIZE,
+        );
+    } catch {
+        return 0;
+    }
+    for (const file of files) readFiles.set(file.part, file);
+
+    const loads = await Promise.allSettled(files.map((file) => file.load()));
+    const tokens: number[] = [];
+    const pdfs: Buffer[] = [];
+    for (const load of loads) {
+        if (load.status !== 'fulfilled') continue;
+        const { buffer, mimeType } = load.value;
+        const type = mimeType ?? '';
+        if (contentBlockTypeForMime(type) !== 'document') continue;
+        if (type.startsWith('text/')) {
+            tokens.push(estimateTextTokens(buffer.toString('utf8')));
+        } else {
+            pdfs.push(buffer);
+        }
+    }
+    const pageTokens = await estimatePdfPageTokens(
+        pdfs.map((pdf) => ({
+            read: (maxBytes) => pdf.subarray(0, maxBytes),
+        })),
+    );
+    pdfs.forEach((pdf, i) => {
+        tokens.push(
+            Math.max(estimateAttachmentTokens(pdf.length), pageTokens[i]!),
+        );
+    });
+    return tokens.reduce(
+        (sum, count) => sum + Math.max(0, count - UNMEASURED_ATTACHMENT_TOKENS),
+        0,
+    );
 }
 
 // Mirrors the table at https://docs.claude.com/en/docs/build-with-claude/files

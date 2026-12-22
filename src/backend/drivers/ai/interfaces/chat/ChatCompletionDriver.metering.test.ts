@@ -1178,6 +1178,90 @@ describe('ChatCompletionDriver credit gate with a vendor token count', () => {
             expect(sentMaxTokens(completeSpy)).toBe(50);
         });
 
+        describe('with a document', () => {
+            const CONTEXT = 5000;
+            const withPart = (part: Record<string, unknown>) => ({
+                messages: [{ role: 'user', content: [part] }],
+            });
+            const remoteDocument = withPart({
+                type: 'document',
+                source: { type: 'url', url: 'https://example.com/a.pdf' },
+            });
+            let documentDriver: ChatCompletionDriver;
+
+            beforeEach(async () => {
+                vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValue(
+                    [{ ...PRICED_MODEL, context: CONTEXT }] as never,
+                );
+                documentDriver = await makeDriver();
+            });
+
+            it('needs credit for the whole context window when it is given by URL', async () => {
+                const actor = await accountWith(CONTEXT * 1000);
+                countTokens.mockResolvedValue(1500);
+                const completeSpy = vi.spyOn(
+                    FakeChatProvider.prototype,
+                    'complete',
+                );
+
+                await expect(
+                    complete(actor, remoteDocument, documentDriver),
+                ).rejects.toMatchObject({
+                    statusCode: 402,
+                    legacyCode: 'insufficient_funds',
+                    message: expect.stringContaining('document by URL'),
+                });
+                expect(countTokens).not.toHaveBeenCalled();
+                expect(completeSpy).not.toHaveBeenCalled();
+            });
+
+            it('sizes the reply and the hold from the whole context window', async () => {
+                const actor = await accountWith(CONTEXT * 1000 + 100_000);
+                const completeSpy = vi
+                    .spyOn(FakeChatProvider.prototype, 'complete')
+                    .mockResolvedValue(okCompletion as never);
+                const reserve = vi.spyOn(server.stores.creditHold, 'reserve');
+
+                await complete(actor, remoteDocument, documentDriver);
+
+                expect(sentMaxTokens(completeSpy)).toBe(50);
+                expect(JSON.stringify(reserve.mock.calls[0])).toContain(
+                    String(CONTEXT * 1000 + 100_000),
+                );
+            });
+
+            it('adds the size of stored files to the estimate and the count', async () => {
+                fakeProvider.puterFileTokens = vi.fn(async () => 1000);
+                try {
+                    // 1,500 flat and 1,000 measured on the estimate; the
+                    // count's 1,600 leaves the measured part out as well.
+                    const stored = withPart({ puter_path: '/user/a.pdf' });
+                    const completeSpy = vi
+                        .spyOn(FakeChatProvider.prototype, 'complete')
+                        .mockResolvedValue(okCompletion as never);
+                    await expect(
+                        complete(
+                            await accountWith(2_499_000),
+                            stored,
+                            documentDriver,
+                        ),
+                    ).rejects.toMatchObject({ statusCode: 402 });
+                    expect(completeSpy).not.toHaveBeenCalled();
+
+                    countTokens.mockResolvedValue(1600);
+                    await complete(
+                        await accountWith(2_700_000),
+                        withPart({ puter_path: '/user/a.pdf' }),
+                        documentDriver,
+                    );
+                    expect(countTokens).toHaveBeenCalledTimes(1);
+                    expect(sentMaxTokens(completeSpy)).toBe(50);
+                } finally {
+                    delete fakeProvider.puterFileTokens;
+                }
+            });
+        });
+
         it('adds the tool list to the estimate', async () => {
             const tools = [
                 {

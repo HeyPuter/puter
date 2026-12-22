@@ -249,14 +249,23 @@ const CREDIT_GATE_STALE_BACKOFF_MS = 20;
  * held by the account's own requests still in flight, waiting is the remedy,
  * not a top-up: a retryable 429 rather than a 402 that prompts an upgrade.
  */
-const fundsRefusal = (heldByInFlight: boolean): HttpError =>
+const fundsRefusal = (
+    heldByInFlight: boolean,
+    unreadDocument = false,
+): HttpError =>
     heldByInFlight
         ? new HttpError(
               429,
               'Usage is reserved by requests still running. Retry when they finish, or upgrade at https://puter.com/#billing',
               { legacyCode: 'too_many_requests', code: 'credits_reserved' },
           )
-        : insufficientCreditsError();
+        : unreadDocument
+          ? new HttpError(
+                402,
+                "Your account doesn't have enough credits left to send a document by URL, which needs credit for the model's full context window. Upload the file to Puter or include its contents in the request, or upgrade your plan at https://puter.com/#billing.",
+                { legacyCode: 'insufficient_funds' },
+            )
+          : insufficientCreditsError();
 
 /**
  * A clear 400 for media parts the catalog says the model cannot read. Entries
@@ -954,6 +963,8 @@ export class ChatCompletionDriver extends PuterDriver {
             args.tools,
         );
         const promptTokenEstimate = promptEstimate.tokens;
+        // Read once, by the first attempt whose provider uploads Puter files.
+        let puterFileTokens: number | undefined;
         // Vendor token counts the gate took for this request, shared by its
         // attempts.
         const tokenCounts: PromptTokenCounts = new Map();
@@ -1170,6 +1181,15 @@ export class ChatCompletionDriver extends PuterDriver {
                       }
                     : attemptModel;
                 if (!useFakeProvider) {
+                    let storedTokens = 0;
+                    if (
+                        attemptProvider.puterFileTokens &&
+                        messagesHavePuterPaths(requestArgs.messages)
+                    ) {
+                        puterFileTokens ??=
+                            await attemptProvider.puterFileTokens(requestArgs);
+                        storedTokens = puterFileTokens;
+                    }
                     try {
                         ({
                             hold,
@@ -1182,6 +1202,7 @@ export class ChatCompletionDriver extends PuterDriver {
                             requestArgs,
                             {
                                 prompt: promptEstimate,
+                                puterFileTokens: storedTokens,
                                 tokenCounts,
                                 requestedMaxTokens,
                                 pricingTime,
@@ -2170,6 +2191,8 @@ export class ChatCompletionDriver extends PuterDriver {
              * previous attempt's provider did.
              */
             prompt: PromptEstimate;
+            /** What `prompt` and a vendor's count leave out of Puter files. */
+            puterFileTokens: number;
             /** Vendor counts taken for this request, shared by its attempts. */
             tokenCounts: PromptTokenCounts;
             /**
@@ -2200,7 +2223,8 @@ export class ChatCompletionDriver extends PuterDriver {
         const pricing =
             this.#providers[model.provider!]?.requestPricing?.(args, model) ??
             {};
-        const additionalPromptTokens = pricing.additionalPromptTokens ?? 0;
+        const additionalPromptTokens =
+            (pricing.additionalPromptTokens ?? 0) + estimates.puterFileTokens;
         const { inputKey: defaultInputKey, outputKey: defaultOutputKey } =
             costKeys(model);
         const inputKey = pricing.inputKey ?? defaultInputKey;
@@ -2244,7 +2268,9 @@ export class ChatCompletionDriver extends PuterDriver {
         // parts differently.
         const promptTokens = (): number => {
             const counted = counterKey ? tokenCounts.get(counterKey) : null;
-            if (counted != null && counter!.sameModel) return counted;
+            if (counted != null && counter!.sameModel) {
+                return counted + estimates.puterFileTokens;
+            }
             return (
                 Math.max(counted ?? 0, prompt.tokens) + additionalPromptTokens
             );
@@ -2276,12 +2302,23 @@ export class ChatCompletionDriver extends PuterDriver {
         };
 
         let tokens = promptTokens();
-        let price = priceAt(tokens);
+        // A document given by URL could fill the context window, and no count
+        // covers it. Only the price assumes so: the reply keeps its limit.
+        const priceTokens = (): number =>
+            prompt.unreadDocument &&
+            positiveOrInfinity(model.context) < Infinity
+                ? Math.max(tokens, positiveOrInfinity(model.context))
+                : tokens;
+        let price = priceAt(priceTokens());
         let limit = limitAt(tokens);
         // Until a count settles it, the prompt could count up to its ceiling,
         // at rates no lower than the estimate's.
         let worst: PromptPrice | undefined;
-        if (counterKey && !tokenCounts.has(counterKey)) {
+        if (
+            counterKey &&
+            !tokenCounts.has(counterKey) &&
+            priceTokens() === tokens
+        ) {
             const ceiling = priceAt(
                 Math.min(
                     prompt.ceiling + additionalPromptTokens,
@@ -2334,7 +2371,7 @@ export class ChatCompletionDriver extends PuterDriver {
             );
             worst = undefined;
             tokens = promptTokens();
-            price = priceAt(tokens);
+            price = priceAt(priceTokens());
             limit = limitAt(tokens);
             return true;
         };
@@ -2398,9 +2435,13 @@ export class ChatCompletionDriver extends PuterDriver {
         const balance = headroom.balance + (headroom.overdraft ?? 0);
         const remainingCredits = Math.max(0, balance - held);
         const { needed } = thresholds(price, limit);
+        // Whether sending the document's contents instead would be affordable.
+        const shortOnlyForDocument =
+            prompt.unreadDocument &&
+            remainingCredits >= thresholds(priceAt(tokens), limit).runnable;
 
         if (remainingCredits < needed) {
-            throw fundsRefusal(balance >= needed);
+            throw fundsRefusal(balance >= needed, shortOnlyForDocument);
         }
 
         await assertSubscriber();
@@ -2435,6 +2476,7 @@ export class ChatCompletionDriver extends PuterDriver {
                 );
                 throw fundsRefusal(
                     fundsShort && affordableOutputTokens(balance) >= 1,
+                    shortOnlyForDocument,
                 );
             }
             args.max_tokens = cap;
