@@ -644,9 +644,14 @@ export {};
  * Parsed chat chunks, with a byte-stream adapter for `new ReadableStream(response)`.
  * Stopping iteration or cancelling the byte stream cancels the HTTP request.
  * Text chunks become UTF-8 text; other chunks become newline-terminated JSON.
+ * `ReadableStream` passes a cancellation reason and ignores the iterator result.
+ * Calling `cancel()` directly returns that result.
  * @typedef {AsyncGenerator<ChatResponseChunk, void, unknown> & {
  *     start: (controller: ReadableStreamDefaultController<Uint8Array>) => Promise<void>;
- *     cancel: () => Promise<IteratorResult<ChatResponseChunk, void>>;
+ *     cancel: {
+ *         (reason: unknown): void;
+ *         (): Promise<IteratorResult<ChatResponseChunk, void>>;
+ *     };
  * }} ChatResponseStream
  */
 

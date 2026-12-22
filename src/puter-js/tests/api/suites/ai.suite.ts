@@ -283,7 +283,7 @@ export default suite('ai', {
         } as unknown as ReadableStreamDefaultController<Uint8Array>;
         const pumping = stream.start(controller);
         await ready;
-        await stream.cancel();
+        t.assert.equal((await stream.cancel()).done, true);
         await pumping;
         t.assert.equal((await stream.next()).done, true);
     },

@@ -2,6 +2,7 @@ import type {
     ChatMessage,
     ChatOptions,
     ChatResponse,
+    ChatResponseChunk,
     ChatResponseStream,
     Puter,
     StreamingChatOptions,
@@ -21,6 +22,12 @@ const resolves =
 const reply = resolves<ChatResponse>();
 const stream = resolves<ChatResponseStream>();
 const either = resolves<ChatResponse | ChatResponseStream>();
+
+export const asByteStream = (response: ChatResponseStream): ReadableStream<Uint8Array> =>
+    new ReadableStream(response);
+
+export const cancelStream = (response: ChatResponseStream): void =>
+    resolves<IteratorResult<ChatResponseChunk, void>>()(response.cancel());
 
 export const callForms = (
     puter: Puter,
