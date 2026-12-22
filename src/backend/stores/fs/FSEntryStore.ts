@@ -41,6 +41,7 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
+import { fitsCharset } from '../../util/narrowCharset.js';
 import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
 import { escapeLike } from '../../util/sqlLike.js';
 import {
@@ -1688,13 +1689,25 @@ export class FSEntryStore extends PuterStore {
     }
 
     async getEntryByUuid(uuid: string): Promise<FSEntry | null> {
-        if (typeof uuid !== 'string') return null;
+        if (!this.#matchableUuid(uuid)) return null;
         return this.#getEntryBy('uuid', uuid);
+    }
+
+    /**
+     * Whether `uuid` can match a row. On MySQL the `uuid` column is latin1, and
+     * comparing it with a value latin1 can't hold fails the statement.
+     */
+    #matchableUuid(uuid: unknown): uuid is string {
+        if (typeof uuid !== 'string') return false;
+        return (
+            this.clients.db.engineName !== 'mysql' ||
+            fitsCharset(uuid, 'latin1')
+        );
     }
 
     /** Uncached primary read, for decisions a stale row must not make. */
     async getEntryByUuidFromPrimary(uuid: string): Promise<FSEntry | null> {
-        if (typeof uuid !== 'string') return null;
+        if (!this.#matchableUuid(uuid)) return null;
         const rows = (await this.clients.db.pread(
             `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE uuid = ? LIMIT 1`,
             [uuid],

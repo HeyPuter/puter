@@ -3343,6 +3343,21 @@ describe('FSEntryStore subtree patterns on MySQL', () => {
         return { db, store: fixtureStore };
     };
 
+    it('answers no entry for a uid the latin1 uuid column cannot hold, without querying', async () => {
+        const { db, store: mysqlStore } = storeOver([]);
+
+        for (const uid of ['\uff41lice', '\u200b', 'e\u0301', '\ufeffa', '\u{1f525}']) {
+            expect(await mysqlStore.getEntryByUuid(uid)).toBeNull();
+            expect(await mysqlStore.getEntryByUuidFromPrimary(uid)).toBeNull();
+        }
+        expect(db.statements).toEqual([]);
+
+        expect(
+            await mysqlStore.getEntryByUuidFromPrimary('caf\u00e9'),
+        ).toBeNull();
+        expect(db.statements).toHaveLength(1);
+    });
+
     it('ORs a pattern for each missed child onto the prefix, recursing into directories', async () => {
         const { db, store: mysqlStore } = storeOver(tree);
 
