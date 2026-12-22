@@ -1166,23 +1166,18 @@ if (window.opener) {
             return;
         }
 
-        // Fill in temp user defaults
-        if (is_temp) {
-            body.username ??= await this.#generateTempUsername();
-            body.email ??= `${body.username}@gmail.com`;
-            body.password ??= uuidv4();
+        // Validation. A temp signup that names no username gets one below.
+        if (!is_temp || (body.username ?? null) !== null) {
+            if (!body.username)
+                throw new HttpError(400, 'Username is required', {
+                    legacyCode: 'bad_request',
+                });
+            if (typeof body.username !== 'string')
+                throw new HttpError(400, 'username must be a string.', {
+                    legacyCode: 'bad_request',
+                });
+            assertValidUsername(body.username);
         }
-
-        // Validation
-        if (!body.username)
-            throw new HttpError(400, 'Username is required', {
-                legacyCode: 'bad_request',
-            });
-        if (typeof body.username !== 'string')
-            throw new HttpError(400, 'username must be a string.', {
-                legacyCode: 'bad_request',
-            });
-        assertValidUsername(body.username);
         if (!is_temp) {
             if (!body.email)
                 throw new HttpError(400, 'Email is required', {
@@ -1198,9 +1193,6 @@ if (window.opener) {
                     'Please enter a valid email address.',
                     { legacyCode: 'bad_request' },
                 );
-            await this.services.signup.validateEmail(body.email, {
-                source: 'signup',
-            });
             if (!body.password)
                 throw new HttpError(400, 'Password is required', {
                     legacyCode: 'bad_request',
@@ -1231,6 +1223,15 @@ if (window.opener) {
             if (!bonusCode) throw bonusCodeInvalidError();
         }
 
+        await this.services.signup.checkAttempt(req, body, is_temp);
+
+        // After the attempt is let through: finding a free username reads the
+        // database.
+        if (is_temp) {
+            body.username ??= await this.#generateTempUsername();
+            body.email ??= `${body.username}@gmail.com`;
+            body.password ??= uuidv4();
+        }
         const { user, confirmationEmailSent } =
             await this.services.signup.signup({
                 req,

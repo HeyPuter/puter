@@ -289,6 +289,21 @@ export type EventMap = {
         oidcOnly: boolean;
         message: string | null;
     };
+    /**
+     * A form or temp signup, via `emitAndWait` after its request is
+     * shape-checked and before anything looks at the address, so checks on the
+     * request itself (a captcha) come ahead of `email.validate`. A listener
+     * refuses with `allow = false`; one that throws refuses too.
+     */
+    'puter.signup.attempt': {
+        req: unknown;
+        ip: string | null;
+        /** The signup request body. */
+        data: Record<string, unknown>;
+        allow: boolean;
+        message: string | null;
+        code: string | null;
+    };
     'puter.signup.validate': {
         allow: boolean;
         email?: string;
@@ -345,6 +360,8 @@ export type EventMap = {
         fingerprint?: string | null;
         /** True when the created account is a temp user (no email/password). */
         is_temp?: boolean;
+        /** Set for accounts that did not come through the signup form. */
+        source?: 'oidc';
         /** The bonus code `puter.signup-bonus.validate` accepted, if any. */
         bonus_code?: string;
         [key: string]: unknown;
