@@ -29,18 +29,17 @@ An object with the following optional properties:
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `limit` | `Number` | Maximum number of items to return in a single call. |
-| `cursor` | `String` | A pagination cursor from a previous call. Pass the `cursor` value returned by the previous page to fetch the next one. |
+| `limit` | `Number` | Most items in the page. Defaults to 50, up to 200. |
+| `cursor` | `String` | The `cursor` of the previous page, to get the next one. |
 | `stream` | `Boolean` | If `true`, the method returns an async iterator of pages instead of a promise, for use with `for await ... of`. |
-| `includeTotal` | `Boolean` | If `true`, the result includes a `total` count of every item across all pages. |
+| `includeTotal` | `Boolean` | If `true`, the page includes `total`, the count of items across all pages. |
 | `ifVersion` | `Number` | A `version` from an earlier page. While the directory is still at that version, the call resolves to `{ unchanged: true, version }` without the list. See [Watch for changes](#watch-for-changes). |
 
 ## Return value
 
 A `Promise` that resolves to either:
 
-- An array of [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) objects, or
-- A page object `{ items, cursor, total, version }` when using `cursor`, `includeTotal` or `ifVersion` in `options`. `items` is an array of [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) objects, `cursor` is present only when there are more pages, `total` is present only when `includeTotal` is `true`, and `version` is the directory's version when the page was read: a non-negative integer no larger than `Number.MAX_SAFE_INTEGER`. A server that doesn't keep a version leaves `version` out and ignores `ifVersion`.
+- A page object `{ items, cursor, total, version }`. `items` is an array of [`TeamDirectoryEntry`](/Objects/teamdirectoryentry/) objects. The page includes `cursor` if there are more pages to load, `total` only when `includeTotal` is `true`, and `version` is the directory's version when the page was read: a non-negative integer no larger than `Number.MAX_SAFE_INTEGER`. A server that doesn't keep a version leaves `version` out and ignores `ifVersion`.
 - `{ unchanged: true, version }` when `ifVersion` equals the directory's current version.
 
 With `stream: true`, the method returns an async iterator of page objects instead. `ifVersion` can't be combined with `stream`.
@@ -54,9 +53,10 @@ A rejection carries an `Error` with a `code`:
 | `invalid_request` | `uid` is empty, `options` contains `offset`, which is not supported (use `cursor` instead), or `ifVersion` isn't a non-negative integer or is combined with `stream`. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
-| `forbidden` | Called with a scoped access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
+| `team_not_found` | The team does not exist, or the user is not a member. |
+| `team_directory_closed` | Called from an app while the team's directory setting is off. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
 ## Watch for changes
@@ -69,7 +69,7 @@ The version is a hint for when to read again, not a guarantee. To keep a copy of
 - When the result is a page, read the remaining pages and keep the smallest `version` among them, so a change made while you were reading shows up on the next poll.
 - If a page has no `version`, keep polling without `ifVersion` until every page of a full read has one.
 - Read the whole list now and then anyway, for example every few minutes. A change can occasionally be missed, and only a full read catches it.
-- A `team_not_found` error means the directory was switched off, the team was deleted, or the user left the team. Drop your copy and stop polling. Other errors, such as `too_many_requests` or a network failure, can be retried later with the same version.
+- A `team_directory_closed` or `team_not_found` error means the directory was switched off, the team was deleted, or the user left the team. Drop your copy and stop polling. Other errors, such as `too_many_requests` or a network failure, can be retried later with the same version.
 
 ## Examples
 
@@ -85,7 +85,7 @@ The version is a hint for when to read again, not a guarantee. To keep a copy of
         const select = document.getElementById('colleagues');
 
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team) {
                 select.innerHTML = '<option>You are not on a team</option>';
                 return;
@@ -97,7 +97,7 @@ The version is a hint for when to read again, not a guarantee. To keep a copy of
                 return;
             }
 
-            const entries = await puter.teams.listDirectory(team.uid);
+            const { items: entries } = await puter.teams.listDirectory(team.uid, { limit: 200 });
             select.innerHTML = '';
             for (const { username, uuid } of entries) {
                 const option = document.createElement('option');
@@ -130,7 +130,7 @@ let stopped = false;
 
 // Reads every page, starting from `first` when a poll already returned it.
 async function readAll(teamUid, first) {
-    let page = first ?? await puter.teams.listDirectory(teamUid, { cursor: null });
+    let page = first ?? await puter.teams.listDirectory(teamUid);
     let items = page.items;
     let version = page.version;
     while (page.cursor) {
@@ -158,7 +158,7 @@ async function watch(teamUid) {
         try {
             await poll(teamUid);
         } catch (error) {
-            if (error.code === 'team_not_found') {
+            if (error.code === 'team_directory_closed' || error.code === 'team_not_found') {
                 // Switched off, deleted, or no longer the user's team.
                 members = [];
                 known = null;
@@ -173,6 +173,6 @@ async function watch(teamUid) {
     }
 }
 
-const [team] = await puter.teams.list();
+const { items: [team] } = await puter.teams.list();
 watch(team.uid);
 ```

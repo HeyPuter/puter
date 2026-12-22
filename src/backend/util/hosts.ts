@@ -41,6 +41,14 @@ export function normalizeHost(
 }
 
 /**
+ * A URL hostname in the spelling host checks compare: lowercased, without
+ * trailing dots (`puter.com.` names the same host as `puter.com`).
+ */
+export function canonicalHostname(hostname: string): string {
+    return hostname.toLowerCase().replace(/\.+$/, '');
+}
+
+/**
  * The configured hosting domains, normalized and deduped. `withPorts` also
  * keeps each domain as configured with its port, since stored URLs exist in
  * both shapes when a dev config carries one.

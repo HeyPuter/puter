@@ -36,14 +36,11 @@ An object with the following optional properties:
 | `limit` | `Number` | Maximum number of items to return in a single call, up to 200. The default is 100. |
 | `cursor` | `String` | A pagination cursor from a previous call. Pass the `cursor` value returned by the previous page to fetch the next one. |
 | `stream` | `Boolean` | If `true`, the method returns an async iterator of pages instead of a promise, for use with `for await ... of`. |
-| `includeTotal` | `Boolean` | If `true`, the result includes a `total` count of every item across all pages. |
+| `includeTotal` | `Boolean` | If `true`, the page includes `total`, the count of items across all pages. |
 
 ## Return value
 
-A `Promise` that resolves to either:
-
-- An array of [`TeamSubteamMember`](/Objects/teamsubteammember/) objects, or
-- A page object `{ items, cursor, total }` when using `cursor` or `includeTotal` in `options`. `items` is an array of [`TeamSubteamMember`](/Objects/teamsubteammember/) objects, `cursor` is present only when there are more pages, and `total` is present only when `includeTotal` is `true`.
+A `Promise` that resolves to a page object `{ items, cursor, total }`. `items` is an array of [`TeamSubteamMember`](/Objects/teamsubteammember/) objects. The page includes `cursor` if there are more pages to load, and `total` only when `includeTotal` is `true`.
 
 With `stream: true`, the method returns an async iterator of page objects instead.
 
@@ -56,11 +53,12 @@ A rejection carries an `Error` with a `code`:
 | `invalid_request` | `uid` or `subteamUid` is empty or is not valid, or `options` contains `offset`, which is not supported (use `cursor` instead). |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
-| `forbidden` | Called with a scoped access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
+| `team_not_found` | The team does not exist, or the user is not a member. |
+| `team_directory_closed` | Called from an app while the team's directory setting is off. |
 | `subteam_not_found` | The subteam does not exist, belongs to another team, or the user is not in it. The code is the same in each case. |
-| `subteams_unavailable` | Subteams can't be read right now. Try again later. |
+| `team_feature_unavailable` | Subteams can't be read right now, with `feature` set to `'subteams'`. Try again later. |
 | `not_found` | The server has no subteams. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -74,14 +72,15 @@ A rejection carries an `Error` with a `code`:
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team?.directoryEnabled) {
                 puter.print('No team directory to read.');
                 return;
             }
 
-            for (const subteam of await puter.teams.listSubteams(team.uid)) {
-                const members = await puter.teams.listSubteamMembers(team.uid, subteam.uid);
+            const { items: subteams } = await puter.teams.listSubteams(team.uid);
+            for (const subteam of subteams) {
+                const { items: members } = await puter.teams.listSubteamMembers(team.uid, subteam.uid);
                 const names = members.map((m) => m.username).join(', ');
                 puter.print(`${subteam.name}: ${names}<br>`, { escapeHTML: true });
             }

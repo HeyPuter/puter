@@ -175,12 +175,14 @@ export class ACLService extends PuterService {
 
     /**
      * Returns true iff `actor` is allowed to perform `mode` access on
-     * `resource`.
+     * `resource`. With `publicFolders: false`, a Public folder's reach doesn't
+     * count for the actor asked about.
      */
     async check(
         actor: Actor,
         resource: ResourceDescriptor,
         mode: AclMode,
+        { publicFolders = true }: { publicFolders?: boolean } = {},
     ): Promise<boolean> {
         if (isSystemActor(actor)) return true;
         if (typeof resource?.path !== 'string') return false;
@@ -241,6 +243,7 @@ export class ACLService extends PuterService {
         // `/<user>/Public/...` can resolve a private `/<user>/public`, and the
         // asked path alone would pass it as public.
         if (
+            publicFolders &&
             this.config.enable_public_folders &&
             (PUBLIC_READ_MODES as AclMode[]).includes(mode) &&
             components.length > 1 &&
@@ -329,6 +332,9 @@ export class ACLService extends PuterService {
             if (scan.status === 'rejected') throw scan.reason;
             if (scan.value) return true;
         }
+
+        // An app reaches a link-shared node only through a grant, scanned above.
+        if (isAppActor(actor)) return false;
 
         // Last: a link share on the node or a folder above it. Nothing in the
         // permission tables stands behind one, so it is read on its own.
@@ -520,6 +526,20 @@ export class ACLService extends PuterService {
         const parentDescriptor = this.fsDescriptor(
             parent === '/' ? targetPath : parent,
         );
+        // A target that doesn't exist yet isn't on the chain `check` reads, so
+        // another app's closed AppData is looked for in its path.
+        if (
+            isAppActor(actor) &&
+            (
+                await closedAppDataOwners(
+                    this.stores.app,
+                    [targetPath],
+                    actor.effectiveApp!.uid,
+                )
+            ).size > 0
+        ) {
+            throw await this.refusal(actor, parentDescriptor, 'write', options);
+        }
         if (await this.check(actor, parentDescriptor, 'write')) return;
         if (await this.check(actor, this.fsDescriptor(targetPath), 'write'))
             return;

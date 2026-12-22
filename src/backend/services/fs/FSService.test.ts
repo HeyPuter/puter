@@ -181,6 +181,23 @@ const expirePendingSession = async (sessionId: string): Promise<void> => {
     );
 };
 
+/** The `thumbnail.upload.discarded` items emitted while `fn` runs. */
+const collectUploadDiscards = async (
+    fn: () => Promise<unknown>,
+): Promise<Array<{ uuid: string; sessionKey: string }>> => {
+    const items: Array<{ uuid: string; sessionKey: string }> = [];
+    const listener = (_key: string, data: unknown) => {
+        items.push(...(data as { items: typeof items }).items);
+    };
+    server.clients.event.on('thumbnail.upload.discarded', listener);
+    try {
+        await fn();
+    } finally {
+        server.clients.event.off('thumbnail.upload.discarded', listener);
+    }
+    return items;
+};
+
 const entryAt = (user: TestUser, path: string) =>
     server.stores.fsEntry.getEntryByPath(`${user.home}${path}`, {
         useTryHardRead: true,
@@ -420,6 +437,34 @@ describe('FSService write payload handling', () => {
                     : {}),
             })
             .then((result) => result.fsEntry);
+
+    it('runs beforeCommit once the body is stored, and writes nothing when it throws', async () => {
+        const path = `${user.home}/Documents/before-commit.bin`;
+        let streamed = false;
+        async function* body() {
+            yield Buffer.from('late');
+            streamed = true;
+        }
+        let sawBody = false;
+        await expect(
+            fs.write(user.userId, {
+                fileMetadata: { path, size: 0 },
+                fileContent: Readable.from(body()),
+                beforeCommit: async () => {
+                    sawBody = streamed;
+                    throw new HttpError(403, 'Access denied', {
+                        legacyCode: 'forbidden',
+                    });
+                },
+            }),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(sawBody).toBe(true);
+        expect(
+            await server.stores.fsEntry.getEntryByPath(path, {
+                skipCache: true,
+            }),
+        ).toBeFalsy();
+    });
 
     it('accepts a Buffer body and records its byte length', async () => {
         const entry = await write('buffer.bin', Buffer.from('buffered'));
@@ -2855,9 +2900,17 @@ describe('FSService signed (direct-to-S3) writes', () => {
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
 
-        const error = await caught(() =>
-            fs.completeUrlWrite(user.userId, { uploadId: response.sessionId }),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: response.sessionId,
+                }),
+            );
+        });
+        expect(discards).toEqual([
+            { uuid: response.objectKey, sessionKey: response.objectKey },
+        ]);
         expect(error.statusCode).toBe(400);
         expect(error.legacyCode).toBe('bad_request');
         expect(error.message).toBe('Upload content was not received');
@@ -3552,6 +3605,44 @@ describe('FSService signed (direct-to-S3) writes', () => {
         });
     });
 
+    it('discards the thumbnail of an aborted session', async () => {
+        const response = await start(`${user.home}/Documents/abort-thumb.txt`);
+        const discards = await collectUploadDiscards(() =>
+            fs.abortUrlWrite(user.userId, response.sessionId),
+        );
+        expect(discards).toEqual([
+            { uuid: response.objectKey, sessionKey: response.objectKey },
+        ]);
+    });
+
+    it('keeps the thumbnail when a completion commits after the abort read the session', async () => {
+        const response = await start(`${user.home}/Documents/abort-race.txt`);
+        const stale = await server.stores.fsEntry.getPendingEntryBySessionId(
+            response.sessionId,
+        );
+        await fetch(response.url!, { method: 'PUT', body: '12345' });
+        await fs.completeUrlWrite(user.userId, {
+            uploadId: response.sessionId,
+        });
+        const read = vi
+            .spyOn(server.stores.fsEntry, 'getPendingEntryBySessionId')
+            .mockResolvedValueOnce(stale);
+
+        const discards = await collectUploadDiscards(() =>
+            fs.abortUrlWrite(user.userId, response.sessionId),
+        );
+        read.mockRestore();
+
+        expect(discards).toEqual([]);
+        const session = await server.stores.fsEntry.getPendingEntryBySessionId(
+            response.sessionId,
+        );
+        expect(session?.status).toBe('completed');
+        expect(
+            await readBack((await entryAt(user, '/Documents/abort-race.txt'))!),
+        ).toBe('12345');
+    });
+
     it('ignores an abort for an unknown session and refuses a foreign one', async () => {
         await expect(
             fs.abortUrlWrite(user.userId, 'no-such-session'),
@@ -3711,15 +3802,21 @@ describe('FSService multipart part signing', () => {
             'markPendingEntryFailed',
         );
 
-        const error = await caught(() =>
-            fs.signMultipartParts(user.userId, {
-                uploadId: response.sessionId,
-                partNumbers: [1],
-            }),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.signMultipartParts(user.userId, {
+                    uploadId: response.sessionId,
+                    partNumbers: [1],
+                }),
+            );
+        });
 
         expect(error.statusCode).toBe(400);
         expect(error.legacyCode).toBe('session_required');
+        expect(discards).toEqual([
+            { uuid: response.objectKey, sessionKey: response.objectKey },
+        ]);
         expect(markFailed).toHaveBeenCalledWith(
             response.sessionId,
             'Upload session expired',
@@ -3982,15 +4079,24 @@ describe('FSService batch signed writes', () => {
             },
         ]);
 
-        const error = await caught(() =>
-            fs.batchCompleteUrlWrite(user.userId, [
-                { uploadId: responses[0]!.sessionId },
-            ]),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: responses[0]!.sessionId },
+                ]),
+            );
+        });
         expect(error.statusCode).toBe(400);
         expect(error.message).toBe(
             'Multipart upload completion requires parts',
         );
+        expect(discards).toEqual([
+            {
+                uuid: responses[0]!.objectKey,
+                sessionKey: responses[0]!.objectKey,
+            },
+        ]);
         expect(
             (
                 await server.stores.fsEntry.getPendingEntryBySessionId(
@@ -4030,13 +4136,22 @@ describe('FSService batch signed writes', () => {
             .spyOn(console, 'warn')
             .mockImplementation(() => undefined);
 
-        const error = await caught(() =>
-            fs.batchCompleteUrlWrite(user.userId, [
-                { uploadId: responses[0]!.sessionId },
-                { uploadId: responses[1]!.sessionId },
-            ]),
-        );
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: responses[0]!.sessionId },
+                    { uploadId: responses[1]!.sessionId },
+                ]),
+            );
+        });
         expect(error.statusCode).toBe(400);
+        expect(discards).toEqual([
+            {
+                uuid: responses[1]!.objectKey,
+                sessionKey: responses[1]!.objectKey,
+            },
+        ]);
 
         const sessionA = await server.stores.fsEntry.getPendingEntryBySessionId(
             responses[0]!.sessionId,
@@ -4064,6 +4179,78 @@ describe('FSService batch signed writes', () => {
         expect(stillRefusedB.statusCode).toBe(400);
 
         consoleWarn.mockRestore();
+    });
+
+    const startOverwriteAndNew = async (name: string) => {
+        const livePath = `${user.home}/Documents/${name}-live.txt`;
+        const existing = await writeFile(user, livePath, 'OLD');
+        const [overwrite, fresh] = await fs.batchStartUrlWrites(user.userId, [
+            { fileMetadata: { path: livePath, size: 3, overwrite: true } },
+            {
+                fileMetadata: {
+                    path: `${user.home}/Documents/${name}-new.txt`,
+                    size: 3,
+                },
+            },
+        ]);
+        await fetch(overwrite!.url!, { method: 'PUT', body: 'NEW' });
+        await fetch(fresh!.url!, { method: 'PUT', body: 'abc' });
+        return { existing, overwrite: overwrite!, fresh: fresh! };
+    };
+
+    it('discards every session thumbnail when a staged overwrite cannot be promoted', async () => {
+        const { existing, overwrite, fresh } =
+            await startOverwriteAndNew('bc-promote');
+        const documents = await entryAt(user, '/Documents');
+        await fs.move(user.userId, {
+            source: existing,
+            destinationParent: documents!,
+            newName: 'bc-promote-moved.txt',
+        });
+
+        let error!: HttpError;
+        const discards = await collectUploadDiscards(async () => {
+            error = await caught(() =>
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: overwrite.sessionId },
+                    { uploadId: fresh.sessionId },
+                ]),
+            );
+        });
+        expect(error.statusCode).toBe(409);
+        expect(discards).toEqual([
+            { uuid: existing.uuid, sessionKey: overwrite.objectKey },
+            { uuid: fresh.objectKey, sessionKey: fresh.objectKey },
+        ]);
+    });
+
+    it('discards only the spent sessions when the batch completion write fails', async () => {
+        const { existing, overwrite, fresh } =
+            await startOverwriteAndNew('bc-spent');
+        const complete = vi
+            .spyOn(server.stores.fsEntry, 'batchCompletePendingEntries')
+            .mockRejectedValueOnce(new Error('write refused'));
+
+        const discards = await collectUploadDiscards(async () => {
+            await expect(
+                fs.batchCompleteUrlWrite(user.userId, [
+                    { uploadId: overwrite.sessionId },
+                    { uploadId: fresh.sessionId },
+                ]),
+            ).rejects.toThrow('write refused');
+        });
+        complete.mockRestore();
+
+        // The new file's session stays pending for a retry.
+        expect(discards).toEqual([
+            { uuid: existing.uuid, sessionKey: overwrite.objectKey },
+        ]);
+        const freshSession =
+            await server.stores.fsEntry.getPendingEntryBySessionId(
+                fresh.sessionId,
+            );
+        expect(freshSession?.status).toBe('pending');
+        await fs.abortUrlWrite(user.userId, fresh.sessionId);
     });
 
     it('checks single-part objects before completing any multipart upload', async () => {
@@ -7979,6 +8166,71 @@ describe('FSService — cross-app AppData access', () => {
             ).toBeTruthy();
         });
 
+        it("refuses an app creating a closed app's root before its first launch", async () => {
+            const fresh = await makeRealApp(owner.userId, {
+                metadata: JSON.stringify({ share_app_data: false }),
+            });
+            const target = `${owner.home}/AppData/${fresh.uid}`;
+            const folder = await fs.mkdir(owner.userId, {
+                path: `${owner.home}/Documents/plant-${uuidv4().slice(0, 8)}`,
+            });
+
+            await expect(
+                asCalendar(() => writeFile(owner, target, 'x')),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    writeFile(owner, `${target}/state.json`, 'x', {
+                        createMissingParents: true,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    fs.copy(owner.userId, {
+                        source: folder,
+                        destinationParent: appData,
+                        newName: fresh.uid,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() => fs.mkdir(owner.userId, { path: target })),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    fs.mkdir(owner.userId, {
+                        path: `${target}/nested`,
+                        createMissingParents: true,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() => fs.touch(owner.userId, { path: target })),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                asCalendar(() =>
+                    fs.mkshortcut(owner.userId, {
+                        parent: appData,
+                        name: fresh.uid,
+                        target: folder,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            expect(await entryAt(owner, `/AppData/${fresh.uid}`)).toBeFalsy();
+
+            // An app that shares its data has no such place to keep.
+            const open = await makeRealApp(owner.userId);
+            const copied = await asCalendar(() =>
+                fs.copy(owner.userId, {
+                    source: folder,
+                    destinationParent: appData,
+                    newName: open.uid,
+                }),
+            );
+            expect(copied.path).toBe(`${owner.home}/AppData/${open.uid}`);
+        });
+
         it('refuses an app moving or renaming it with only the write class', async () => {
             await fs.remove(owner.userId, {
                 entry: (await entryAt(owner, `/AppData/${closedUid}`))!,
@@ -8139,6 +8391,27 @@ describe('FSService — cross-app AppData access', () => {
             expect(asUser.entries.map((e) => e.path)).toContain(
                 closedFile.path,
             );
+        });
+
+        it("leaves a closed app's root out of an app's plain listing", async () => {
+            const closedRoot = `${owner.home}/AppData/${closedUid}`;
+            const listings = async () => [
+                (await fs.listDirectory(appData.uuid)).map((e) => e.path),
+                (await fs.listDirectoryPage(appData.uuid)).entries.map(
+                    (e) => e.path,
+                ),
+            ];
+
+            for (const paths of await asCalendar(listings)) {
+                expect(paths).toContain(contactsRoot.path);
+                expect(paths).not.toContain(closedRoot);
+            }
+            for (const paths of await runWithContext(
+                { actor: owner.actor },
+                listings,
+            )) {
+                expect(paths).toContain(closedRoot);
+            }
         });
     });
 });
@@ -8368,6 +8641,65 @@ describe('FSService AppData root guard', () => {
         expect((await entryAt(owner, `/AppData/${otherUid}`))?.uuid).toBe(
             otherRoot.uuid,
         );
+    });
+
+    it('refuses another account putting an entry in a root’s place', async () => {
+        const holder = await makeUser();
+        const holderActor = makeActor({ user: holder.actor.user });
+        const appData = (await entryAt(owner, '/AppData'))!;
+        const folder = await fs.mkdir(holder.userId, {
+            path: `${holder.home}/Documents/plant`,
+        });
+        // Write on the AppData folder reaches its roots, but naming one is
+        // still the account's.
+        await server.services.acl.setUserUser(
+            userActor,
+            holderActor,
+            {
+                path: appData.path,
+                resolveAncestors: () => fs.getAncestorChain(appData.path),
+            },
+            'write',
+        );
+
+        await expect(
+            as(holderActor, () =>
+                writeFile(holder, `${owner.home}/AppData/${otherUid}`, 'x'),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        await expect(
+            as(holderActor, () =>
+                fs.copy(holder.userId, {
+                    source: folder,
+                    destinationParent: appData,
+                    newName: otherUid,
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        await expect(
+            as(holderActor, () =>
+                fs.mkdir(holder.userId, {
+                    path: `${owner.home}/AppData/${otherUid}`,
+                }),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        await expect(
+            as(holderActor, () => fs.rename(holder.userId, root, otherUid)),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(await entryAt(owner, `/AppData/${otherUid}`)).toBeNull();
+
+        // The account itself still can.
+        const mine = await fs.mkdir(owner.userId, {
+            path: `${owner.home}/Documents/mine`,
+        });
+        const copied = await as(userActor, () =>
+            fs.copy(owner.userId, {
+                source: mine,
+                destinationParent: appData,
+                newName: otherUid,
+            }),
+        );
+        expect(copied.path).toBe(`${owner.home}/AppData/${otherUid}`);
     });
 
     it('still protects a root after its AppData folder is renamed to a different case', async () => {

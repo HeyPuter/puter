@@ -23,6 +23,7 @@ import type { EventMetadata } from '../clients/event/types';
 import { HttpError } from '../core/http/HttpError';
 import type { SubdomainStore } from '../stores/subdomain/SubdomainStore';
 import {
+    canonicalHostname,
     getPuterHostedDomains,
     type HostedDomainConfig as HostingDomainKeys,
 } from './hosts';
@@ -131,8 +132,7 @@ export function extractPuterHostedSubdomain(
 
     let hostname: string;
     try {
-        // A trailing dot names the same host.
-        hostname = new URL(indexUrl).hostname.toLowerCase().replace(/\.+$/, '');
+        hostname = canonicalHostname(new URL(indexUrl).hostname);
     } catch {
         return null;
     }
@@ -174,7 +174,7 @@ export async function resolveCustomHostSubdomain(
     if (!config?.custom_domains_enabled || !events) return null;
     if (!events.hasListeners('site.resolveHost')) return null;
     if (typeof host !== 'string') return null;
-    const normalized = host.trim().toLowerCase().replace(/\.+$/, '');
+    const normalized = canonicalHostname(host.trim());
     // A custom domain is a registrable name: never an IP or a single label.
     if (!normalized.includes('.') || isIP(normalized) !== 0) return null;
 

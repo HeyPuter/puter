@@ -1,6 +1,12 @@
 import { req, requireSegment } from './lib/req.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} userUuid
+ * @returns {Promise<import('./types.js').ResolvedTeamPolicy>}
+ */
+/**
  * What one account may do, and which setting each value comes from. The team's
  * owner and admins only. An account reads its own from `puter.auth.getUser()`.
  *

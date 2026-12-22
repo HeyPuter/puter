@@ -24,7 +24,7 @@ import type { IConfig } from './types';
 // Config resolution order:
 //   1. `process.env.PUTER_CONFIG_PATH` — absolute path to a config file. Used
 //      by deployments whose outer bootstrap writes a merged config to a known
-//      location.
+//      location. Boot fails if it names a file that doesn't exist.
 //   2. `<PACKAGE_ROOT>/config.json` — user's runtime override (gitignored),
 //      deep-merged over config.default.json so users can omit keys they
 //      don't care to override (e.g. gui_assets_root, database).
@@ -68,14 +68,21 @@ export const loadConfig = (): IConfig => {
           >)
         : {};
 
+    // A named config that is missing would otherwise boot on the defaults and
+    // their placeholder secrets.
+    if (envPath && !existsSync(envPath)) {
+        throw new Error(
+            `[config] PUTER_CONFIG_PATH is set to ${envPath}, but no file exists there`,
+        );
+    }
+
     // Runtime override path: env wins, then config.json, else no override
     // (we still return defaults so single-file installs work).
-    const overridePath =
-        envPath && existsSync(envPath)
-            ? envPath
-            : existsSync(runtimePath)
-              ? runtimePath
-              : null;
+    const overridePath = envPath
+        ? envPath
+        : existsSync(runtimePath)
+          ? runtimePath
+          : null;
 
     console.log(`[config] defaults from ${defaultPath}`);
     if (overridePath) console.log(`[config] override from ${overridePath}`);

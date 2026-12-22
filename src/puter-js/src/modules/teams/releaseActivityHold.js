@@ -20,7 +20,7 @@ import { req, requireSegment } from './lib/req.js';
  * Releases holds on a team's activity log records. Released records past the
  * retention period are deleted by the next purge, and nothing is refunded. The
  * team's owner and admins only. `scope` and `cursor` work as in
- * `placeAuditHold()`.
+ * `placeActivityHold()`.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
@@ -28,14 +28,14 @@ import { req, requireSegment } from './lib/req.js';
  * @param {{ cursor?: string | null }} [options]
  * @returns {Promise<{ released: number, pastRetention: number }> | Promise<TeamReleaseResult>}
  */
-export async function releaseAuditHold (uid, scope, options) {
+export async function releaseActivityHold (uid, scope, options) {
     const segment = requireSegment(uid, 'uid');
     return await runHoldWalk({
         body: holdBody(scope),
         options,
         counts: ['released', 'pastRetention'],
         call: async body => /** @type {TeamReleaseResult} */ (
-            await req(this.puter, 'POST', `/teams/${segment}/audit/holds/release`, { body, operation: 'releaseAuditHold' })
+            await req(this.puter, 'POST', `/teams/${segment}/activity/holds/release`, { body, operation: 'releaseActivityHold' })
         ),
     });
 }

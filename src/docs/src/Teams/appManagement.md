@@ -14,12 +14,14 @@ A team owner can let apps manage the team's members, so the team's people are ma
 
 Both of these must be true:
 
-- **Your app is allowed to manage teams.** Puter keeps the list of apps that can. Other apps get `forbidden`.
+- **Your app is allowed to manage the team.** Puter keeps a list of apps that can manage teams. Any other app asks the user with [`puter.perms.request()`](/Perms/request/) and the `'teamMembers'` resource, once per team. Without a `team`, the user picks one of the teams they own or administer in the prompt, and the call resolves to its uid. Only the team owner or an admin can allow it, from their own session. They can withdraw it later, the owner can withdraw an admin's, and it ends when that person stops being an admin or leaves the team. Until they do, your app gets `app_management_consent_required`.
 - **The team owner lets apps manage the team.** It's off by default, and only the owner can turn it on or off, from their own Puter account. An app can't change it. While it's off, the owner and admins get `app_management_disabled` from your app, so you can ask them to turn it on.
 
 When the owner turns it off, or the user stops being the owner or an admin, your app's next change is refused: changes are checked against the latest value. Reads are served from copies that can lag behind, so for a while a read can still show the team as before. There is no fixed limit on how long; it is usually seconds.
 
-To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own: combined with another attribute the call rejects with `bad_request`.
+An app that isn't on Puter's list can get fewer of the methods below than one that is, and tighter rate limits.
+
+To check the setting, read `appsManageEnabled` on the [`Team`](/Objects/team/) object from [`puter.teams.list()`](/Teams/list/) or [`puter.teams.get()`](/Teams/get/). The owner and admins see it. Other members don't. The owner changes it with `puter.teams.update()`, on its own and from their own session. Combined with another attribute the call rejects with `bad_request`.
 
 ## What your app can do
 
@@ -28,7 +30,9 @@ Your app acts as the signed-in user, with the same role. It can't do anything th
 | Method | Who can call it |
 | -- | -- |
 | [`puter.teams.get()`](/Teams/get/) | The owner and admins |
-| [`puter.teams.listMembers()`](/Teams/listMembers/) | The owner and admins, who get the full list with each account's `uuid`, `disabled`, `passwordPending` and `twoFactor`. For other members it gives what it gives any app. |
+| [`puter.teams.listMembers()`](/Teams/listMembers/) | The owner and admins |
+| [`puter.teams.getMember()`](/Teams/getMember/) | The owner and admins |
+| [`puter.teams.updateMember()`](/Teams/updateMember/) | The owner, and admins for ordinary members. Only the owner changes `role`, and an app can't change `email`. |
 | [`puter.teams.disableMember()`](/Teams/disableMember/) | The owner, and admins for ordinary members |
 | [`puter.teams.enableMember()`](/Teams/enableMember/) | The owner, and admins for ordinary members |
 | [`puter.teams.deleteMemberAccount()`](/Teams/deleteMemberAccount/) | The owner, and admins for ordinary members |
@@ -49,21 +53,43 @@ Only your app, running for the user in their browser, can manage members. Its to
 
 | Code | Meaning |
 | -- | -- |
-| `forbidden` | Your app can't manage teams, its token didn't come from the user opening it, the call came from a worker or an access token, the user isn't on the team or is neither its owner nor an admin, or the method isn't one an app can call. |
+| `forbidden` | Your app can't manage teams, its token didn't come from the user opening it, the user is neither the team's owner nor an admin, or the method isn't one an app can call. |
+| `user_session_required` | A change came from a worker or an access token. |
+| `scoped_token_not_allowed` | The call used a scoped access token. |
+| `app_management_consent_required` | Your app isn't on Puter's list, and the user hasn't allowed it to manage this team. Ask with [`puter.perms.request()`](/Perms/request/). |
 | `app_management_disabled` | The user is the team owner or an admin, but the owner hasn't let apps manage the team. |
 | `not_the_team_owner` | The method, or the account it acts on, needs the owner. |
-| `app_management_unavailable` | Puter can't take changes from apps yet. Try again later. |
+| `team_feature_unavailable` | Puter can't take changes from apps yet, with `feature` set to `'appManagement'`. Try again later. |
 | `too_many_requests` | Your app's changes went over their rate limit. Changes from apps have their own limit per user, shared by every app. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
 ## Examples
 
+### Ask the user to let your app manage a team
+
+The user picks the team in the prompt. Save its uid, and pass it as `team` the next time you ask, so a grant the user already gave doesn't prompt again.
+
+```js
+const teamUid = await puter.perms.request('teamMembers');
+if (teamUid) {
+    await puter.kv.set('teamUid', teamUid);
+    const { items: members } = await puter.teams.listMembers(teamUid, { limit: 200 });
+    puter.print(`${members.length} members`);
+}
+```
+
 ### Disable a member, or ask for the setting
 
 ```js
-const [team] = await puter.teams.list();
+const teamUid = await puter.kv.get('teamUid');
 
 try {
-    await puter.teams.disableMember(team.uid, 'alice');
+    // `search` matches part of a username, so pick the exact one.
+    let alice;
+    for await (const page of puter.teams.listMembers(teamUid, { search: 'alice', stream: true })) {
+        alice = page.items.find((m) => m.username === 'alice');
+        if (alice) break;
+    }
+    if (alice) await puter.teams.disableMember(teamUid, alice.uuid);
 } catch (err) {
     if (err.code !== 'app_management_disabled') throw err;
     puter.print('Ask the team owner to let apps manage the team.');

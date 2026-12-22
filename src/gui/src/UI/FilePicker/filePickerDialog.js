@@ -28,6 +28,7 @@ import path from '../../lib/path.js';
 import UIAlert from '../UIAlert.js';
 import FilePicker from './FilePicker.js';
 import { folderAcceptsNewItems } from '../Dashboard/fileListing.js';
+import { replyOrigin } from '../../helpers/replyOrigin.js';
 
 /** @typedef {import('./FilePicker.js').FilePickerMode} FilePickerMode */
 
@@ -45,6 +46,7 @@ import { folderAcceptsNewItems } from '../Dashboard/fileListing.js';
  * @property {string} [initiating_app_uuid] - The app the picked items are signed for
  * @property {boolean} [return_to_parent_window] - Answer the page that opened this popup
  * @property {string | null} [parent_uuid] - Answer this app window
+ * @property {string} [parent_origin] - The origin that app window asked from; the answer goes only there
  * @property {() => void} [onDialogCancel] - Cancel was pressed, or the picker closed without an answer and has no on_close
  * @property {() => void} [on_close]
  * @property {(target_path: string, el_window: HTMLElement) => void} [onSaveFileDialogSave]
@@ -265,7 +267,7 @@ export function initFilePickerDialog (el_window, options) {
         if ( options.parent_uuid ) {
             const $parent = $(`.window[data-element_uuid="${options.parent_uuid}"]`);
             const target_iframe = $parent.find('.window-app-iframe').get(0);
-            target_iframe?.contentWindow?.postMessage(msg === 'fileOpenPicked' ? withLegacyItem : message, '*');
+            target_iframe?.contentWindow?.postMessage(msg === 'fileOpenPicked' ? withLegacyItem : message, replyOrigin(options.parent_origin));
             target_iframe?.focus({ preventScroll: true });
             if ( msg === 'fileOpenPicked' ) {
                 $parent.get(0)?.dispatchEvent(new CustomEvent('file_opened', { detail: [...items] }));

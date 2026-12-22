@@ -67,6 +67,18 @@ const groupKey = (group) =>
 const serialize = (value) =>
     typeof value === 'string' ? value : JSON.stringify(value ?? {});
 
+/** `created_at` is a Date or a sortable string, depending on the dialect. */
+const createdAtKey = (row) =>
+    row.created_at instanceof Date ? row.created_at.getTime() : row.created_at;
+
+/** `created_at` descending, then `id` descending. */
+const newestFirst = (a, b) => {
+    const ka = createdAtKey(a);
+    const kb = createdAtKey(b);
+    if (ka !== kb) return ka < kb ? 1 : -1;
+    return b.id - a.id;
+};
+
 const pageLimit = (limit) => {
     const n = Number(limit);
     return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 50;
@@ -248,13 +260,19 @@ export class NotificationStore extends PuterStore {
 
         const n = Number(limit);
         const safeLimit = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 200;
+        // The database orders ids only and the rows are ordered here: a sort
+        // that carries `value` fails on MySQL once a row outgrows its sort buffer.
         const rows = await this.clients.db.read(
-            `SELECT * FROM \`notification\`
-             WHERE ${where.join(' AND ')}
-             ORDER BY \`created_at\` DESC, \`id\` DESC
-             LIMIT ?`,
+            `SELECT n.* FROM \`notification\` n
+             JOIN (
+                 SELECT \`id\` FROM \`notification\`
+                 WHERE ${where.join(' AND ')}
+                 ORDER BY \`created_at\` DESC, \`id\` DESC
+                 LIMIT ?
+             ) page ON page.\`id\` = n.\`id\``,
             [...params, safeLimit],
         );
+        rows.sort(newestFirst);
         return rows.map((r) => this.#normalizeRow(r));
     }
 

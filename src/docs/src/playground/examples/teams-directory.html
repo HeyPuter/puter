@@ -7,7 +7,7 @@
         const select = document.getElementById('colleagues');
 
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team) {
                 select.innerHTML = '<option>You are not on a team</option>';
                 return;
@@ -19,7 +19,7 @@
                 return;
             }
 
-            const entries = await puter.teams.listDirectory(team.uid);
+            const { items: entries } = await puter.teams.listDirectory(team.uid);
             select.innerHTML = '';
             for (const { username, uuid } of entries) {
                 const option = document.createElement('option');

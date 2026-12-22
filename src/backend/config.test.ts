@@ -35,6 +35,13 @@ describe('loadConfig origin', () => {
         );
     });
 
+    it('refuses to load when PUTER_CONFIG_PATH names a missing file', () => {
+        dir = mkdtempSync(path.join(tmpdir(), 'puter-config-'));
+        vi.stubEnv('PUTER_CONFIG_PATH', path.join(dir, 'missing.json'));
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        expect(() => loadConfig()).toThrow(/PUTER_CONFIG_PATH/);
+    });
+
     it.each([null, '', 'puter.com', 'ftp://puter.com'])(
         'refuses to load with origin %j',
         (origin) => {

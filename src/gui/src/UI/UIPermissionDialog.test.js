@@ -566,6 +566,142 @@ describe('UIPermissionDialog permission descriptions', () => {
     });
 });
 
+describe('UIPermissionDialog team members description', () => {
+    const TEAM = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+    const stubTeam = (get) => {
+        globalThis.puter = { teams: { get: vi.fn(get) } };
+    };
+
+    it('names the team for its owner or an admin', async () => {
+        for ( const role of ['owner', 'admin'] ) {
+            stubTeam(async () => ({ uid: TEAM, name: 'R&D', role }));
+            const d = await get_permission_description(`team-members:${TEAM}:manage`);
+            expect(d.html).toBe('perm_team_members_manage(team=R&D)');
+            expect(d.icon).toBe('users');
+            expect(puter.teams.get).toHaveBeenCalledWith(TEAM);
+        }
+    });
+
+    it('shows the handle beside the name, and notes when app management is off', async () => {
+        stubTeam(async () => ({
+            uid: TEAM, name: 'R&D', handle: 'rnd', role: 'owner', appsManageEnabled: false,
+        }));
+        const d = await get_permission_description(`team-members:${TEAM}:manage`);
+        expect(d.html).toBe('perm_team_members_manage(team=R&D (@rnd))'
+            + '<span class="perm-dialog-team-note">perm_team_apps_off()</span>');
+
+        stubTeam(async () => ({ uid: TEAM, name: 'R&D', role: 'owner', appsManageEnabled: true }));
+        expect((await get_permission_description(`team-members:${TEAM}:manage`)).html)
+            .toBe('perm_team_members_manage(team=R&D)');
+    });
+
+    it('refuses for an ordinary member or a team that can`t be read', async () => {
+        stubTeam(async () => ({ uid: TEAM, name: 'R&D', role: 'member' }));
+        expect(await get_permission_description(`team-members:${TEAM}:manage`)).toBeNull();
+        stubTeam(async () => {
+            throw Object.assign(new Error('not found'), { code: 'not_found' });
+        });
+        expect(await get_permission_description(`team-members:${TEAM}:manage`)).toBeNull();
+    });
+
+    it('refuses other shapes without a lookup', async () => {
+        stubTeam(async () => ({ uid: TEAM, name: 'R&D', role: 'owner' }));
+        for ( const permission of [
+            'team-members',
+            `team-members:${TEAM}`,
+            `team-members:${TEAM}:read`,
+            `team-members:${TEAM}:manage:extra`,
+            'team-members:my-team:manage',
+            `team-members:${TEAM.toUpperCase()}:manage`,
+            `manage:team-members:${TEAM}`,
+        ] ) {
+            expect(await get_permission_description(permission)).toBeNull();
+        }
+        expect(puter.teams.get).not.toHaveBeenCalled();
+    });
+});
+
+describe('UIPermissionDialog team pick description', () => {
+    const PICK = 'team-members:pick:manage';
+    const A = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+    const B = '5f9b2d3c-4e6a-4b7c-8d8e-9f0a1b2c3d4e';
+    const C = '6a0c3e4d-5f7b-4c8d-9e9f-0a1b2c3d4e5f';
+    const stubTeams = (list) => {
+        globalThis.puter = { teams: { list: vi.fn(list) } };
+    };
+
+    it('denies without a prompt when the user manages no team', async () => {
+        stubTeams(async () => [{ uid: A, name: 'R&D', role: 'member' }]);
+        expect(await get_permission_description(PICK)).toBeNull();
+        stubTeams(async () => []);
+        expect(await get_permission_description(PICK)).toBeNull();
+        stubTeams(async () => {
+            throw Object.assign(new Error('not found'), { code: 'not_found' });
+        });
+        expect(await get_permission_description(PICK)).toBeNull();
+    });
+
+    it('finds a managed team on a later page', async () => {
+        stubTeams(async ({ cursor } = {}) => (cursor
+            ? { items: [{ uid: B, name: 'Sales', role: 'owner' }] }
+            : { items: [{ uid: A, name: 'R&D', role: 'member' }], cursor: 'c1' }));
+        const d = await get_permission_description(PICK);
+        expect(d.permission).toBe(`team-members:${B}:manage`);
+    });
+
+    it('names the one team the user manages and grants it in place of the pick', async () => {
+        stubTeams(async () => ({ items: [
+            { uid: A, name: 'R&D', role: 'admin' },
+            { uid: B, name: 'Sales', role: 'member' },
+        ] }));
+        const d = await get_permission_description(PICK);
+        expect(d.html).toBe('perm_team_members_manage(team=R&D)');
+        expect(d.icon).toBe('users');
+        expect(d.permission).toBe(`team-members:${A}:manage`);
+        expect(d.teams).toBeUndefined();
+    });
+
+    it('notes when the one team it names has app management off', async () => {
+        stubTeams(async () => [
+            { uid: A, name: 'R&D', handle: 'rnd', role: 'owner', appsManageEnabled: false },
+        ]);
+        const d = await get_permission_description(PICK);
+        expect(d.html).toBe('perm_team_members_manage(team=R&D (@rnd))'
+            + '<span class="perm-dialog-team-note">perm_team_apps_off()</span>');
+        expect(d.permission).toBe(`team-members:${A}:manage`);
+    });
+
+    it('tells apart teams that share a name with their handle, else the start of their uid', async () => {
+        stubTeams(async () => [
+            { uid: A, name: 'Eng', role: 'owner' },
+            { uid: B, name: 'Eng', role: 'admin' },
+            { uid: C, name: 'Eng', handle: 'eng', role: 'owner' },
+        ]);
+        const d = await get_permission_description(PICK);
+        expect(d.teams).toEqual([
+            { uid: A, name: `Eng (${A.slice(0, 8)})`, handle: null, apps_off: false },
+            { uid: B, name: `Eng (${B.slice(0, 8)})`, handle: null, apps_off: false },
+            { uid: C, name: 'Eng', handle: 'eng', apps_off: false },
+        ]);
+    });
+
+    it('offers every team the user owns or administers, and no other', async () => {
+        stubTeams(async () => [
+            { uid: A, name: 'R&D', handle: 'rnd', role: 'owner', appsManageEnabled: true },
+            { uid: B, name: 'Sales', role: 'member' },
+            { uid: C, name: null, handle: 'ops', role: 'admin', appsManageEnabled: false },
+            { uid: 'not-a-uid', name: 'Odd', role: 'owner' },
+        ]);
+        const d = await get_permission_description(PICK);
+        expect(d.html).toBe('perm_team_members_manage_pick()');
+        expect(d.permission).toBeUndefined();
+        expect(d.teams).toEqual([
+            { uid: A, name: 'R&D', handle: 'rnd', apps_off: false },
+            { uid: C, name: 'ops', handle: null, apps_off: true },
+        ]);
+    });
+});
+
 describe('UIPermissionDialog push notification description', () => {
     it('describes the push permission under its own wording', async () => {
         const d = await get_permission_description('notifications:push');

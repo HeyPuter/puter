@@ -126,6 +126,7 @@ import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { syncSessionCookie } from './util/sessionAuth.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
 import { bootShowsDesktopUi, removeAnonymousMarkup } from './helpers/anonymousMarkup.js';
+import { urlLaunchApp } from './helpers/urlLaunchApp.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
 
@@ -863,6 +864,8 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
 
         // The browser registration Allow begins; the answer is posted before it is waited on.
         let push_enable = null;
+        // What the dialog wrote, which names the team when the user picked one.
+        let granted_permissions;
         if ( permissions.includes(PUSH_PERMISSION) ) {
             startPushWorker();
         }
@@ -904,6 +907,9 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
                 on_push_enable: (enabling) => {
                     push_enable = enabling;
                 },
+                on_grant: (permissions) => {
+                    granted_permissions = permissions;
+                },
             });
         } catch (e) {
             console.error('request-permission action failed', e);
@@ -923,6 +929,7 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
             messageTarget?.postMessage({
                 msg: 'permissionGranted',
                 granted: granted === true,
+                ...(granted === true && granted_permissions ? { permissions: granted_permissions } : {}),
                 original_msg_id: msg_id,
             }, target_origin);
         } catch (e) {
@@ -2053,15 +2060,13 @@ window.initgui = async function (options) {
     // set fullpage mode now so we can skip loading the desktop background and items.
     // Dashboard mode never reaches the fetch (it sets is_fullpage_mode itself): app
     // landings open in the dashboard regardless of fullpage_on_landing — the flag only
-    // matters for the boots that still go through the desktop flow (embeds, popups).
+    // matters for the boots that still go through the desktop flow (popups). A framed
+    // desktop launches nothing from its address.
     //--------------------------------------------------------------------------------------
-    if (
-        !window.is_fullpage_mode &&
-        window.url_paths[0]?.toLocaleLowerCase() === 'app' &&
-        window.url_paths[1]
-    ) {
+    const url_app_name = urlLaunchApp({ urlPaths: window.url_paths, inIframe: window.is_embedded });
+    if (!window.is_fullpage_mode && url_app_name) {
         try {
-            const app_info = await puter.apps.get(window.url_paths[1], {
+            const app_info = await puter.apps.get(url_app_name, {
                 icon_size: 64,
             });
             if (app_info?.metadata?.fullpage_on_landing) {
@@ -2681,7 +2686,7 @@ window.initgui = async function (options) {
     // visit — never a temp user. So does a share link on the dashboard: a share
     // only ever reaches a real account, so a temporary one could never see what
     // it points at.
-    const is_app_landing_page = window.url_paths[0] === 'app' && !!window.url_paths[1];
+    const is_app_landing_page = window.url_paths[0]?.toLowerCase() === 'app' && !!window.url_paths[1];
     const is_share_link = !!window.is_dashboard_mode && window.url_query_params.has('shared');
     const needsSignIn =
         !window.is_auth() &&
@@ -3075,13 +3080,10 @@ window.initgui = async function (options) {
         // -------------------------------------------------------------------------------------
         // Early check for fullpage mode from app metadata (after login)
         // -------------------------------------------------------------------------------------
-        if (
-            !window.is_fullpage_mode &&
-            window.url_paths[0]?.toLocaleLowerCase() === 'app' &&
-            window.url_paths[1]
-        ) {
+        const url_app_name = urlLaunchApp({ urlPaths: window.url_paths, inIframe: window.is_embedded });
+        if (!window.is_fullpage_mode && url_app_name) {
             try {
-                const app_info = await puter.apps.get(window.url_paths[1], {
+                const app_info = await puter.apps.get(url_app_name, {
                     icon_size: 64,
                 });
                 if (app_info?.metadata?.fullpage_on_landing) {
@@ -3235,8 +3237,9 @@ function requestOpenerOrigin() {
 
         // Function to handle the message event
         const handleMessage = (event) => {
-            // Check if the message is the expected response
-            if (event.data.msg === 'originResponse') {
+            // Only the window that opened this popup answers for it.
+            if (event.source !== window.opener) return;
+            if (event.data?.msg === 'originResponse') {
                 // Clean up by removing the event listener
                 window.removeEventListener('message', handleMessage);
                 resolve(event.origin);

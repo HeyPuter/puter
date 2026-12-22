@@ -7,42 +7,46 @@ import { createMember } from './createMember.js';
 import { createSubteam } from './createSubteam.js';
 import { del } from './delete.js';
 import { deleteAppConfig } from './deleteAppConfig.js';
-import { deleteAppData } from './deleteAppData.js';
 import { deleteMemberAccount } from './deleteMemberAccount.js';
 import { deleteSubteam } from './deleteSubteam.js';
 import { disableMember } from './disableMember.js';
 import { enableMember } from './enableMember.js';
 import { get } from './get.js';
+import { getActivitySettings } from './getActivitySettings.js';
 import { getAppConfig } from './getAppConfig.js';
-import { getAppData } from './getAppData.js';
-import { getAuditSettings } from './getAuditSettings.js';
 import { getDirectoryEntry } from './getDirectoryEntry.js';
+import { getMember } from './getMember.js';
 import { getMemberPolicy } from './getMemberPolicy.js';
 import { getSubteam } from './getSubteam.js';
 import { getSubteamPolicy } from './getSubteamPolicy.js';
 import { ActivityQueue } from './lib/activityQueue.js';
 import { list } from './list.js';
-import { listActivityLog } from './listActivityLog.js';
-import { listAudit } from './listAudit.js';
+import { listActivity } from './listActivity.js';
+import { listAppGrants } from './listAppGrants.js';
 import { listDirectory } from './listDirectory.js';
 import { listMembers } from './listMembers.js';
-import { listOwnAudit } from './listOwnAudit.js';
+import { listOwnActivity } from './listOwnActivity.js';
 import { listPolicies } from './listPolicies.js';
+import { listSubteamCandidates } from './listSubteamCandidates.js';
 import { listSubteamMembers } from './listSubteamMembers.js';
 import { listSubteams } from './listSubteams.js';
-import { placeAuditHold } from './placeAuditHold.js';
-import { releaseAuditHold } from './releaseAuditHold.js';
+import { placeActivityHold } from './placeActivityHold.js';
+import { releaseActivityHold } from './releaseActivityHold.js';
 import { removeSubteamMember } from './removeSubteamMember.js';
 import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
+import { revokeAppGrant } from './revokeAppGrant.js';
 import { setAppConfig } from './setAppConfig.js';
-import { setAppData } from './setAppData.js';
-import { setAuditSettings } from './setAuditSettings.js';
 import { setMemberRole } from './setMemberRole.js';
 import { setPolicy } from './setPolicy.js';
+import { setSubteamMemberRole } from './setSubteamMemberRole.js';
+import { testActivityExport } from './testActivityExport.js';
 import { update } from './update.js';
+import { updateActivitySettings } from './updateActivitySettings.js';
+import { updateMember } from './updateMember.js';
+import { updateMemberEmail } from './updateMemberEmail.js';
 import { updateSubteam } from './updateSubteam.js';
 
 /** @typedef {import('../../index.js').Puter} Puter */
@@ -52,24 +56,27 @@ import { updateSubteam } from './updateSubteam.js';
 // `const { create } = puter.teams` calls keep the right `this`.
 const METHODS = [
     'create', 'list', 'get', 'update', 'delete',
-    'listMembers', 'createMember', 'resendActivation',
-    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount', 'setMemberRole',
-    'listAudit', 'listOwnAudit', 'listDirectory', 'getDirectoryEntry', 'reportActivity',
+    'listMembers', 'getMember', 'createMember', 'updateMember',
+    'disableMember', 'enableMember', 'setMemberRole', 'updateMemberEmail',
+    'resendActivation', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount',
+    'listDirectory', 'getDirectoryEntry',
     'getAppConfig', 'setAppConfig', 'deleteAppConfig',
-    'listActivityLog', 'placeAuditHold', 'releaseAuditHold', 'getAuditSettings', 'setAuditSettings',
-    'getAppData', 'setAppData', 'deleteAppData',
+    'listAppGrants', 'revokeAppGrant',
+    'listActivity', 'listOwnActivity', 'getActivitySettings', 'updateActivitySettings', 'testActivityExport',
+    'placeActivityHold', 'releaseActivityHold', 'reportActivity',
     'listPolicies', 'setPolicy', 'clearPolicy', 'getMemberPolicy',
     'listSubteams', 'getSubteam', 'createSubteam', 'updateSubteam', 'deleteSubteam',
     'listSubteamMembers', 'addSubteamMember', 'removeSubteamMember', 'changeSubteamMembers', 'getSubteamPolicy',
+    'setSubteamMemberRole', 'listSubteamCandidates',
 ];
 
 /**
- * The `puter.teams` module. The public surface reads teams, keeps the app's
- * own config for one, and manages members from an app the deployment allows
- * once the team's owner turns that on. The rest of team administration
- * (creating teams, provisioning accounts, credentials, settings) only an
- * account's own session can call, and `reportActivity` is limited to apps the
- * deployment allows, so those methods are omitted from the public types below.
+ * The `puter.teams` module. Apps read teams, their directory and subteams,
+ * keep their own config for a team, and, where the deployment allows it,
+ * manage members. The administration methods (creating teams, provisioning
+ * accounts, credentials, settings, policies, the activity log) need the
+ * account's own session, and `reportActivity` is limited to apps the
+ * deployment allows.
  *
  * Every method takes a team `uid`, never a handle: a handle is a mutable
  * label that deleting the team releases, so a stored one can later resolve
@@ -77,8 +84,7 @@ const METHODS = [
  *
  * Method implementations live in the sibling files as `this`-context functions
  * whose JSDoc (including the per-form `@overload` declarations) is the source
- * of truth for the public signatures — `types/` is generated from it, never
- * edited by hand.
+ * of truth for the public signatures; `types/` is generated from it.
  */
 export class TeamsModule extends PuterModule {
     // The fields hold the unbound functions so they keep the full overloaded
@@ -91,33 +97,36 @@ export class TeamsModule extends PuterModule {
     delete = del;
 
     listMembers = listMembers;
+    getMember = getMember;
     createMember = createMember;
-    resendActivation = resendActivation;
+    updateMember = updateMember;
     disableMember = disableMember;
     enableMember = enableMember;
+    setMemberRole = setMemberRole;
+    updateMemberEmail = updateMemberEmail;
+    resendActivation = resendActivation;
     resetPassword = resetPassword;
     resetTwoFactor = resetTwoFactor;
     deleteMemberAccount = deleteMemberAccount;
-    setMemberRole = setMemberRole;
 
-    listAudit = listAudit;
-    listOwnAudit = listOwnAudit;
     listDirectory = listDirectory;
     getDirectoryEntry = getDirectoryEntry;
-    reportActivity = reportActivity;
 
     getAppConfig = getAppConfig;
     setAppConfig = setAppConfig;
     deleteAppConfig = deleteAppConfig;
-    listActivityLog = listActivityLog;
-    placeAuditHold = placeAuditHold;
-    releaseAuditHold = releaseAuditHold;
-    getAuditSettings = getAuditSettings;
-    setAuditSettings = setAuditSettings;
 
-    getAppData = getAppData;
-    setAppData = setAppData;
-    deleteAppData = deleteAppData;
+    listAppGrants = listAppGrants;
+    revokeAppGrant = revokeAppGrant;
+
+    listActivity = listActivity;
+    listOwnActivity = listOwnActivity;
+    getActivitySettings = getActivitySettings;
+    updateActivitySettings = updateActivitySettings;
+    testActivityExport = testActivityExport;
+    placeActivityHold = placeActivityHold;
+    releaseActivityHold = releaseActivityHold;
+    reportActivity = reportActivity;
 
     listPolicies = listPolicies;
     setPolicy = setPolicy;
@@ -134,10 +143,13 @@ export class TeamsModule extends PuterModule {
     removeSubteamMember = removeSubteamMember;
     changeSubteamMembers = changeSubteamMembers;
     getSubteamPolicy = getSubteamPolicy;
+    setSubteamMemberRole = setSubteamMemberRole;
+    listSubteamCandidates = listSubteamCandidates;
 
     /** @param {Puter} puter */
     constructor (puter) {
         super(puter);
+        /** @internal */
         this.activityQueue = new ActivityQueue(puter);
 
         const methods = /** @type {Record<string, (...args: unknown[]) => unknown>} */ (
@@ -150,24 +162,12 @@ export class TeamsModule extends PuterModule {
 }
 
 /**
- * The public face of the module: derived from the class, with the internal
- * `puter` handle and queue, the legacy `authToken` accessor, and every method
- * most callers can't use omitted. `list`, `get`, `listMembers`,
- * `listDirectory`, `getDirectoryEntry`, `listSubteams`, `getSubteam`,
- * `listSubteamMembers`, the member management methods an allowed app can
- * call, and the `AppConfig` and deprecated `AppData` methods are what remains.
+ * The public face of the module: derived from the class, without the
+ * internal `puter` handle and the legacy `authToken` accessor.
  *
  * @typedef {import('../../lib/types.js').OmitMembers<
  *     typeof TeamsModule,
- *     'puter' | 'authToken' | 'activityQueue'
- *     | 'create' | 'update' | 'delete'
- *     | 'createMember' | 'resendActivation'
- *     | 'resetPassword' | 'resetTwoFactor'
- *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
- *     | 'listActivityLog' | 'placeAuditHold' | 'releaseAuditHold' | 'getAuditSettings' | 'setAuditSettings'
- *     | 'listPolicies' | 'setPolicy' | 'clearPolicy' | 'getMemberPolicy'
- *     | 'createSubteam' | 'updateSubteam' | 'deleteSubteam'
- *     | 'addSubteamMember' | 'removeSubteamMember' | 'changeSubteamMembers' | 'getSubteamPolicy'
+ *     'puter' | 'authToken'
  * >} TeamsConstructor
  */
 

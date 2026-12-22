@@ -35,14 +35,11 @@ An object with the following optional properties:
 | `limit` | `Number` | Maximum number of items to return in a single call, up to 200. The default is 50. |
 | `cursor` | `String` | A pagination cursor from a previous call. Pass the `cursor` value returned by the previous page to fetch the next one. |
 | `stream` | `Boolean` | If `true`, the method returns an async iterator of pages instead of a promise, for use with `for await ... of`. |
-| `includeTotal` | `Boolean` | If `true`, the result includes a `total` count of every item across all pages. |
+| `includeTotal` | `Boolean` | If `true`, the page includes `total`, the count of items across all pages. |
 
 ## Return value
 
-A `Promise` that resolves to either:
-
-- An array of [`TeamSubteam`](/Objects/teamsubteam/) objects, in the order the subteams were made, or
-- A page object `{ items, cursor, total }` when using `cursor` or `includeTotal` in `options`. `items` is an array of [`TeamSubteam`](/Objects/teamsubteam/) objects, `cursor` is present only when there are more pages, and `total` is present only when `includeTotal` is `true`.
+A `Promise` that resolves to a page object `{ items, cursor, total }`. `items` is an array of [`TeamSubteam`](/Objects/teamsubteam/) objects, in the order the subteams were made. The page includes `cursor` if there are more pages to load, and `total` only when `includeTotal` is `true`.
 
 With `stream: true`, the method returns an async iterator of page objects instead.
 
@@ -55,12 +52,13 @@ A rejection carries an `Error` with a `code`:
 | `invalid_request` | `uid` is empty, `name`, `namePrefix` or `userUuid` is not a non-empty string, both `name` and `namePrefix` are passed, or `options` contains `offset`, which is not supported (use `cursor` instead). |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
-| `forbidden` | Called with a scoped access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
+| `team_not_found` | The team does not exist, or the user is not a member. |
+| `team_directory_closed` | Called from an app while the team's directory setting is off. |
 | `not_a_team_admin` | `userUuid` is someone else's, and the user is not the team owner or an admin. |
 | `not_a_team_member` | The team owner or an admin passed a `userUuid` that is not a member of the team. |
-| `subteams_unavailable` | Subteams can't be read right now. Try again later. |
+| `team_feature_unavailable` | Subteams can't be read right now, with `feature` set to `'subteams'`. Try again later. |
 | `not_found` | The server has no subteams. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -74,7 +72,7 @@ A rejection carries an `Error` with a `code`:
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const [team] = await puter.teams.list();
+            const { items: [team] } = await puter.teams.list();
             if (!team) {
                 puter.print('You are not on a team.');
                 return;
@@ -84,7 +82,7 @@ A rejection carries an `Error` with a `code`:
                 return;
             }
 
-            const subteams = await puter.teams.listSubteams(team.uid);
+            const { items: subteams } = await puter.teams.listSubteams(team.uid);
             if (subteams.length === 0) {
                 puter.print('You are in no subteams.');
                 return;
@@ -101,10 +99,10 @@ A rejection carries an `Error` with a `code`:
 ### Find a subteam by name
 
 ```js
-const [team] = await puter.teams.list();
-const [support] = await puter.teams.listSubteams(team.uid, { name: 'support' });
+const { items: [team] } = await puter.teams.list();
+const { items: [support] } = await puter.teams.listSubteams(team.uid, { name: 'support' });
 if (support) {
-    const members = await puter.teams.listSubteamMembers(team.uid, support.uid);
+    const { items: members } = await puter.teams.listSubteamMembers(team.uid, support.uid);
     console.log(members.map((m) => m.username));
 }
 ```

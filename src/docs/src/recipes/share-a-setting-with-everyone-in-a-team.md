@@ -20,14 +20,14 @@ When your app starts, read the team's config with [`puter.teams.getAppConfig()`]
 ```js
 const DEFAULT_CONFIG = { workspaceId: 'personal' };
 
-const [team] = await puter.teams.list();
+const { items: [team] } = await puter.teams.list();
 const { config } = await puter.teams.getAppConfig(team.uid);
 const workspaceId = config?.workspaceId ?? DEFAULT_CONFIG.workspaceId;
 ```
 
 ## Fall Back When There Is No Team Setting
 
-Not every user can read a team config. [`puter.teams.list()`](/Teams/list/) returns an empty array when the user isn't on a team, and [`getAppConfig()`](/Teams/getAppConfig/) rejects with `team_not_found` when the team's directory setting is off. The owner and admins can save anything in the config, not only what your app's pages send, so check its shape too. In each case, use the default:
+Not every user can read a team config. [`puter.teams.list()`](/Teams/list/) returns a page with no items when the user isn't on a team, and [`getAppConfig()`](/Teams/getAppConfig/) rejects with `team_directory_closed` when the team's directory setting is off. The owner and admins can save anything in the config, not only what your app's pages send, so check its shape too. In each case, use the default:
 
 ```js
 function workspaceOf (config) {
@@ -35,7 +35,7 @@ function workspaceOf (config) {
 }
 
 async function loadTeamSetting () {
-    const [team] = await puter.teams.list();
+    const { items: [team] } = await puter.teams.list();
     if (!team) return { team: null, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
     try {
         const { config, setByOwner } = await puter.teams.getAppConfig(team.uid);
@@ -43,7 +43,7 @@ async function loadTeamSetting () {
         if (!workspaceId) return { team, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
         return { team, workspaceId, confirmed: setByOwner };
     } catch (e) {
-        if (e.code === 'team_not_found') return { team: null, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
+        if (e.code === 'team_not_found' || e.code === 'team_directory_closed') return { team: null, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
         throw e;
     }
 }
@@ -121,7 +121,7 @@ function workspaceOf (config) {
 }
 
 async function loadTeamSetting () {
-    const [team] = await puter.teams.list();
+    const { items: [team] } = await puter.teams.list();
     if (!team) return { team: null, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
     try {
         const { config, setByOwner } = await puter.teams.getAppConfig(team.uid);
@@ -129,7 +129,7 @@ async function loadTeamSetting () {
         if (!workspaceId) return { team, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
         return { team, workspaceId, confirmed: setByOwner };
     } catch (e) {
-        if (e.code === 'team_not_found') return { team: null, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
+        if (e.code === 'team_not_found' || e.code === 'team_directory_closed') return { team: null, workspaceId: DEFAULT_CONFIG.workspaceId, confirmed: true };
         throw e;
     }
 }

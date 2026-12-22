@@ -7,7 +7,7 @@ import { hasUserActivation } from '../lib/auth-popup.js';
 import { appIDOf } from '../lib/upgradePrompt.js';
 import { topUpUrl, upgradeUrl } from './UsageLimitDialog.js';
 import { checkPermissions } from './perms/lib/holds.js';
-import { PUSH_NOTIFICATIONS_PERMISSION } from './perms/lib/permissionStrings.js';
+import { PUSH_NOTIFICATIONS_PERMISSION, TEAM_MEMBERS_PICK_PERMISSION } from './perms/lib/permissionStrings.js';
 
 
 /**
@@ -619,13 +619,15 @@ export class UIModule extends EventListener {
     #overlayTimer = null;
 
     // The picker popups we opened in `web` env, so their replies can be told
-    // apart from any other window that can reach us. `window.open()` names
-    // these windows, so a repeated picker reuses one entry.
+    // apart from any other window that can reach us.
     #pickerPopups = new Set();
 
     #trackPickerPopup (popup) {
         // Also shared with the SDK, whose token handler pins on the same set.
         puter.trackOpenedWindow_?.(popup);
+        for ( const open of this.#pickerPopups ) {
+            if ( open.closed ) this.#pickerPopups.delete(open);
+        }
         // Null when the browser blocked the popup.
         if ( popup ) this.#pickerPopups.add(popup);
     }
@@ -637,15 +639,21 @@ export class UIModule extends EventListener {
         'show-directory-picker': 'This website wants you to choose a folder from your Puter account.',
     };
 
-    /** Opens a picker's popup window, centered, at the pickers' size. */
-    #openPickerPopup (url, title) {
+    /**
+     * Opens a picker's popup window, centered, at the pickers' size. Each one
+     * gets its own window name, so `window.open()` never reuses a window
+     * another frame on the page opened under a known name.
+     */
+    #openPickerPopup (url) {
         const w = 700;
         const h = 400;
         const left = (screen.width / 2) - (w / 2);
         const top = (screen.height / 2) - (h / 2);
+        const nonce = globalThis.crypto?.randomUUID?.() ??
+            `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
         return window.open(
             url,
-            title,
+            `puter-picker-${nonce}`,
             `toolbar=no, location=no, directories=no, status=no, menubar=no, scrollbars=no, resizable=no, copyhistory=no, width=${w}, height=${h}, top=${top}, left=${left}`,
         );
     }
@@ -662,7 +670,7 @@ export class UIModule extends EventListener {
      * @param {'show-open-file-picker' | 'show-save-file-picker' | 'show-directory-picker'} opts.action
      * @param {number} opts.msgId
      * @param {string} opts.url - the popup's URL
-     * @param {string} opts.title - the popup's window name, and the frame's accessible name
+     * @param {string} opts.title - the frame's accessible name
      * @param {Record<string, string>} [opts.fragment] - the popup parameters the frame needs besides `msg_id`
      * @param {(win: Window | null, how?: { framed: boolean }) => (() => void) | void} [opts.onWindow]
      */
@@ -670,7 +678,7 @@ export class UIModule extends EventListener {
         if ( ! this.#canFrameForUser() ) {
             // window.open() returns synchronously and the popup cannot post
             // back until this function yields, so there is no race.
-            const popup = this.#openPickerPopup(url, title);
+            const popup = this.#openPickerPopup(url);
             onWindow?.(popup);
             this.#trackPickerPopup(popup);
             return;
@@ -684,7 +692,7 @@ export class UIModule extends EventListener {
                 this.#trackPickerPopup(popup);
             };
             if ( hasUserActivation() ) {
-                const popup = this.#openPickerPopup(url, title);
+                const popup = this.#openPickerPopup(url);
                 if ( popup ) {
                     launched(popup);
                     return;
@@ -695,7 +703,7 @@ export class UIModule extends EventListener {
                 consent = PuterDialog.show({
                     message: UIModule.#PICKER_CONSENT[action],
                     onContinue: () => {
-                        launched(this.#openPickerPopup(url, title));
+                        launched(this.#openPickerPopup(url));
                         consent?.remove();
                     },
                     onCancel: () => {
@@ -2310,6 +2318,8 @@ export class UIModule extends EventListener {
         }
         // A desktop that says so answers push itself: it tells a website's own grant apart.
         if ( this.desktopAnswersPush_() && requested.includes(PUSH_NOTIFICATIONS_PERMISSION) ) return false;
+        // Only the prompt knows which team the user will pick.
+        if ( requested.includes(TEAM_MEMBERS_PICK_PERMISSION) ) return false;
         let expiry;
         try {
             const held = await Promise.race([
@@ -2352,6 +2362,18 @@ export class UIModule extends EventListener {
      *   `puter.perms.request('fs', { path, access })`.
      */
     async requestPermission (options) {
+        return (await this.requestPermissionGrant_(options)) !== null;
+    }
+
+    /**
+     * Backs `requestPermission` and `puter.perms.request()`: the permissions
+     * granted, with the team the user picked in place of the pick placeholder,
+     * or null when denied.
+     * @internal
+     * @param {{ permission?: string, permissions?: string[], create?: boolean | 'dir' | 'file' }} options
+     * @returns {Promise<string[] | null>}
+     */
+    async requestPermissionGrant_ (options) {
         const create = options?.create;
         if ( create !== undefined
             && create !== true && create !== false
@@ -2361,14 +2383,26 @@ export class UIModule extends EventListener {
 
         // Only where a prompt would be raised. Elsewhere this answers false
         // without asking anyone, and a check must not turn that into a grant.
+        const requested = Array.isArray(options?.permissions)
+            ? options.permissions
+            : [options?.permission];
+        // A desktop that picked for the user says what it granted; an older
+        // one granted exactly what was asked.
+        const grantedList = (granted) =>
+            Array.isArray(granted)
+            && granted.length > 0
+            && granted.every(p => typeof p === 'string' && p !== '')
+                ? granted
+                : requested;
+
         if ( ( this.env === 'app' || this.env === 'web' )
             && await this.#alreadyHeld(options) ) {
-            return true;
+            return requested;
         }
 
         if ( this.env === 'app' ) {
             const result = await this.#postMessageAsync('requestPermission', { options });
-            return result.granted === true;
+            return result.granted === true ? grantedList(result.permissions) : null;
         }
 
         // The popup flow is for third-party websites only. In every other
@@ -2378,23 +2412,20 @@ export class UIModule extends EventListener {
         // permission to Puter's own origin. Those callers keep the previous
         // behavior of resolving false.
         if ( this.env !== 'web' ) {
-            return false;
+            return null;
         }
         if ( ! globalThis.open || ! globalThis.document ) {
-            return false;
+            return null;
         }
         // The popup carries the request in its URL, so cap the list: a link is
         // attacker-supplied, and an unbounded one could stack an unreadable
         // consent prompt in front of the user (and overflow the URL).
-        const requested = Array.isArray(options?.permissions)
-            ? options.permissions
-            : [options?.permission];
         if (
             requested.length === 0 ||
             requested.length > MAX_REQUESTED_PERMISSIONS ||
             requested.some(p => typeof p !== 'string' || p === '')
         ) {
-            return false;
+            return null;
         }
 
         // How long to wait, after the popup is observed closed, for a
@@ -2414,7 +2445,7 @@ export class UIModule extends EventListener {
         try {
             gui_origin = new URL(puter.defaultGUIOrigin).origin;
         } catch (e) {
-            return false;
+            return null;
         }
 
         return new Promise((resolve) => {
@@ -2465,11 +2496,11 @@ export class UIModule extends EventListener {
                 consentDialog = null;
             };
 
-            const settle = (granted) => {
+            const settle = (granted, permissions) => {
                 if ( settled ) return;
                 settled = true;
                 cleanup();
-                resolve(granted);
+                resolve(granted ? grantedList(permissions) : null);
             };
 
             const messageHandler = (e) => {
@@ -2488,7 +2519,7 @@ export class UIModule extends EventListener {
                     return;
                 }
                 if ( e.data?.msg !== 'permissionGranted' ) return;
-                settle(e.data.granted === true);
+                settle(e.data.granted === true, e.data.permissions);
             };
             window.addEventListener('message', messageHandler);
 
@@ -2574,6 +2605,11 @@ export class UIModule extends EventListener {
                 // would skip the request and the loop would just burn its whole
                 // timeout before answering — so answer now.
                 if ( ! puter.authToken ) {
+                    settle(false);
+                    return;
+                }
+                // The server can't say which team was picked.
+                if ( requested.includes(TEAM_MEMBERS_PICK_PERMISSION) ) {
                     settle(false);
                     return;
                 }

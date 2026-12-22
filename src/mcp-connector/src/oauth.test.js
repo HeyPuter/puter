@@ -80,9 +80,97 @@ describe('mcp oauth bridge', () => {
                 grant_type: 'authorization_code',
                 code: delivered.searchParams.get('code'),
                 code_verifier: verifier,
+                client_id: client.client_id,
+                redirect_uri: redirectUri,
             }),
         });
         expect((await tokenRes.json()).access_token).toBe('puter-token');
+    });
+
+    /** A code for `redirectUri`, issued to a fresh client. */
+    const issueCode = async (redirectUri) => {
+        const { body: client } = await registerClient([redirectUri]);
+        const res = await authorize({ client_id: client.client_id, redirect_uri: redirectUri });
+        const callbackUrl = new URL(new URL(res.headers.get('Location')).searchParams.get('redirectURL'));
+        callbackUrl.searchParams.set('token', 'puter-token');
+        const callback = await call('GET', `${callbackUrl.pathname}${callbackUrl.search}`);
+        const code = new URL(callback.headers.get('Location')).searchParams.get('code');
+        return { clientId: client.client_id, code };
+    };
+
+    const exchange = (fields) =>
+        call('POST', '/token', {
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ grant_type: 'authorization_code', ...fields }),
+        });
+
+    it('redeems a code once', async () => {
+        const redirectUri = 'https://client.example/callback';
+        const { clientId, code } = await issueCode(redirectUri);
+        const fields = { code, client_id: clientId, redirect_uri: redirectUri };
+
+        const first = await exchange(fields);
+        expect(first.status).toBe(200);
+        const replay = await exchange(fields);
+        expect(replay.status).toBe(400);
+        expect((await replay.json()).error).toBe('invalid_grant');
+    });
+
+    it('keeps a code redeemable when recording its redemption fails', async () => {
+        const redirectUri = 'https://client.example/callback';
+        const { clientId, code } = await issueCode(redirectUri);
+        const fields = { code, client_id: clientId, redirect_uri: redirectUri };
+
+        const stored = new Map();
+        let failPut = true;
+        globalThis.OAUTH_CODES = {
+            get: async (key) => stored.get(key) ?? null,
+            put: async (key, value) => {
+                if (failPut) {
+                    failPut = false;
+                    throw new Error('kv unavailable');
+                }
+                stored.set(key, value);
+            },
+        };
+        try {
+            let failed = false;
+            try {
+                const first = await exchange(fields);
+                failed = first.status >= 500;
+            } catch {
+                failed = true;
+            }
+            expect(failed).toBe(true);
+
+            const retry = await exchange(fields);
+            expect((await retry.json()).access_token).toBe('puter-token');
+            const replay = await exchange(fields);
+            expect(replay.status).toBe(400);
+        } finally {
+            delete globalThis.OAUTH_CODES;
+        }
+    });
+
+    it('redeems a code only for the client_id and redirect_uri it was issued to', async () => {
+        const redirectUri = 'http://127.0.0.1:33418/callback';
+        const { clientId, code } = await issueCode(redirectUri);
+        const { body: other } = await registerClient([redirectUri]);
+
+        for (const fields of [
+            { client_id: other.client_id, redirect_uri: redirectUri },
+            { client_id: clientId, redirect_uri: 'http://127.0.0.1:50123/callback' },
+            { client_id: clientId },
+            { redirect_uri: redirectUri },
+        ]) {
+            const refused = await exchange({ code, ...fields });
+            expect(refused.status).toBe(400);
+            expect((await refused.json()).error).toBe('invalid_grant');
+        }
+
+        // The refusals didn't use it up.
+        const ok = await exchange({ code, client_id: clientId, redirect_uri: redirectUri });
+        expect((await ok.json()).access_token).toBe('puter-token');
     });
 
     it('completes only a flow that still names the host it delivers to', async () => {

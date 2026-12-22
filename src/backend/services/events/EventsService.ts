@@ -54,7 +54,11 @@ import {
     type Actor,
 } from '../../core/actor.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
-import { assertTeamApp, isTeamRefusal } from '../../core/teamPolicy.js';
+import {
+    assertTeamApp,
+    assertTeamFeature,
+    isTeamRefusal,
+} from '../../core/teamPolicy.js';
 import type {
     SqlGuard,
     ScheduleEndReason,
@@ -2554,6 +2558,10 @@ export class EventsService extends PuterService {
                 { recipientOwnsApp: ownsApp },
             );
             if (!visible) return { items: [] };
+        } else if (actor.effectiveApp !== null) {
+            // The every-app slice mixes in other apps' rows, so its cursor
+            // would count them. An app reads its own slice instead.
+            return { items: [] };
         }
 
         const opened = openCursor(
@@ -4244,6 +4252,8 @@ export class EventsService extends PuterService {
             await this.stores.eventHandler.forgetScopeCache(scope);
         }
 
+        // Publishing deploys a worker, which the publish routes gate on too.
+        await assertTeamFeature(actor, 'workers', this.stores);
         await assertActorHasCredits(this.services.metering, actor, this.config);
         await this.#spendHandlerBudget(actor);
         assertNoFreeVariables(handlerSource);

@@ -3833,6 +3833,7 @@ if (window.opener) {
             await this.services.fs.mkdir(userId, {
                 path: appDataRootPath(username, parsed.targetAppUid),
                 createMissingParents: true,
+                provisionsAppData: true,
             } as never);
         }
     }
@@ -4624,6 +4625,7 @@ if (window.opener) {
                 await this.services.fs.mkdir(userId, {
                     path: appDataRootPath(username, app_uid),
                     createMissingParents: true,
+                    provisionsAppData: true,
                     thumbnail: (app as { icon?: string | null }).icon ?? null,
                 } as never);
             }

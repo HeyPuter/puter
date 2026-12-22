@@ -102,6 +102,8 @@ export interface CompleteWriteResponse {
     fsEntry: FSEntry;
     wasOverwrite: boolean;
     requestedThumbnail?: string | null;
+    /** Server-side only: the session key the thumbnail upload was bound to. */
+    thumbnailSessionKey?: string;
 }
 
 export interface BinaryPayload {
@@ -123,6 +125,12 @@ export interface WriteRequest {
     encoding?: 'utf8' | 'base64' | 'ascii' | 'latin1' | 'utf16le' | 'hex';
     thumbnailData?: string;
     guiMetadata?: WriteGuiMetadata;
+    /**
+     * Server-only. Runs once the body is stored and before the entry is
+     * written; throwing fails the write. A streamed body arrives for as long
+     * as the client takes, so access checked at its start is checked again.
+     */
+    beforeCommit?: () => Promise<void>;
 }
 
 export interface WriteResponse {
@@ -130,6 +138,8 @@ export interface WriteResponse {
     wasOverwrite: boolean;
     requestedThumbnail?: string | null;
     contentHashSha256?: string | null;
+    /** Set for an upload session's completion; see CompleteWriteResponse. */
+    thumbnailSessionKey?: string;
 }
 
 export interface NormalizedWriteInput {

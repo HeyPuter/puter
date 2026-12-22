@@ -3,7 +3,7 @@
     <script src="https://js.puter.com/v2/"></script>
     <script>
         (async () => {
-            const teams = await puter.teams.list();
+            const { items: teams } = await puter.teams.list();
 
             if (teams.length === 0) {
                 puter.print('You are not on a team.');
@@ -13,7 +13,7 @@
             for (const team of teams) {
                 puter.print(`${team.name ?? team.handle ?? 'Unnamed team'}<br>`);
                 puter.print(`uid: ${team.uid}<br>`);
-                puter.print(`owner: ${team.isOwner}<br>`);
+                puter.print(`role: ${team.role}<br>`);
                 puter.print(`directory open to apps: ${team.directoryEnabled}<br><br>`);
             }
         })();

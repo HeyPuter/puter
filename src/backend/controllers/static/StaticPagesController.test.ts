@@ -347,7 +347,7 @@ describe('StaticPagesController /unsubscribe', () => {
 
 // ── /confirm-email-by-token ─────────────────────────────────────────
 
-describe('StaticPagesController GET /confirm-email-by-token', () => {
+describe('StaticPagesController /confirm-email-by-token', () => {
     it('renders an error when user_uuid is missing', async () => {
         const { res, captured } = makeRes();
         await callRoute(
@@ -419,11 +419,53 @@ describe('StaticPagesController GET /confirm-email-by-token', () => {
         expect(String(captured.body)).toContain('Email already confirmed');
     });
 
-    it('confirms the email and clears the token on the real user row', async () => {
+    it('names the account on GET and leaves the email unconfirmed', async () => {
         const user = await makeUser({ email_confirmed: 0 });
         const { res, captured } = makeRes();
         await callRoute(
             'get',
+            '/confirm-email-by-token',
+            makeReq({
+                query: {
+                    user_uuid: user.uuid,
+                    token: user.email_confirm_token,
+                },
+            }),
+            res,
+        );
+        const body = String(captured.body);
+        expect(body).toContain(user.username);
+        expect(body).toContain('<form method="post"');
+        expect(body).toContain(
+            `token=${encodeURIComponent(user.email_confirm_token)}`,
+        );
+        const refreshed = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(Boolean(refreshed?.email_confirmed)).toBe(false);
+    });
+
+    it('rejects an invalid token on POST without modifying the user', async () => {
+        const user = await makeUser({ email_confirmed: 0 });
+        const { res, captured } = makeRes();
+        await callRoute(
+            'post',
+            '/confirm-email-by-token',
+            makeReq({ query: { user_uuid: user.uuid, token: 'wrong' } }),
+            res,
+        );
+        expect(String(captured.body)).toContain('invalid token');
+        const refreshed = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(Boolean(refreshed?.email_confirmed)).toBe(false);
+    });
+
+    it('confirms the email and clears the token on the real user row', async () => {
+        const user = await makeUser({ email_confirmed: 0 });
+        const { res, captured } = makeRes();
+        await callRoute(
+            'post',
             '/confirm-email-by-token',
             makeReq({
                 query: {
@@ -454,7 +496,7 @@ describe('StaticPagesController GET /confirm-email-by-token', () => {
         const { res, captured } = makeRes();
         try {
             await callRoute(
-                'get',
+                'post',
                 '/confirm-email-by-token',
                 makeReq({
                     query: {
@@ -502,7 +544,7 @@ describe('StaticPagesController GET /confirm-email-by-token', () => {
 
         const { res, captured } = makeRes();
         await callRoute(
-            'get',
+            'post',
             '/confirm-email-by-token',
             makeReq({
                 query: {

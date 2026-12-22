@@ -79,7 +79,11 @@ import {
     validateContextManagementEdits,
     type BetaFeatures,
 } from './anthropicPolicy.js';
-import { FILES_API_BETA, processPuterPathUploads } from './fileUpload.js';
+import {
+    estimatePuterFileTokens,
+    FILES_API_BETA,
+    processPuterPathUploads,
+} from './fileUpload.js';
 import { CLAUDE_MODELS } from './models.js';
 import {
     estimateTextTokens,
@@ -137,18 +141,20 @@ const isFastModeUnavailable = (e: unknown): boolean => {
 };
 
 // Models whose current turn rejects a non-default temperature/top_p/top_k
-// outright. Fable 5/5.1/5.2, Sonnet 5/5.5, Haiku 5.5, and Opus 4.7+.
+// outright. Fable 5/5.1/5.2, Sonnet 5/5.5/5.6, Haiku 5.5, and Opus 4.7+.
 const OMITS_SAMPLING_PARAMS = new Set([
     'claude-haiku-5-5',
     'claude-fable-5-2',
     'claude-fable-5-1',
     'claude-fable-5',
+    'claude-sonnet-5-6',
     'claude-sonnet-5-5',
     'claude-sonnet-5',
     'claude-opus-4-7',
     'claude-opus-4-8',
     'claude-opus-5',
     'claude-opus-5-5',
+    'claude-opus-5-6',
 ]);
 
 const SUPPORTS_EFFORT = new Set([
@@ -156,8 +162,10 @@ const SUPPORTS_EFFORT = new Set([
     'claude-fable-5-2',
     'claude-fable-5-1',
     'claude-fable-5',
+    'claude-sonnet-5-6',
     'claude-sonnet-5-5',
     'claude-sonnet-5',
+    'claude-opus-5-6',
     'claude-opus-5-5',
     'claude-opus-5',
     'claude-opus-4-8',
@@ -418,6 +426,15 @@ export class ClaudeProvider implements IChatProvider {
 
     models() {
         return CLAUDE_MODELS;
+    }
+
+    puterFileTokens(args: ICompleteArguments): Promise<number> {
+        return estimatePuterFileTokens(
+            args.messages ?? [],
+            this.#stores,
+            this.#fsService,
+            Context.get('actor'),
+        );
     }
 
     /** The model key this provider records usage under. */
@@ -688,8 +705,7 @@ export class ClaudeProvider implements IChatProvider {
                 (tool) => !UNCOUNTABLE_TOOL.test(String(tool?.type)),
             );
             const choice = picked.tool_choice as
-                | { type?: string; name?: string }
-                | undefined;
+                { type?: string; name?: string } | undefined;
             if (tools.length > 0) {
                 picked.tools = tools;
                 // A choice of a dropped tool would fail the count.
@@ -1256,8 +1272,10 @@ export class ClaudeProvider implements IChatProvider {
             modelId === 'claude-fable-5-2' ||
             modelId === 'claude-fable-5-1' ||
             modelId === 'claude-fable-5' ||
+            modelId === 'claude-sonnet-5-6' ||
             modelId === 'claude-sonnet-5-5' ||
             modelId === 'claude-sonnet-5' ||
+            modelId === 'claude-opus-5-6' ||
             modelId === 'claude-opus-5-5' ||
             modelId === 'claude-opus-5' ||
             modelId === 'claude-opus-4-8' ||
@@ -1716,8 +1734,7 @@ export class ClaudeProvider implements IChatProvider {
         };
 
         const iterations = raw.iterations as
-            | Anthropic.Beta.Messages.BetaIterationsUsage
-            | undefined;
+            Anthropic.Beta.Messages.BetaIterationsUsage | undefined;
         const messageIterations =
             iterations?.filter((iteration) => iteration.type === 'message') ??
             [];

@@ -39,11 +39,12 @@ A rejection carries an `Error` with a `code`:
 | `invalid_request` | `uid` or `subteamUid` is empty or is not valid. |
 | `token_missing` | The user is not signed in. |
 | `token_auth_failed` | The user's session is invalid. |
-| `forbidden` | Called with a scoped access token. |
+| `scoped_token_not_allowed` | Called with a scoped access token. |
 | `account_is_not_verified` | The user's email has not been confirmed. |
-| `team_not_found` | The team does not exist, the user is not a member, or the directory setting is off. |
+| `team_not_found` | The team does not exist, or the user is not a member. |
+| `team_directory_closed` | Called from an app while the team's directory setting is off. |
 | `subteam_not_found` | The subteam does not exist, belongs to another team, or the user is not in it. The code is the same in each case. |
-| `subteams_unavailable` | Subteams can't be read right now. Try again later. |
+| `team_feature_unavailable` | Subteams can't be read right now, with `feature` set to `'subteams'`. Try again later. |
 | `not_found` | The server has no subteams. |
 | `too_many_requests` | The rate limit was exceeded. See [Rate Limits & Quotas](/rate-limits-and-quotas/). |
 
@@ -56,7 +57,7 @@ async function refresh(teamUid, stored) {
     try {
         const subteam = await puter.teams.getSubteam(teamUid, stored.uid);
         if (subteam.version === stored.version) return stored;
-        const members = await puter.teams.listSubteamMembers(teamUid, subteam.uid);
+        const { items: members } = await puter.teams.listSubteamMembers(teamUid, subteam.uid);
         return { ...subteam, members };
     } catch (error) {
         // Deleted, or the user left it.

@@ -3574,8 +3574,12 @@ describe('FSEntryStore pending upload sessions', () => {
         const aborted = makeSession(user);
         await store.batchCreatePendingEntries([failed, aborted]);
 
-        await store.markPendingEntryFailed(failed.sessionId, 'upload broke');
-        await store.abortPendingEntry(aborted.sessionId, 'caller aborted');
+        await expect(
+            store.markPendingEntryFailed(failed.sessionId, 'upload broke'),
+        ).resolves.toBe(true);
+        await expect(
+            store.abortPendingEntry(aborted.sessionId, 'caller aborted'),
+        ).resolves.toBe(true);
 
         await expect(
             store.getPendingEntryBySessionId(failed.sessionId),
@@ -3594,10 +3598,40 @@ describe('FSEntryStore pending upload sessions', () => {
     it('ignores status transitions for unknown or empty session lists', async () => {
         await expect(
             store.markPendingEntriesFailed([], 'x'),
-        ).resolves.toBeUndefined();
+        ).resolves.toEqual(new Set());
+        await expect(store.markPendingEntryFailed(uuidv4(), 'x')).resolves.toBe(
+            false,
+        );
+    });
+
+    it('leaves a completed session completed and reports only what it marked', async () => {
+        const user = await makeUser();
+        const completed = await store.createPendingEntry(makeSession(user));
+        const pending = await store.createPendingEntry(makeSession(user));
+        await store.completePendingEntry(completed, {
+            userId: user.userId,
+            uuid: completed.objectKey,
+            path: completed.targetPath,
+            size: 4,
+            bucket: 'puter-local',
+            bucketRegion: 'us-west-2',
+        });
+
         await expect(
-            store.markPendingEntryFailed(uuidv4(), 'x'),
-        ).resolves.toBeUndefined();
+            store.abortPendingEntry(completed.sessionId, 'caller aborted'),
+        ).resolves.toBe(false);
+        await expect(
+            store.markPendingEntriesFailed(
+                [completed.sessionId, pending.sessionId],
+                'broke',
+            ),
+        ).resolves.toEqual(new Set([pending.sessionId]));
+        await expect(
+            store.getPendingEntryBySessionId(completed.sessionId),
+        ).resolves.toMatchObject({ status: 'completed' });
+        await expect(
+            store.getPendingEntryBySessionId(pending.sessionId),
+        ).resolves.toMatchObject({ status: 'failed' });
     });
 
     it('creates the real entry when a session completes', async () => {
