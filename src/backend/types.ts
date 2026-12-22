@@ -882,10 +882,10 @@ interface IConfigOptional {
      */
     import_ts_extensions?: boolean;
     /**
-     * List of extensions to disable. Entry names in an extensions directory
-     * (folder name, or file name without extension)
+     * Extensions to skip at boot, for debugging: the folder name, or the file
+     * name without its extension.
      */
-    disable_extensions: string[];
+    disabledExtensions?: string[];
     /** Optional dev-time frontend watcher overrides. */
     devwatch: IDevWatcherConfig;
 

@@ -1695,7 +1695,30 @@ export class PuterServer {
         return `${prefix}/${path}`.replace(/\/+/g, '/');
     }
 
+    /** The configured `disabledExtensions`; a malformed list fails the boot. */
+    #disabledExtensions(): Set<string> {
+        const names: unknown = this.#config.disabledExtensions ?? [];
+        if (
+            !Array.isArray(names) ||
+            names.some((name) => typeof name !== 'string')
+        ) {
+            throw new Error(
+                `[config] \`disabledExtensions\` must be an array of strings, got ${JSON.stringify(names)}`,
+            );
+        }
+        return new Set(names as string[]);
+    }
+
     async #importExtensions(extensionDirs: string[]) {
+        const disabled = this.#disabledExtensions();
+        const skipped = new Set<string>();
+        const skip = (name: string): boolean => {
+            if (!disabled.has(name)) return false;
+            console.log(`[extensions] skipping ${name}`);
+            skipped.add(name);
+            return true;
+        };
+
         for (const extDir of extensionDirs) {
             // `withFileTypes: true` gives us `Dirent` objects so we can
             // distinguish files from directories without extra stat calls
@@ -1731,15 +1754,8 @@ export class PuterServer {
                     }
                     if (
                         shouldImport &&
-                        this.#config.disable_extensions &&
-                        this.#config.disable_extensions.includes(
-                            name.replace(/\.(ts|js|mjs|cjs)$/, ''),
-                        )
+                        !skip(name.replace(/\.(ts|js|mjs|cjs)$/, ''))
                     ) {
-                        console.log(`[extensions] skipping ${name}`);
-                        shouldImport = false;
-                    }
-                    if (shouldImport) {
                         console.log(`Importing extension file ${entryPath}`);
                         await import(pathToFileURL(entryPath).href);
                     }
@@ -1747,13 +1763,7 @@ export class PuterServer {
                 }
 
                 if (!entry.isDirectory()) continue; // symlinks, etc. — skip
-                if (
-                    this.#config.disable_extensions &&
-                    this.#config.disable_extensions.includes(entry.name)
-                ) {
-                    console.log(`[extensions] skipping ${entry.name}`);
-                    continue;
-                }
+
                 // Prefer package.json "main"; fall back to index.{js,mjs,cjs}.
                 // Dirs that match neither (e.g. data-only sidecars) are
                 // silently ignored rather than crashing the boot.
@@ -1781,11 +1791,23 @@ export class PuterServer {
                         }
                     }
                 }
-                if (!mainPath) continue;
+                if (!mainPath || skip(entry.name)) continue;
 
                 console.log(`Importing extension file ${mainPath}`);
                 await import(pathToFileURL(mainPath).href);
             }
+        }
+
+        for (const name of disabled) {
+            if (skipped.has(name)) continue;
+            console.warn(
+                `[extensions] \`disabledExtensions\` names "${name}", but no extension has that name`,
+            );
+        }
+        if (skipped.size > 0 && this.#config.env === 'prod') {
+            console.warn(
+                `[extensions] WARNING: running with \`env: "prod"\` and extensions disabled: ${[...skipped].join(', ')}. Any checks they add are off.`,
+            );
         }
     }
 
