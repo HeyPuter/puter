@@ -2361,9 +2361,8 @@ window.initgui = async function (options) {
             window.tell_popup_frame('unavailable');
             return;
         }
-        // The <head> gate hid the anonymous markup on the strength of a stored
-        // token that has just turned out to be dead. Put it back, so the alert
-        // below isn't sitting on an empty page.
+        // The stored token is dead, so stand the <head> gate down. The alert
+        // below removes the anonymous markup; the reload brings it back.
         reveal_anonymous_markup(true);
         try {
             // TODO: i18n
