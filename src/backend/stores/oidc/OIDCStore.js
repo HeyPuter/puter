@@ -24,6 +24,13 @@ import { cleanEmail } from '../../util/email.js';
 import { fitsUserEmail } from '../user/UserStore.js';
 
 /**
+ * Whether `row` links exactly this `sub`. MySQL's collation also matches one
+ * that differs in case or accents, which is another identity.
+ */
+const isLinkFor = (row, providerSub) =>
+    Boolean(row) && String(row.provider_sub) === String(providerSub);
+
+/**
  * CRUD over the `user_oidc_providers` table.
  *
  * Columns: id, user_id, provider, provider_sub, refresh_token, created_at.
@@ -48,7 +55,7 @@ export class OIDCStore extends PuterStore {
         const rows = primary
             ? await this.clients.db.pread(sql, params)
             : await this.clients.db.read(sql, params);
-        return rows[0] ?? null;
+        return isLinkFor(rows[0], providerSub) ? rows[0] : null;
     }
 
     /** Pass `primary` when a link may have just been made or removed. */
@@ -80,13 +87,12 @@ export class OIDCStore extends PuterStore {
         const existing = await this.getByProviderSub(provider, providerSub, {
             primary: true,
         });
-        if (!existing) return;
-        if (existing.user_id !== userId) {
+        if (existing?.user_id !== userId) {
             // The caller is told there is a conflict, not whose.
             console.warn('[oidc] link conflict', {
                 provider,
                 providerSub,
-                boundTo: existing.user_id,
+                boundTo: existing?.user_id ?? null,
                 userId,
             });
             throw new HttpError(
@@ -111,7 +117,7 @@ export class OIDCStore extends PuterStore {
         if (typeof email !== 'string' || !fitsUserEmail(email)) return null;
         const { db } = this.clients;
         const [row] = await db.pread(
-            'SELECT o.`user_id`, CASE WHEN u.`email_confirmed` = ' +
+            'SELECT o.`user_id`, o.`provider_sub`, CASE WHEN u.`email_confirmed` = ' +
                 db.booleanLiteral(true) +
                 ' AND (LOWER(u.`email`) = ? OR u.`clean_email` = ?) THEN 1 ELSE 0 END AS `holds` ' +
                 'FROM `user_oidc_providers` o LEFT JOIN `user` u ON u.`id` = o.`user_id` ' +
@@ -123,7 +129,7 @@ export class OIDCStore extends PuterStore {
                 String(providerSub),
             ],
         );
-        if (!row) return null;
+        if (!isLinkFor(row, providerSub)) return null;
         return {
             userId: Number(row.user_id),
             holdsAddress: Number(row.holds) === 1,
