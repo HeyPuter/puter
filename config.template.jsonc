@@ -185,7 +185,6 @@
         "engine": "sqlite",
         // sqlite — file path on disk
         "path": "volatile/runtime/puter-database.sqlite",
-        "targetVersion": 0,
         // mysql/postgres — connection details. PostgreSQL defaults to port
         // 5432 when `engine` is `postgres`; MySQL/MariaDB normally use 3306.
         "host": "",
@@ -204,7 +203,7 @@
             "database": ""
         }
         // mysql/postgres self-host bootstrap: set `migrationPaths` to apply the
-        // bundled schema on first boot. Idempotent — safe to leave on.
+        // bundled schema, and what each update adds to it. Leave it set.
         // "migrationPaths": ["./src/backend/clients/database/migrations/mysql"]
         // "migrationPaths": ["./src/backend/clients/database/migrations/postgres"]
     },

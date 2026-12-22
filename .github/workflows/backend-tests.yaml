@@ -118,10 +118,56 @@ jobs:
           include-hidden-files: true
           retention-days: 1
 
+  # Migrations and queries that depend on the engine, against a real MySQL.
+  mysql:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: puter
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pputer"
+          --health-interval 3s
+          --health-retries 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check changed migrations
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: >-
+          node tools/checkMigrations.mjs "origin/$BASE_REF"
+          src/backend/clients/database/migrations
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run MySQL tests
+        run: npm run test:backend -- mysql.test
+        env:
+          CI: 'true'
+          PUTER_TEST_MYSQL_PORT: '3307'
+
   # Required check, so its PR name is pinned. A skipped job would satisfy it,
-  # so this always runs and fails on any shard that didn't pass.
+  # so this always runs and fails when a shard or the MySQL job didn't pass.
   test:
-    needs: [changes, test-shard]
+    needs: [changes, test-shard, mysql]
     if: ${{ !cancelled() }}
     name: test (${{ github.event_name == 'push' && 'main' || 'pr' }})
     runs-on: ubuntu-latest
@@ -131,6 +177,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           BACKEND_CHANGED: ${{ needs.changes.outputs.backend }}
           SHARDS_RESULT: ${{ needs.test-shard.result }}
+          MYSQL_RESULT: ${{ needs.mysql.result }}
         run: |
           if [ "$CHANGES_RESULT" != "success" ]; then
             echo "changes job: $CHANGES_RESULT"
@@ -142,6 +189,10 @@ jobs:
           fi
           if [ "$SHARDS_RESULT" != "success" ]; then
             echo "test shards: $SHARDS_RESULT"
+            exit 1
+          fi
+          if [ "$MYSQL_RESULT" != "success" ]; then
+            echo "mysql: $MYSQL_RESULT"
             exit 1
           fi
 

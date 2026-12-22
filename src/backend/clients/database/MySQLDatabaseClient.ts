@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { readFileSync } from 'node:fs';
 import { metrics } from '@opentelemetry/api';
 import { createPool, ExecuteValues, type Pool } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
@@ -28,6 +29,7 @@ import {
     type BatchWriteOptions,
     type WriteResult,
 } from './DatabaseClient';
+import { readApplied, type MigrationSession } from './migrationRunner.js';
 import { SQLBatcher } from './SQLBatcher.js';
 import { isRetriableError, retryLockConflicts } from './retriableErrors.js';
 import { splitMysqlStatements } from './splitMysqlStatements.js';
@@ -37,6 +39,8 @@ import type { IConfig } from '../../types';
 const DEFAULT_SELECT_TIMEOUT_MS = 30_000;
 const DEFAULT_CONNECTION_LIMIT = 30;
 const IDLE_TIMEOUT_MS = 60_000;
+const MIGRATION_LOCK_WAIT_S = 5;
+const MIGRATION_LOCK_TRIES = 20;
 
 const replicaFailoverCounter = metrics
     .getMeter('puter-backend')
@@ -133,11 +137,75 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                 : { count: 0 },
         );
 
-        await this.applyMigrationPaths(
-            () => this.primaryPool.promise().getConnection(),
-            splitMysqlStatements,
-            { transactional: false },
-        );
+        await this.migrate(() => this.#openMigrationSession());
+    }
+
+    /**
+     * Holds a named lock, so one process migrates a database at a time. DDL
+     * can't roll back here: a file that fails partway runs again from its
+     * start.
+     */
+    async #openMigrationSession(): Promise<MigrationSession> {
+        const conn = await this.primaryPool.promise().getConnection();
+        const query = async (sql: string) =>
+            (await conn.query(sql))[0] as Record<string, unknown>[];
+        try {
+            await query('SET SESSION max_execution_time = 0');
+            // DDL waiting for a table blocks everything queued behind it, so
+            // give up quickly and try again instead.
+            await query(
+                `SET SESSION lock_wait_timeout = ${MIGRATION_LOCK_WAIT_S}, innodb_lock_wait_timeout = ${MIGRATION_LOCK_WAIT_S}`,
+            );
+            const lock = "CONCAT('puter_migrations_', MD5(DATABASE()))";
+            for (;;) {
+                const [row] = await query(
+                    `SELECT GET_LOCK(${lock}, 30) AS locked`,
+                );
+                if (Number(row?.locked) === 1) break;
+                console.log('[mysql] another process is migrating, waiting');
+            }
+        } catch (err) {
+            conn.destroy();
+            throw err;
+        }
+
+        const run = async (sql: string) => {
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    return await query(sql);
+                } catch (err) {
+                    if (
+                        attempt >= MIGRATION_LOCK_TRIES ||
+                        (err as { code?: string }).code !==
+                            'ER_LOCK_WAIT_TIMEOUT'
+                    )
+                        throw err;
+                    await new Promise((done) => setTimeout(done, 1_000));
+                }
+            }
+        };
+        return {
+            query,
+            applied: () => readApplied(query),
+            apply: async (file, record) => {
+                const statements = splitMysqlStatements(
+                    readFileSync(file.path, 'utf8'),
+                );
+                for (const [i, statement] of statements.entries()) {
+                    try {
+                        await run(statement);
+                    } catch (cause) {
+                        throw new Error(
+                            `[mysql] failed to apply ${file.name} at statement ${i}`,
+                            { cause },
+                        );
+                    }
+                }
+                await query(record);
+            },
+            // Ends the session, and with it the lock and the settings above.
+            close: async () => conn.destroy(),
+        };
     }
 
     // Pools stay open through prepare-shutdown; this closes them after the

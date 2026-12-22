@@ -24,10 +24,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
 import { DatabaseClientFactory } from './index.js';
+import { legacySchemaVersion, legacyVersionOf } from './legacySqliteVersion.js';
+import { findMigrations } from './migrationRunner.js';
 import { SqliteDatabaseClient } from './SqliteDatabaseClient.js';
-
-/** Highest schema version the migration table can reach. */
-const CURRENT_SCHEMA_VERSION = 104;
 
 /**
  * These suites migrate real files on disk. Idle they finish in well under a
@@ -55,9 +54,46 @@ const bootClient = async (
     return client;
 };
 
-const userVersionOf = async (client: SqliteDatabaseClient): Promise<number> => {
-    const [row] = await client.read('PRAGMA user_version');
-    return row.user_version as number;
+const BUNDLED = findMigrations('sqlite', sqliteConfig()).map((f) => f.name);
+
+const recordedIn = async (client: SqliteDatabaseClient): Promise<string[]> =>
+    (await client.read('SELECT `name` FROM `schema_migrations`')).map((r) =>
+        String(r.name),
+    );
+
+/**
+ * A database as it stood before the migration numbered `number`: the later ones
+ * are recorded as run, and `migrateTheRest` takes that back.
+ */
+const bootBefore = async (
+    path: string,
+    number: string,
+): Promise<{
+    client: SqliteDatabaseClient;
+    migrateTheRest: () => Promise<SqliteDatabaseClient>;
+}> => {
+    const later = BUNDLED.filter((name) => name >= number);
+    const seed = new Database(path);
+    seed.exec(
+        'CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)',
+    );
+    for (const name of later)
+        seed.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(
+            name,
+        );
+    seed.close();
+    const client = await bootClient({ inMemory: false, path });
+    return {
+        client,
+        migrateTheRest: async () => {
+            await client.write(
+                'DELETE FROM `schema_migrations` WHERE `name` >= ?',
+                [number],
+            );
+            client.onServerShutdown();
+            return bootClient({ inMemory: false, path });
+        },
+    };
 };
 
 describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATION_TIMEOUT_MS }, () => {
@@ -77,24 +113,8 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         );
     });
 
-    it('migrates a fresh database all the way to the current version', async () => {
-        expect(await userVersionOf(client)).toBe(CURRENT_SCHEMA_VERSION);
-    });
-
-    it('stamps a version whose migration did not run (known off-by-one)', async () => {
-        // Existing behaviour, not an endorsement: the stamp overshoots the
-        // applied work by one entry, so 70 is reported without 0074 running.
-        const partial = await bootClient({ targetVersion: 70 });
-        try {
-            expect(await userVersionOf(partial)).toBe(70);
-            await expect(
-                partial.read(
-                    "SELECT 1 FROM pragma_table_info('group') WHERE name = 'handle'",
-                ),
-            ).resolves.toEqual([]);
-        } finally {
-            partial.onServerShutdown();
-        }
+    it('runs and records every bundled migration on a fresh database', async () => {
+        expect(await recordedIn(client)).toEqual([...BUNDLED].sort());
     });
 
     it('applies the team columns and indexes from 0076', async () => {
@@ -663,22 +683,18 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         const dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-notify-'));
         const path = join(dir, 'puter.sqlite');
         try {
-            const before = new SqliteDatabaseClient(
-                sqliteConfig({ inMemory: false, path, targetVersion: 94 }),
+            const { client: before, migrateTheRest } = await bootBefore(
+                path,
+                '0099',
             );
-            await before.onServerStart();
             await before.write(
                 'INSERT INTO `kv_share_handles` (`handle`, `owner_user_id`, ' +
                     '`grantee_user_id`, `app_uid`, `key_prefix`, `permission`, ' +
                     '`created_at`) VALUES (?, 1, 1, ?, ?, ?, 0)',
                 ['kvh-before-notify', 'os-global', 'a:', 'kv-share:x'],
             );
-            before.onServerShutdown();
 
-            const after = new SqliteDatabaseClient(
-                sqliteConfig({ inMemory: false, path }),
-            );
-            await after.onServerStart();
+            const after = await migrateTheRest();
             await expect(
                 after.read(
                     'SELECT `notify` FROM `kv_share_handles` WHERE `handle` = ?',
@@ -705,10 +721,10 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         const dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-share-owner-'));
         const path = join(dir, 'puter.sqlite');
         try {
-            const before = new SqliteDatabaseClient(
-                sqliteConfig({ inMemory: false, path }),
+            const { client: before, migrateTheRest } = await bootBefore(
+                path,
+                '0103',
             );
-            await before.onServerStart();
             const [user] = (await before.read(
                 'SELECT MIN(`id`) AS id FROM `user`',
             )) as { id: number }[];
@@ -731,19 +747,8 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
                     '`recipient_email`) VALUES (?, ?, ?)',
                 ['share-invite', user.id, 'invite@test.local'],
             );
-            // The full schema as it stood before 0103, so 0103 reruns; the
-            // columns added since are undone so they can apply again after it.
-            await before.write('DROP INDEX idx_user_signup_tls_fingerprint');
-            await before.write(
-                'ALTER TABLE `user` DROP COLUMN `signup_tls_fingerprint`',
-            );
-            await before.write('PRAGMA user_version = 98');
-            before.onServerShutdown();
 
-            const after = new SqliteDatabaseClient(
-                sqliteConfig({ inMemory: false, path }),
-            );
-            await after.onServerStart();
+            const after = await migrateTheRest();
             await expect(
                 after.read(
                     'SELECT `uid`, `entry_owner_user_id` FROM `share` ' +
@@ -884,7 +889,7 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
                     'boot-marker',
                 ]),
             ).resolves.toEqual([{ value: '"kept"' }]);
-            expect(await userVersionOf(second)).toBe(CURRENT_SCHEMA_VERSION);
+            expect(await recordedIn(second)).toHaveLength(BUNDLED.length);
             second.onServerShutdown();
         } finally {
             rmSync(dir, { recursive: true, force: true });
@@ -895,12 +900,12 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         const dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-dedup-'));
         const path = join(dir, 'puter.sqlite');
         try {
-            // Stop at 67 so the duplicates exist the way a live database's do:
-            // written before the unique index, not after it.
-            const before = new SqliteDatabaseClient(
-                sqliteConfig({ inMemory: false, path, targetVersion: 67 }),
+            // The duplicates exist the way a live database's do: written
+            // before the unique index, not after it.
+            const { client: before, migrateTheRest } = await bootBefore(
+                path,
+                '0078',
             );
-            await before.onServerStart();
 
             const [{ user_id, group_id }] = (await before.read(
                 'SELECT (SELECT MIN(`id`) FROM `user`) AS user_id, ' +
@@ -922,13 +927,8 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
                 'SELECT `id`, `group_id` FROM `jct_user_group` ORDER BY `id`',
             )) as { id: number; group_id: number }[];
             expect(seeded).toHaveLength(4);
-            before.onServerShutdown();
 
-            const after = new SqliteDatabaseClient(
-                sqliteConfig({ inMemory: false, path }),
-            );
-            await after.onServerStart();
-            expect(await userVersionOf(after)).toBe(CURRENT_SCHEMA_VERSION);
+            const after = await migrateTheRest();
 
             // Three copies collapse to the lowest id; the distinct pair is left
             // alone. Losing the higher ids costs nothing -- `addUsers` writes
@@ -950,135 +950,65 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
             rmSync(dir, { recursive: true, force: true });
         }
     });
-
-    it('stops early at a configured target version', async () => {
-        const partial = await bootClient({ targetVersion: 5 });
-        try {
-            expect(await userVersionOf(partial)).toBe(5);
-            // 0005 landed (apps.background); 0011 (notification) did not.
-            await expect(
-                partial.read(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification'",
-                ),
-            ).resolves.toEqual([]);
-            await expect(
-                partial.read(
-                    "SELECT 1 FROM pragma_table_info('apps') WHERE name = 'background'",
-                ),
-            ).resolves.toHaveLength(1);
-        } finally {
-            partial.onServerShutdown();
-        }
-    });
 });
 
-describe(
-    'SqliteDatabaseClient — legacy version inference',
-    { timeout: DISK_MIGRATION_TIMEOUT_MS },
-    () => {
-    let dir: string;
-
-    beforeEach(() => {
-        dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-legacy-'));
+describe('SqliteDatabaseClient — databases from before the record', () => {
+    it.each([
+        // Versions that name a file, and the last one there was.
+        [23, '0025_system-user.dbmig.js', '0026_user-groups.dbmig.js'],
+        [68, '0072_notification-scope.sql', '0073_notification-created-at.sql'],
+        [104, '0108_team-directory-version.sql', undefined],
+    ])('takes version %i as everything up to %s', async (version, last, next) => {
+        const applied = BUNDLED.filter((n) => legacyVersionOf(n) <= version);
+        expect(applied.at(-1)).toBe(last);
+        expect(BUNDLED[applied.length]).toBe(next);
     });
 
-    afterEach(() => {
-        rmSync(dir, { recursive: true, force: true });
+    it('never counts a migration added since', () => {
+        expect(legacyVersionOf('0109_next.sql')).toBeGreaterThan(104);
     });
 
-    it('treats user_version=0 with no bootstrap tables as uninitialized', async () => {
-        const path = join(dir, 'blank.sqlite');
-        new Database(path).close();
-
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const client = new SqliteDatabaseClient(
-            sqliteConfig({ inMemory: false, path }),
-        );
+    it('starts the record from the counted version and runs only the rest', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'puter-sqlite-legacy-'));
+        const path = join(dir, 'puter.sqlite');
         try {
-            await client.onServerStart();
-            expect(warn).toHaveBeenCalledWith(
-                expect.stringContaining('bootstrap tables are missing'),
-            );
-            // A full migration run followed, so the schema is current.
-            expect(await userVersionOf(client)).toBe(CURRENT_SCHEMA_VERSION);
-        } finally {
+            const { client } = await bootBefore(path, '0105');
+            await client.write('DROP TABLE `schema_migrations`');
+            await client.write('PRAGMA user_version = 100');
             client.onServerShutdown();
-            warn.mockRestore();
-        }
-    });
 
-    it('infers the schema version from table and column markers', async () => {
-        const path = join(dir, 'legacy.sqlite');
-        const seed = new Database(path);
-        seed.exec(`
-            CREATE TABLE user (
-                id INTEGER PRIMARY KEY,
-                username TEXT,
-                otp_secret TEXT,
-                otp_enabled INTEGER,
-                otp_recovery_codes TEXT
-            );
-            CREATE TABLE apps (
-                id INTEGER PRIMARY KEY,
-                uid TEXT,
-                background INTEGER,
-                metadata TEXT
-            );
-            CREATE TABLE user_to_user_permissions (id INTEGER PRIMARY KEY);
-            CREATE TABLE audit_user_to_user_permissions (
-                id INTEGER PRIMARY KEY,
-                issuer_user_id INTEGER,
-                holder_user_id INTEGER
-            );
-            CREATE TABLE sessions (
-                id INTEGER PRIMARY KEY,
-                created_at INTEGER,
-                last_activity INTEGER
-            );
-            CREATE TABLE kv (id INTEGER PRIMARY KEY, value JSON);
-            INSERT INTO apps (uid)
-                VALUES ('app-e3ac5486-da8c-42ad-8377-8728086e0980');
-        `);
-        seed.close();
-
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        // targetVersion just past the inferred version keeps the run a
-        // no-op, so the assertion is about inference alone.
-        const client = new SqliteDatabaseClient(
-            sqliteConfig({ inMemory: false, path, targetVersion: 22 }),
-        );
-        try {
-            await client.onServerStart();
-            expect(warn).toHaveBeenCalledWith(
-                '[sqlite] user_version=0; inferred legacy schema version 21',
-            );
-            // Nothing was applied, so user_version stays where it was.
-            expect(await userVersionOf(client)).toBe(0);
-        } finally {
-            client.onServerShutdown();
-            warn.mockRestore();
-        }
-    });
-
-    it('reports version 0 when only the bootstrap tables exist', async () => {
-        const path = join(dir, 'bootstrap-only.sqlite');
-        const seed = new Database(path);
-        seed.exec(`
-            CREATE TABLE user (id INTEGER PRIMARY KEY);
-            CREATE TABLE apps (id INTEGER PRIMARY KEY);
-        `);
-        seed.close();
-
-        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-        const client = new SqliteDatabaseClient(
-            sqliteConfig({ inMemory: false, path, targetVersion: 1 }),
-        );
-        try {
-            await client.onServerStart();
-            expect(log).toHaveBeenCalledWith('[sqlite] database version: 0');
-        } finally {
-            client.onServerShutdown();
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+            const upgraded = await bootClient({ inMemory: false, path });
+            const ran = log.mock.calls.flat().filter((l) => /applied/.test(l));
             log.mockRestore();
+            expect(ran).toHaveLength(BUNDLED.filter((n) => n >= '0105').length);
+            expect(await recordedIn(upgraded)).toHaveLength(BUNDLED.length);
+            upgraded.onServerShutdown();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('goes by tables and columns when there is no count', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const db = new Database(':memory:');
+        try {
+            expect(legacySchemaVersion(db)).toBe(-1);
+            db.exec(`
+                CREATE TABLE user (id INTEGER PRIMARY KEY, username TEXT);
+                CREATE TABLE apps (id INTEGER PRIMARY KEY, uid TEXT);
+            `);
+            expect(legacySchemaVersion(db)).toBe(0);
+            db.exec(`
+                ALTER TABLE user ADD COLUMN otp_secret TEXT;
+                ALTER TABLE user ADD COLUMN otp_enabled INTEGER;
+                ALTER TABLE user ADD COLUMN otp_recovery_codes TEXT;
+                CREATE TABLE kv (id INTEGER PRIMARY KEY, value JSON);
+            `);
+            expect(legacySchemaVersion(db)).toBe(21);
+        } finally {
+            db.close();
+            warn.mockRestore();
         }
     });
 });

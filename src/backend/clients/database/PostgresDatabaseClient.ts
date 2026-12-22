@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { readFileSync } from 'node:fs';
 import { Pool, type PoolConfig, type QueryResult } from 'pg';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { Span } from '../../util/span.js';
@@ -27,6 +28,7 @@ import {
     type WriteResult,
 } from './DatabaseClient';
 import { assertBindableParams } from './bindableParams.js';
+import { readApplied, type MigrationSession } from './migrationRunner.js';
 import { preparePostgresSql } from './preparePostgresSql.js';
 import { retryLockConflicts } from './retriableErrors.js';
 import { splitPostgresStatements } from './splitPostgresStatements.js';
@@ -178,11 +180,59 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
             this.configuration = Configuration.SINGLE;
         }
 
-        await this.applyMigrationPaths(
-            () => this.primaryPool.connect(),
-            splitPostgresStatements,
-            { transactional: true },
-        );
+        await this.migrate(() => this.#openMigrationSession());
+    }
+
+    /** Holds an advisory lock; each file is one transaction with its record. */
+    async #openMigrationSession(): Promise<MigrationSession> {
+        const conn = await this.primaryPool.connect();
+        const lock = "hashtext('puter_migrations')";
+        const query = async (sql: string) =>
+            (await conn.query(sql)).rows as Record<string, unknown>[];
+        try {
+            await query(`SELECT pg_advisory_lock(${lock})`);
+        } catch (err) {
+            conn.release();
+            throw err;
+        }
+        return {
+            query,
+            applied: () => readApplied(query),
+            apply: async (file, record) => {
+                const statements = splitPostgresStatements(
+                    readFileSync(file.path, 'utf8'),
+                );
+                await query('BEGIN');
+                try {
+                    for (const [i, statement] of statements.entries()) {
+                        try {
+                            await query(statement);
+                        } catch (cause) {
+                            throw new Error(
+                                `[postgres] failed to apply ${file.name} at statement ${i}`,
+                                { cause },
+                            );
+                        }
+                    }
+                    await query(record);
+                    await query('COMMIT');
+                } catch (err) {
+                    try {
+                        await query('ROLLBACK');
+                    } catch {
+                        // the original failure is the one worth surfacing
+                    }
+                    throw err;
+                }
+            },
+            close: async () => {
+                try {
+                    await query(`SELECT pg_advisory_unlock(${lock})`);
+                } finally {
+                    conn.release();
+                }
+            },
+        };
     }
 
     // Pools stay open through prepare-shutdown; this closes them after the
