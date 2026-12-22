@@ -3,6 +3,12 @@ import { toSubteam } from './lib/shapes.js';
 import { subteamRoute } from './lib/subteams.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} subteamUid
+ * @returns {Promise<import('./types.js').TeamSubteam>}
+ */
+/**
  * One subteam of a team. Rejects with `subteam_not_found` for one that doesn't
  * exist, and for one the caller can't see: anyone other than the team's owner
  * and admins sees only the subteams they are in. An app sees the same once

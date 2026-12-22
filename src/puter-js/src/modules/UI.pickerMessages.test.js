@@ -21,13 +21,18 @@ const makeWindow = () => ({
         const i = messageHandlers.indexOf(handler);
         if ( i !== -1 ) messageHandlers.splice(i, 1);
     },
-    // Named windows, so a repeated picker gets the same object back.
+    // Named windows, so opening under a name already in use gets the same
+    // object back.
     open: (url, name) => {
-        const popup = openedPopups.get(name) ?? { name, postMessage: vi.fn(), closed: false };
+        const popup = openedPopups.get(name) ?? { name, url, postMessage: vi.fn(), closed: false };
         openedPopups.set(name, popup);
         return popup;
     },
 });
+
+/** The last popup opened for a picker `/action/<action>`. */
+const popupFor = (action) =>
+    [...openedPopups.values()].reverse().find((popup) => popup.url.includes(`/action/${action}?`));
 
 const makeUI = (env) =>
     new UIModule({
@@ -81,7 +86,7 @@ describe('picker replies on a third-party site (env: web)', () => {
     it('settles showOpenFilePicker from the popup it opened', async () => {
         const ui = makeUI('web');
         const promise = ui.showOpenFilePicker();
-        const popup = openedPopups.get('Puter: Open File');
+        const popup = popupFor('show-open-file-picker');
         expect(popup).toBeDefined();
 
         await deliver({ source: popup, origin: GUI_ORIGIN, data: filePicked(1) });
@@ -92,7 +97,7 @@ describe('picker replies on a third-party site (env: web)', () => {
     it('settles showDirectoryPicker from the popup it opened', async () => {
         const ui = makeUI('web');
         const promise = ui.showDirectoryPicker();
-        const popup = openedPopups.get('Puter: Open Directory');
+        const popup = popupFor('show-directory-picker');
 
         await deliver({
             source: popup,
@@ -113,7 +118,7 @@ describe('picker replies on a third-party site (env: web)', () => {
         try {
             const ui = makeUI('web');
             const promise = ui.showSaveFilePicker('hello', 'a.txt');
-            const popup = openedPopups.get('Puter: Save File');
+            const popup = popupFor('show-save-file-picker');
 
             await deliver({
                 source: popup,
@@ -129,6 +134,23 @@ describe('picker replies on a third-party site (env: web)', () => {
         } finally {
             URL.createObjectURL = createObjectURL;
         }
+    });
+
+    it('opens every picker popup under a fresh window name', async () => {
+        const ui = makeUI('web');
+        // A window another frame opened under the old fixed name.
+        const squatter = { name: 'Puter: Open File', url: 'https://evil.test/', postMessage: vi.fn(), closed: false };
+        openedPopups.set(squatter.name, squatter);
+
+        ui.showOpenFilePicker();
+        const first = popupFor('show-open-file-picker');
+        ui.showOpenFilePicker();
+        const second = popupFor('show-open-file-picker');
+
+        expect(first.name).toMatch(/^puter-picker-/);
+        expect(second.name).toMatch(/^puter-picker-/);
+        expect(second.name).not.toBe(first.name);
+        expect(squatter.url).toBe('https://evil.test/');
     });
 
     it('still accepts the reply when the popup closed itself first', async () => {
@@ -203,19 +225,19 @@ describe('picker cancel', () => {
         {
             name: 'showOpenFilePicker',
             open: (ui) => ui.showOpenFilePicker(),
-            popup: 'Puter: Open File',
+            popup: 'show-open-file-picker',
             msgs: ['fileOpenCancelled', 'fileOpenCanceled'],
         },
         {
             name: 'showDirectoryPicker',
             open: (ui) => ui.showDirectoryPicker(),
-            popup: 'Puter: Open Directory',
+            popup: 'show-directory-picker',
             msgs: ['directoryOpenCancelled', 'directoryOpenCanceled'],
         },
         {
             name: 'showSaveFilePicker',
             open: (ui) => ui.showSaveFilePicker('hello', 'a.txt'),
-            popup: 'Puter: Save File',
+            popup: 'show-save-file-picker',
             msgs: ['fileSaveCancelled', 'fileSaveCanceled'],
         },
     ];
@@ -225,7 +247,7 @@ describe('picker cancel', () => {
     it.each(CASES)('%s on a third-party site handles %s', async (_name, msg, picker) => {
         const ui = makeUI('web');
         const promise = picker.open(ui);
-        const popup = openedPopups.get(picker.popup);
+        const popup = popupFor(picker.popup);
 
         // The popup reads msg_id from its URL, so it echoes a string.
         await deliver({ source: popup, origin: GUI_ORIGIN, data: { msg, original_msg_id: '1' } });

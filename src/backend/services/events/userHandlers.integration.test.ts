@@ -49,6 +49,7 @@ import {
     hashContent,
     type HandlerScope,
 } from '../../stores/events/EventHandlerStore.js';
+import { installSeatStub } from '../../testFixtures/seatStub.js';
 import { setupPuterTestEnv, type PuterTestEnv } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import {
@@ -507,6 +508,24 @@ describe('inline create', () => {
         );
         expect(row).toMatchObject({ handlerName: name, handlerScope: 'user' });
         expect(await store().listForApp(appHandlerScope(appUid))).toEqual([]);
+    });
+
+    it('refuses a new inline handler when the team turned workers off, and keeps one already published', async () => {
+        const kept = `async ({ event }) => { console.log('kept', event.path); }`;
+        const fresh = `async ({ event }) => { console.log('fresh', event.path); }`;
+        expect((await inline(userToken, kept)).status).toBe(200);
+        installSeatStub(env.server as never, [userId], {
+            policy: { workers: false },
+        });
+
+        const refused = await inline(userToken, fresh);
+        expect(refused.status).toBe(403);
+        expect(refused.body.code).toBe('team_feature_disabled');
+        expect(
+            await store().getByName(userScope(userId), `@${hashContent(fresh)}`),
+        ).toBeFalsy();
+
+        expect((await inline(userToken, kept)).status).toBe(200);
     });
 
     it('binds a broadcast row too, and refuses neither handler nor source for a queue', async () => {

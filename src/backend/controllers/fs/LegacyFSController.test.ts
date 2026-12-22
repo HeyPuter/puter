@@ -2588,6 +2588,57 @@ describe('LegacyFSController.writeFile (write IDOR)', () => {
             await server.stores.fsEntry.getEntryByPath(sibling);
         expect(siblingEntry).toBeFalsy();
     });
+
+    it.each([
+        ['suspended', { suspended: true }, 'forbidden'],
+        [
+            'pending a password change',
+            { requires_password_change: 1 },
+            'password_change_required',
+        ],
+        [
+            'pending email confirmation',
+            { requires_email_confirmation: true, email_confirmed: false },
+            'email_confirmation_required',
+        ],
+    ])(
+        'refuses a caller whose account is %s',
+        async (_label, flags, legacyCode) => {
+            const owner = await makeUser();
+            const path = `/${owner.actor.user!.username}/Documents/gated.txt`;
+            await withActor(owner.actor, () =>
+                controller.touch(
+                    makeReq({ body: { path }, actor: owner.actor }),
+                    makeRes().res,
+                ),
+            );
+            const entry = (await server.stores.fsEntry.getEntryByPath(path))!;
+            const writeUrl = new URL(
+                signFile(entry, signingCfgOf()).write_url!,
+            );
+            const caller = makeActor({
+                user: { ...owner.actor.user!, ...flags } as Actor['user'],
+            });
+
+            await expect(
+                withActor(caller, () =>
+                    controller.writeFile(
+                        multipartWriteReq({
+                            actor: caller,
+                            uid: writeUrl.searchParams.get('uid')!,
+                            expires: writeUrl.searchParams.get('expires')!,
+                            signature: writeUrl.searchParams.get('signature')!,
+                            content: 'gated-bytes',
+                        }),
+                        makeRes().res,
+                    ),
+                ),
+            ).rejects.toMatchObject({ legacyCode });
+            expect(
+                (await server.stores.fsEntry.getEntryByUuid(entry.uuid))!.size,
+            ).toBe(entry.size);
+        },
+    );
 });
 
 // ── openItem ────────────────────────────────────────────────────────

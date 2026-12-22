@@ -726,6 +726,7 @@ describe('starting from the end', () => {
         for (const [token, subject] of [
             [appToken, `notif:${otherAppUid}:app-user`],
             [appToken, `notif:${userUuid}:account`],
+            [appToken, `notif:${userUuid}:developer`],
             [appReadUrlToken, SUBJECT],
         ] as const) {
             const page = await fetchPage(token, { subject, from: 'end' });

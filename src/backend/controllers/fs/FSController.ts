@@ -366,10 +366,8 @@ export class FSController extends PuterController {
             requestBody.uploadId,
         ]);
 
-        const response = await this.services.fs.completeUrlWrite(
-            userId,
-            requestBody,
-        );
+        const { thumbnailSessionKey, ...response } =
+            await this.services.fs.completeUrlWrite(userId, requestBody);
         const writeResponse = await this.#applyWriteResponseSideEffects(
             userId,
             {
@@ -377,6 +375,7 @@ export class FSController extends PuterController {
                 wasOverwrite: response.wasOverwrite,
                 requestedThumbnail: response.requestedThumbnail,
                 contentHashSha256: null,
+                thumbnailSessionKey,
             },
             requestBody.guiMetadata,
         );
@@ -429,6 +428,7 @@ export class FSController extends PuterController {
                     wasOverwrite: writeResponse.wasOverwrite,
                     requestedThumbnail: writeResponse.requestedThumbnail,
                     contentHashSha256: null,
+                    thumbnailSessionKey: writeResponse.thumbnailSessionKey,
                 };
                 return {
                     response: write,
@@ -437,10 +437,13 @@ export class FSController extends PuterController {
             }),
             DEFAULT_BATCH_WRITE_SIDE_EFFECT_CONCURRENCY,
         );
-        const updatedResponse = response.map((writeResponse, index) => ({
-            ...writeResponse,
-            fsEntry: withSideEffects[index]?.fsEntry ?? writeResponse.fsEntry,
-        }));
+        const updatedResponse = response.map(
+            ({ thumbnailSessionKey: _, ...writeResponse }, index) => ({
+                ...writeResponse,
+                fsEntry:
+                    withSideEffects[index]?.fsEntry ?? writeResponse.fsEntry,
+            }),
+        );
         res.json(
             updatedResponse.map((r) => this.#withRequiredClientFsEntry(r)),
         );
@@ -2701,6 +2704,7 @@ export class FSController extends PuterController {
     async #thumbnailToStore(
         fsEntry: FSEntry,
         requestedThumbnail: string | null | undefined,
+        sessionKey?: string,
     ): Promise<string | null> {
         if (!requestedThumbnail || this.#isAppDataPath(fsEntry.path)) {
             return null;
@@ -2712,6 +2716,7 @@ export class FSController extends PuterController {
         const thumbnailPayload = {
             url: requestedThumbnail,
             uuid: fsEntry.uuid,
+            ...(sessionKey ? { sessionKey } : {}),
         };
         // emitAndWait — the thumbnails extension may rewrite `url` from a
         // data URL to an `s3://` pointer bound to `uuid`, or drop a pointer
@@ -2799,8 +2804,10 @@ export class FSController extends PuterController {
                         index: item.index,
                         contentType: item.contentType,
                         ...(item.size !== undefined ? { size: item.size } : {}),
-                        // The entry it lands on; the thumbnail key is bound to it.
+                        // The entry it lands on and the session completing
+                        // it; the thumbnail key is bound to both.
                         item_uid: responses[item.index]?.entryUid ?? '',
+                        sessionKey: responses[item.index]?.objectKey ?? '',
                     }) as ThumbnailUploadPrepareItem,
             ),
         };
@@ -3025,6 +3032,7 @@ export class FSController extends PuterController {
                     thumbnail = await this.#thumbnailToStore(
                         fsEntry,
                         requestedThumbnail,
+                        write.response.thumbnailSessionKey,
                     );
                 }, 'applyThumbnailAfterWrite');
                 if (thumbnail === null) {

@@ -28,6 +28,7 @@ import truncate_filename from '../helpers/truncateFilename.js';
 import UINotification from './UINotification.js';
 import launch_app from '../helpers/launchApp.js';
 import { urlFileLaunchOptions } from '../helpers/confirmUrlFileAccess.js';
+import { urlLaunchApp } from '../helpers/urlLaunchApp.js';
 import item_icon from '../helpers/itemIcon.js';
 import resolve_shared_item from '../helpers/resolveSharedItem.js';
 import {
@@ -730,13 +731,14 @@ async function UIDesktop () {
     // Determine if an app was launched from URL
     // i.e. https://puter.com/app/<app_name>
     //--------------------------------------------------------------------------------------
-    if ( window.url_paths[0]?.toLocaleLowerCase() === 'app' && window.url_paths[1] ) {
+    const url_app_name = urlLaunchApp({ urlPaths: window.url_paths, inIframe: window.is_embedded });
+    if ( url_app_name ) {
         // If app metadata was already fetched early (for fullpage detection), reuse it
         if ( !window.app_launched_from_url?.name ) {
-            window.app_launched_from_url = window.url_paths[1];
+            window.app_launched_from_url = url_app_name;
             // get app metadata
             try {
-                window.app_launched_from_url = await puter.apps.get(window.url_paths[1], { icon_size: 64 });
+                window.app_launched_from_url = await puter.apps.get(url_app_name, { icon_size: 64 });
                 window.is_fullpage_mode = window.app_launched_from_url.metadata?.fullpage_on_landing ?? window.is_fullpage_mode ?? false;
             } catch (e) {
                 console.error('UIDesktop app path launch error', e);
@@ -755,7 +757,7 @@ async function UIDesktop () {
     // ---------------------------------------------
     // load from direct app URLs: /app/app-name
     // ---------------------------------------------
-    if ( window.app_launched_from_url ) {
+    if ( url_app_name && window.app_launched_from_url ) {
         if ( ! window.url_query_params.has('c') ) {
             let posargs = undefined;
             if ( window.app_query_params && window.app_query_params.posargs ) {

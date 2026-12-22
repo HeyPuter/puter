@@ -40,12 +40,14 @@ import {
     extractPuterHostedSubdomain,
     resolveCustomHostSubdomain,
 } from '../../util/hostedAppBacking.js';
+import { canonicalHostname } from '../../util/hosts.js';
 import {
     normalizeLimit,
     normalizeOffset,
     openIdCursor,
     sealCursor,
 } from '../../util/pagination.js';
+import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { isReservedAppName } from '../../util/reservedAppNames.js';
 import {
     validateArrayOfStrings,
@@ -107,6 +109,9 @@ const NEW_APP_PLACEHOLDER_INDEX_URL =
 // carrying it are reserved for migration-seeded builtins — a user app
 // claiming it would load its code same-origin with the desktop.
 const BUILTIN_APPS_HOST = 'builtins.namespaces.puter.com';
+
+// Workers are served at `<name>.puter.work` (see WorkerDriver).
+const WORKER_HOSTING_DOMAIN = 'puter.work';
 
 const systemHostError = () =>
     new HttpError(400, '`index_url` cannot point at a Puter system host', {
@@ -766,12 +771,12 @@ export class AppDriver extends PuterDriver {
      * `<gui origin>/builtin/…` (see BUILTIN_APPS_HOST above). A subdomain an
      * extension has claimed is a system host too. Host comparison (rather than
      * full origin) deliberately also catches scheme/port variants of these
-     * hosts.
+     * hosts, and trailing-dot spellings.
      */
     #assertIndexUrlHostAllowed(indexUrl) {
         let hostname;
         try {
-            hostname = new URL(indexUrl).hostname;
+            hostname = canonicalHostname(new URL(indexUrl).hostname);
         } catch {
             // Unparseable values are rejected by `validateUrl` upstream.
             return;
@@ -792,7 +797,7 @@ export class AppDriver extends PuterDriver {
         for (const candidate of candidates) {
             if (!candidate) continue;
             try {
-                reserved.add(new URL(candidate).hostname);
+                reserved.add(canonicalHostname(new URL(candidate).hostname));
             } catch {
                 // Malformed config value — nothing to reserve from it.
             }
@@ -900,6 +905,22 @@ export class AppDriver extends PuterDriver {
         return extractPuterHostedSubdomain(indexUrl, this.config);
     }
 
+    /**
+     * The subdomain row (`workers.puter.<name>`) behind a worker origin
+     * `<name>.puter.work`, else null. A nested host keeps every label, so it
+     * names no worker and nobody owns it.
+     */
+    #extractWorkerSubdomain(indexUrl) {
+        const parsed = URL.parse(indexUrl);
+        if (parsed?.protocol !== 'https:' && parsed?.protocol !== 'http:') {
+            return null;
+        }
+        const host = canonicalHostname(parsed.hostname);
+        if (!host.endsWith(`.${WORKER_HOSTING_DOMAIN}`)) return null;
+        const name = host.slice(0, -(WORKER_HOSTING_DOMAIN.length + 1));
+        return name ? `${WORKER_SUBDOMAIN_PREFIX}${name}` : null;
+    }
+
     #isPuterHostedIndexUrl(indexUrl) {
         return !!this.#extractPuterHostedSubdomain(indexUrl);
     }
@@ -911,7 +932,7 @@ export class AppDriver extends PuterDriver {
      */
     async #withoutHostedTrailingDot(indexUrl) {
         const parsed = URL.parse(indexUrl);
-        const host = parsed?.hostname.replace(/\.+$/, '');
+        const host = parsed && canonicalHostname(parsed.hostname);
         if (!host || host === parsed.hostname) return indexUrl;
         parsed.hostname = host;
         const undotted = parsed.href;
@@ -932,7 +953,7 @@ export class AppDriver extends PuterDriver {
         if (parsed?.protocol !== 'https:' && parsed?.protocol !== 'http:') {
             return null;
         }
-        const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+        const host = canonicalHostname(parsed.hostname);
         const subdomain = await resolveCustomHostSubdomain(
             host,
             this.config,
@@ -1079,7 +1100,10 @@ export class AppDriver extends PuterDriver {
         if (indexUrl === NEW_APP_PLACEHOLDER_INDEX_URL) {
             return Promise.resolve(null);
         }
-        const host = URL.parse(indexUrl)?.host;
+        const parsed = URL.parse(indexUrl);
+        const hostname = parsed && canonicalHostname(parsed.hostname);
+        const host =
+            hostname && (parsed.port ? `${hostname}:${parsed.port}` : hostname);
         return host
             ? this.appStore.findGodmodeOnHost(host, { excludeAppId })
             : Promise.resolve(null);
@@ -1093,9 +1117,13 @@ export class AppDriver extends PuterDriver {
     async #ensurePuterSiteSubdomainIsOwned(indexUrl, actor, customSite) {
         const user = actor.user;
         if (!user) return;
-        const subdomain =
+        const siteSubdomain =
             customSite?.subdomain ??
             this.#extractPuterHostedSubdomain(indexUrl);
+        const workerSubdomain = siteSubdomain
+            ? null
+            : this.#extractWorkerSubdomain(indexUrl);
+        const subdomain = siteSubdomain ?? workerSubdomain;
         if (!subdomain) return;
 
         let row = await this.stores.subdomain.getBySubdomain(subdomain);
@@ -1113,12 +1141,20 @@ export class AppDriver extends PuterDriver {
                 400,
                 customSite
                     ? 'Domain not owned by user'
-                    : 'Subdomain not owned by user',
+                    : workerSubdomain
+                      ? 'Worker not owned by user'
+                      : 'Subdomain not owned by user',
                 {
                     legacyCode: 'subdomain_not_owned',
                     fields: customSite
                         ? { hostname: customSite.host }
-                        : { subdomain },
+                        : workerSubdomain
+                          ? {
+                                worker: workerSubdomain.slice(
+                                    WORKER_SUBDOMAIN_PREFIX.length,
+                                ),
+                            }
+                          : { subdomain },
                 },
             );
         }

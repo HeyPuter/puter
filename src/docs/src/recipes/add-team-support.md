@@ -17,10 +17,10 @@ asking for a typed username.
 ## Check whether the user is on a team
 
 To get the teams the signed-in user belongs to, call
-[`list()`](/Teams/list/). An empty array means the user is not on a team:
+[`list()`](/Teams/list/). It returns a page, and an empty `items` array means the user is not on a team:
 
 ```js
-const teams = await puter.teams.list();
+const { items: teams } = await puter.teams.list();
 
 if (teams.length === 0) {
     console.log('Not on a team');
@@ -34,11 +34,11 @@ if (teams.length === 0) {
 Each team has a `name` and a `handle`, and either one may be `null`:
 
 ```js
-const [team] = await puter.teams.list();
+const { items: [team] } = await puter.teams.list();
 
 console.log(team.name ?? team.handle ?? 'Unnamed team');
-console.log(team.createdAt);       // '2026-09-28T10:04:00Z'
-console.log(team.isOwner);         // true if this user owns the team
+console.log(new Date(team.createdAt)); // createdAt is in epoch milliseconds
+console.log(team.role);                // 'owner', 'admin' or 'member'
 ```
 
 To refer to a team, use `team.uid`. The
@@ -55,7 +55,7 @@ stays the same when the user changes their username, so store the `uuid` if
 you save a reference to someone:
 
 ```js
-const entries = await puter.teams.listDirectory(team.uid);
+const { items: entries } = await puter.teams.listDirectory(team.uid);
 
 for (const { username, uuid } of entries) {
     console.log(username, uuid);
@@ -72,17 +72,17 @@ type a username from memory.
 Your app can see a team only after the team owner or an admin turns on its
 directory. It is off by default. While it is off, [`list()`](/Teams/list/)
 leaves the team out of its result, and
-[`listDirectory()`](/Teams/listDirectory/) rejects with `team_not_found`. The
+[`listDirectory()`](/Teams/listDirectory/) rejects with `team_directory_closed`. The
 same calls made from the user's own Puter session still return the team.
 
 Each team has a `directoryEnabled` flag. Check it before listing the users in a team, so
 you can tell the user what to do:
 
 ```js
-const [team] = await puter.teams.list();
+const { items: [team] } = await puter.teams.list();
 
 if (team.directoryEnabled) {
-    const entries = await puter.teams.listDirectory(team.uid);
+    const { items: entries } = await puter.teams.listDirectory(team.uid);
     console.log(entries);
 } else {
     console.log('Ask the team owner or an admin to turn on the directory.');
@@ -91,9 +91,9 @@ if (team.directoryEnabled) {
 
 ## List a large team
 
-By default, [`listDirectory()`](/Teams/listDirectory/) returns the whole list
-as an array. For a large team, pass `stream: true` to read it one page at a
-time. Each page has an `items` array:
+[`listDirectory()`](/Teams/listDirectory/) returns one page of up to 50
+people by default. For a large team, pass `stream: true` to read every page.
+Each page has an `items` array:
 
 ```js
 for await (const page of puter.teams.listDirectory(team.uid, { stream: true })) {
@@ -102,11 +102,11 @@ for await (const page of puter.teams.listDirectory(team.uid, { stream: true })) 
 ```
 
 To load one page at a time yourself, such as behind a "Load more" button, pass
-`limit` and `cursor`. The result has a `cursor` for the next page while more
-pages remain:
+`limit` and the previous page's `cursor`. The page includes a `cursor` if there
+are more pages to load:
 
 ```js
-const page = await puter.teams.listDirectory(team.uid, { limit: 50, cursor: null });
+const page = await puter.teams.listDirectory(team.uid, { limit: 50 });
 
 console.log(page.items);
 console.log(page.cursor);

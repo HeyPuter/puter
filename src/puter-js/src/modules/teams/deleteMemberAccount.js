@@ -1,6 +1,12 @@
 import { req, requireSegment } from './lib/req.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} userUuid
+ * @returns {Promise<void>}
+ */
+/**
  * Permanently removes an account the team owns: its files go, its username
  * returns to the pool, and every credential is invalidated. The team's owner or an admin only.
  *
@@ -17,12 +23,12 @@ import { req, requireSegment } from './lib/req.js';
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid
- * @param {string} username
+ * @param {string} userUuid
  * @returns {Promise<void>}
  */
-export async function deleteMemberAccount (uid, username) {
+export async function deleteMemberAccount (uid, userUuid) {
     const teamSegment = requireSegment(uid, 'uid');
-    const userSegment = requireSegment(username, 'username');
+    const userSegment = requireSegment(userUuid, 'userUuid');
     await req(this.puter, 'DELETE', `/teams/${teamSegment}/members/${userSegment}`, {
         operation: 'deleteMemberAccount',
     });

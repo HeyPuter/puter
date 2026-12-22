@@ -211,3 +211,84 @@ describe('Allow on a request for notifications:push', () => {
         expect(enabling).not.toHaveBeenCalled();
     });
 });
+
+describe('Allow on a request that lets the user pick a team', () => {
+    const PICK = 'team-members:pick:manage';
+    const A = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
+    const B = '5f9b2d3c-4e6a-4b7c-8d8e-9f0a1b2c3d4e';
+    const C = '6a0c3e4d-5f7b-4c8d-9e9f-0a1b2c3d4e5f';
+    const stubTeams = (teams) => {
+        globalThis.puter = { teams: { list: vi.fn(async () => teams) } };
+    };
+    const grantedPermissions = () => JSON.parse(fetch.mock.calls[0][1].body).permissions;
+
+    it('denies without a dialog when the user manages no team', async () => {
+        stubTeams([{ uid: A, name: 'R&D', role: 'member' }]);
+        const on_grant = vi.fn();
+
+        await expect(UIPermissionDialog({ permission: PICK, app_uid: `app-${apps}`, on_grant })).resolves.toBe(false);
+        expect(document.querySelector('.perm-dialog')).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(on_grant).not.toHaveBeenCalled();
+    });
+
+    it('names the one team the user manages and grants that team', async () => {
+        stubTeams([{ uid: A, name: 'R&D', role: 'owner' }, { uid: B, name: 'Sales', role: 'member' }]);
+        const on_grant = vi.fn();
+
+        const decision = UIPermissionDialog({ permission: PICK, app_uid: `app-${apps}`, on_grant });
+        await shown();
+        expect($('.perm-dialog-perm-text').text()).toBe('perm_team_members_manage');
+        expect($('.perm-dialog-team-input')).toHaveLength(0);
+        allow();
+
+        await expect(decision).resolves.toBe(true);
+        expect(grantedPermissions()).toEqual([`team-members:${A}:manage`]);
+        expect(on_grant).toHaveBeenCalledWith([`team-members:${A}:manage`]);
+    });
+
+    it('offers the teams the user manages and grants only the one picked', async () => {
+        stubTeams([
+            { uid: A, name: 'R&D', handle: 'rnd', role: 'owner' },
+            { uid: B, name: 'Sales', role: 'member' },
+            { uid: C, name: 'Ops', role: 'admin', appsManageEnabled: false },
+        ]);
+        const on_grant = vi.fn();
+
+        const decision = UIPermissionDialog({
+            permissions: ['events:background', PICK],
+            app_uid: `app-${apps}`,
+            on_grant,
+        });
+        await shown();
+        const offered = $('.perm-dialog-team-input').map((_, el) => el.value).get();
+        expect(offered).toEqual([A, C]);
+        expect($('.perm-dialog-team-handle').text()).toBe('@rnd');
+        expect($('.perm-dialog-team-note')).toHaveLength(1);
+        // Nothing is granted until a team is picked.
+        expect($('.perm-dialog-allow').prop('disabled')).toBe(true);
+        allow();
+        expect(fetch).not.toHaveBeenCalled();
+
+        $(`.perm-dialog-team-input[value="${C}"]`).prop('checked', true).trigger('change');
+        expect($('.perm-dialog-allow').prop('disabled')).toBe(false);
+        allow();
+
+        await expect(decision).resolves.toBe(true);
+        expect(grantedPermissions()).toEqual(['events:background', `team-members:${C}:manage`]);
+        expect(on_grant).toHaveBeenCalledWith(['events:background', `team-members:${C}:manage`]);
+    });
+
+    it('reports nothing granted when the user denies the pick', async () => {
+        stubTeams([{ uid: A, name: 'R&D', role: 'owner' }, { uid: C, name: 'Ops', role: 'admin' }]);
+        const on_grant = vi.fn();
+
+        const decision = UIPermissionDialog({ permission: PICK, app_uid: `app-${apps}`, on_grant });
+        await shown();
+        $('.perm-dialog-deny').trigger('click');
+
+        await expect(decision).resolves.toBe(false);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(on_grant).not.toHaveBeenCalled();
+    });
+});

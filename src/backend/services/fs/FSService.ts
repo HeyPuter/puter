@@ -33,6 +33,7 @@ import {
     isAccountContext,
     isAppActor,
     isPlainUserActor,
+    isSystemActor,
     viaWorkerOf,
 } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
@@ -952,6 +953,7 @@ export class FSService extends PuterService {
         const initialPaths = Array.from(
             new Set(inputs.map((input) => input.normalizedInput.path)),
         );
+        await this.#assertCreatesNoForeignAppData(...initialPaths);
         const initialEntries =
             await this.stores.fsEntry.getEntriesByPathsForUser(
                 userId,
@@ -3197,6 +3199,7 @@ export class FSService extends PuterService {
             );
         }
         if (session.expiresAt < Date.now()) {
+            this.#discardSessionThumbnails([session]);
             try {
                 await this.stores.fsEntry.markPendingEntryFailed(
                     session.sessionId,
@@ -3318,10 +3321,7 @@ export class FSService extends PuterService {
     ): Promise<never> {
         this.#logUnreceivedUploads(sessions);
         try {
-            await this.stores.fsEntry.markPendingEntriesFailed(
-                sessions.map((session) => session.sessionId),
-                UPLOAD_NOT_RECEIVED,
-            );
+            await this.#failSessions(sessions, UPLOAD_NOT_RECEIVED);
         } finally {
             await this.#releaseSessionUploadReservations(sessions);
         }
@@ -3679,6 +3679,7 @@ export class FSService extends PuterService {
         }
         assertSessionCompletable(session);
         if (session.expiresAt < Date.now()) {
+            this.#discardSessionThumbnails([session]);
             try {
                 await this.stores.fsEntry.markPendingEntryFailed(
                     session.sessionId,
@@ -3776,11 +3777,12 @@ export class FSService extends PuterService {
                 fsEntry,
                 wasOverwrite: Boolean(session.overwriteTargetUid),
                 requestedThumbnail,
+                thumbnailSessionKey: session.objectKey,
             };
         } catch (error) {
             try {
-                await this.stores.fsEntry.markPendingEntryFailed(
-                    session.sessionId,
+                await this.#failSessions(
+                    [session],
                     error instanceof Error
                         ? error.message
                         : 'Unknown error while completing upload',
@@ -3858,6 +3860,7 @@ export class FSService extends PuterService {
         }
 
         if (expiredSessions.length > 0) {
+            this.#discardSessionThumbnails(expiredSessions);
             try {
                 await this.stores.fsEntry.markPendingEntriesFailed(
                     expiredSessions.map((session) => session.sessionId),
@@ -3913,12 +3916,12 @@ export class FSService extends PuterService {
         if (failedMultipartItems.length > 0) {
             try {
                 await Promise.all(
-                    failedMultipartItems.map((item) => {
-                        return this.stores.fsEntry.markPendingEntryFailed(
-                            item.sessionId,
+                    failedMultipartItems.map((item) =>
+                        this.#failSessions(
+                            [item.session],
                             this.#toErrorMessage(item.reason),
-                        );
-                    }),
+                        ),
+                    ),
                 );
             } finally {
                 await this.#releaseSessionUploadReservations(
@@ -3989,8 +3992,8 @@ export class FSService extends PuterService {
             }
         } catch (error) {
             try {
-                await this.stores.fsEntry.markPendingEntriesFailed(
-                    completionItems.map((item) => item.session.sessionId),
+                await this.#failSessions(
+                    completionItems.map((item) => item.session),
                     this.#toErrorMessage(error),
                 );
             } finally {
@@ -4023,8 +4026,8 @@ export class FSService extends PuterService {
                 );
             if (spent.length > 0) {
                 try {
-                    await this.stores.fsEntry.markPendingEntriesFailed(
-                        spent.map((session) => session.sessionId),
+                    await this.#failSessions(
+                        spent,
                         this.#toErrorMessage(error),
                     );
                 } finally {
@@ -4060,6 +4063,7 @@ export class FSService extends PuterService {
                     completionItem.session.overwriteTargetUid,
                 ),
                 requestedThumbnail: completionItem.requestedThumbnail,
+                thumbnailSessionKey: completionItem.session.objectKey,
             });
         }
 
@@ -4122,10 +4126,12 @@ export class FSService extends PuterService {
             }
         } finally {
             try {
-                await this.stores.fsEntry.abortPendingEntry(
+                // A completion landing since the read keeps its thumbnail.
+                const aborted = await this.stores.fsEntry.abortPendingEntry(
                     session.sessionId,
                     'Upload aborted by caller',
                 );
+                if (aborted) this.#discardSessionThumbnails([session]);
             } finally {
                 await this.#releaseSessionUploadReservations([session]);
             }
@@ -4233,6 +4239,10 @@ export class FSService extends PuterService {
             contentHashSha256 = uploadBody.finalizeContentHashSha256
                 ? uploadBody.finalizeContentHashSha256()
                 : uploadBody.contentHashSha256;
+            // `/fs/write` hands its JSON body over as the request.
+            if (typeof writeRequest.beforeCommit === 'function') {
+                await writeRequest.beforeCommit();
+            }
 
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
             rowsMayExist = true;
@@ -4404,7 +4414,9 @@ export class FSService extends PuterService {
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
     ): Promise<FSEntry[]> {
-        return this.stores.fsEntry.listChildren(parentUid, options);
+        return this.#withoutClosedAppData(
+            await this.stores.fsEntry.listChildren(parentUid, options),
+        );
     }
 
     async listDirectoryPage(
@@ -4416,7 +4428,14 @@ export class FSService extends PuterService {
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
     ): Promise<{ entries: FSEntry[]; cursor?: string }> {
-        return this.stores.fsEntry.listChildrenPage(parentUid, options);
+        const page = await this.stores.fsEntry.listChildrenPage(
+            parentUid,
+            options,
+        );
+        return {
+            ...page,
+            entries: await this.#withoutClosedAppData(page.entries),
+        };
     }
 
     /** A directory's children in name order, for listings with no paging. */
@@ -4458,24 +4477,29 @@ export class FSService extends PuterService {
             path,
             options,
         );
-        // Listing a home or AppData reaches into every app's AppData.
-        const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
-        if (!app) return page;
-        const closed = await closedAppDataOwners(
-            this.stores.app,
-            page.entries.map((entry) => entry.path),
-            app.uid,
-        );
-        if (closed.size === 0) return page;
         return {
             ...page,
-            entries: page.entries.filter(
-                (entry) =>
-                    !closed.has(
-                        appDataOwnerOf(entry.path)?.toLowerCase() ?? '',
-                    ),
-            ),
+            entries: await this.#withoutClosedAppData(page.entries),
         };
+    }
+
+    /**
+     * `entries` less another app's closed AppData, root included, when an app
+     * lists: a home or AppData listing reaches into every app's AppData.
+     */
+    async #withoutClosedAppData(entries: FSEntry[]): Promise<FSEntry[]> {
+        const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
+        if (!app) return entries;
+        const closed = await closedAppDataOwners(
+            this.stores.app,
+            entries.map((entry) => entry.path),
+            app.uid,
+        );
+        if (closed.size === 0) return entries;
+        return entries.filter(
+            (entry) =>
+                !closed.has(appDataOwnerOf(entry.path)?.toLowerCase() ?? ''),
+        );
     }
 
     async countDirectoryTree(
@@ -4751,9 +4775,14 @@ export class FSService extends PuterService {
             dedupeName?: boolean;
             createMissingParents?: boolean;
             thumbnail?: string | null;
+            /** Server-only: the caller checked that `actor` may set this app up. */
+            provisionsAppData?: boolean;
         },
     ): Promise<FSEntry> {
         const targetPath = input.path.trim();
+        if (!input.provisionsAppData) {
+            await this.#assertCreatesNoForeignAppData(targetPath);
+        }
         const parentLookup = this.#resolveOrCreateParent(
             userId,
             targetPath,
@@ -4863,6 +4892,7 @@ export class FSService extends PuterService {
         },
     ): Promise<FSEntry> {
         const targetPath = input.path.trim();
+        await this.#assertCreatesNoForeignAppData(targetPath);
         const parent = await this.#resolveOrCreateParent(
             userId,
             targetPath,
@@ -4983,6 +5013,7 @@ export class FSService extends PuterService {
             input.parent.path === '/'
                 ? `/${name}`
                 : `${input.parent.path}/${name}`;
+        await this.#assertCreatesNoForeignAppData(childPath);
         const collision = await this.stores.fsEntry.getEntryByPath(childPath, {
             foldedNames: true,
         });
@@ -5132,16 +5163,41 @@ export class FSService extends PuterService {
     /**
      * An AppData root's name is its app's uid, launch adopts whatever directory
      * holds that name, and grants on an entry follow it when it moves. So only
-     * the account itself may rename or move a root, or move an entry into a
-     * root's place.
+     * the account itself, in its own home, may rename or move a root, or put an
+     * entry in a root's place.
      */
     #assertAppDataRootsStay(...paths: string[]): void {
-        if (!paths.some(isAppDataRootPath)) return;
+        const roots = paths.filter(isAppDataRootPath);
+        if (roots.length === 0) return;
         const actor = Context.get('actor') as Actor | undefined;
-        if (!actor || isAccountContext(actor)) return;
+        if (!actor || isSystemActor(actor)) return;
+        const username = actor.user?.username;
+        if (
+            isAccountContext(actor) &&
+            roots.every((path) => path.split('/')[1] === username)
+        ) {
+            return;
+        }
         throw new HttpError(
             403,
             'Only the account owner can rename or move AppData folders',
+            { legacyCode: 'forbidden' },
+        );
+    }
+
+    /**
+     * Creating at `paths`: an app may not create inside another app's closed
+     * AppData, its root included, and anyone else may put an entry in a root's
+     * place only as {@link FSService.#assertAppDataRootsStay} allows.
+     */
+    async #assertCreatesNoForeignAppData(...paths: string[]): Promise<void> {
+        const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
+        if (!app) return this.#assertAppDataRootsStay(...paths);
+        const closed = await closedAppDataOwners(this.stores.app, paths, app.uid);
+        if (closed.size === 0) return;
+        throw new HttpError(
+            403,
+            "Cannot create an item in another app's private data",
             { legacyCode: 'forbidden' },
         );
     }
@@ -5949,6 +6005,42 @@ export class FSService extends PuterService {
     }
 
     /**
+     * Announce sessions ending without a completion, so the thumbnail an upload
+     * session may have been handed an upload URL for is deleted.
+     */
+    #discardSessionThumbnails(sessions: PendingUploadSession[]): void {
+        if (sessions.length === 0) return;
+        try {
+            this.clients.event.emit(
+                'thumbnail.upload.discarded',
+                {
+                    items: sessions.map((session) => ({
+                        uuid: session.overwriteTargetUid ?? session.objectKey,
+                        sessionKey: session.objectKey,
+                    })),
+                },
+                {},
+            );
+        } catch (error) {
+            console.warn('[fs] failed to announce discarded uploads', error);
+        }
+    }
+
+    /** Marks the sessions failed and discards the thumbnails of those it marked. */
+    async #failSessions(
+        sessions: PendingUploadSession[],
+        reason: string,
+    ): Promise<void> {
+        const marked = await this.stores.fsEntry.markPendingEntriesFailed(
+            sessions.map((session) => session.sessionId),
+            reason,
+        );
+        this.#discardSessionThumbnails(
+            sessions.filter((session) => marked.has(session.sessionId)),
+        );
+    }
+
+    /**
      * Emit one of the lifecycle events that `extension.on('fs.…')` consumers
      * expect (cf-file-cache, future thumbnails-style extensions). Payload
      * carries multiple aliases (`node` / `entry` / `uid`) so handlers using any
@@ -6390,6 +6482,9 @@ export class FSService extends PuterService {
 
         const name = input.newName ?? source.name;
         this.#assertUsableName(name);
+        await this.#assertCreatesNoForeignAppData(
+            childPath(destinationParent.path, name),
+        );
         const copy = () => this.#copyOnto(userId, input, name);
         try {
             if (!source.isDir || !input.overwrite) return await copy();

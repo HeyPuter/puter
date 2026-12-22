@@ -1781,6 +1781,52 @@ describe('LegacyFSController.writeFile operations', () => {
         expect(await readStored(path)).toBe('x');
     });
 
+    it('keeps the file unchanged when write access goes while the file streams', async () => {
+        const owner = await makeUser();
+        const holder = await makeUser();
+        const path = `/${owner.username}/Documents/shared-late.txt`;
+        await writeFileEntry(owner.actor, path, 'x');
+        const { entry, query } = await signedFor(path);
+        const grant = (mode: string) => `fs:${entry.uuid}:${mode}`;
+        for (const mode of ['read', 'write']) {
+            await server.services.permission.grantUserUserPermission(
+                owner.actor,
+                holder.username,
+                grant(mode),
+                {},
+            );
+        }
+        const boundary = '----legacyFsRevokeBoundary';
+        async function* body() {
+            yield Buffer.from(
+                `--${boundary}\r\n` +
+                    'Content-Disposition: form-data; name="file"; filename="late.txt"\r\n' +
+                    'Content-Type: text/plain\r\n\r\n',
+            );
+            await server.services.permission.revokeUserUserPermission(
+                owner.actor,
+                holder.username,
+                grant('write'),
+            );
+            yield Buffer.from(`late\r\n--${boundary}--\r\n`);
+        }
+        const req = Readable.from(body()) as unknown as Request;
+        Object.assign(req, {
+            headers: {
+                'content-type': `multipart/form-data; boundary=${boundary}`,
+            },
+            query: { ...query, operation: 'write' },
+            body: {},
+            actor: holder.actor,
+        });
+        await expect(
+            withActor(holder.actor, () =>
+                controller.writeFile(req, makeRes().res),
+            ),
+        ).rejects.toMatchObject({ statusCode: 403 });
+        expect(await readStored(path)).toBe('x');
+    });
+
     it('refuses a write with too many fields', async () => {
         const { actor, username } = await makeUser();
         const path = `/${username}/Documents/many-fields.txt`;

@@ -6,9 +6,9 @@ import { sendKeepalive } from '../../../lib/sendKeepalive.js';
 /** @typedef {import('../types.js').TeamActivityEvent} TeamActivityEvent */
 /** @typedef {{ event: TeamActivityEvent, bytes: number }} ActivityEvent */
 /**
- * An event with the token of the account it happened under.
+ * An event with the token of the account it happened under and the route it goes to.
  *
- * @typedef {ActivityEvent & { authToken?: string, tried?: boolean }} WaitingEvent
+ * @typedef {ActivityEvent & { authToken?: string, route: string, tried?: boolean }} WaitingEvent
  */
 /**
  * `status` 0 means no response came; `error` says why.
@@ -24,22 +24,29 @@ export const MAX_BATCH_BYTES = 60_000;
 /** Past this many the oldest are dropped. */
 export const MAX_WAITING = 500;
 const SEND_TIMEOUT_MS = 30_000;
-const ROUTE = '/teams/audit/events';
+/** Where the one-argument `reportActivity(events)` sends, for one release. */
+export const LEGACY_ROUTE = '/teams/audit/events';
+
+/**
+ * @param {string} uidSegment An encoded team uid.
+ * @returns {string}
+ */
+export const activityRoute = uidSegment => `/teams/${uidSegment}/activity/events`;
 
 /**
  * Takes the next request's events off the front of `waiting`, at least one:
- * they share one token, and fit in one request.
+ * they share one token and route, and fit in one request.
  *
  * @param {WaitingEvent[]} waiting
  * @returns {WaitingEvent[]}
  */
 const takeBatch = (waiting) => {
-    const { authToken } = waiting[0];
+    const { authToken, route } = waiting[0];
     let bytes = 0;
     let count = 0;
     for ( const next of waiting.slice(0, MAX_BATCH_EVENTS) ) {
         bytes += next.bytes + 1;
-        if ( next.authToken !== authToken || (count > 0 && bytes > MAX_BATCH_BYTES) ) break;
+        if ( next.authToken !== authToken || next.route !== route || (count > 0 && bytes > MAX_BATCH_BYTES) ) break;
         count++;
     }
     return waiting.splice(0, count);
@@ -55,17 +62,17 @@ const takeBatch = (waiting) => {
  * @returns {Promise<Outcome>}
  */
 const send = async (puter, batch, { keepalive = false } = {}) => {
-    const { authToken } = batch[0];
+    const { authToken, route } = batch[0];
     const body = { events: batch.map(({ event }) => event) };
     let response;
     try {
         response = keepalive
-            ? await sendKeepalive(puter, 'POST', ROUTE, {
+            ? await sendKeepalive(puter, 'POST', route, {
                 body,
                 authToken,
                 signal: AbortSignal.timeout?.(SEND_TIMEOUT_MS),
             })
-            : await fetchUrl(`${puter.APIOrigin}${ROUTE}`, {
+            : await fetchUrl(`${puter.APIOrigin}${route}`, {
                 method: 'POST',
                 authToken,
                 interactiveReauth: false,
@@ -85,6 +92,12 @@ const send = async (puter, batch, { keepalive = false } = {}) => {
         return { status: response.status };
     }
 };
+
+/**
+ * @param {string | undefined} authToken
+ * @param {string} route
+ */
+const unrecordedKey = (authToken, route) => `${authToken}\n${route}`;
 
 /** @param {Outcome} outcome */
 const isTransient = ({ status }) => status === 0 || status === 429 || status >= 500;
@@ -108,11 +121,12 @@ const isAppRefused = ({ status, payload }) =>
  *
  * @param {Puter} puter
  * @param {ActivityEvent[]} events
+ * @param {string} route
  * @returns {Promise<void>}
  */
-export async function sendActivity (puter, events) {
+export async function sendActivity (puter, events, route) {
     const authToken = puter.authToken ?? undefined;
-    const waiting = events.map(event => ({ ...event, authToken }));
+    const waiting = events.map(event => ({ ...event, authToken, route }));
     while ( waiting.length > 0 ) {
         const batch = takeBatch(waiting);
         let outcome = await send(puter, batch);
@@ -143,20 +157,23 @@ export class ActivityQueue {
     #watching = false;
     /** This app may not report, whoever is signed in. */
     #refused = false;
-    /** @type {string | undefined} The token of an account that is in no team. */
-    #unrecordedToken;
+    /** Token and route pairs the server said it doesn't record. */
+    #unrecorded = new Set();
 
     /** @param {Puter} puter */
     constructor (puter) {
         this.#puter = puter;
     }
 
-    /** @param {ActivityEvent[]} events */
-    add (events) {
+    /**
+     * @param {ActivityEvent[]} events
+     * @param {string} route
+     */
+    add (events, route) {
         const { authToken } = this.#puter;
-        if ( ! authToken || this.#refused || authToken === this.#unrecordedToken ) return;
+        if ( ! authToken || this.#refused || this.#unrecorded.has(unrecordedKey(authToken, route)) ) return;
         this.#watch();
-        this.#waiting.push(...events.map(event => ({ ...event, authToken })));
+        this.#waiting.push(...events.map(event => ({ ...event, authToken, route })));
         this.#trim();
         if ( this.#sending || this.#backingOff ) return;
         if ( this.#waiting.length >= MAX_BATCH_EVENTS ) {
@@ -242,9 +259,9 @@ export class ActivityQueue {
             this.#refused = true;
             this.#waiting = [];
         } else if ( isUnrecorded(outcome) ) {
-            const { authToken } = batch[0];
-            this.#unrecordedToken = authToken;
-            this.#waiting = this.#waiting.filter(event => event.authToken !== authToken);
+            const { authToken, route } = batch[0];
+            this.#unrecorded.add(unrecordedKey(authToken, route));
+            this.#waiting = this.#waiting.filter(event => event.authToken !== authToken || event.route !== route);
         }
         return true;
     }

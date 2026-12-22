@@ -1442,6 +1442,39 @@ describe('ShareService', () => {
                 expect(await canRead(reader.actor, file.path)).toBe(false);
             }
         });
+
+        it('is not reached by an app its user never handed the item', async () => {
+            const owner = await makeUser();
+            paid.add(owner.user.uuid);
+            const holder = await makeUser();
+            const file = await makeFile(owner.user);
+            const app = await makeApp(holder.user.id);
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { username: holder.user.username },
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: anyone,
+                mode: 'write',
+            });
+            expect(await canWrite(holder.actor, file.path)).toBe(true);
+
+            const appActor = asApp(holder, app);
+            expect(await canRead(appActor, file.path)).toBe(false);
+            expect(await canWrite(appActor, file.path)).toBe(false);
+            const listed = await server.services.share.listSharedWithMe(
+                appActor,
+            );
+            expect(listed.items.map((i) => i.entryUid)).not.toContain(
+                file.uuid,
+            );
+
+            // A grant from its user is what opens it.
+            await grantAppReach(holder, app, file);
+            expect(await canRead(appActor, file.path)).toBe(true);
+        });
     });
 
     describe('the listing flag', () => {
@@ -2335,12 +2368,14 @@ describe('ShareService', () => {
             const [mine] = (await listSharedByMe(owner.actor, { appUid: null }))
                 .items;
 
-            // The app re-shares the same pair; the row is still the user's.
-            await share(asApp(owner, app), {
-                uid: file.uuid,
-                recipient: { username: recipient.user.username },
-                mode: 'read',
-            });
+            // The app can't re-share the pair at another mode; the row stays the user's.
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { username: recipient.user.username },
+                    mode: 'read',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403 });
             expect((await listSharedByMe(asApp(owner, app))).items).toEqual([]);
             await expect(
                 revokeByUid(asApp(owner, app), mine.uid),
@@ -2379,11 +2414,13 @@ describe('ShareService', () => {
             ).rejects.toMatchObject({ statusCode: 404 });
 
             // Not back: re-crediting would let the app withdraw it.
-            await share(asApp(owner, app), {
-                uid: file.uuid,
-                recipient: { username: recipient.user.username },
-                mode: 'read',
-            });
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { username: recipient.user.username },
+                    mode: 'read',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403 });
             expect((await listSharedByMe(asApp(owner, app))).items).toEqual([]);
             expect(
                 (await listSharedByMe(owner.actor, { appUid: null })).items.map(
@@ -3739,6 +3776,56 @@ describe('ShareService', () => {
             expect(await canRead(recipient.actor, file.path)).toBe(true);
         });
 
+        it('does not share a Public file it reads only because it is public', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const publicDir = await server.stores.fsEntry.getEntryByPath(
+                `/${owner.user.username}/Public`,
+            );
+            if (!publicDir) throw new Error('Public folder missing');
+            const uuid = uuidv4();
+            const path = `${publicDir.path}/open-${uuid.slice(0, 8)}.txt`;
+            await server.clients.db.write(
+                'INSERT INTO `fsentries` (`uuid`, `name`, `path`, `user_id`, `is_dir`, `modified`, `parent_id`, `parent_uid`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    uuid,
+                    path.split('/').pop(),
+                    path,
+                    owner.user.id,
+                    server.clients.db.booleanValue(false),
+                    Math.floor(Date.now() / 1000),
+                    publicDir.id,
+                    publicDir.uuid,
+                ],
+            );
+            const file = await server.stores.fsEntry.getEntryByPath(path);
+            if (!file) throw new Error('fsentry not created');
+
+            const acl = server.services.acl as unknown as {
+                config: { enable_public_folders?: boolean };
+            };
+            const wasEnabled = acl.config.enable_public_folders;
+            acl.config.enable_public_folders = true;
+            try {
+                expect(await canRead(asApp(owner, app), file.path)).toBe(true);
+                const input = {
+                    uid: file.uuid,
+                    recipient: { username: recipient.user.username },
+                    mode: 'read',
+                };
+                await expect(
+                    share(asApp(owner, app), input),
+                ).rejects.toMatchObject({ statusCode: 403 });
+
+                await grantAppReach(owner, app, file);
+                const result = await share(asApp(owner, app), input);
+                expect(result.mode).toBe('read');
+            } finally {
+                acl.config.enable_public_folders = wasEnabled;
+            }
+        });
+
         // 403 rather than 404: the app can see the file, so there is no
         // existence to protect — only the wider mode is refused.
         it('cannot hand out more than it holds', async () => {
@@ -3843,6 +3930,101 @@ describe('ShareService', () => {
             expect(await canRead(recipient.actor, file.path)).toBe(true);
         });
 
+        it('cannot lower a share its user issued outside the app', async () => {
+            const owner = await makeUser();
+            const collaborator = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { username: collaborator.user.username },
+                mode: 'manage',
+            });
+            await grantAppReach(owner, app, file);
+
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { username: collaborator.user.username },
+                    mode: 'see',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403, legacyCode: 'forbidden' });
+            expect(await canRead(collaborator.actor, file.path)).toBe(true);
+            const shares = await runWithContext({ actor: owner.actor }, () =>
+                server.services.share.listSharesOf(owner.actor, {
+                    uid: file.uuid,
+                }),
+            );
+            expect(shares.map((s) => s.mode)).toEqual(['manage']);
+        });
+
+        it('leaves its user’s share as it was when asked for the same mode', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const input = {
+                uid: file.uuid,
+                recipient: { username: recipient.user.username },
+            };
+            await share(owner.actor, { ...input, mode: 'read' });
+            await grantAppReach(owner, app, file);
+
+            const result = await share(asApp(owner, app), {
+                ...input,
+                mode: 'read',
+            });
+            expect(result).toMatchObject({ mode: 'read', isNew: false });
+
+            // Still the user's, so still not the app's to withdraw.
+            expect((await unshare(asApp(owner, app), input)).revoked).toBe(0);
+            expect(await canRead(recipient.actor, file.path)).toBe(true);
+        });
+
+        it('changes the mode of a share it issued', async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const input = {
+                uid: file.uuid,
+                recipient: { username: recipient.user.username },
+            };
+            await grantAppReach(owner, app, file, 'write');
+            await share(asApp(owner, app), { ...input, mode: 'write' });
+
+            const lowered = await share(asApp(owner, app), {
+                ...input,
+                mode: 'read',
+            });
+            expect(lowered.mode).toBe('read');
+        });
+
+        it('cannot change an invite its user sent outside the app', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'write',
+            });
+            await grantAppReach(owner, app, file);
+
+            await expect(
+                share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { email },
+                    mode: 'read',
+                }),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            const pending = await server.stores.share.listPendingByEmail(email);
+            expect(pending.map((row) => row.mode)).toEqual(['write']);
+        });
+
         it('cannot withdraw a share a manage delegate issued', async () => {
             const owner = await makeUser();
             const delegate = await makeUser();
@@ -3893,6 +4075,119 @@ describe('ShareService', () => {
             expect(result.revoked).toBe(0);
             expect(
                 await server.stores.share.listPendingByEmail(email),
+            ).toHaveLength(1);
+        });
+
+        it('reads the issuing apps of all claimed invites at once', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const first = await makeFile(owner.user);
+            const second = await makeFile(owner.user);
+            const own = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            for (const file of [first, second]) {
+                await grantAppReach(owner, app, file);
+                await share(asApp(owner, app), {
+                    uid: file.uuid,
+                    recipient: { email },
+                    mode: 'read',
+                });
+            }
+            await share(owner.actor, {
+                uid: own.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+
+            const claimer = await makeUser();
+            await server.stores.user.update(claimer.user.id, { email });
+            const byUids = vi.spyOn(server.stores.app, 'getByUids');
+            const byUid = vi.spyOn(server.stores.app, 'getByUid');
+            const claimed = await server.services.share.claimPendingShares(
+                claimer.user.id,
+                email,
+            );
+
+            expect(claimed).toHaveLength(3);
+            expect(byUids).toHaveBeenCalledTimes(1);
+            expect(new Set(byUids.mock.calls[0]?.[0])).toEqual(
+                new Set([app.uid]),
+            );
+            expect(byUid).not.toHaveBeenCalled();
+            byUids.mockRestore();
+            byUid.mockRestore();
+        });
+
+        it('loses an invite it sent once its user takes the item back from it', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const file = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            await grantAppReach(owner, app, file);
+            await share(asApp(owner, app), {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            await runWithContext({ actor: owner.actor }, () =>
+                server.services.permission.revokeUserAppPermission(
+                    owner.actor,
+                    app.uid,
+                    `fs:${file.uuid}:read`,
+                ),
+            );
+
+            const claimer = await makeUser();
+            await server.stores.user.update(claimer.user.id, { email });
+            const claimed = await server.services.share.claimPendingShares(
+                claimer.user.id,
+                email,
+            );
+            expect(claimed).toEqual([]);
+            expect(await canRead(claimer.actor, file.path)).toBe(false);
+            expect(
+                await server.stores.share.listPendingByEmail(email),
+            ).toEqual([]);
+        });
+
+        it('loses its unclaimed invites when its user removes it', async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            const other = await makeApp(owner.user.id);
+            const file = await makeAppDataFile(owner, app);
+            const shared = await makeFile(owner.user);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            await share(asApp(owner, app), {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            await grantAppReach(owner, other, shared);
+            await share(asApp(owner, other), {
+                uid: shared.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: shared.uuid,
+                recipient: { email: `own-${email}` },
+                mode: 'read',
+            });
+
+            await server.services.auth.uninstallApp(owner.actor, app.uid);
+
+            const left = await server.stores.share.listPendingByEmail(email);
+            expect(left.map((row) => Number(row.fsentry_id))).toEqual([
+                shared.id,
+            ]);
+            expect(
+                await server.stores.share.listPendingByEmail(`own-${email}`),
             ).toHaveLength(1);
         });
 
@@ -6139,6 +6434,73 @@ describe('ShareService', () => {
             expect(await server.stores.share.listPendingByEmail(email)).toEqual(
                 [],
             );
+        });
+
+        it('keeps the share an invite became when its revoke loses to the claim', async () => {
+            const owner = await makeUser();
+            const file = await makeFile(owner.user);
+            const email = `revoke-${Math.random().toString(36).slice(2, 8)}@test.local`;
+            await share(owner.actor, {
+                uid: file.uuid,
+                recipient: { email },
+                mode: 'read',
+            });
+            const [invite] = await server.stores.share.listPendingByEmail(email);
+
+            const claimer = await makeUser();
+            await server.stores.user.update(claimer.user.id, {
+                email,
+                clean_email: email,
+            });
+
+            // The revoke read the row while it was still an invite, and lands
+            // between the claim marking the row and writing the grant.
+            const store = server.stores.share;
+            const realApply = store.applyPending.bind(store);
+            let revoked: { revoked: number } | undefined;
+            const apply = vi
+                .spyOn(store, 'applyPending')
+                .mockImplementation(async (input) => {
+                    const applied = await realApply(input);
+                    const getByUid = vi
+                        .spyOn(store, 'getByUid')
+                        .mockResolvedValueOnce({ ...invite });
+                    try {
+                        revoked = await runWithContext(
+                            { actor: owner.actor },
+                            () =>
+                                server.services.share.revokeSharedByMe(
+                                    owner.actor,
+                                    invite.uid,
+                                ),
+                        );
+                    } finally {
+                        getByUid.mockRestore();
+                    }
+                    return applied;
+                });
+            let claimed;
+            try {
+                claimed = await server.services.share.claimPendingShares(
+                    claimer.user.id,
+                    email,
+                );
+            } finally {
+                apply.mockRestore();
+            }
+
+            expect(revoked).toEqual({ revoked: 0 });
+            expect(claimed).toHaveLength(1);
+            // The grant the claim wrote is one the owner can see and withdraw.
+            expect(await canRead(claimer.actor, file.path)).toBe(true);
+            const shares = await runWithContext({ actor: owner.actor }, () =>
+                server.services.share.listSharesOf(owner.actor, {
+                    uid: file.uuid,
+                }),
+            );
+            expect(shares.map((s) => s.holder.username)).toEqual([
+                claimer.user.username,
+            ]);
         });
     });
 

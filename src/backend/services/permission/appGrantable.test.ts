@@ -24,6 +24,7 @@ const ME = '2f5d8a8e-6b8f-4a43-9a0b-3d6f3f0f9b11';
 const OTHER = '9c1e4b7a-1f2d-4c3b-8a5e-6d7f8091a2b3';
 const APP = 'app-5d4f2c1e-8b3a-4f6d-9e7c-1a2b3c4d5e6f';
 const FILE = 'b3c1d2e4-5f6a-4b7c-8d9e-0f1a2b3c4d5e';
+const TEAM = '4e8a1c2b-3d5f-4a6b-9c7d-8e9f0a1b2c3d';
 
 const parse = (permission: string) =>
     parseAppGrantablePermission(permission, ME);
@@ -97,6 +98,10 @@ describe('parseAppGrantablePermission', () => {
         ['events:background', { family: 'backgroundEvents' }],
         ['notifications:push', { family: 'pushNotifications' }],
         ['custom-domains:manage', { family: 'customDomains' }],
+        [
+            `team-members:${TEAM}:manage`,
+            { family: 'teamMembers', teamUid: TEAM },
+        ],
     ])('accepts %s', (permission, parsed) => {
         expect(parse(permission)).toEqual(parsed);
     });
@@ -125,6 +130,14 @@ describe('parseAppGrantablePermission', () => {
         'notifications:other',
         'custom-domains',
         'custom-domains:manage:extra',
+        'team-members',
+        `team-members:${TEAM}`,
+        `team-members:${TEAM}:read`,
+        `team-members:${TEAM}:manage:extra`,
+        'team-members:not-a-uuid:manage',
+        'team-members::manage',
+        `team-members:${TEAM.toUpperCase()}:manage`,
+        `manage:team-members:${TEAM}`,
         // Modeless, or a mode that does not exist.
         'fs',
         `fs:${FILE}`,

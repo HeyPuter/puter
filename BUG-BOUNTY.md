@@ -27,6 +27,7 @@ A report must show how an attacker can directly perform the action against anoth
 - Needs the victim to do more than ordinary use (opening a link or an app), such as publishing their own secrets, sending a verification link to an address they don't control, or approving a prompt that accurately states what it grants.
 - Gives the attacker nothing they couldn't already get through a supported API.
 - Only reproduces in a non-default or development setup (SQLite, a `custom` OIDC provider, an unset outbound proxy, cookies or config planted by hand). Findings in the open-source code must affect `puter.com` or a default self-hosted install.
+- Is in a work-in-progress feature. Smaller bugs in features that are still in development may be excluded.
 
 **Shared state.** Sharing files, KV entries, or cross-app KV access means the sharer trusts the sharee. Exploits that depend on that trust, such as a sharee misusing access the sharer granted, may be treated as hardening or lower severity.
 
@@ -66,7 +67,7 @@ To participate, you must:
 
 1. **Report responsibly**: Provide detailed steps to reproduce the issue, including proof-of-concept code, screenshots, or a screen recording (see _Proof of Reproduction_ below).
 2. **Do no harm**: Do not exfiltrate, modify, or delete data. Only access your own account or test data.
-3. **Respect availability**: Do not perform denial-of-service attacks or automated scans that degrade service.
+3. **Respect availability**: Do not perform denial-of-service attacks or automated scans that degrade service. Use production only to verify bugs, not as a sandbox to probe, fuzz, or abuse; we treat that as abusive behaviour.
 4. **Identify your testing**: Test only from accounts you declared, with the identifying header on every request (see _Identify Your Testing_ below).
 5. **Follow disclosure policy**: Do not publicly disclose vulnerabilities until we have confirmed and patched the issue.
 6. **Act in good faith**: Make every effort to avoid privacy violations, destruction of data, and interruption or degradation of services.
@@ -79,10 +80,13 @@ Reports that do not meet these guidelines may not be eligible for a reward.
 Testing on `puter.com` and `api.puter.com` is authorized only when we can tell it is yours while it happens. We can't tell unidentified testing from an attack, so we treat it as one: the accounts and addresses involved may be blocked without notice, and findings from it are not eligible for a reward.
 
 - **Declare your test accounts first.** Before testing, email **[security@puter.com](mailto:security@puter.com)** with the subject `Bug bounty test accounts`, the handle you will use, and the usernames of the accounts you will test with. You don't need to wait for a reply. Tell us when you add an account.
+- **Verify your SMS and card.** Create a test account, tell us about it in the email above, and we will enforce SMS and credit card verification on it. A report is not eligible for a bounty unless it comes from an account that has completed both. Exceptions are decided case by case, mostly for known and trusted past reporters.
 - **Use only accounts you created for testing.** Do not use accounts that belong to anyone else, with or without their permission, and do not use bought, borrowed, aged, or compromised accounts or credentials. To test an interaction between two users, create both accounts and declare both.
 - **Send the identifying header on every request.** Add `X-Bug-Bounty: <your handle>` to all requests your testing makes, from scripts, proxies, and scanners as well as the browser. Use the handle you declared.
 - **Test from addresses you control and keep them stable.** Do not rotate IP addresses, and do not route testing through residential proxies, anonymity networks, or other people's devices.
 - **Keep automated traffic small.** A few requests per second at most, and stop if you see errors or slow responses that your traffic may be causing.
+
+**Use production to verify, not to explore.** `puter.com` and `api.puter.com` are for confirming a bug you have already found. Do not use them as a sandbox to probe, fuzz, or abuse. We treat that as abusive behaviour: the accounts and addresses involved may be blocked without notice, and findings from it are not eligible for a reward.
 
 Testing your own self-hosted Puter instance needs none of this, and is the best place for anything noisy or destructive.
 

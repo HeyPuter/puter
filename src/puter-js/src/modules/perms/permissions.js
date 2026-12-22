@@ -17,14 +17,15 @@ import {
  * @param {string[]} permissions
  * @param {PermsCreateKind} [create] - Forwarded whenever set, `false`
  *   included: the GUI creates by default, so an opt-out has to travel.
- * @returns {Promise<boolean>}
+ * @returns {Promise<string[] | null>} What was granted, with a team the user
+ *   picked in place of the pick placeholder, or null when denied.
  */
 export async function requestPermissions (puter, permissions, create) {
     // Scalar form for a lone permission: the shape the dialog dedupes on.
     const options = permissions.length === 1
         ? { permission: permissions[0] }
         : { permissions };
-    return await puter.ui.requestPermission(
+    return await puter.ui.requestPermissionGrant_(
         create === undefined ? options : { ...options, create },
     );
 }
@@ -36,9 +37,9 @@ export async function requestPermissions (puter, permissions, create) {
  */
 async function requestAppsAccess (puter, access) {
     const whoami = await puter.auth.whoami();
-    return await requestPermissions(puter, [
+    return (await requestPermissions(puter, [
         appsPermission(whoami.uuid, access),
-    ]);
+    ])) !== null;
 }
 
 /**
@@ -48,9 +49,9 @@ async function requestAppsAccess (puter, access) {
  */
 async function requestSubdomainsAccess (puter, access) {
     const whoami = await puter.auth.whoami();
-    return await requestPermissions(puter, [
+    return (await requestPermissions(puter, [
         subdomainsPermission(whoami.uuid, access),
-    ]);
+    ])) !== null;
 }
 
 // -- Deprecated aliases --

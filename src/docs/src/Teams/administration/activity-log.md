@@ -8,7 +8,7 @@ A team's activity log records what its accounts do and what is done to them, for
 
 <div class="info">The Teams API is in beta. Routes, fields and limits may change between releases.</div>
 
-All routes here are for the owner and admins, session only. After the team is deleted, only the owner can still read and manage its log.
+The routes here are for the owner and admins. Reads also work with a full-access token, and changes need a session. Any member can read their own records, see [Your own records](#your-own-records). After the team is deleted, only the owner can still read and manage its log.
 
 ## Categories
 
@@ -25,7 +25,7 @@ Teams where neither the owner nor a seat is on a paid plan or has a confirmed co
 
 ## Read the log
 
-`GET /teams/:uid/audit/log`, newest first.
+`GET /teams/:uid/activity`, newest first.
 
 | Query | Meaning |
 | -- | -- |
@@ -36,10 +36,10 @@ Teams where neither the owner nor a seat is on a paid plan or has a confirmed co
 | `targetId` | What it was done to. |
 | `since`, `until` | Epoch milliseconds, `since` inclusive and `until` exclusive. |
 | `held` | `true` for records on hold, `false` for the rest. |
-| `limit`, `cursor` | Paging. `limit` takes up to 200 and defaults to 50. The list returns no `total`. |
+| `limit`, `cursor`, `includeTotal` | Paging. `limit` takes up to 200 and defaults to 50. |
 
 ```sh
-curl "https://api.puter.com/teams/$TEAM/audit/log?category=auth&since=1766000000000" \
+curl "https://api.puter.com/teams/$TEAM/activity?category=auth&since=1766000000000" \
   -H "Authorization: Bearer $PUTER_TOKEN"
 ```
 
@@ -57,19 +57,21 @@ curl "https://api.puter.com/teams/$TEAM/audit/log?category=auth&since=1766000000
 }
 ```
 
-`source` is `platform`, `app` or `import`. Changes made by an identity provider show as "Directory sync". The `puter.teams` method is `listActivityLog()`.
+`source` is `platform`, `app` or `import`. Changes made by an identity provider show as "Directory sync". The `puter.teams` method is `listActivity()`.
 
-The older `GET /teams/:uid/audit` lists what the team did to its accounts, as `{ action, reason, created_at, username, actor_username }`. A current member can read their own entries with `GET /teams/:uid/audit/me`.
+## Your own records
+
+`GET /teams/:uid/activity/me` lists the records of the `team` and `auth` categories where the caller is the account that acted or the account acted on. Any member can read it. It takes `limit`, `cursor` and `includeTotal`, and answers in the same shape without `ref` and `held`, so these records can't be held from here. The `puter.teams` method is `listOwnActivity()`.
 
 ## Download
 
-`GET /teams/:uid/audit/log/export?format=csv` or `format=json` takes `category`, `action`, `app`, `username`, `targetId`, `since`, `until` and `cursor`, and streams the records as a file, up to 50,000 per request. A download counts as a read and is also limited to 10 a minute. The CSV has a `held` column.
+`GET /teams/:uid/activity/export?format=csv` or `format=json` takes `category`, `action`, `app`, `username`, `targetId`, `since`, `until` and `cursor`, and streams the records as a file, up to 50,000 per request. A download counts as a read and is also limited to 10 a minute. The CSV has a `held` column.
 
 ## Holds
 
-A record on hold is never deleted by the retention purge, until the hold is released. Check `holdsAvailable` in the [settings](#settings) first. When it is `false`, these routes answer `503` `audit_holds_unavailable`.
+A record on hold is never deleted by the retention purge, until the hold is released. Check `holdsAvailable` in the [settings](#settings) first. When it is `false`, these routes answer `503` `team_feature_unavailable` with `feature` set to `activityHolds`.
 
-`POST /teams/:uid/audit/holds` and `POST /teams/:uid/audit/holds/release` take one of:
+`POST /teams/:uid/activity/holds` and `POST /teams/:uid/activity/holds/release` take one of:
 
 | Body | Records |
 | -- | -- |
@@ -79,11 +81,11 @@ A record on hold is never deleted by the retention purge, until the hold is rele
 
 A hold answers `{ "held": 12 }` with the number of records newly held. A release answers `{ "released": 12, "pastRetention": 3 }`, where `pastRetention` is how many of them are past their retention period and can now be deleted. A standing hold prevents that.
 
-A call by `filter` or `all` handles up to 20,000 records, oldest first. If the answer has a `cursor`, send the same body with it to carry on, until an answer has none. The last call can change no records. A cursor only works for the call that returned it. A filter with another field or an empty value is a `400` `bad_request`, so a misspelt field can't widen a hold to the whole log. Holds and releases are limited to 60 a minute.
+A call by `filter` or `all` handles up to 20,000 records, oldest first. If the answer has a `cursor`, send the same body with it to carry on, until an answer has none. The last call can change no records. A cursor only works for the call that returned it. A filter with another field or an empty value is a `400` `bad_request`, so a misspelt field can't widen a hold to the whole log. Holds and releases are limited to 60 a minute. The `puter.teams` methods are `placeActivityHold()` and `releaseActivityHold()`.
 
 ## Settings
 
-`GET /teams/:uid/audit/settings` and `PUT /teams/:uid/audit/settings`.
+`GET /teams/:uid/activity/settings` and `PATCH /teams/:uid/activity/settings`. Send only the fields to change. The `puter.teams` methods are `getActivitySettings()` and `updateActivitySettings()`.
 
 ```json
 {
@@ -94,7 +96,7 @@ A call by `filter` or `all` handles up to 20,000 records, oldest first. If the a
 }
 ```
 
-| `PUT` field | Meaning |
+| `PATCH` field | Meaning |
 | -- | -- |
 | `retentionDays` | Whole days to keep records, 30 to 3650. The default is 180. |
 | `standingHold` | `true` keeps every record and pauses the purge. Turning it off answers `pastRetention`, the number of records that are past their retention period. Records held one by one stay held. |
@@ -135,7 +137,7 @@ const isFromPuter = (headers, rawBody, secret) => {
 
 Each record has `TimeGenerated`, `EventId`, `TeamId`, `Category`, `Action`, `Source`, `ActorName`, `TargetUser`, `TargetType`, `TargetId`, `TargetName`, `AppId`, `AppName`, `SourceIp`, `UserAgent` and `Details`.
 
-`POST /teams/:uid/audit/export/test` sends one test record to the configured destination and answers with the result. It is limited to 10 a minute.
+`POST /teams/:uid/activity/settings/test` sends one test record to the configured destination and answers `{ "success": true, "error": null }`, or `success: false` with the destination's error. It is limited to 10 a minute. The `puter.teams` method is `testActivityExport()`.
 
 ### Errors
 
@@ -145,6 +147,6 @@ Each record has `TimeGenerated`, `EventId`, `TeamId`, `Category`, `Action`, `Sou
 | 400 | `audit_export_not_configured` | A test was requested before export was set up. |
 | 403 | `not_a_team_admin` | The caller is not the owner or an admin. |
 | 400 | `audit_export_secret_required` | A new destination was sent without a `secret`. |
-| 403 | `audit_plan_required` | Export needs a paid or corporate plan in the team. |
+| 403 | `team_plan_required` | Export needs a paid or corporate plan in the team. `feature` is `activityExport`. |
 | 404 | `team_not_found` | The team doesn't exist or the caller isn't on it. |
-| 503 | `audit_holds_unavailable`, `audit_export_unavailable` | Holds or export aren't available. |
+| 503 | `team_feature_unavailable` | Holds or export aren't available. `feature` is `activityHolds` or `activityExport`. |

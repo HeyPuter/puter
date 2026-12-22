@@ -95,7 +95,7 @@ One refusal applies to the whole call instead: handing out access requires a ver
 | `code` | Meaning |
 | --- | --- |
 | `subject_does_not_exist` | No such item, or you cannot see it. Also what a caller without permission to share gets, so the response never reveals which. |
-| `forbidden` | You can see the item but may not share it at the level you asked for — or you asked to open it to anyone with the link, which only its owner may do (or undo), in person rather than through an app. |
+| `forbidden` | You can see the item but may not share it at the level you asked for — or you asked to open it to anyone with the link, which only its owner may do (or undo), in person rather than through an app. An app also gets it when it asks for a new level on a share it didn't create. |
 | `user_does_not_exist` | The username has no account. (An unknown *email* is invited instead — see below.) |
 | `recipient_not_accepting_shares` | The recipient is not accepting this share — they have blocked you, or turned off new shares from everyone. Nothing is granted and they are not notified. Which of the two it is is not reported. |
 | `email_not_allowed` | The address can't receive an invite — malformed, or refused by the deployment's policy. |
@@ -171,8 +171,10 @@ holds itself. It cannot reach past that into the rest of your files. Shares an
 app issued are marked with `issuedByApp` in
 [`getShares()`](/FS/getShares/), so you can tell them apart from your own — and
 they bound what it can undo: the shares you made yourself, the ones another app
-made, and the ones a `manage` delegate made are not an app's to list or take
-back, and none of them is an app's to open to anyone with the link.
+made, and the ones a `manage` delegate made are not an app's to list, change or
+take back, and none of them is an app's to open to anyone with the link. An
+invite an app sent that nobody has claimed yet is dropped when you remove the
+app, or when the app can no longer reach the item.
 
 **A link is a bearer credential, with a sign-in.** An item open to anyone with
 the link is open to any account that can name it, including a temporary one

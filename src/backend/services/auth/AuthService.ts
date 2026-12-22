@@ -1835,7 +1835,9 @@ export class AuthService extends PuterService {
      * Every `index_url` string that would canonically match `origin` — the
      * origin's subdomain crossed with every configured hosting domain (static
      * and private, with and without ports), alias-group hosts, and protocol
-     * variants.
+     * variants. Any other origin matches on its own port, and an `http` page
+     * never matches an `https` registration; an `https` page still matches an
+     * `http` one.
      */
     #indexUrlCandidatesForOrigin(origin: string): string[] {
         let parsed: URL;
@@ -1852,12 +1854,6 @@ export class AuthService extends PuterService {
 
         const subdomain = this.#hostedSubdomainForHost(hostRaw, hostStripped);
 
-        const hostCandidates = new Set<string>([hostRaw, hostStripped]);
-        if (subdomain) {
-            for (const d of this.#hostingDomains().all) {
-                hostCandidates.add(`${subdomain}.${d}`);
-            }
-        }
         // Origin alias group expansion: every host listed alongside the
         // request's host in `app_origin_aliases` becomes a lookup candidate,
         // so any one of the group's hosts being registered as an `index_url`
@@ -1865,16 +1861,35 @@ export class AuthService extends PuterService {
         const aliasGroup =
             this.#findOriginAliasGroup(hostRaw) ??
             this.#findOriginAliasGroup(hostStripped);
+        const external = !subdomain && !aliasGroup;
+
+        const hostCandidates = new Set<string>(
+            external ? [hostRaw] : [hostRaw, hostStripped],
+        );
+        if (subdomain) {
+            for (const d of this.#hostingDomains().all) {
+                hostCandidates.add(`${subdomain}.${d}`);
+            }
+        }
         if (aliasGroup) {
             for (const h of aliasGroup) hostCandidates.add(h);
         }
 
-        const protocolCandidates = new Set<string>([
-            parsed.protocol.replace(/:$/, ''),
-            (config.protocol ?? '').trim().replace(/:$/, '') || 'https',
-            'https',
-            'http',
-        ]);
+        const requestProtocol = parsed.protocol.replace(/:$/, '');
+        const protocolCandidates = new Set<string>(
+            external
+                ? [
+                      requestProtocol,
+                      ...(requestProtocol === 'https' ? ['http'] : []),
+                  ]
+                : [
+                      requestProtocol,
+                      (config.protocol ?? '').trim().replace(/:$/, '') ||
+                          'https',
+                      'https',
+                      'http',
+                  ],
+        );
 
         const urlCandidates: string[] = [];
         for (const hc of hostCandidates) {

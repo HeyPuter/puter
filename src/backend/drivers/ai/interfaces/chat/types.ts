@@ -422,6 +422,11 @@ export interface IChatProvider {
      */
     readonly resolvesPuterPaths?: boolean;
     /**
+     * Prompt tokens the `puter_path` parts this provider uploads come to, past
+     * the `UNMEASURED_ATTACHMENT_TOKENS` each is already estimated at.
+     */
+    puterFileTokens?(args: ICompleteArguments): Promise<number>;
+    /**
      * The model key usage is recorded under, which is also what the AI cost
      * factor is looked up by. The driver assumes `<provider>:<model id>` when
      * absent.

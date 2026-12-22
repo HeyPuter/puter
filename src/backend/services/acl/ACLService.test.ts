@@ -485,6 +485,23 @@ describe('ACLService.check — public folders', () => {
         ).toBe(true);
     });
 
+    it('leaves Public reach out when asked for the actor’s own', async () => {
+        const { service, stores } = publicService();
+        stores.user.getByUsername.mockResolvedValue({
+            username: 'owner',
+            email_confirmed: true,
+        });
+        const asked = resource('/owner/Public/index.html');
+        expect(await service.check(appActor('issuer'), asked, 'read')).toBe(
+            true,
+        );
+        expect(
+            await service.check(appActor('issuer'), asked, 'read', {
+                publicFolders: false,
+            }),
+        ).toBe(false);
+    });
+
     it('opens it for the admin account even without a confirmed email', async () => {
         const { service, stores } = publicService();
         stores.user.getByUsername.mockResolvedValue({
@@ -2362,6 +2379,40 @@ describe('ACLService.check — anyone with the link', () => {
         ).toBe(false);
     });
 
+    it('does not open the node to an app without a grant', async () => {
+        const made = makeService();
+        const service = linked(made, '/owner/docs', 'write');
+        // The app's user reaches the node through the link.
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'read'),
+        ).toBe(true);
+        const app = makeActor({
+            user: stranger.user,
+            app: { uid: 'app-1', id: 9 },
+        });
+        expect(
+            await service.check(app, resource('/owner/docs/a.txt'), 'read'),
+        ).toBe(false);
+        expect(
+            await service.check(app, resource('/owner/docs'), 'write'),
+        ).toBe(false);
+    });
+
+    it('opens the node to an app through a grant its user gave', async () => {
+        const made = makeService();
+        const service = linked(made, '/owner/docs', 'read');
+        made.stores.permission.readUserAppPerms.mockResolvedValue([
+            { permission: 'fs:uid\\C/owner/docs:read' },
+        ]);
+        const app = makeActor({
+            user: stranger.user,
+            app: { uid: 'app-1', id: 9 },
+        });
+        expect(
+            await service.check(app, resource('/owner/docs'), 'read'),
+        ).toBe(true);
+    });
+
     it('is not consulted before the cheaper answers', async () => {
         const made = makeService();
         await made.service.check(issuerActor, resource('/issuer/mine'), 'read');
@@ -2542,6 +2593,38 @@ describe('ACLService filesystem descriptors and refusals', () => {
                 ),
             ),
         ).resolves.toMatchObject({ status: 403, legacyCode: 'access_denied' });
+    });
+
+    it('refuses an app creating a closed app’s AppData root before it exists', async () => {
+        const { service, services, stores } = withChains();
+        const closed = `app-${uuidv4()}`;
+        stores.app.getByUids.mockImplementation(async (uids: string[]) =>
+            uids.includes(closed)
+                ? new Map([
+                      [
+                          closed,
+                          { uid: closed, metadata: { share_app_data: false } },
+                      ],
+                  ])
+                : new Map(),
+        );
+        grant(services, [['/issuer/AppData', 'write']]);
+        const app = appActor('issuer');
+
+        // The root's parent is visible to the app; a path inside the root isn't.
+        for (const [target, status] of [
+            [`/issuer/AppData/${closed}`, 403],
+            [`/issuer/AppData/${closed}/state.json`, 404],
+        ] as const) {
+            await expect(
+                refusedWith(() =>
+                    service.assertFsCreate(app, target, FS_ROUTE_REFUSAL),
+                ),
+            ).resolves.toMatchObject({ status });
+        }
+        await expect(
+            service.assertFsCreate(app, '/issuer/AppData/notes'),
+        ).resolves.toBeUndefined();
     });
 
     it('maps a described refusal without asking anything else', () => {

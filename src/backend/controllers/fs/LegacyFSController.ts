@@ -1661,35 +1661,47 @@ export class LegacyFSController extends PuterController {
         }
 
         const callerActor = this.#requireActor(req);
+        // The route runs no gate chain, so the caller checks the session
+        // routes apply run here. Deletes and renames stay open to an account
+        // out of budget, as on the unsigned routes.
+        assertNotSuspended(callerActor.user);
+        assertVerifiedAccount(callerActor.user);
+        await assertTeam2fa(callerActor.user, this.stores.team);
+        if (operation === 'write' || operation === 'copy') {
+            await assertActorCanUseStorage(
+                this.services.metering,
+                callerActor,
+                this.config,
+                { req },
+            );
+        }
         if (operation === 'write') {
             const body = asRecord(req.body);
-            let targetPath: string;
-            if (targetEntry.isDir) {
-                const name =
-                    typeof body.name === 'string'
-                        ? body.name
-                        : `upload-${Date.now()}`;
-                targetPath = joinChildPath(targetEntry.path, name);
-                await assertCanCreate(
-                    this.services.acl,
-                    callerActor,
-                    targetPath,
-                );
-            } else {
-                targetPath = targetEntry.path;
-                await assertAccess(
-                    this.services.acl,
-                    callerActor,
-                    targetPath,
-                    'write',
-                );
-            }
+            const targetPath = targetEntry.isDir
+                ? joinChildPath(
+                      targetEntry.path,
+                      typeof body.name === 'string'
+                          ? body.name
+                          : `upload-${Date.now()}`,
+                  )
+                : targetEntry.path;
+            const assertWritable = () =>
+                targetEntry.isDir
+                    ? assertCanCreate(this.services.acl, callerActor, targetPath)
+                    : assertAccess(
+                          this.services.acl,
+                          callerActor,
+                          targetPath,
+                          'write',
+                      );
+            await assertWritable();
 
             // Parse multipart and pipe the first `file` part into fsService.write.
             const uploadResult = await this.#multipartWrite(
                 req,
                 userId,
                 targetPath,
+                assertWritable,
             );
             await this.#emitGuiEvent(
                 'outer.gui.item.added',
@@ -2249,6 +2261,7 @@ export class LegacyFSController extends PuterController {
         req: Request,
         userId: number,
         targetPath: string,
+        beforeCommit: () => Promise<void>,
     ): Promise<{ fsEntry: import('../../stores/fs/FSEntry.js').FSEntry }> {
         const upload = receiveSignedUpload(req);
         const { content, mimeType } = await upload.file;
@@ -2261,6 +2274,7 @@ export class LegacyFSController extends PuterController {
                     overwrite: true,
                 },
                 fileContent: content,
+                beforeCommit,
             });
             return { fsEntry };
         } catch (err) {

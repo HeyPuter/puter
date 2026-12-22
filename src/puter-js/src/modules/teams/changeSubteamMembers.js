@@ -3,6 +3,13 @@ import { toSubteamMemberResult } from './lib/shapes.js';
 import { subteamMemberChange, subteamRoute } from './lib/subteams.js';
 
 /**
+ * @overload
+ * @param {string} uid
+ * @param {string} subteamUid
+ * @param {import('./types.js').TeamSubteamMemberChange} change
+ * @returns {Promise<import('./types.js').TeamSubteamMemberResult[]>} One per account, in the order sent.
+ */
+/**
  * Adds and removes up to 100 accounts of a subteam in one call, each on its
  * own: an account that can't be added is `refused` with a `code` and the rest
  * still change. The team's owner and admins only. Rejects with

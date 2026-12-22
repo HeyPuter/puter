@@ -1240,7 +1240,9 @@ describe('ClaudeProvider.complete request shape', () => {
         'claude-fable-5-2',
         'claude-fable-5-1',
         'claude-haiku-5-5',
+        'claude-opus-5-6',
         'claude-opus-5-5',
+        'claude-sonnet-5-6',
         'claude-sonnet-5-5',
         'claude-sonnet-5',
     ])(
@@ -1266,7 +1268,9 @@ describe('ClaudeProvider.complete request shape', () => {
         'claude-fable-5-2',
         'claude-fable-5-1',
         'claude-haiku-5-5',
+        'claude-opus-5-6',
         'claude-opus-5-5',
+        'claude-sonnet-5-6',
         'claude-sonnet-5-5',
         'claude-sonnet-5',
     ])(
@@ -1480,7 +1484,7 @@ describe('ClaudeProvider model resolution', () => {
         );
     });
 
-    it('routes the bare claude-opus alias to opus 5.5 rather than opus 5', async () => {
+    it('routes the bare claude-opus alias to opus 5.6 rather than opus 5.5', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce(baseResponse);
 
@@ -1492,11 +1496,11 @@ describe('ClaudeProvider model resolution', () => {
         );
 
         expect(messagesCreateMock.mock.calls[0]![0].model).toBe(
-            'claude-opus-5-5',
+            'claude-opus-5-6',
         );
     });
 
-    it('routes the bare claude-sonnet alias to sonnet 5.5 rather than sonnet 5', async () => {
+    it('routes the bare claude-sonnet alias to sonnet 5.6 rather than sonnet 5.5', async () => {
         const { provider } = makeProvider();
         messagesCreateMock.mockResolvedValueOnce(baseResponse);
 
@@ -1508,7 +1512,7 @@ describe('ClaudeProvider model resolution', () => {
         );
 
         expect(messagesCreateMock.mock.calls[0]![0].model).toBe(
-            'claude-sonnet-5-5',
+            'claude-sonnet-5-6',
         );
     });
 
@@ -1547,12 +1551,17 @@ describe('ClaudeProvider.complete non-stream output', () => {
             20,
             2000,
         ],
-        ['claude-opus', 'claude-opus-5-5', 400, 500, 800, 20, 2000],
-        ['claude-opus-latest', 'claude-opus-5-5', 400, 500, 800, 20, 2000],
+        ['claude-opus-5-6', 'claude-opus-5-6', 400, 500, 800, 20, 2000],
+        ['claude-opus-5.6', 'claude-opus-5-6', 400, 500, 800, 20, 2000],
+        ['claude-opus', 'claude-opus-5-6', 400, 500, 800, 20, 2000],
+        ['claude-opus-latest', 'claude-opus-5-6', 400, 500, 800, 20, 2000],
+        ['claude-opus-5-5-latest', 'claude-opus-5-5', 400, 500, 800, 20, 2000],
         ['claude-opus-5-latest', 'claude-opus-5', 500, 625, 1000, 50, 2500],
         ['claude-sonnet-5-5', 'claude-sonnet-5-5', 200, 250, 400, 10, 1000],
-        ['claude-sonnet', 'claude-sonnet-5-5', 200, 250, 400, 10, 1000],
-        ['claude-sonnet-latest', 'claude-sonnet-5-5', 200, 250, 400, 10, 1000],
+        ['claude-sonnet-5-6', 'claude-sonnet-5-6', 200, 250, 400, 10, 1000],
+        ['sonnet-5.6', 'claude-sonnet-5-6', 200, 250, 400, 10, 1000],
+        ['claude-sonnet', 'claude-sonnet-5-6', 200, 250, 400, 10, 1000],
+        ['claude-sonnet-latest', 'claude-sonnet-5-6', 200, 250, 400, 10, 1000],
         ['claude-sonnet-5', 'claude-sonnet-5', 200, 250, 400, 20, 1000],
     ])(
         'resolves and meters %s at its current rates',

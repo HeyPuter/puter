@@ -50,6 +50,15 @@ curl -G https://api.puter.com/scim/v2/Users \
   -H "Authorization: Bearer $SCIM_KEY"
 ```
 
+## Other SCIM clients
+
+Any client that speaks SCIM 2.0 can use the same endpoints. Puter has not tested every provider, and does not provide a Google Workspace integration.
+
+1. Use the team's SCIM base URL, `https://api.puter.com/scim/v2`.
+2. Send a key from [Keys](#keys) as `Authorization: Bearer <key>`. It is a bearer token, not a username and password.
+3. Manage these resources: `Users` (with `active` to turn accounts off and on, and `roles` for the admin role, if the key was created with `assignsRoles`) and `Groups` (with `members`). Other resource types, bulk operations and sorting aren't supported, see [Not supported](#not-supported).
+4. Map the client's user name to `userName` and the work email to `emails`, on one of the team's domains. Let the client find existing accounts with a `userName` eq filter.
+
 ## Users
 
 A directory sees the team's own accounts only. The owner and accounts outside the team answer `404`.
@@ -92,7 +101,7 @@ A user's `roles` is its team role: `[{ "value": "admin", "display": "Admin", "pr
 
 ## Groups
 
-A SCIM group is one of the team's [groups](/Teams/administration/groups/). The directory sees only the groups it made. A group made in the Teams dashboard is not listed, answers `404`, and can't be taken over by sending its name or id.
+A SCIM group is one of the team's [subteams](/Teams/administration/subteams/). The directory sees only the groups it made. A group made in the Teams dashboard is not listed, answers `404`, and can't be taken over by sending its name or id.
 
 | SCIM | Puter group |
 | -- | -- |

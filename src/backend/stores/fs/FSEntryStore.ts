@@ -724,13 +724,17 @@ export class FSEntryStore extends PuterStore {
         return sessionsById;
     }
 
+    /**
+     * Sets `status` on the stored sessions, leaving completed ones as they are,
+     * and returns the ids it wrote.
+     */
     async #markPendingSessionsWithStatus(
         sessionIds: string[],
         status: PendingUploadSessionStatus,
         reason: string | null,
-    ): Promise<void> {
+    ): Promise<Set<string>> {
         if (sessionIds.length === 0) {
-            return;
+            return new Set();
         }
 
         const sessionsById =
@@ -739,7 +743,7 @@ export class FSEntryStore extends PuterStore {
         const updatedSessions = Array.from(new Set(sessionIds))
             .map((sessionId) => {
                 const session = sessionsById.get(sessionId);
-                if (!session) {
+                if (!session || session.status === 'completed') {
                     return null;
                 }
 
@@ -758,6 +762,7 @@ export class FSEntryStore extends PuterStore {
             updatedSessions,
             `mark pending upload sessions as ${status}`,
         );
+        return new Set(updatedSessions.map((session) => session.sessionId));
     }
 
     // Paths are globally unique because they're prefixed with the owner's
@@ -2873,30 +2878,42 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
+    /** False when the session is missing or already completed. */
     async markPendingEntryFailed(
         sessionId: string,
         reason: string,
-    ): Promise<void> {
-        await this.#markPendingSessionsWithStatus(
+    ): Promise<boolean> {
+        const marked = await this.#markPendingSessionsWithStatus(
             [sessionId],
+            'failed',
+            reason,
+        );
+        return marked.has(sessionId);
+    }
+
+    /** The ids it marked; missing and completed sessions are left out. */
+    async markPendingEntriesFailed(
+        sessionIds: string[],
+        reason: string,
+    ): Promise<Set<string>> {
+        return this.#markPendingSessionsWithStatus(
+            sessionIds,
             'failed',
             reason,
         );
     }
 
-    async markPendingEntriesFailed(
-        sessionIds: string[],
+    /** False when the session is missing or already completed. */
+    async abortPendingEntry(
+        sessionId: string,
         reason: string,
-    ): Promise<void> {
-        await this.#markPendingSessionsWithStatus(sessionIds, 'failed', reason);
-    }
-
-    async abortPendingEntry(sessionId: string, reason: string): Promise<void> {
-        await this.#markPendingSessionsWithStatus(
+    ): Promise<boolean> {
+        const marked = await this.#markPendingSessionsWithStatus(
             [sessionId],
             'aborted',
             reason,
         );
+        return marked.has(sessionId);
     }
 
     async completePendingEntry(

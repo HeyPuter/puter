@@ -74,6 +74,10 @@ const BASE64_BYTES_PER_CHAR = 3 / 4;
 /** Characters per token, for output we only ever saw as text. */
 const OUTPUT_CHARS_PER_TOKEN = 4;
 
+/** The size-based estimate an attachment of `bytes` gets. */
+export const estimateAttachmentTokens = (bytes: number): number =>
+    Math.ceil(bytes / ATTACHMENT_BYTES_PER_TOKEN);
+
 type ContentPart = Record<string, unknown>;
 
 /** A prompt's estimated tokens, and the most they could come to. */
@@ -88,6 +92,12 @@ export interface PromptEstimate {
     ceiling: number;
     /** Whether any part is an attachment, or a part this doesn't know. */
     media: boolean;
+    /**
+     * Whether a document is given by URL. Only the model's provider reads it,
+     * so neither number above, nor a provider's token count, covers its
+     * length.
+     */
+    unreadDocument: boolean;
 }
 
 interface Tally extends PromptEstimate {
@@ -113,6 +123,11 @@ const addUnmeasured = (tally: Tally): void => {
     tally.media = true;
 };
 
+const addUnreadDocument = (tally: Tally): void => {
+    addUnmeasured(tally);
+    tally.unreadDocument = true;
+};
+
 const isDataUri = (value: string): boolean => /^data:/i.test(value);
 
 /**
@@ -126,7 +141,7 @@ const addAttachment = (tally: Tally, value: unknown, image: boolean): void => {
     if (typeof value !== 'string' || value === '') return addUnmeasured(tally);
     const dataUri = isDataUri(value);
     if (!dataUri && /^[a-z][a-z0-9+.-]*:/i.test(value)) {
-        return addUnmeasured(tally);
+        return image ? addUnmeasured(tally) : addUnreadDocument(tally);
     }
     // A data URI, or something that isn't a URI at all — a bare base64
     // payload or an FS path. Only the first is measurable; a short string
@@ -135,7 +150,7 @@ const addAttachment = (tally: Tally, value: unknown, image: boolean): void => {
     const payload = comma === -1 ? value : value.slice(comma + 1);
     const bytes = Math.floor(payload.length * BASE64_BYTES_PER_CHAR);
     const tokens = Math.max(
-        Math.ceil(bytes / ATTACHMENT_BYTES_PER_TOKEN),
+        estimateAttachmentTokens(bytes),
         dataUri ? 0 : UNMEASURED_ATTACHMENT_TOKENS,
     );
     if (payload.startsWith(PDF_BASE64_PREFIX)) {
@@ -174,10 +189,25 @@ const addAttachmentPart = (tally: Tally, p: ContentPart): boolean => {
             addContent(tally, source.content);
         } else if (typeof source.data === 'string') {
             addAttachment(tally, source.data, p.type === 'image');
-        } else {
+        } else if (p.type === 'image') {
             addUnmeasured(tally);
+        } else {
+            addUnreadDocument(tally);
         }
         return true;
+    }
+
+    // OpenAI-style files: `{ file: { file_data } }`, or the fields beside
+    // `type` with a `file_url` as the other source.
+    if (p.type === 'file' || p.type === 'input_file') {
+        const file = (
+            p.file && typeof p.file === 'object' ? p.file : p
+        ) as ContentPart;
+        const data = file.file_data ?? file.file_url;
+        if (typeof data === 'string') {
+            addAttachment(tally, data, false);
+            return true;
+        }
     }
 
     // Puter's own reference — resolved to an upload by the provider, so its
@@ -315,6 +345,7 @@ const tallyPrompt = (messages: unknown, tools?: unknown): Tally => {
         tokens: 0,
         ceiling: 0,
         media: false,
+        unreadDocument: false,
         budget: createWordScanBudget(),
         pdfs: [],
     };
@@ -340,6 +371,28 @@ const tallyPrompt = (messages: unknown, tools?: unknown): Tally => {
 };
 
 /**
+ * What each PDF costs by its page count, 0 for one whose pages can't be
+ * counted. `read` returns up to `maxBytes` of a PDF, and is called for one PDF
+ * at a time so their scans hold one inflated stream at once.
+ */
+export const estimatePdfPageTokens = async (
+    pdfs: Array<{ read: (maxBytes: number) => Buffer }>,
+): Promise<number[]> => {
+    const tokens = pdfs.map(() => 0);
+    let scanBytes = PDF_SCAN_BYTES;
+    const maxInflatedBytes = Math.floor(
+        PDF_INFLATED_BYTES / Math.max(1, pdfs.length),
+    );
+    for (let i = 0; i < pdfs.length && scanBytes > 0; i++) {
+        const bytes = pdfs[i]!.read(scanBytes);
+        scanBytes -= Math.min(bytes.length, scanBytes);
+        const pages = await countPdfPages(bytes, { maxInflatedBytes });
+        tokens[i] = (pages ?? 0) * PDF_PAGE_TOKENS;
+    }
+    return tokens;
+};
+
+/**
  * A prompt's estimate across every content part it carries and its tool list,
  * which is priced as the JSON it serializes to. A PDF costs at least
  * `PDF_PAGE_TOKENS` a page, since a text PDF is a few kilobytes a page.
@@ -349,28 +402,23 @@ export const estimatePrompt = async (
     tools?: unknown,
 ): Promise<PromptEstimate> => {
     const tally = tallyPrompt(messages, tools);
-    let scanBytes = PDF_SCAN_BYTES;
-    const maxInflatedBytes = Math.floor(
-        PDF_INFLATED_BYTES / Math.max(1, tally.pdfs.length),
+    const pageTokens = await estimatePdfPageTokens(
+        tally.pdfs.map(({ base64 }) => ({
+            read: (maxBytes) =>
+                Buffer.from(
+                    base64.slice(0, Math.ceil(maxBytes / 3) * 4),
+                    'base64',
+                ),
+        })),
     );
-    // One at a time, so the prompt's scans hold one inflated stream at once.
-    for (const pdf of tally.pdfs) {
-        if (scanBytes === 0) break;
-        const bytes = Buffer.from(
-            pdf.base64.slice(0, Math.ceil(scanBytes / 3) * 4),
-            'base64',
-        );
-        scanBytes -= Math.min(bytes.length, scanBytes);
-        const pages = await countPdfPages(bytes, { maxInflatedBytes });
-        tally.tokens += Math.max(
-            0,
-            (pages ?? 0) * PDF_PAGE_TOKENS - pdf.tokens,
-        );
-    }
+    tally.pdfs.forEach((pdf, i) => {
+        tally.tokens += Math.max(0, pageTokens[i]! - pdf.tokens);
+    });
     return {
         tokens: tally.tokens,
         ceiling: tally.ceiling,
         media: tally.media,
+        unreadDocument: tally.unreadDocument,
     };
 };
 
