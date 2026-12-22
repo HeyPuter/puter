@@ -722,6 +722,40 @@ describe('SystemKVStore', () => {
                 });
             });
 
+            it('answers a pattern longer than any key with nothing, unread', async () => {
+                const pattern = 'a'.repeat(4 * 1024 * 1024 + 1);
+                // DynamoDB refuses a sort key condition over the key limit.
+                const query = vi.spyOn(server.clients.dynamo, 'query');
+                try {
+                    for (const lower of [
+                        { key: 'a', inclusive: true },
+                        undefined,
+                    ])
+                        for (const reverse of [false, true]) {
+                            const res = await target.list(
+                                {
+                                    as: 'keys',
+                                    pattern,
+                                    lower,
+                                    reverse,
+                                    limit: 5,
+                                    includeTotal: true,
+                                },
+                                opts,
+                            );
+                            const label = JSON.stringify({ lower, reverse });
+                            expect(res.res, label).toEqual({
+                                items: [],
+                                total: 0,
+                            });
+                            expect(res.usage.read, label).toBe(0);
+                        }
+                    expect(query).not.toHaveBeenCalled();
+                } finally {
+                    query.mockRestore();
+                }
+            });
+
             it('answers an inverted or empty range with nothing, unread', async () => {
                 const inverted = await target.list(
                     {

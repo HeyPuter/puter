@@ -432,6 +432,10 @@ const rangeUnderPrefix = (
     lower?: KvListBound,
     upper?: KvListBound,
 ): { lower?: KvListBound; upper?: KvListBound; empty: boolean } => {
+    // No key is longer than the limit, and finding the end of a longer prefix
+    // takes time that grows with the square of its length.
+    if (Buffer.byteLength(prefix, 'utf8') > KV_MAX_KEY_BYTES)
+        return { lower, upper, empty: true };
     if (prefix !== '') {
         if (!lower || compareKeys(lower.key, prefix) < 0)
             lower = { key: prefix, inclusive: true };
@@ -439,10 +443,10 @@ const rangeUnderPrefix = (
         if (end !== undefined && (!upper || compareKeys(upper.key, end) >= 0))
             upper = { key: end, inclusive: false };
     }
-    let empty = Buffer.byteLength(prefix, 'utf8') > KV_MAX_KEY_BYTES;
+    let empty = false;
     if (lower && upper) {
         const order = compareKeys(lower.key, upper.key);
-        empty ||=
+        empty =
             order > 0 || (order === 0 && !(lower.inclusive && upper.inclusive));
     }
     return { lower, upper, empty };
@@ -2925,8 +2929,12 @@ export class SystemKVStore extends PuterStore {
             fetchUntilFull === true;
 
         // Without bounds the prefix is the sort key condition; with them it
-        // is folded into the range, since a query takes only one.
-        const bounded = lower !== undefined || upper !== undefined;
+        // is folded into the range, since a query takes only one. A prefix
+        // longer than any key is an empty range either way.
+        const bounded =
+            lower !== undefined ||
+            upper !== undefined ||
+            Buffer.byteLength(scanPrefix, 'utf8') > KV_MAX_KEY_BYTES;
         const range = bounded
             ? rangeUnderPrefix(scanPrefix, lower, upper)
             : undefined;
