@@ -28,7 +28,11 @@ const config = (redis: Record<string, unknown>): IConfig =>
     ({ port: 0, extensions: [], redis }) as unknown as IConfig;
 
 type ClusterOptions = {
-    redisOptions?: { tls?: unknown; connectTimeout?: number };
+    redisOptions?: {
+        tls?: unknown;
+        connectTimeout?: number;
+        socketTimeout?: number;
+    };
     clusterRetryStrategy?: (attempts: number) => number;
 };
 
@@ -180,7 +184,11 @@ describe('RedisClient — command timeout', () => {
         vi.restoreAllMocks();
     });
 
-    const connect = async (clusterReady: boolean, failFastMs = 0) => {
+    const connect = async (
+        clusterReady: boolean,
+        failFastMs = 0,
+        socketTimeoutMs?: number,
+    ) => {
         silent = await startSilentRedis(clusterReady);
         vi.spyOn(console, 'log').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -191,13 +199,14 @@ describe('RedisClient — command timeout', () => {
                 tls: false,
                 commandTimeoutMs: 200,
                 failFastMs,
+                socketTimeoutMs,
             }),
         );
         return client;
     };
 
-    const ready = async (failFastMs: number) => {
-        const redis = await connect(true, failFastMs);
+    const ready = async (failFastMs: number, socketTimeoutMs?: number) => {
+        const redis = await connect(true, failFastMs, socketTimeoutMs);
         await new Promise<void>((r) => redis.once('ready', () => r()));
         return redis;
     };
@@ -285,6 +294,22 @@ describe('RedisClient — command timeout', () => {
         expect(silent.seen).toEqual(['get', 'get', 'get', 'get']);
     }, 5000);
 
+    it('replaces a silent connection without resending what timed out', async () => {
+        // Failing fast outlasts the test: only a reconnect can end it.
+        const redis = await ready(60_000, 500);
+        silent!.hangOpen();
+        const reconnected = new Promise<void>((r) =>
+            redis.once('ready', () => r()),
+        );
+        await expect(redis.incr('a')).rejects.toThrow('Command timed out');
+        await expect(redis.get('b')).rejects.toThrow('Redis unavailable');
+
+        await reconnected;
+        await expect(redis.get('c')).resolves.toBeNull();
+        await new Promise((r) => setTimeout(r, 200));
+        expect(silent!.seen).toEqual(['incr', 'get']);
+    }, 5000);
+
     it('stays open when a probe fails without a reply', async () => {
         const redis = await ready(300);
         await expect(redis.set('a', '1')).rejects.toThrow('Command timed out');
@@ -358,5 +383,21 @@ describe('RedisClient — command timeout', () => {
         expect((client as unknown as { failFastMs: number }).failFastMs).toBe(
             5000,
         );
+    });
+
+    it('drops a silent connection after 5000 ms by default, never at 0', () => {
+        const socketTimeoutOf = (redis: Record<string, unknown>) => {
+            const instance = new RedisClient(
+                config({
+                    startupNodes: [{ host: '127.0.0.1', port: 7001 }],
+                    tls: false,
+                    ...redis,
+                }),
+            );
+            instance.disconnect();
+            return optionsOf(instance).redisOptions?.socketTimeout;
+        };
+        expect(socketTimeoutOf({})).toBe(5000);
+        expect(socketTimeoutOf({ socketTimeoutMs: 0 })).toBeUndefined();
     });
 });

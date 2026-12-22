@@ -57,6 +57,8 @@ export interface IRedisConfig {
     commandTimeoutMs?: number;
     /** Ms commands reject unsent after a timeout, bar one probe. Default 5000. */
     failFastMs?: number;
+    /** Ms a connection owing a reply may stay silent. Default 5000; 0 off. */
+    socketTimeoutMs?: number;
 }
 
 /**
