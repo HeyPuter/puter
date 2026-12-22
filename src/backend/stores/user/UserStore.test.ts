@@ -57,6 +57,26 @@ describe('UserStore', () => {
         expect(typeof cachedUser?.requires_email_confirmation).toBe('boolean');
     });
 
+    it('cuts signup details to the column width', async () => {
+        const username = `us-${Math.random().toString(36).slice(2, 10)}`;
+        const user = await server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: null,
+            email: null,
+            referrer: `/app/editor?ref=${'r'.repeat(300)}`,
+            signup_user_agent: 'a'.repeat(3000),
+            signup_origin: `https://${'o'.repeat(300)}.test`,
+        });
+        const [row] = await server.clients.db.read(
+            'SELECT `referrer`, `signup_user_agent`, `signup_origin` FROM `user` WHERE `id` = ?',
+            [user.id],
+        );
+        expect(row!.referrer).toBe(`/app/editor?ref=${'r'.repeat(48)}`);
+        expect(row!.signup_user_agent).toBe('a'.repeat(512));
+        expect(row!.signup_origin).toHaveLength(255);
+    });
+
     it('moves last_activity_ts forward, never back', async () => {
         const username = `us-${Math.random().toString(36).slice(2, 10)}`;
         const user = await server.stores.user.create({

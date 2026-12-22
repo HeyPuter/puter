@@ -172,6 +172,22 @@ const NARROW_USER_COLUMNS: ReadonlyMap<string, NarrowCharset> = new Map([
     ['clean_email', 'latin1'],
     ['phone', 'latin1'],
 ]);
+/**
+ * Widths of the signup details a client words freely. They are informational,
+ * so a longer value is cut to fit instead of failing the signup.
+ */
+const SIGNUP_DETAIL_WIDTHS = {
+    referrer: 64,
+    signup_origin: 255,
+    signup_user_agent: 512,
+};
+const clipSignupDetail = (
+    column: keyof typeof SIGNUP_DETAIL_WIDTHS,
+    value: string | null | undefined,
+): string | null =>
+    typeof value === 'string'
+        ? value.slice(0, SIGNUP_DETAIL_WIDTHS[column])
+        : (value ?? null);
 const fitsUserColumn = (column: string, value: string): boolean => {
     const charset = NARROW_USER_COLUMNS.get(column);
     return charset === undefined || fitsCharset(value, charset);
@@ -702,11 +718,11 @@ export class UserStore extends PuterStore {
                     : null,
                 fields.signup_ip ?? null,
                 fields.signup_ip_forwarded ?? null,
-                fields.signup_user_agent ?? null,
+                clipSignupDetail('signup_user_agent', fields.signup_user_agent),
                 fields.signup_tls_fingerprint ?? null,
-                fields.signup_origin ?? null,
+                clipSignupDetail('signup_origin', fields.signup_origin),
                 fields.signup_server ?? null,
-                fields.referrer ?? null,
+                clipSignupDetail('referrer', fields.referrer),
                 fields.last_activity_ts ?? null,
                 // Default matches the DB column default + v2's STARTING_REPUTATION.
                 fields.reputation ?? 100,

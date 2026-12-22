@@ -325,6 +325,19 @@ describe('SessionStore', () => {
             }
         });
 
+        it('finds a session the replica does not have yet', async () => {
+            const user = await makeUser();
+            const { uuid } = await target.create(user.id);
+            // As in a region that never cached it.
+            await server.clients.redis.flushall();
+            const lag = await lagReadReplica(server, /FROM `sessions`/);
+            try {
+                expect((await target.getByUuid(uuid))?.uuid).toBe(uuid);
+            } finally {
+                await lag.catchUp();
+            }
+        });
+
         it('returns revoked sessions when includeRevoked is true', async () => {
             const user = await makeUser();
             const active = await target.create(user.id);
@@ -1881,6 +1894,18 @@ describe('SessionStore', () => {
     });
 
     describe('updateActivity refreshes last_ip / last_user_agent', () => {
+        it('cuts a user agent to the column width, on create and on touch', async () => {
+            const user = await makeUser();
+            const row = await target.create(user.id, {
+                last_user_agent: 'a'.repeat(3000),
+            });
+            expect(row.last_user_agent).toBe('a'.repeat(512));
+            await target.updateActivity(row.uuid, row.last_activity + 1, {
+                userAgent: 'b'.repeat(3000),
+            });
+            expect((await rawRow(row.uuid)).last_user_agent).toBe('b'.repeat(512));
+        });
+
         // Backdate so the SQL `last_activity < ?` guard fires deterministically.
         const backdate = async (uuid: string) => {
             const ancient = Math.floor(Date.now() / 1000) - 3600;

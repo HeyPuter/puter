@@ -49,6 +49,8 @@ const TOUCH_GATE_PREFIX = 'sessions:touch';
 // long-lived processes. Clearing only loses throttling — at worst a
 // brief burst of redundant UPDATEs.
 const TOUCH_THROTTLE_MAX_ENTRIES = 10000;
+// Width of `last_user_agent`; MySQL refuses the whole write over a longer one.
+const USER_AGENT_MAX_LENGTH = 512;
 // Roots per batched revoke statement; each is bound twice.
 const REVOKE_CHUNK_SIZE = 500;
 // A cached row whose `last_activity` trails a touch by more than this is
@@ -187,10 +189,12 @@ export class SessionStore extends PuterStore {
 
         // Revoked moments ago: a replica may still show the row live.
         const revokedRecently = tombstoned.size > 0;
-        const rows = await this.clients.db[revokedRecently ? 'pread' : 'read'](
-            'SELECT * FROM `sessions` WHERE `uuid` = ? LIMIT 1',
-            [uuid],
-        );
+        const sql = 'SELECT * FROM `sessions` WHERE `uuid` = ? LIMIT 1';
+        // A session made moments ago in another region may not be on this
+        // region's replica yet.
+        const rows = await (revokedRecently
+            ? this.clients.db.pread(sql, [uuid])
+            : this.clients.db.tryHardRead(sql, [uuid], { race: false }));
         const normalized = this.#normalizeRow(rows[0]);
         if (!normalized) return null;
 
@@ -340,6 +344,8 @@ export class SessionStore extends PuterStore {
         const uuid = uuidv4();
         const now = nowSeconds();
         let inserted = true;
+        last_user_agent =
+            last_user_agent?.slice(0, USER_AGENT_MAX_LENGTH) ?? null;
 
         meta.created = new Date().toISOString();
         meta.created_unix = now;
@@ -631,7 +637,7 @@ export class SessionStore extends PuterStore {
         const queued = new Set(roots);
         const byUser = new Map();
         // `roots` grows as it is walked, so each pass takes what is there.
-        for (let i = 0; i < roots.length; ) {
+        for (let i = 0; i < roots.length;) {
             const batch = roots.slice(i, i + REVOKE_CHUNK_SIZE);
             i += batch.length;
             const placeholders = batch.map(() => '?').join(', ');
@@ -1338,6 +1344,7 @@ export class SessionStore extends PuterStore {
         lastActivity,
         { ip = null, userAgent = null } = {},
     ) {
+        userAgent = userAgent?.slice(0, USER_AGENT_MAX_LENGTH) ?? null;
         const webExpires = lastActivity + WEB_WINDOW_SECONDS;
         const appExpires = lastActivity + APP_WINDOW_SECONDS;
         const assetExpires = lastActivity + ASSET_WINDOW_SECONDS;
