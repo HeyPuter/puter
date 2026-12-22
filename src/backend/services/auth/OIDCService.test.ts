@@ -1689,7 +1689,10 @@ describe('OIDCService.createUserFromOIDC', () => {
             // have to agree, or a per-IP counter is written under one key and
             // read under another.
             expect(seen).toHaveLength(2);
-            for (const event of seen) expect(event.ip).toBe('203.0.113.9');
+            for (const event of seen) {
+                expect(event.ip).toBe('203.0.113.9');
+                expect(event.source).toBe('oidc');
+            }
 
             const persisted = await server.stores.user.getById(
                 result.user!.id,

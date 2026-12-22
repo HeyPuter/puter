@@ -758,8 +758,7 @@ export class OIDCService extends PuterService {
         const clientIp = requestIp(req);
         const proxyIpChain = req.headers['x-forwarded-for'];
 
-        // Before the signup gate: the abuse harness reads the verdict the
-        // `email.validate` hook caches for this address.
+        // Before the signup gate, so a refused address costs none of its checks.
         try {
             await this.services.signup.validateEmail(email, { source: 'oidc' });
         } catch (e) {
@@ -894,6 +893,7 @@ export class OIDCService extends PuterService {
         this.services.signup.announceSignup(user, {
             ip: clientIp,
             bonusCode,
+            source: 'oidc',
             emailConfirmed: true,
             saveAccount: true,
         });

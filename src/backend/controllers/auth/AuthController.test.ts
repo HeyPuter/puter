@@ -1108,6 +1108,134 @@ describe('AuthController.handleSignup', () => {
 
 // -- Signup device signal (fingerprint) --
 
+describe('AuthController.handleSignup checks the attempt before the address', () => {
+    const HOOKS = [
+        'puter.signup.policy',
+        'puter.signup.attempt',
+        'email.validate',
+        'puter.signup.validate',
+    ] as const;
+    type Hook = (typeof HOOKS)[number];
+
+    /** The hooks a signup reached, in order; `on` acts as one's listener. */
+    const signUp = async (
+        on: Partial<Record<Hook, (event: Record<string, unknown>) => void>>,
+        body: Record<string, unknown> = {},
+    ) => {
+        const reached: Hook[] = [];
+        const listeners = HOOKS.map((hook) => {
+            const listener = (_k: string, event: unknown) => {
+                if (!reached.includes(hook)) reached.push(hook);
+                on[hook]?.(event as Record<string, unknown>);
+            };
+            eventClient.on(hook, listener);
+            return () => eventClient.off(hook, listener);
+        });
+        const username = `at_${Math.random().toString(36).slice(2, 10)}`;
+        const refusal = await controller
+            .handleSignup(
+                makeReq({
+                    username,
+                    email: `${username}@test.local`,
+                    password: 'correct-horse-battery',
+                    ...body,
+                }),
+                makeRes(),
+            )
+            .then(
+                () => null,
+                (e: unknown) => e,
+            )
+            .finally(() => listeners.forEach((off) => off()));
+        return { reached, refusal };
+    };
+
+    it('asks the policy, the attempt hook, then the address hook', async () => {
+        const { reached, refusal } = await signUp({});
+        expect(refusal).toBeNull();
+        expect(reached).toEqual([...HOOKS]);
+    });
+
+    it('never looks at the address while signups are OIDC-only', async () => {
+        const { reached, refusal } = await signUp({
+            'puter.signup.policy': (e) => (e.oidcOnly = true),
+        });
+        expect(refusal).toMatchObject({
+            statusCode: 403,
+            legacyCode: 'signup_oidc_only',
+        });
+        expect(reached).toEqual(['puter.signup.policy']);
+    });
+
+    it('never looks at the address of an attempt a listener refuses', async () => {
+        const { reached, refusal } = await signUp({
+            'puter.signup.attempt': (e) =>
+                Object.assign(e, { allow: false, message: 'No captcha.' }),
+        });
+        expect(refusal).toMatchObject({
+            statusCode: 403,
+            message: 'No captcha.',
+        });
+        expect(reached).toEqual([
+            'puter.signup.policy',
+            'puter.signup.attempt',
+        ]);
+    });
+
+    it('refuses the attempt when a listener fails', async () => {
+        const { reached, refusal } = await signUp({
+            'puter.signup.attempt': () => {
+                throw new Error('listener down');
+            },
+        });
+        expect(refusal).toMatchObject({ statusCode: 403 });
+        expect(reached).not.toContain('email.validate');
+    });
+
+    it('asks about a temp signup too', async () => {
+        const { reached, refusal } = await signUp(
+            { 'puter.signup.attempt': (e) => (e.allow = false) },
+            { is_temp: true },
+        );
+        expect(refusal).toMatchObject({ statusCode: 403 });
+        expect(reached).toEqual([
+            'puter.signup.policy',
+            'puter.signup.attempt',
+        ]);
+    });
+
+    it('never asks about the address when the username is taken', async () => {
+        const username = `tk_${Math.random().toString(36).slice(2, 10)}`;
+        const first = await signUp({}, { username });
+        expect(first.refusal).toBeNull();
+        const { reached, refusal } = await signUp({}, { username });
+        expect(refusal).toMatchObject({ statusCode: 400 });
+        expect(reached).toEqual([
+            'puter.signup.policy',
+            'puter.signup.attempt',
+        ]);
+    });
+
+    it('never asks about an address that already has an account', async () => {
+        const email = `tk_${Math.random().toString(36).slice(2, 10)}@test.local`;
+        const first = await signUp({}, { email });
+        expect(first.refusal).toBeNull();
+        await server.stores.user.update(
+            (await server.stores.user.getByEmail(email))!.id,
+            { email_confirmed: 1 },
+        );
+        const { reached, refusal } = await signUp({}, { email });
+        expect(refusal).toMatchObject({ statusCode: 400 });
+        expect(reached).not.toContain('email.validate');
+    });
+
+    it('spends no attempt on a malformed request', async () => {
+        const { reached, refusal } = await signUp({}, { password: 'x' });
+        expect(refusal).toMatchObject({ statusCode: 400 });
+        expect(reached).toEqual([]);
+    });
+});
+
 describe('AuthController.handleSignup device signals', () => {
     const uniq = () => Math.random().toString(36).slice(2, 10);
 

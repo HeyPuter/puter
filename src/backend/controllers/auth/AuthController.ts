@@ -1198,9 +1198,6 @@ if (window.opener) {
                     'Please enter a valid email address.',
                     { legacyCode: 'bad_request' },
                 );
-            await this.services.signup.validateEmail(body.email, {
-                source: 'signup',
-            });
             if (!body.password)
                 throw new HttpError(400, 'Password is required', {
                     legacyCode: 'bad_request',
@@ -1231,6 +1228,7 @@ if (window.opener) {
             if (!bonusCode) throw bonusCodeInvalidError();
         }
 
+        await this.services.signup.checkAttempt(req, body, is_temp);
         const { user, confirmationEmailSent } =
             await this.services.signup.signup({
                 req,
