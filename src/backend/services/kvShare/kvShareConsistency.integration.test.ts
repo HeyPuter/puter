@@ -365,6 +365,7 @@ describe.each(ENGINES)('key-value shares on %s', (engine) => {
                 const prefix = region('warn');
                 await share(prefix, 'read');
                 const write = vi.spyOn(db(), 'write');
+                let deletes: unknown[][];
                 try {
                     await permissions().revokeUserUserPermissionSubtree(
                         owner.actor,
@@ -378,12 +379,14 @@ describe.each(ENGINES)('key-value shares on %s', (engine) => {
                         guest.username,
                         kvSharePermission(owner.uuid, GLOBAL, region('warn')),
                     );
+                    deletes = write.mock.calls.filter(([query]) =>
+                        query.startsWith(
+                            'DELETE FROM `user_to_user_permissions`',
+                        ),
+                    );
                 } finally {
                     write.mockRestore();
                 }
-                const deletes = write.mock.calls.filter(([query]) =>
-                    query.startsWith('DELETE FROM `user_to_user_permissions`'),
-                );
                 expect(deletes).toHaveLength(2);
 
                 const connection = await mysql.createConnection({

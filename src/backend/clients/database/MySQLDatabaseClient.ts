@@ -29,7 +29,11 @@ import {
     type BatchWriteOptions,
     type WriteResult,
 } from './DatabaseClient';
-import { readApplied, type MigrationSession } from './migrationRunner.js';
+import {
+    readApplied,
+    startStatements,
+    type MigrationSession,
+} from './migrationRunner.js';
 import { SQLBatcher } from './SQLBatcher.js';
 import { isRetriableError, retryLockConflicts } from './retriableErrors.js';
 import { splitMysqlStatements } from './splitMysqlStatements.js';
@@ -150,7 +154,16 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         const query = async (sql: string) =>
             (await conn.query(sql))[0] as Record<string, unknown>[];
         try {
-            await query('SET SESSION max_execution_time = 0');
+            try {
+                await query('SET SESSION max_execution_time = 0');
+            } catch (err) {
+                // MariaDB has no such setting, and no limit by default.
+                if (
+                    (err as { code?: string }).code !==
+                    'ER_UNKNOWN_SYSTEM_VARIABLE'
+                )
+                    throw err;
+            }
             // DDL waiting for a table blocks everything queued behind it, so
             // give up quickly and try again instead.
             await query(
@@ -185,8 +198,11 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
             }
         };
         return {
-            query,
             applied: () => readApplied(query),
+            start: async (names) => {
+                for (const sql of startStatements(names)) await query(sql);
+                return new Set(names);
+            },
             apply: async (file, record) => {
                 const statements = splitMysqlStatements(
                     readFileSync(file.path, 'utf8'),

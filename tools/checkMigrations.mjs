@@ -4,7 +4,8 @@
 //
 //   node tools/checkMigrations.mjs <base ref> <migrations dir>...
 //
-// - A file already on the base branch may have run, so its SQL can't change.
+// - A file already on the base branch may have run, so its SQL can't change, and
+//   it can't be removed or renamed: a new name runs again.
 // - A new MySQL file can't drop or rename anything the running version may still
 //   read, and every ALTER TABLE or CREATE INDEX names an online ALGORITHM, so
 //   the server refuses it instead of locking or copying the table.
@@ -35,12 +36,25 @@ const git = (...args) => {
     return stdout;
 };
 
+// Without comments and layout. Strings stay as they are: they hold data, and
+// the statements a file prepares. So do MySQL's executable comments.
 const sqlOf = (contents) =>
     contents
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/^\s*(--|#|\/\/).*$/gm, '')
-        .replace(/\s+/g, ' ')
+        .replace(
+            /('(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"\\]|\\[\s\S])*"|`[^`]*`|\/\*![\s\S]*?\*\/)|\/\*[\s\S]*?\*\/|--(?=\s|$)[^\n]*|^[ \t]*#[^\n]*|\s+/gm,
+            (_, kept) => kept ?? ' ',
+        )
         .trim();
+
+const isEngineFolder = (file) =>
+    ['mysql', 'postgres', 'sqlite'].includes(path.basename(path.dirname(file)));
+
+// Never listed under the old scheme, so they never ran anywhere.
+const NEVER_RAN = [
+    '0027_emulator-app.dbmig.js',
+    '0029_emulator_priv.sql',
+    '0037_cost.sql',
+];
 
 const mergeBase = git('merge-base', base, 'HEAD').trim();
 const root = git('rev-parse', '--show-toplevel').trim();
@@ -58,11 +72,20 @@ const changed = git(
 
 const problems = [];
 for (const [status, file] of changed) {
-    if (status === 'D') continue;
+    if (status === 'D') {
+        if (isEngineFolder(file) && !NEVER_RAN.includes(path.basename(file)))
+            problems.push(
+                `${file}: may already have run, so it can't be removed or renamed`,
+            );
+        continue;
+    }
     const contents = readFileSync(path.join(root, file), 'utf8');
     if (status === 'M') {
         const before = git('show', `${mergeBase}:${file}`);
-        if (sqlOf(before) !== sqlOf(contents))
+        const same = file.endsWith('.js')
+            ? before === contents
+            : sqlOf(before) === sqlOf(contents);
+        if (!same)
             problems.push(
                 `${file}: may already have run; put the change in a new file`,
             );
@@ -83,19 +106,26 @@ for (const [status, file] of changed) {
         }
 
     if (/^\s*-- allow: \S/m.test(contents)) continue;
-    if (
-        /\bDROP\s+(TABLE|COLUMN|DATABASE)\b|\bRENAME\b|\bTRUNCATE\b/i.test(
-            // A scratch table is the file's own.
-            sql.replace(/\bDROP\s+TEMPORARY\s+TABLE\b/gi, ''),
-        )
-    )
+    // `DROP <name>` in an ALTER TABLE drops a column too.
+    const drops =
+        /\bDROP\s+(?!(INDEX|KEY|PRIMARY|FOREIGN|CONSTRAINT|CHECK|DEFAULT|PROCEDURE|FUNCTION|TRIGGER|EVENT|TEMPORARY)\b)/i;
+    const renames = [
+        ...sql.matchAll(/\bCHANGE\s+(?:COLUMN\s+)?`?(\w+)`?\s+`?(\w+)/gi),
+    ].some(([, from, to]) => from.toLowerCase() !== to.toLowerCase());
+    if (renames || drops.test(sql) || /\b(RENAME|TRUNCATE)\b/i.test(sql))
         problems.push(
             `${file}: drops or renames something the running version may use`,
         );
     for (const [statement] of sql.matchAll(
         /\b(ALTER\s+TABLE|CREATE\s+(UNIQUE\s+|FULLTEXT\s+)?INDEX)\b[^;]*/gi,
     ))
-        if (!/\bALGORITHM\s*=\s*(INSTANT|INPLACE)\b/i.test(statement))
+        if (
+            !/\bALGORITHM\s*=\s*INSTANT\b/i.test(statement) &&
+            !(
+                /\bALGORITHM\s*=\s*INPLACE\b/i.test(statement) &&
+                /\bLOCK\s*=\s*NONE\b/i.test(statement)
+            )
+        )
             problems.push(
                 `${file}: needs ALGORITHM=INSTANT, or ALGORITHM=INPLACE, LOCK=NONE: ${statement.slice(0, 100)}`,
             );

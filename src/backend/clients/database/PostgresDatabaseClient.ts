@@ -28,7 +28,11 @@ import {
     type WriteResult,
 } from './DatabaseClient';
 import { assertBindableParams } from './bindableParams.js';
-import { readApplied, type MigrationSession } from './migrationRunner.js';
+import {
+    readApplied,
+    startStatements,
+    type MigrationSession,
+} from './migrationRunner.js';
 import { preparePostgresSql } from './preparePostgresSql.js';
 import { retryLockConflicts } from './retriableErrors.js';
 import { splitPostgresStatements } from './splitPostgresStatements.js';
@@ -196,8 +200,11 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
             throw err;
         }
         return {
-            query,
             applied: () => readApplied(query),
+            start: async (names) => {
+                for (const sql of startStatements(names)) await query(sql);
+                return new Set(names);
+            },
             apply: async (file, record) => {
                 const statements = splitPostgresStatements(
                     readFileSync(file.path, 'utf8'),

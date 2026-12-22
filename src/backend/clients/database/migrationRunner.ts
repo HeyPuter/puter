@@ -18,7 +18,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 import type { IConfig } from '../../types';
 
 /** One row per migration file that has run on this database. */
@@ -37,11 +37,12 @@ export interface MigrationFile {
     path: string;
 }
 
-/** One migration run on an engine, holding its lock until closed. */
+/** One migration run on an engine, alone on its database. */
 export interface MigrationSession {
-    query(sql: string): Promise<unknown>;
     /** Names already recorded, or null when nothing was ever recorded. */
     applied(): Promise<Set<string> | null>;
+    /** Creates the record holding these names, and returns what it holds. */
+    start(names: string[]): Promise<Set<string>>;
     /** Runs the file, then the statement recording it. */
     apply(file: MigrationFile, record: string): Promise<void>;
     close(): Promise<void>;
@@ -51,12 +52,13 @@ const byName = new Intl.Collator('en', { numeric: true }).compare;
 
 /**
  * The engine's files in one configured directory: everything in its `<engine>/`
- * subfolder, or else the files named `<engine>*` in the directory itself.
+ * subfolder, everything in the directory if that is its name, or else the files
+ * named `<engine>*` in it.
  */
 const filesIn = (dir: string, engine: string): MigrationFile[] => {
     const folder = join(dir, engine);
-    const hasFolder = existsSync(folder);
-    const from = hasFolder ? folder : dir;
+    const from = existsSync(folder) ? folder : dir;
+    const takesAll = basename(from) === engine;
     let names: string[];
     try {
         names = readdirSync(from);
@@ -67,7 +69,7 @@ const filesIn = (dir: string, engine: string): MigrationFile[] => {
     }
     return names
         .filter((name) => /\.(sql|js)$/.test(name))
-        .filter((name) => hasFolder || name.startsWith(engine))
+        .filter((name) => takesAll || name.startsWith(engine))
         .sort(byName)
         .map((name) => ({ name, path: join(from, name) }));
 };
@@ -126,6 +128,14 @@ export const isMissingTable = (err: unknown): boolean => {
     );
 };
 
+/** Creates the record, empty, and adds these names to it. */
+export const startStatements = (names: string[]): string[] => [
+    `CREATE TABLE IF NOT EXISTS ${MIGRATIONS_TABLE} (` +
+        'name VARCHAR(191) NOT NULL PRIMARY KEY, ' +
+        'applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    ...names.map(recordStatement),
+];
+
 const recordStatement = (name: string): string =>
     `INSERT INTO ${MIGRATIONS_TABLE} (name) VALUES ('${name.replaceAll("'", "''")}')`;
 
@@ -147,8 +157,8 @@ export const pendingOf = (
 ): MigrationFile[] => files.filter(({ name }) => !applied?.has(name));
 
 /**
- * Run what is missing. The caller's session holds the engine's lock, so what is
- * missing is read again here: another process may have just run it.
+ * Run what is missing. It is read again here, under the session's lock: another
+ * process may have just run it.
  *
  * `adopt` answers for a database with no record yet: the files its schema
  * already includes.
@@ -159,18 +169,8 @@ export const runMigrations = async (
     session: MigrationSession,
     adopt: () => Promise<string[]>,
 ): Promise<void> => {
-    let applied = await session.applied();
-    if (!applied) {
-        const adopted = await adopt();
-        await session.query(
-            `CREATE TABLE IF NOT EXISTS ${MIGRATIONS_TABLE} (` +
-                'name VARCHAR(191) NOT NULL PRIMARY KEY, ' +
-                'applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)',
-        );
-        for (const name of adopted) await session.query(recordStatement(name));
-        applied = new Set(adopted);
-    }
-
+    const applied =
+        (await session.applied()) ?? (await session.start(await adopt()));
     const pending = pendingOf(files, applied);
     if (pending.length === 0) return;
     console.log(`[${engine}] running ${pending.length} migration(s)`);
@@ -193,16 +193,21 @@ export const waitForMigrations = async (
     const deadline = Date.now() + timeoutMs;
     let announced = false;
     for (;;) {
-        const names = pendingOf(files, await read()).map(({ name }) => name);
-        if (names.length === 0) return;
+        const pending = pendingOf(files, await read());
+        if (pending.length === 0) return;
+        const names =
+            pending
+                .slice(0, 5)
+                .map(({ name }) => name)
+                .join(', ') + (pending.length > 5 ? ', …' : '');
         if (Date.now() >= deadline) {
             throw new Error(
-                `[${engine}] migrations still missing after ${timeoutMs} ms: ${names.join(', ')}`,
+                `[${engine}] migrations still missing after ${timeoutMs} ms: ${names}`,
             );
         }
         if (!announced) {
             console.log(
-                `[${engine}] waiting for ${names.length} migration(s): ${names.join(', ')}`,
+                `[${engine}] waiting for ${pending.length} migration(s): ${names}`,
             );
             announced = true;
         }

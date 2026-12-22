@@ -29,14 +29,24 @@ import {
     type BatchWriteOptions,
     type WriteResult,
 } from './DatabaseClient';
-import { legacySchemaVersion, legacyVersionOf } from './legacySqliteVersion.js';
+import {
+    isLegacyMigration,
+    legacySchemaVersion,
+    legacyVersionOf,
+} from './legacySqliteVersion.js';
 import {
     BUNDLED_MIGRATIONS,
     readApplied,
+    startStatements,
     type MigrationSession,
 } from './migrationRunner.js';
 
 const STATEMENT_CACHE_SIZE = 1000;
+const BUNDLED_SQLITE = join(BUNDLED_MIGRATIONS, 'sqlite');
+/** Better-sqlite3's default. */
+const BUSY_TIMEOUT_MS = 5_000;
+/** How long to wait for another process's migration. */
+const MIGRATION_LOCK_WAIT_MS = 60_000;
 
 type SqliteDatabase = InstanceType<typeof import('better-sqlite3')>;
 type SqliteStatement = import('better-sqlite3').Statement<unknown[]>;
@@ -177,22 +187,82 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
     // Migration system
     // ------------------------------------------------------------------
 
+    /**
+     * Each step is one write transaction that first checks another process
+     * didn't just do it, so an interrupted run leaves whole files only.
+     */
     #migrationSession(): MigrationSession {
-        const query = async (sql: string) => {
-            const statement = this.db.prepare(sql);
-            return (
-                statement.reader ? statement.all() : statement.run()
-            ) as Record<string, unknown>[];
+        const applied = () =>
+            readApplied(
+                async (sql) =>
+                    this.db.prepare(sql).all() as Record<string, unknown>[],
+            );
+        // Waits in small steps: SQLite's own wait would block the process.
+        const begin = async () => {
+            const deadline = Date.now() + MIGRATION_LOCK_WAIT_MS;
+            for (;;) {
+                this.db.pragma('busy_timeout = 0');
+                try {
+                    this.db.exec('BEGIN IMMEDIATE');
+                    return;
+                } catch (err) {
+                    if (
+                        (err as { code?: string }).code !== 'SQLITE_BUSY' ||
+                        Date.now() >= deadline
+                    )
+                        throw err;
+                } finally {
+                    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+                }
+                await new Promise((done) => setTimeout(done, 20));
+            }
+        };
+        const transaction = async <T>(step: () => Promise<T>): Promise<T> => {
+            await begin();
+            try {
+                const result = await step();
+                this.db.exec('COMMIT');
+                return result;
+            } catch (err) {
+                if (this.db.inTransaction) this.db.exec('ROLLBACK');
+                throw err;
+            }
         };
         return {
-            query,
-            applied: () => readApplied(query),
+            applied,
+            start: (names) =>
+                transaction(async () => {
+                    const existing = await applied();
+                    if (existing) return existing;
+                    for (const sql of startStatements(names)) this.db.exec(sql);
+                    return new Set(names);
+                }),
             apply: async (file, record) => {
                 const contents = readFileSync(file.path, 'utf8');
-                if (file.name.endsWith('.js'))
-                    await this.applyJsMigration(file.name, contents);
-                else this.applySqlMigration(file.name, contents);
-                await query(record);
+                // Has no effect inside a transaction, so it is set around it.
+                const foreignKeys = !/^\s*PRAGMA foreign_keys\s*=\s*OFF/im.test(
+                    contents,
+                );
+                if (!foreignKeys) this.db.pragma('foreign_keys = OFF');
+                try {
+                    await transaction(async () => {
+                        if ((await applied())?.has(file.name)) return;
+                        if (file.name.endsWith('.js'))
+                            await this.applyJsMigration(file.name, contents);
+                        else this.applySqlMigration(file.name, contents);
+                        this.db.exec(record);
+                        // Releases from before the record go by this count.
+                        if (
+                            dirname(file.path) === BUNDLED_SQLITE &&
+                            isLegacyMigration(file.name)
+                        )
+                            this.db.pragma(
+                                `user_version = ${legacyVersionOf(file.name)}`,
+                            );
+                    });
+                } finally {
+                    if (!foreignKeys) this.db.pragma('foreign_keys = ON');
+                }
             },
             close: async () => {},
         };
@@ -201,8 +271,9 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
     /** Databases from before the record counted schema versions instead. */
     protected override async adoptSchema(): Promise<string[]> {
         const version = legacySchemaVersion(this.db);
-        return readdirSync(join(BUNDLED_MIGRATIONS, 'sqlite')).filter(
-            (name) => legacyVersionOf(name) <= version,
+        return readdirSync(BUNDLED_SQLITE).filter(
+            (name) =>
+                isLegacyMigration(name) && legacyVersionOf(name) <= version,
         );
     }
 
@@ -210,7 +281,9 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
         const statements = contents.split(/;\s*\n/);
         for (let i = 0; i < statements.length; i++) {
             const stmt = statements[i].trim();
-            if (stmt === '') continue;
+            // The file already runs in a transaction; one brings its own.
+            const code = stmt.replace(/^\s*--.*$/gm, '').trim();
+            if (/^(BEGIN|COMMIT|)$/i.test(code)) continue;
             try {
                 this.db.exec(`${stmt};`);
             } catch (e) {

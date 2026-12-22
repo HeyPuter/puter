@@ -1848,6 +1848,8 @@ export class PuterServer {
         // to shut down.
         this.#server = httpServer;
         await this.#runHook('bottomUp', 'onServerStart', [this.clients]);
+        // Told to stop while migrations ran or were waited for.
+        if (this.#stopping) return;
 
         if (!noHttpServer) {
             // Await 'listening' (and full boot below) so callers can rely on
@@ -2015,6 +2017,7 @@ export class PuterServer {
     }
 
     #prepareShutdownHooks: Promise<void> | null = null;
+    #stopping = false;
 
     /**
      * Run every layer's `onServerPrepareShutdown` exactly once, whichever of
@@ -2030,6 +2033,7 @@ export class PuterServer {
     }
 
     async prepareShutdown(info: ServerDrainInfo = {}) {
+        this.#stopping = true;
         if (this.#server) {
             await this.#runDrainStartHooks(info);
             this.#server.close(async () => {
@@ -2049,6 +2053,7 @@ export class PuterServer {
     }
 
     async shutdown() {
+        this.#stopping = true;
         this.#removeProcessGuards?.();
         this.#removeProcessGuards = null;
         if (this.#server) {

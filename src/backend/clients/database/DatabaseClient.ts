@@ -30,6 +30,9 @@ import {
     type MigrationSession,
 } from './migrationRunner.js';
 
+/** How long a replica may fail before a start stops waiting for it. */
+const REPLICA_DOWN_MS = 30_000;
+
 export interface WriteResult {
     insertId: number | bigint;
     affectedRows: number;
@@ -247,22 +250,47 @@ export class AbstractDatabaseClient extends PuterClient {
         const files = findMigrations(this.engineName, this.config);
         if (files.length === 0) return;
 
-        if (mode === 'wait') {
-            await waitForMigrations(this.engineName, files, () =>
-                readApplied((sql) => this.read(sql)),
-            );
-            return;
+        if (mode === 'run') {
+            const applied = await readApplied((sql) => this.pread(sql));
+            if (pendingOf(files, applied).length > 0) {
+                const session = await openSession();
+                try {
+                    await runMigrations(this.engineName, files, session, () =>
+                        this.adoptSchema(),
+                    );
+                } finally {
+                    await session.close();
+                }
+            }
+            if (!this.hasReadReplica()) return;
         }
+        await waitForMigrations(this.engineName, files, () =>
+            this.#appliedOnReplica(),
+        );
+    }
 
-        const applied = await readApplied((sql) => this.pread(sql));
-        if (pendingOf(files, applied).length === 0) return;
-        const session = await openSession();
+    #replicaDownSince: number | null = null;
+
+    /**
+     * What this server's reads will see. A replica that stays unreachable is
+     * skipped, as `read()` does: a restart shouldn't depend on it.
+     */
+    async #appliedOnReplica(): Promise<Set<string> | null> {
         try {
-            await runMigrations(this.engineName, files, session, () =>
-                this.adoptSchema(),
+            const applied = await readApplied((sql) =>
+                this.replicaRead(sql, []),
             );
-        } finally {
-            await session.close();
+            this.#replicaDownSince = null;
+            return applied;
+        } catch (err) {
+            this.#replicaDownSince ??= Date.now();
+            if (Date.now() - this.#replicaDownSince < REPLICA_DOWN_MS)
+                return null;
+            console.warn(
+                `[${this.engineName}] replica unreachable, checking migrations on the primary`,
+                err,
+            );
+            return readApplied((sql) => this.pread(sql));
         }
     }
 

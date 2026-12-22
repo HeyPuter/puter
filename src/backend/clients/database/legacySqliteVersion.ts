@@ -20,10 +20,18 @@
 /**
  * SQLite databases used to count their schema in `PRAGMA user_version` rather
  * than record each migration. This reads that count once, when such a database
- * starts its record. Nothing here changes when a migration is added.
+ * starts its record, and the count is kept for the files it covered so an older
+ * release can still open the database. Nothing here changes when a migration is
+ * added.
  */
 
 type SqliteDatabase = InstanceType<typeof import('better-sqlite3')>;
+
+const LAST_LEGACY_MIGRATION = 108;
+
+/** Whether the count covered this bundled migration. */
+export const isLegacyMigration = (fileName: string): boolean =>
+    Number.parseInt(fileName, 10) <= LAST_LEGACY_MIGRATION;
 
 /** The version a database had once it had run this bundled migration. */
 export const legacyVersionOf = (fileName: string): number => {
