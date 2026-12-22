@@ -12,8 +12,11 @@
 //
 // Stateless: the `client_id` (which carries its registered redirect URIs) and
 // the short-lived `flow` (authorize→callback) and `code` (callback→token) blobs
-// are AES-GCM sealed with a worker secret, so nothing is persisted. PKCE (S256)
-// is enforced when the client provides a challenge.
+// are AES-GCM sealed with a worker secret. PKCE (S256) is enforced when the
+// client provides a challenge. A code is bound to the client_id and redirect_uri
+// it was issued for, and redeems once: redeemed codes are remembered until they
+// expire, in this isolate and, when an `OAUTH_CODES` KV namespace is bound, in
+// KV.
 //
 // Discovery: serves RFC 8414 (authorization-server) and RFC 9728
 // (protected-resource) metadata, plus RFC 7591 dynamic client registration.
@@ -88,6 +91,40 @@ async function unseal(blob) {
 async function sha256b64url(str) {
     const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
     return b64urlEncode(new Uint8Array(h));
+}
+
+// ---- single-use codes -------------------------------------------------------
+
+const redeemedCodes = new Map(); // code id -> expiry (ms)
+
+const codeStore = () => globalThis.OAUTH_CODES;
+
+// KV refuses an expiration TTL under 60 s.
+const KV_MIN_TTL_S = 60;
+
+/** Records `codeId` as redeemed; false when it already was. */
+async function redeemCode(codeId, expiresAt) {
+    const now = Date.now();
+    for (const [id, expiry] of redeemedCodes) {
+        if (expiry <= now) redeemedCodes.delete(id);
+    }
+    if (redeemedCodes.has(codeId)) return false;
+    redeemedCodes.set(codeId, expiresAt);
+
+    const kv = codeStore();
+    if (!kv) return true;
+    const key = `oauth-code:${codeId}`;
+    try {
+        if (await kv.get(key)) return false;
+        await kv.put(key, '1', {
+            expirationTtl: Math.max(KV_MIN_TTL_S, Math.ceil((expiresAt - now) / 1000)),
+        });
+    } catch (e) {
+        // A failed store leaves the code redeemable on retry.
+        redeemedCodes.delete(codeId);
+        throw e;
+    }
+    return true;
 }
 
 // ---- response helpers ------------------------------------------------------
@@ -227,9 +264,10 @@ async function authorize(event) {
     }
 
     // Answer these directly; an unmatched redirect_uri must never be redirected to.
+    const clientId = p.get('client_id') || '';
     let client;
     try {
-        client = await unseal(p.get('client_id') || '');
+        client = await unseal(clientId);
     } catch {
         return json(400, {
             error: 'invalid_request',
@@ -244,6 +282,7 @@ async function authorize(event) {
     }
 
     const flow = await seal({
+        clientIdHash: await sha256b64url(clientId),
         redirectUri,
         clientState,
         codeChallenge,
@@ -287,6 +326,9 @@ async function callback(event) {
     }
 
     const code = await seal({
+        id: crypto.randomUUID(),
+        clientIdHash: flow.clientIdHash,
+        redirectUri: flow.redirectUri,
         token,
         codeChallenge: flow.codeChallenge,
         codeChallengeMethod: flow.codeChallengeMethod,
@@ -323,6 +365,17 @@ async function token(event) {
     if (!payload || Date.now() - payload.ts > CODE_TTL_MS) {
         return json(400, { error: 'invalid_grant', error_description: 'authorization code expired' });
     }
+    if (
+        !payload.id ||
+        !payload.clientIdHash ||
+        (await sha256b64url(form.get('client_id') || '')) !== payload.clientIdHash ||
+        form.get('redirect_uri') !== payload.redirectUri
+    ) {
+        return json(400, {
+            error: 'invalid_grant',
+            error_description: 'authorization code was issued to another client_id or redirect_uri',
+        });
+    }
 
     // PKCE: enforce only if the client supplied a challenge at /authorize.
     if (payload.codeChallenge) {
@@ -332,6 +385,10 @@ async function token(event) {
         if (!ok) {
             return json(400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
         }
+    }
+
+    if (!(await redeemCode(payload.id, payload.ts + CODE_TTL_MS))) {
+        return json(400, { error: 'invalid_grant', error_description: 'authorization code already used' });
     }
 
     // The access token IS the Puter token — the bearer path consumes it as-is.

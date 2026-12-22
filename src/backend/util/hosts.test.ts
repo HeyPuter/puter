@@ -18,7 +18,19 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { getPuterHostedDomains, normalizeHost } from './hosts';
+import {
+    canonicalHostname,
+    getPuterHostedDomains,
+    normalizeHost,
+} from './hosts';
+
+describe('canonicalHostname', () => {
+    it('lowercases and strips trailing dots', () => {
+        expect(canonicalHostname('Console.Puter.com.')).toBe('console.puter.com');
+        expect(canonicalHostname('puter.com..')).toBe('puter.com');
+        expect(canonicalHostname('puter.com')).toBe('puter.com');
+    });
+});
 
 describe('normalizeHost', () => {
     it('trims, lowercases and drops a leading dot and the port', () => {

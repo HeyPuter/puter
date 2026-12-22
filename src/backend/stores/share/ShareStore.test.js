@@ -780,6 +780,47 @@ describe('ShareStore', () => {
             ).toEqual([invite.uid]);
         });
 
+        it('keeps an invite to an accent variant apart from the first', async () => {
+            const local = `inv-${uuidv4().slice(0, 8)}`;
+            const stored = `${local}@exámple.org`;
+            const typed = `${local}@example.org`;
+            const fsentryId = (await makeEntry(issuer)).id;
+            const { row: first } = await store.upsertPending({
+                issuerUserId: issuer.id,
+                recipientEmail: stored,
+                fsentryId,
+                mode: 'read',
+            });
+
+            // MySQL's collation matches the variant to the stored row; sqlite
+            // compares bytes, so fold the bound value the same way.
+            const db = server.clients.db;
+            const realRead = db.read.bind(db);
+            const pread = vi
+                .spyOn(db, 'pread')
+                .mockImplementation((q, p = []) =>
+                    realRead(
+                        q,
+                        p.map((v) => (v === typed ? stored : v)),
+                    ),
+                );
+            let second;
+            try {
+                second = await store.upsertPending({
+                    issuerUserId: issuer.id,
+                    recipientEmail: typed,
+                    fsentryId,
+                    mode: 'write',
+                });
+            } finally {
+                pread.mockRestore();
+            }
+
+            expect(second.created).toBe(true);
+            expect(second.row.uid).not.toBe(first.uid);
+            expect((await store.getByUid(first.uid)).mode).toBe('read');
+        });
+
         it('reaches ids past the first chunk', async () => {
             const entry = await makeEntry(issuer);
             await store.upsertActive({

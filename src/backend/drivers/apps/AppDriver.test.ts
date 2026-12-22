@@ -23,6 +23,7 @@ import { makeActor, SYSTEM_ACTOR, type Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import { extensionStore } from '../../extensions.js';
 import { PuterServer } from '../../server.js';
+import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import { setupTestServer } from '../../testUtil.js';
 import { decodeCursor } from '../../util/pagination.js';
 
@@ -180,6 +181,9 @@ describe('AppDriver.create', () => {
         ['the GUI host on another port/scheme', 'http://puter.localhost:4100/evil.html'],
         ['the API host', 'https://api.puter.localhost/evil.html'],
         ['the builtin sentinel host', 'https://builtins.namespaces.puter.com/emulator'],
+        ['the GUI host with a trailing dot', 'https://puter.localhost./evil.html'],
+        ['the API host with a trailing dot', 'https://API.puter.localhost./evil.html'],
+        ['the builtin sentinel host with a trailing dot', 'https://builtins.namespaces.puter.com./emulator'],
     ])('rejects an index_url on %s with 400', async (_label, index_url) => {
         const { actor } = await makeUser();
         await expect(
@@ -249,6 +253,7 @@ describe('AppDriver.create', () => {
             ['at its root', `https://${host}/`],
             ['on another path', `https://${host}/other.html?puter.api_origin=x`],
             ['over http', `http://${host}/`],
+            ['with a trailing dot', `https://${host}./`],
         ])('rejects an index_url on it %s with 400', async (_label, index_url) => {
             const { actor } = await makeUser();
             await expect(
@@ -405,6 +410,7 @@ describe('AppDriver.create', () => {
                 `https://${claimed.toUpperCase()}.PUTER.localhost/`,
             ],
             ['with a port', `http://${claimed}.puter.localhost:4100/app.html`],
+            ['with a trailing dot', `https://${claimed}.puter.localhost./`],
         ])(
             'rejects an index_url on it %s with 400',
             async (_label, index_url) => {
@@ -2859,6 +2865,38 @@ describe('AppDriver hosted-subdomain ownership check', () => {
                 },
             }),
         );
+        expect(created.uid).toEqual(expect.any(String));
+    });
+
+    it("rejects another user's worker origin and accepts the owner's", async () => {
+        const owner = await makeUser();
+        const intruder = await makeUser();
+        const name = uniqueName('worker');
+        await server.stores.subdomain.create({
+            userId: owner.userId,
+            subdomain: `${WORKER_SUBDOMAIN_PREFIX}${name}`,
+        });
+        const create = (actor: Actor, index_url: string) =>
+            withActor(actor, () =>
+                driver.create({
+                    object: { name: uniqueName('app'), title: 'x', index_url },
+                }),
+            );
+
+        for (const index_url of [
+            `https://${name}.puter.work/`,
+            `https://${name}.puter.work./`,
+        ]) {
+            await expect(create(intruder.actor, index_url)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'subdomain_not_owned',
+            });
+        }
+        await expect(
+            create(owner.actor, `https://nested.${name}.puter.work/`),
+        ).rejects.toMatchObject({ legacyCode: 'subdomain_not_owned' });
+
+        const created = await create(owner.actor, `https://${name}.puter.work/`);
         expect(created.uid).toEqual(expect.any(String));
     });
 

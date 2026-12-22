@@ -1021,8 +1021,11 @@ export class WebDAVController extends PuterController {
         // Overwriting takes write on what is there, as `/fs/write` does;
         // creating takes write on the parent.
         const existing = await this.stores.fsEntry.getEntryByPath(davPath);
-        if (existing) await this.#assertAccess(actor, existing.path, 'write');
-        else await this.#assertCreate(actor, davPath);
+        const assertWritable = () =>
+            existing
+                ? this.#assertAccess(actor, existing.path, 'write')
+                : this.#assertCreate(actor, davPath);
+        await assertWritable();
 
         const contentLength = Number(
             req.headers['content-length'] ??
@@ -1053,6 +1056,8 @@ export class WebDAVController extends PuterController {
                     createMissingParents: true,
                 },
                 fileContent: req,
+                // The body streams for as long as the client takes.
+                beforeCommit: assertWritable,
             });
         } catch (err) {
             // A file created since the check refuses a create-only write.
@@ -1213,6 +1218,12 @@ export class WebDAVController extends PuterController {
             if (!existing)
                 throw new HttpError(412, 'Lock token not found', {
                     legacyCode: 'conflict',
+                });
+            // The access check above was for `davPath`, so only that path's
+            // lock is refreshed.
+            if (existing.path !== davPath)
+                throw new HttpError(403, 'Lock token does not match this path', {
+                    legacyCode: 'forbidden',
                 });
             await refreshLock(r, headerToken, timeoutSeconds);
             res.status(200)

@@ -1291,8 +1291,8 @@ describe('FSController.completeWrite', () => {
             seen.push(data);
         };
         server.clients.event.on('thumbnail.created', listener as never);
+        const { res, captured } = makeRes();
         try {
-            const { res } = makeRes();
             await withActor(actor, () =>
                 controller.completeWrite(
                     makeReq<CompleteWriteRequest>({
@@ -1309,7 +1309,18 @@ describe('FSController.completeWrite', () => {
             server.clients.event.off('thumbnail.created', listener as never);
         }
         const stored = await server.stores.fsEntry.getEntryByPath(target);
-        expect(seen).toEqual([expect.objectContaining({ uuid: stored?.uuid })]);
+        const session = await server.stores.fsEntry.getPendingEntryBySessionId(
+            started.sessionId,
+        );
+        // Bound to the session completing the write, which the client isn't
+        // told about.
+        expect(seen).toEqual([
+            expect.objectContaining({
+                uuid: stored?.uuid,
+                sessionKey: session?.objectKey,
+            }),
+        ]);
+        expect(captured.body).not.toHaveProperty('thumbnailSessionKey');
     });
 
     it('404s an unknown upload id', async () => {

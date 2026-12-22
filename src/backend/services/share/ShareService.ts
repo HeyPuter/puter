@@ -21,6 +21,7 @@ import { contentType as contentTypeFromMime } from 'mime-types';
 import { posix as pathPosix } from 'node:path';
 import {
     isAccountContext,
+    isAppActor,
     isPlainUserActor,
     makeActor,
     userRelatedActor,
@@ -43,6 +44,7 @@ import {
     isStorableEmail,
 } from '../../util/email.js';
 import type { EventMap } from '../../clients/event/types';
+import type { AppStore } from '../../stores/app/AppStore.js';
 import type { FSEntry } from '../../stores/fs/FSEntry';
 import type { UserUserAuditFilter } from '../../stores/permission/PermissionStore';
 import {
@@ -524,6 +526,22 @@ export class ShareService extends PuterService {
                 new_email?: string;
             };
             return claimFor(user_id, new_email);
+        });
+
+        // An invite an app sent stands on the app's reach, which goes with it.
+        this.clients.event.on('app.uninstalled', async (_key, data) => {
+            if (!data?.userId || !data.appUid) return;
+            try {
+                await this.stores.share.deletePendingIssuedByApp(
+                    data.userId,
+                    data.appUid,
+                );
+            } catch (err) {
+                console.warn(
+                    '[ShareService] failed to drop invites of an uninstalled app',
+                    err,
+                );
+            }
         });
 
         this.clients.event.on('fs.write.file', (_key, data, meta) => {
@@ -1101,6 +1119,13 @@ export class ShareService extends PuterService {
         // this recipient already had reach here.
         const hadAccess =
             !!indexed || (await this.#hasGrantFrom(entry, holder.id, issuerId));
+        if (hadAccess && this.#appRemode(actor, indexed, mode) === 'unchanged') {
+            return {
+                ...this.#resolve(indexed!, entry, actor, holder),
+                holderId: holder.id,
+                isNew: false,
+            };
+        }
         // Not new reach, so not the share budget -- but still a write.
         const releaseQuota = hadAccess
             ? await this.#reserveRemodeQuota(issuerId)
@@ -2503,7 +2528,9 @@ export class ShareService extends PuterService {
         // been registered but never claimed: no holder, no grant, so
         // recipient-addressed revocation would never find it.
         if (!row.holder_user_id) {
-            const removed = await this.stores.share.deleteByUid(row.uid);
+            // A claim racing this has already named a holder, and the row
+            // stays to show the grant it writes.
+            const removed = await this.stores.share.deletePendingByUid(row.uid);
             if (!removed) return { revoked: 0 };
             this.#announceWithdrawn({
                 entry,
@@ -3018,7 +3045,15 @@ export class ShareService extends PuterService {
         );
         if (pending.length === 0) return [];
 
-        const holder = await this.stores.user.getById(holderUserId);
+        const [holder, issuingApps] = await Promise.all([
+            this.stores.user.getById(holderUserId),
+            // Every app that sent one of the invites, in one read.
+            this.stores.app.getByUids(
+                pending
+                    .map(issuedByApp)
+                    .filter((uid): uid is string => uid !== null),
+            ),
+        ]);
         if (!holder?.username) return [];
 
         const claimed: ResolvedShare[] = [];
@@ -3070,7 +3105,15 @@ export class ShareService extends PuterService {
                         issuerActor,
                         fsEntryPermission(entry.uuid, row.mode as string),
                     );
-                if (!stillAllowed) {
+                if (
+                    !stillAllowed ||
+                    !(await this.#issuingAppStillReaches(
+                        row,
+                        issuingApps,
+                        issuerActor,
+                        entry,
+                    ))
+                ) {
                     await this.stores.share.deleteByUid(row.uid);
                     continue;
                 }
@@ -3151,6 +3194,27 @@ export class ShareService extends PuterService {
     }
 
     /**
+     * An invite an app sent holds only while that app, acting for the issuer,
+     * still reaches the item at the invite's mode. True for one no app sent.
+     */
+    async #issuingAppStillReaches(
+        row: { data?: unknown; mode?: unknown },
+        apps: Awaited<ReturnType<AppStore['getByUids']>>,
+        issuerActor: Actor,
+        entry: FSEntry,
+    ): Promise<boolean> {
+        const appUid = issuedByApp(row);
+        if (!appUid) return true;
+        const app = apps.get(appUid);
+        if (typeof app?.id !== 'number') return false;
+        const appActor = makeActor({
+            user: issuerActor.user,
+            app: { uid: app.uid, id: app.id },
+        });
+        return this.#hasOwnReach(appActor, entry, row.mode as AclMode);
+    }
+
+    /**
      * Withdraw an invite before it is claimed. An owner may clear any issuer's
      * invite on their node; anyone else only the ones they sent, and an app
      * only the ones it sent itself.
@@ -3172,7 +3236,9 @@ export class ShareService extends PuterService {
         );
         let revoked = 0;
         for (const row of rows) {
-            if (await this.stores.share.deleteByUid(row.uid)) revoked += 1;
+            if (await this.stores.share.deletePendingByUid(row.uid)) {
+                revoked += 1;
+            }
         }
         if (revoked > 0) {
             this.#announceWithdrawn({
@@ -3329,6 +3395,29 @@ export class ShareService extends PuterService {
         const userActor = userRelatedActor(actor);
         const held = await this.#groupModesFrom(entry, team.uid, userActor);
         const hadAccess = held.length > 0;
+        const resolved = (
+            row: { uid: string; mode: string; created_at?: unknown },
+            isNew: boolean,
+        ): ResolvedShare => ({
+            ...this.#resolve(row, entry, actor, { username: null }),
+            holderTeam: {
+                uid: team.uid,
+                name: team.name ?? null,
+                handle: team.handle ?? null,
+            },
+            holderGroupId: team.id,
+            isNew,
+        });
+        if (hadAccess && this.#actingAppUid(actor)) {
+            const current = await this.stores.share.getActiveGroup({
+                holderGroupId: team.id,
+                fsentryId: entry.id,
+                issuerUserId: issuerId,
+            });
+            if (this.#appRemode(actor, current, mode) === 'unchanged') {
+                return resolved(current, false);
+            }
+        }
         const releaseQuota = hadAccess
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
@@ -3363,16 +3452,7 @@ export class ShareService extends PuterService {
                 },
                 soleMode(held),
             );
-            return {
-                ...this.#resolve(row, entry, actor, { username: null }),
-                holderTeam: {
-                    uid: team.uid,
-                    name: team.name ?? null,
-                    handle: team.handle ?? null,
-                },
-                holderGroupId: team.id,
-                isNew: !hadAccess,
-            };
+            return resolved(row, !hadAccess);
         } catch (err) {
             await releaseQuota?.();
             // Undo only reach this call created, as the user path does.
@@ -3553,6 +3633,14 @@ export class ShareService extends PuterService {
                 Number(row.fsentry_id) === entry.id &&
                 Number(row.issuer_user_id) === issuerId,
         );
+        if (already && this.#appRemode(actor, already, mode) === 'unchanged') {
+            return {
+                ...this.#resolve(already, entry, actor, { username: null }),
+                pending: true,
+                recipientEmail: email,
+                isNew: false,
+            };
+        }
         const releaseQuota = already
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
@@ -3799,6 +3887,26 @@ export class ShareService extends PuterService {
         };
     }
 
+    /**
+     * An app re-shares only over a share it issued, as it withdraws only those.
+     * Over anyone else's, asking for the mode already held changes nothing and
+     * any other mode is refused.
+     */
+    #appRemode(
+        actor: Actor,
+        row: { data?: unknown; mode?: unknown } | null | undefined,
+        mode: AclMode,
+    ): 'write' | 'unchanged' {
+        const actingApp = this.#actingAppUid(actor);
+        if (!actingApp || (row && issuedByApp(row) === actingApp)) {
+            return 'write';
+        }
+        if (row?.mode === mode) return 'unchanged';
+        throw new HttpError(403, "An app can't change a share it didn't create", {
+            legacyCode: 'forbidden',
+        });
+    }
+
     /** A plain user actor, for asking the permission layer about someone else. */
     #actorFor(user: { id: number; uuid?: string; username?: string }): Actor {
         return {
@@ -4021,7 +4129,11 @@ export class ShareService extends PuterService {
         return new Set(checks.filter((uuid): uuid is string => uuid !== null));
     }
 
-    /** Whether the acting credential itself reaches `entry` at `mode`. */
+    /**
+     * Whether the acting credential itself reaches `entry` at `mode`. For an
+     * app that is its AppData and what it was granted: a Public folder opens
+     * an item to everyone, and a share resting on that would outlive it.
+     */
     async #hasOwnReach(
         actor: Actor,
         entry: FSEntry,
@@ -4029,7 +4141,9 @@ export class ShareService extends PuterService {
     ): Promise<boolean> {
         if (isPlainUserActor(actor)) return true;
         const acl = this.services.acl;
-        return acl.check(actor, acl.fsDescriptor(entry.path), mode);
+        return acl.check(actor, acl.fsDescriptor(entry.path), mode, {
+            publicFolders: !isAppActor(actor),
+        });
     }
 
     /** Re-issuing an existing share: its own budget, not the share one. */

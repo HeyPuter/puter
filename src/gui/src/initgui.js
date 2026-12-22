@@ -2676,7 +2676,7 @@ window.initgui = async function (options) {
     // visit — never a temp user. So does a share link on the dashboard: a share
     // only ever reaches a real account, so a temporary one could never see what
     // it points at.
-    const is_app_landing_page = window.url_paths[0] === 'app' && !!window.url_paths[1];
+    const is_app_landing_page = window.url_paths[0]?.toLowerCase() === 'app' && !!window.url_paths[1];
     const is_share_link = !!window.is_dashboard_mode && window.url_query_params.has('shared');
     const needsSignIn =
         !window.is_auth() &&
@@ -3227,8 +3227,9 @@ function requestOpenerOrigin() {
 
         // Function to handle the message event
         const handleMessage = (event) => {
-            // Check if the message is the expected response
-            if (event.data.msg === 'originResponse') {
+            // Only the window that opened this popup answers for it.
+            if (event.source !== window.opener) return;
+            if (event.data?.msg === 'originResponse') {
                 // Clean up by removing the event listener
                 window.removeEventListener('message', handleMessage);
                 resolve(event.origin);

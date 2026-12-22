@@ -619,13 +619,15 @@ export class UIModule extends EventListener {
     #overlayTimer = null;
 
     // The picker popups we opened in `web` env, so their replies can be told
-    // apart from any other window that can reach us. `window.open()` names
-    // these windows, so a repeated picker reuses one entry.
+    // apart from any other window that can reach us.
     #pickerPopups = new Set();
 
     #trackPickerPopup (popup) {
         // Also shared with the SDK, whose token handler pins on the same set.
         puter.trackOpenedWindow_?.(popup);
+        for ( const open of this.#pickerPopups ) {
+            if ( open.closed ) this.#pickerPopups.delete(open);
+        }
         // Null when the browser blocked the popup.
         if ( popup ) this.#pickerPopups.add(popup);
     }
@@ -637,15 +639,21 @@ export class UIModule extends EventListener {
         'show-directory-picker': 'This website wants you to choose a folder from your Puter account.',
     };
 
-    /** Opens a picker's popup window, centered, at the pickers' size. */
-    #openPickerPopup (url, title) {
+    /**
+     * Opens a picker's popup window, centered, at the pickers' size. Each one
+     * gets its own window name, so `window.open()` never reuses a window
+     * another frame on the page opened under a known name.
+     */
+    #openPickerPopup (url) {
         const w = 700;
         const h = 400;
         const left = (screen.width / 2) - (w / 2);
         const top = (screen.height / 2) - (h / 2);
+        const nonce = globalThis.crypto?.randomUUID?.() ??
+            `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
         return window.open(
             url,
-            title,
+            `puter-picker-${nonce}`,
             `toolbar=no, location=no, directories=no, status=no, menubar=no, scrollbars=no, resizable=no, copyhistory=no, width=${w}, height=${h}, top=${top}, left=${left}`,
         );
     }
@@ -662,7 +670,7 @@ export class UIModule extends EventListener {
      * @param {'show-open-file-picker' | 'show-save-file-picker' | 'show-directory-picker'} opts.action
      * @param {number} opts.msgId
      * @param {string} opts.url - the popup's URL
-     * @param {string} opts.title - the popup's window name, and the frame's accessible name
+     * @param {string} opts.title - the frame's accessible name
      * @param {Record<string, string>} [opts.fragment] - the popup parameters the frame needs besides `msg_id`
      * @param {(win: Window | null, how?: { framed: boolean }) => (() => void) | void} [opts.onWindow]
      */
@@ -670,7 +678,7 @@ export class UIModule extends EventListener {
         if ( ! this.#canFrameForUser() ) {
             // window.open() returns synchronously and the popup cannot post
             // back until this function yields, so there is no race.
-            const popup = this.#openPickerPopup(url, title);
+            const popup = this.#openPickerPopup(url);
             onWindow?.(popup);
             this.#trackPickerPopup(popup);
             return;
@@ -684,7 +692,7 @@ export class UIModule extends EventListener {
                 this.#trackPickerPopup(popup);
             };
             if ( hasUserActivation() ) {
-                const popup = this.#openPickerPopup(url, title);
+                const popup = this.#openPickerPopup(url);
                 if ( popup ) {
                     launched(popup);
                     return;
@@ -695,7 +703,7 @@ export class UIModule extends EventListener {
                 consent = PuterDialog.show({
                     message: UIModule.#PICKER_CONSENT[action],
                     onContinue: () => {
-                        launched(this.#openPickerPopup(url, title));
+                        launched(this.#openPickerPopup(url));
                         consent?.remove();
                     },
                     onCancel: () => {

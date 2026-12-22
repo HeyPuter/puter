@@ -33,6 +33,15 @@ describe('bootsDashboard', () => {
         expect(boots('/app/editor')).toBe(true);
     });
 
+    it('boots the dashboard on every path the desktop would launch an app from', () => {
+        expect(boots('/APP/editor')).toBe(true);
+        expect(boots('/App/editor/')).toBe(true);
+        expect(boots('/app/editor/more')).toBe(true);
+        expect(boots('/app//editor')).toBe(true);
+        expect(boots('/app')).toBe(false);
+        expect(boots('/app/editor', { inIframe: true })).toBe(false);
+    });
+
     it('boots the desktop on action pages', () => {
         expect(boots('/action/sign-in')).toBe(false);
     });
@@ -66,6 +75,10 @@ describe('appLinkFile', () => {
     it('reads the file an app link names', () => {
         expect(file('/app/editor?file=0f8fad5b-d9cb-469f-a165-70867728950e')).toBe('0f8fad5b-d9cb-469f-a165-70867728950e');
         expect(file('/app/editor/?file=%2Falice%2Fnotes.txt')).toBe('/alice/notes.txt');
+    });
+
+    it('reads the file from an app link in any case', () => {
+        expect(file('/APP/editor?file=%2Falice%2Fnotes.txt')).toBe('/alice/notes.txt');
     });
 
     it('ignores other pages and an empty value', () => {

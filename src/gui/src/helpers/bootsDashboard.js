@@ -17,11 +17,19 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-const APP_LANDING = /^\/app\/[^/]+\/?$/;
+import { parse_url_paths } from './urlPaths.js';
+
+const APP_LANDING = /^\/app\/[^/]+\/?$/i;
+
+// Any path the desktop launches an app from (see UIDesktop).
+const isAppLaunchPath = (pathname) => {
+    const [first, second] = parse_url_paths(pathname);
+    return first?.toLowerCase() === 'app' && !!second;
+};
 
 /**
  * Whether a page load boots the dashboard instead of the desktop. The root
- * path and `/app/<name>` boot the dashboard unless the page is an iframe embed
+ * path and any `/app/<name>` path boot the dashboard unless the page is an iframe embed
  * or a popup, which the desktop still handles; `/dashboard` always does.
  *
  * @param {Object} location
@@ -32,8 +40,7 @@ const APP_LANDING = /^\/app\/[^/]+\/?$/;
  */
 export function bootsDashboard ({ pathname, inIframe, embeddedInPopup }) {
     if ( pathname === '/dashboard' || pathname === '/dashboard/' ) return true;
-    const isAppLanding = APP_LANDING.test(pathname);
-    if ( pathname !== '/' && !isAppLanding ) return false;
+    if ( pathname !== '/' && !isAppLaunchPath(pathname) ) return false;
     return !embeddedInPopup && !inIframe;
 }
 

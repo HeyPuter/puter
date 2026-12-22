@@ -717,6 +717,7 @@ export class WorkerDriver extends PuterDriver {
             await this.services.fs.mkdir(actor.user.id!, {
                 path: appDataRootPath(actor.user.username, boundApp.uid),
                 createMissingParents: true,
+                provisionsAppData: true,
             });
         }
 

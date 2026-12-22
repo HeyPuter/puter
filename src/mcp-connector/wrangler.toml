@@ -25,3 +25,9 @@ no_bundle = true
 # code blobs (AES-GCM). REQUIRED in production; set it as a secret, do NOT commit it:
 #   wrangler secret put OAUTH_SECRET
 # (Local `wrangler dev` falls back to an insecure default if unset.)
+
+# Optional KV namespace that remembers redeemed authorization codes across
+# isolates, so a code redeems once. Without it, each isolate remembers its own.
+# [[kv_namespaces]]
+# binding = "OAUTH_CODES"
+# id = "<namespace id>"

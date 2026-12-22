@@ -1296,12 +1296,20 @@ export type EventMap = {
         uid?: string;
         thumbnail?: string | null;
     };
-    /** `uuid` is the entry the thumbnail belongs to. */
-    'thumbnail.created': { url: string; uuid: string };
+    /**
+     * `uuid` is the entry the thumbnail belongs to. `sessionKey` is set when
+     * an upload session completes; a stored pointer is kept only with it, and
+     * only the one minted for that session.
+     */
+    'thumbnail.created': { url: string; uuid: string; sessionKey?: string };
     /** A thumbnail `uuid`'s entry stopped pointing at; `url` is as stored. */
     'thumbnail.discarded': { url: string; uuid: string };
+    /** Upload sessions that ended without completing; their thumbnails go. */
+    'thumbnail.upload.discarded': {
+        items: { uuid: string; sessionKey: string }[];
+    };
     'thumbnail.upload.prepare': {
-        items: { index: number; item_uid: string }[];
+        items: { index: number; item_uid: string; sessionKey: string }[];
         uploadUrl?: string;
         thumbnailUrl?: string;
     };
