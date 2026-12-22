@@ -881,6 +881,11 @@ interface IConfigOptional {
      * cannot execute the TypeScript sources.
      */
     import_ts_extensions?: boolean;
+    /**
+     * Extensions to skip at boot, for debugging: the folder name, or the file
+     * name without its extension.
+     */
+    disabledExtensions?: string[];
     /** Optional dev-time frontend watcher overrides. */
     devwatch: IDevWatcherConfig;
 

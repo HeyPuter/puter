@@ -1254,9 +1254,7 @@ export class PuterServer {
         if (needsAuth && !opts.allowUnconfirmed) {
             mwChain.push(requireVerifiedAccount());
             // Same opt-out: a member owing 2FA must still reach those routes.
-            mwChain.push(
-                requireTeam2fa(this.#teams),
-            );
+            mwChain.push(requireTeam2fa(this.#teams));
         }
 
         // block access tokens by default
@@ -1697,7 +1695,30 @@ export class PuterServer {
         return `${prefix}/${path}`.replace(/\/+/g, '/');
     }
 
+    /** The configured `disabledExtensions`; a malformed list fails the boot. */
+    #disabledExtensions(): Set<string> {
+        const names: unknown = this.#config.disabledExtensions ?? [];
+        if (
+            !Array.isArray(names) ||
+            names.some((name) => typeof name !== 'string')
+        ) {
+            throw new Error(
+                `[config] \`disabledExtensions\` must be an array of strings, got ${JSON.stringify(names)}`,
+            );
+        }
+        return new Set(names as string[]);
+    }
+
     async #importExtensions(extensionDirs: string[]) {
+        const disabled = this.#disabledExtensions();
+        const skipped = new Set<string>();
+        const skip = (name: string): boolean => {
+            if (!disabled.has(name)) return false;
+            console.log(`[extensions] skipping ${name}`);
+            skipped.add(name);
+            return true;
+        };
+
         for (const extDir of extensionDirs) {
             // `withFileTypes: true` gives us `Dirent` objects so we can
             // distinguish files from directories without extra stat calls
@@ -1731,7 +1752,10 @@ export class PuterServer {
                     } else {
                         shouldImport = /\.(js|mjs|cjs)$/.test(name);
                     }
-                    if (shouldImport) {
+                    if (
+                        shouldImport &&
+                        !skip(name.replace(/\.(ts|js|mjs|cjs)$/, ''))
+                    ) {
                         console.log(`Importing extension file ${entryPath}`);
                         await import(pathToFileURL(entryPath).href);
                     }
@@ -1767,11 +1791,23 @@ export class PuterServer {
                         }
                     }
                 }
-                if (!mainPath) continue;
+                if (!mainPath || skip(entry.name)) continue;
 
                 console.log(`Importing extension file ${mainPath}`);
                 await import(pathToFileURL(mainPath).href);
             }
+        }
+
+        for (const name of disabled) {
+            if (skipped.has(name)) continue;
+            console.warn(
+                `[extensions] \`disabledExtensions\` names "${name}", but no extension has that name`,
+            );
+        }
+        if (skipped.size > 0 && this.#config.env === 'prod') {
+            console.warn(
+                `[extensions] WARNING: running with \`env: "prod"\` and extensions disabled: ${[...skipped].join(', ')}. Any checks they add are off.`,
+            );
         }
     }
 

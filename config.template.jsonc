@@ -600,6 +600,9 @@
     "extensions": [
         "./extensions"
     ],
+    // Extensions to skip at boot, for debugging: the folder name, or the file
+    // name without its extension.
+    // "disabledExtensions": ["thumbnails"],
 
     // ── Metering ────────────────────────────────────────────────────────
     // When true, every account resolves to an unlimited policy: usage is still
