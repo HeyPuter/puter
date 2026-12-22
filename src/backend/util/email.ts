@@ -187,9 +187,25 @@ export function isWellFormedEmail(email: unknown): email is string {
     );
 }
 
-/** Storage gate: well formed and free of invisible characters. */
+/**
+ * Whether the domain has a character a mailer replaces with a plain one, so
+ * `x@gm\u00AAil.com` is delivered to `x@gmail.com`.
+ */
+function hasCompatibilityDomain(email: string): boolean {
+    const domain = email.slice(email.lastIndexOf('@') + 1);
+    return domain.normalize('NFKC') !== domain.normalize('NFC');
+}
+
+/**
+ * Storage gate: well formed, free of invisible characters, and with a domain
+ * that isn't another spelling of a plain one.
+ */
 export function isStorableEmail(email: unknown): boolean {
-    return isWellFormedEmail(email) && !INVISIBLE_CHAR.test(email);
+    return (
+        isWellFormedEmail(email) &&
+        !INVISIBLE_CHAR.test(email) &&
+        !hasCompatibilityDomain(email)
+    );
 }
 
 /** Strips `+` on any domain. For abuse decisions only, never for identity. */

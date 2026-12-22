@@ -243,6 +243,18 @@ describe('isStorableEmail', () => {
             expect(isStorableEmail(bad)).toBe(false);
     });
 
+    it('refuses a domain a mailer reads as a different spelling', () => {
+        for (const bad of [
+            'a@gm\u00AAil.com',
+            'a@yaho\u00BA.com',
+            'a@16\u00B3.com',
+            'a@\u1D4Dmail.com',
+        ])
+            expect(isStorableEmail(bad)).toBe(false);
+        for (const good of ['a@m\u00FCnchen.de', 'a@stra\u00DFe.de', '\u00AA@example.com'])
+            expect(isStorableEmail(good)).toBe(true);
+    });
+
     it('refuses invisible and format characters a mailer would drop', () => {
         for (const bad of [
             'a@mailinator.com\u00AD',
