@@ -1229,6 +1229,23 @@ describe('AuthController.handleSignup checks the attempt before the address', ()
         expect(reached).not.toContain('email.validate');
     });
 
+    it('looks for a temp username only once the attempt is let through', async () => {
+        const lookup = vi.spyOn(server.stores.user, 'getByUsername');
+        try {
+            const body = { is_temp: true, username: undefined };
+            const { refusal } = await signUp(
+                { 'puter.signup.policy': (e) => (e.oidcOnly = true) },
+                body,
+            );
+            expect(refusal).toMatchObject({ statusCode: 403 });
+            expect(lookup).not.toHaveBeenCalled();
+            await signUp({}, body);
+            expect(lookup).toHaveBeenCalled();
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
     it('spends no attempt on a malformed request', async () => {
         const { reached, refusal } = await signUp({}, { password: 'x' });
         expect(refusal).toMatchObject({ statusCode: 400 });
