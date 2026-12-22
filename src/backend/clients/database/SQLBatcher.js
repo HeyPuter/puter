@@ -18,6 +18,7 @@
  */
 
 import { metrics } from '@opentelemetry/api';
+import { withoutBoundValues } from '../../util/dbError.js';
 import {
     POOL_ACQUIRE_TIMEOUT,
     isNeverSentError,
@@ -335,6 +336,7 @@ export class SQLBatcher {
                 b.resolve([results[i], fields?.[i]]);
             }
         } catch (batchError) {
+            withoutBoundValues(batchError, query);
             if (wrapInTransaction) {
                 try {
                     await connection.rollback();
@@ -458,7 +460,7 @@ export class SQLBatcher {
                     value: await connection.query(b.sql, b.values ?? []),
                 };
             } catch (e) {
-                error = e;
+                error = withoutBoundValues(e, b.sql);
             } finally {
                 connection.release();
                 connection = undefined;

@@ -21,6 +21,7 @@ import { readFileSync } from 'node:fs';
 import { metrics } from '@opentelemetry/api';
 import { createPool, ExecuteValues, type Pool } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
+import { withoutBoundValues } from '../../util/dbError.js';
 import { Span } from '../../util/span.js';
 import { assertBindableParams } from './bindableParams.js';
 import {
@@ -399,6 +400,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                     entries.flatMap(({ values }) => values),
                 );
             } catch (err) {
+                withoutBoundValues(err, sql);
                 // The server stops at the failing statement with the
                 // transaction open; a connection we can't roll back never goes
                 // back to the pool.

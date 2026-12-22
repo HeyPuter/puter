@@ -873,6 +873,23 @@ describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
         expect(conn.destroy).not.toHaveBeenCalled();
     });
 
+    it('keeps bound values off the error of a failed batch', async () => {
+        const { client } = await start({
+            batchAnswer: () => {
+                throw Object.assign(new Error('Data too long'), {
+                    sql: "INSERT INTO `y` VALUES ('private')",
+                });
+            },
+        });
+        const error = await client
+            .batchWrite(
+                [{ statement: 'INSERT INTO `y` VALUES (?)', values: ['private'] }],
+                { singleRoundTrip: true },
+            )
+            .catch((e: unknown) => e);
+        expect((error as { sql: string }).sql).toContain('VALUES (?)');
+    });
+
     it('destroys the connection instead of pooling it when the rollback fails', async () => {
         const { client, pool } = await start({
             batchAnswer: () => {

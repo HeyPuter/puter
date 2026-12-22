@@ -546,6 +546,45 @@ describe('SQLBatcher', () => {
         });
     });
 
+    it('keeps bound values off the errors it logs and rejects with', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        // As mysql2 does: the statement on the error has its values filled in.
+        const conn = makeConnection((sql, values) => {
+            throw Object.assign(makeError('ER_DATA_TOO_LONG'), {
+                sql: values.reduce<string>(
+                    (text, value) => text.replace('?', `'${value}'`),
+                    sql,
+                ),
+            });
+        });
+        const { pool } = makePool(conn);
+        const batcher = new SQLBatcher(pool, { maxTimeInQueue: 5 });
+        try {
+            const lone = await batcher
+                .query('INSERT x VALUES (?)', ['private'])
+                .catch((e: unknown) => e);
+            expect(lone).toMatchObject({
+                code: 'ER_DATA_TOO_LONG',
+                sql: 'INSERT x VALUES (?)',
+            });
+
+            const pair = await Promise.allSettled([
+                batcher.query('INSERT y VALUES (?)', ['private']),
+                batcher.query('INSERT z VALUES (?)', ['private']),
+            ]);
+            expect(
+                pair.map((r) => r.status === 'rejected' && r.reason.sql),
+            ).toEqual(['INSERT y VALUES (?)', 'INSERT z VALUES (?)']);
+            const logged = warn.mock.calls.flat().map((arg) =>
+                typeof arg === 'object' ? JSON.stringify(arg) : String(arg),
+            );
+            expect(logged.join()).toContain('INSERT y');
+            expect(logged.join()).not.toContain('private');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it('retries transient fallback failures when readOnly', async () => {
         let fallbackAttempts = 0;
         const conn = makeConnection((sql) => {

@@ -106,3 +106,13 @@ export function isCharsetMismatch(err: unknown): boolean {
         return false;
     return String(sqlMessage ?? message ?? '').includes('COERCIBLE');
 }
+
+/**
+ * Mysql2 attaches the statement to its errors, and `query()` attaches it with
+ * the values filled in. Puts the placeholder form back, so logging the error
+ * logs no column values.
+ */
+export function withoutBoundValues<T>(err: T, statement: string): T {
+    if (err && typeof err === 'object' && 'sql' in err) err.sql = statement;
+    return err;
+}
