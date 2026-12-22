@@ -125,6 +125,7 @@ import {
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { syncSessionCookie } from './util/sessionAuth.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
+import { bootShowsDesktopUi, removeAnonymousMarkup } from './helpers/anonymousMarkup.js';
 import { urlLaunchApp } from './helpers/urlLaunchApp.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
@@ -1391,9 +1392,7 @@ function reveal_anonymous_markup(reveal) {
         document.documentElement.classList.remove('has-stored-session');
         return;
     }
-    document
-        .querySelectorAll('.hide-if-logged-in')
-        .forEach((el) => el.remove());
+    removeAnonymousMarkup();
 }
 
 /**
@@ -1644,6 +1643,17 @@ window.initgui = async function (options) {
     // federated sign-in hop that would navigate the popup away and lose the
     // action. See util/popupAuth.js.
     window.gui_action = action;
+
+    if (
+        bootShowsDesktopUi({
+            action,
+            params: window.url_query_params,
+            signedIn: window.is_auth(),
+            savedAccounts: window.logged_in_users.length,
+        })
+    ) {
+        removeAnonymousMarkup();
+    }
 
     if (window.embedded_in_frame && action === 'sign-in') closeAccountChecksOnEscape(window);
     // Closing the window answers the frame, after any code it already sent.
@@ -2351,9 +2361,8 @@ window.initgui = async function (options) {
             window.tell_popup_frame('unavailable');
             return;
         }
-        // The <head> gate hid the anonymous markup on the strength of a stored
-        // token that has just turned out to be dead. Put it back, so the alert
-        // below isn't sitting on an empty page.
+        // The stored token is dead, so stand the <head> gate down. The alert
+        // below removes the anonymous markup; the reload brings it back.
         reveal_anonymous_markup(true);
         try {
             // TODO: i18n
