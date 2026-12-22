@@ -1015,7 +1015,7 @@ describe('MeteringBufferStore', () => {
             // read, before the base from that read is laid.
             const seed = vi
                 .spyOn(redis, 'meterSeed')
-                .mockImplementation(async (...args: string[]) => {
+                .mockImplementationOnce(async (...args: string[]) => {
                     flushing = target.flushCycle();
                     await vi.waitFor(() =>
                         expect(settle.spy).toHaveBeenCalled(),
@@ -1039,6 +1039,54 @@ describe('MeteringBufferStore', () => {
                 settle.spy.mockRestore();
             }
             expect(await readTotal()).toBe(15);
+        });
+
+        for (const flush of [false, true]) {
+            it(`keeps a buffered increment once when seeding fails ${flush ? 'after' : 'before'} a flush`, async () => {
+                await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+                const redis = server.clients.redis as unknown as {
+                    meterSeed: (...args: string[]) => Promise<number>;
+                };
+                const seed = vi
+                    .spyOn(redis, 'meterSeed')
+                    .mockImplementationOnce(async () => {
+                        if (flush) await target.flushCycle();
+                        throw new Error('cache unavailable');
+                    });
+                try {
+                    const { res, exact } = await target.incr({
+                        key,
+                        pathAndAmountMap: { total: 5 },
+                    });
+                    expect(seed).toHaveBeenCalledOnce();
+                    expect(res).toEqual({ total: 15 });
+                    expect(exact).toBe(false);
+                    expect(await storedTotal(key)).toBe(flush ? 15 : 10);
+                    await target.flushCycle();
+                    expect(await storedTotal(key)).toBe(15);
+                    expect(await readTotal()).toBe(15);
+                } finally {
+                    seed.mockRestore();
+                }
+            });
+        }
+
+        it('answers a read from the store when its base cannot be cached', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            const redis = server.clients.redis as unknown as {
+                meterSeed: (...args: string[]) => Promise<number>;
+            };
+            const seed = vi
+                .spyOn(redis, 'meterSeed')
+                .mockRejectedValue(new Error('cache unavailable'));
+            try {
+                expect(await readTotal()).toBe(10);
+                const { res } = await target.get({ key: [key] });
+                expect(res).toEqual([{ total: 10 }]);
+                expect(seed).toHaveBeenCalledTimes(2);
+            } finally {
+                seed.mockRestore();
+            }
         });
 
         it('reads a written-through increment once the cache is back', async () => {
@@ -1070,6 +1118,50 @@ describe('MeteringBufferStore', () => {
                 );
             } finally {
                 get.mockRestore();
+            }
+        });
+
+        it('can bypass a cached base while retaining pending increments', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 10 } });
+            await target.incr({ key, pathAndAmountMap: { total: 2 } });
+            await kv.incr({ key, pathAndAmountMap: { total: 5 } });
+
+            expect(await readTotal()).toBe(12);
+            const { res } = await target.get({ key, bypassBase: true });
+            expect(res).toEqual({ total: 17 });
+        });
+
+        it('caches what an array read fetched for each counter', async () => {
+            const keys = [`${key}:a`, `${key}:b`];
+            await kv.incr({ key: keys[0]!, pathAndAmountMap: { total: 1 } });
+            await kv.incr({ key: keys[1]!, pathAndAmountMap: { total: 2 } });
+            const get = vi.spyOn(kv, 'get');
+            try {
+                await target.get({ key: keys });
+                const { res } = await target.get({ key: keys });
+                expect(res).toEqual([{ total: 1 }, { total: 2 }]);
+                expect(get).toHaveBeenCalledTimes(1);
+            } finally {
+                get.mockRestore();
+            }
+        });
+
+        it('reads the store again once a base cached by a read expires', async () => {
+            await kv.incr({ key, pathAndAmountMap: { total: 3 } });
+            expect(await readTotal()).toBe(3);
+            // Another deployment's write, which the cached base hides.
+            await kv.incr({ key, pathAndAmountMap: { total: 4 } });
+            expect(await readTotal()).toBe(3);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            const get = vi.spyOn(kv, 'get');
+            try {
+                vi.setSystemTime(Date.now() + BASE_TTL_MS + 1_000);
+                expect(await readTotal()).toBe(7);
+                expect(await readTotal()).toBe(7);
+                expect(get).toHaveBeenCalledTimes(1);
+            } finally {
+                get.mockRestore();
+                vi.useRealTimers();
             }
         });
 
@@ -1611,6 +1703,21 @@ describe('MeteringBufferStore', () => {
     });
 
     describe('getSummed / forgetSummed', () => {
+        it('rebuilds a sum from replicated usage and pending increments even with a cached base', async () => {
+            const shard = `${key}:a`;
+            await kv.incr({ key: shard, pathAndAmountMap: { total: 10 } });
+            await target.get({ key: shard });
+            await kv.incr({ key: shard, pathAndAmountMap: { total: 5 } });
+            await target.incr({ key: shard, pathAndAmountMap: { total: 2 } });
+
+            const summed = await target.getSummed({
+                keys: [shard],
+                cacheKey: key,
+                maxAgeMs: BASE_TTL_MS,
+            });
+            expect(summed).toEqual({ total: 17 });
+        });
+
         it('sums several counters into one value', async () => {
             const a = `${key}:a`;
             const b = `${key}:b`;

@@ -2429,6 +2429,23 @@ describe('MeteringService', () => {
             expect(result.appTotals).toEqual({});
         });
 
+        it('refreshes app totals from the store even with a cached app base', async () => {
+            const month = new Date().toISOString().slice(0, 7);
+            const key = `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:app:A:${month}`;
+            await server.stores.kv.incr({
+                key,
+                pathAndAmountMap: { total: 10 },
+            });
+            await server.stores.meteringBuffer.get({ key });
+            await server.stores.kv.incr({
+                key,
+                pathAndAmountMap: { total: 5 },
+            });
+
+            const result = await target.getActorCurrentMonthUsageDetails(actor);
+            expect(result.appTotals.A?.total).toBe(15);
+        });
+
         it('returns the recorded usage and app totals after increments', async () => {
             const userId = actor.user.uuid;
             const appA: Actor = resolveActor({

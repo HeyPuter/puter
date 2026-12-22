@@ -1641,6 +1641,7 @@ export class MeteringService extends PuterService {
 
         const { res: values } = await this.stores.meteringBuffer.get({
             key: monthKeys,
+            bypassBase: true,
         });
         const results: Record<string, AppTotals> = {};
         (values as (UsageByType | null)[]).forEach((value, i) => {
