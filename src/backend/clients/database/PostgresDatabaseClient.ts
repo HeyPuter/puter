@@ -53,7 +53,7 @@ export interface PostgresQueryable {
 }
 
 export interface PostgresPoolClient extends PostgresQueryable {
-    release(): void;
+    release(destroy?: boolean): void;
 }
 
 export interface PostgresPool extends PostgresQueryable {
