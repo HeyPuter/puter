@@ -180,6 +180,26 @@ import {
 } from './oidcLoginReturn.js';
 
 const FINGERPRINT_MAX_LENGTH = 128;
+
+/**
+ * The optional device signal (browser fingerprint hash) of a signup. Core only
+ * checks its shape and forwards it; policy built on it lives in extensions. An
+ * empty string means it wasn't collected.
+ */
+const signupFingerprint = (value: unknown): string | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'string')
+        throw new HttpError(400, 'fingerprint must be a string.', {
+            legacyCode: 'bad_request',
+        });
+    if (value.length > FINGERPRINT_MAX_LENGTH)
+        throw new HttpError(
+            400,
+            `fingerprint cannot be longer than ${FINGERPRINT_MAX_LENGTH} characters.`,
+            { legacyCode: 'bad_request' },
+        );
+    return value || null;
+};
 // One consent prompt covers a handful of scopes at most. The cap keeps a
 // crafted request from turning a single grant call into a bulk write.
 const MAX_PERMISSIONS_PER_REQUEST = 16;
@@ -1096,25 +1116,9 @@ if (window.opener) {
             return;
         }
 
-        // Optional device signal (browser fingerprint hash). Core only enforces
-        // shape and forwards the value verbatim — signup-abuse policy built on it
-        // lives in extensions. Checked before the reauth short-circuit so a
-        // malformed value is rejected on every /signup path.
-        if (body.fingerprint !== undefined && body.fingerprint !== null) {
-            if (typeof body.fingerprint !== 'string')
-                throw new HttpError(400, 'fingerprint must be a string.', {
-                    legacyCode: 'bad_request',
-                });
-            if (body.fingerprint.length > FINGERPRINT_MAX_LENGTH)
-                throw new HttpError(
-                    400,
-                    `fingerprint cannot be longer than ${FINGERPRINT_MAX_LENGTH} characters.`,
-                    { legacyCode: 'bad_request' },
-                );
-        }
-        // Empty strings are treated as absent — a signal that wasn't
-        // collected, not a malformed request.
-        const fingerprint: string | null = body.fingerprint || null;
+        // Checked before the reauth short-circuit so a malformed value is
+        // rejected on every /signup path.
+        const fingerprint = signupFingerprint(body.fingerprint);
 
         // Temp-user reauth short-circuit: when an existing temp user is
         // forced through the reauth flow, the GUI re-submits /signup with
@@ -3400,6 +3404,7 @@ if (window.opener) {
     })
     async handleSaveAccount(req: Request, res: Response): Promise<void> {
         const { username, email, password } = req.body ?? {};
+        const fingerprint = signupFingerprint(req.body?.fingerprint);
 
         const user = await this.stores.user.getById(req.actor!.user.id!, {
             force: true,
@@ -3474,6 +3479,14 @@ if (window.opener) {
             });
         }
 
+        // A permanent account answers to the same gate as a new signup.
+        const gate = await this.services.signup.checkSaveAccount(user, {
+            req,
+            data: req.body,
+            email,
+            fingerprint,
+        });
+
         // Promote: set username/email/password on the existing row
         const password_hash = await hashPassword(password);
         const email_confirm_code = generateEmailConfirmCode();
@@ -3509,6 +3522,7 @@ if (window.opener) {
                     email_confirm_token,
                     email_confirmed: 0,
                     requires_email_confirmation: 1,
+                    ...gate.columns,
                 },
             );
         } catch (e) {
@@ -3524,6 +3538,8 @@ if (window.opener) {
             }
             throw e;
         }
+
+        await this.stores.user.updateMetadata(user.id, gate.metadata);
 
         // Rename the user's FS home so `/<temp>/Desktop` etc.
         // become `/<new>/Desktop`. Without this cascade, any
@@ -3542,11 +3558,15 @@ if (window.opener) {
             username,
         });
 
-        await this.services.signup.sendConfirmationEmail(
-            { ...user, username, email },
-            'save-account',
-            { code: email_confirm_code },
-        );
+        // Otherwise sent once the card and phone are cleared.
+        const metadata = { ...user.metadata, ...gate.metadata };
+        if (!isEmailGateLast({ metadata })) {
+            await this.services.signup.sendConfirmationEmail(
+                { ...user, username, email, metadata },
+                'save-account',
+                { code: email_confirm_code },
+            );
+        }
 
         try {
             this.clients.event?.emit(
@@ -3574,6 +3594,11 @@ if (window.opener) {
                 email_confirmed: updatedUser!.email_confirmed,
                 requires_email_confirmation:
                     updatedUser!.requires_email_confirmation,
+                requires_phone_verification:
+                    updatedUser!.requires_phone_verification,
+                requires_card_verification:
+                    updatedUser!.requires_card_verification,
+                email_gate_last: isEmailGateLast(updatedUser),
                 is_temp: false,
             },
         });

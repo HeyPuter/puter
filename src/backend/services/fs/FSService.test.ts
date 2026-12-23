@@ -49,6 +49,7 @@ import { lagReadReplica, setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FSService } from './FSService.js';
+import type { SignedWriteResponse } from './types.js';
 import {
     BATCH_OBJECT_REQUEST_CONCURRENCY,
     SIZE_CHECK_DELAY_MS,
@@ -3229,7 +3230,7 @@ describe('FSService signed (direct-to-S3) writes', () => {
         await expirePendingSession(response.sessionId);
         const markFailed = vi.spyOn(
             server.stores.fsEntry,
-            'markPendingEntryFailed',
+            'markPendingEntriesFailed',
         );
 
         const error = await caught(() =>
@@ -3239,11 +3240,86 @@ describe('FSService signed (direct-to-S3) writes', () => {
         expect(error.statusCode).toBe(400);
         expect(error.legacyCode).toBe('session_required');
         expect(markFailed).toHaveBeenCalledWith(
-            response.sessionId,
+            [response.sessionId],
             'Upload session expired',
         );
         expect(await entryAt(user, '/Documents/expired.txt')).toBeNull();
         markFailed.mockRestore();
+    });
+
+    const objectSize = (response: SignedWriteResponse) =>
+        server.stores.s3Object.headObjectSize(
+            response.bucket,
+            response.objectKey,
+            response.bucketRegion,
+        );
+
+    it('deletes the uploaded object when the session has expired', async () => {
+        const [single, first, second] = await Promise.all(
+            ['one', 'two', 'three'].map((name) =>
+                start(`${user.home}/Documents/expired-${name}.txt`),
+            ),
+        );
+        for (const response of [single!, first!, second!]) {
+            await fetch(response.url!, { method: 'PUT', body: '12345' });
+            await expect(objectSize(response)).resolves.toBe(5);
+            await expirePendingSession(response.sessionId);
+        }
+
+        await caught(() =>
+            fs.completeUrlWrite(user.userId, { uploadId: single!.sessionId }),
+        );
+        await expect(objectSize(single!)).rejects.toBeTruthy();
+
+        await caught(() =>
+            fs.batchCompleteUrlWrite(user.userId, [
+                { uploadId: first!.sessionId },
+                { uploadId: second!.sessionId },
+            ]),
+        );
+        await expect(objectSize(first!)).rejects.toBeTruthy();
+        await expect(objectSize(second!)).rejects.toBeTruthy();
+    });
+
+    it('still finds a session that expired a while ago', async () => {
+        const response = await start(`${user.home}/Documents/late.txt`);
+        await fetch(response.url!, { method: 'PUT', body: '12345' });
+        const now = vi
+            .spyOn(Date, 'now')
+            .mockReturnValue(response.expiresAt + 30 * 60 * 1000);
+        let error!: HttpError;
+        try {
+            error = await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: response.sessionId,
+                }),
+            );
+        } finally {
+            now.mockRestore();
+        }
+        expect(error.legacyCode).toBe('session_required');
+        await expect(objectSize(response)).rejects.toBeTruthy();
+    });
+
+    it('answers an expired session the same when its object cannot be deleted', async () => {
+        const response = await start(`${user.home}/Documents/expired-stuck.txt`);
+        await expirePendingSession(response.sessionId);
+        const deleteObject = vi
+            .spyOn(server.stores.s3Object, 'deleteObject')
+            .mockRejectedValueOnce(new Error('storage down'));
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const error = await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: response.sessionId,
+                }),
+            );
+            expect(error.legacyCode).toBe('session_required');
+            expect(deleteObject).toHaveBeenCalledTimes(1);
+        } finally {
+            logged.mockRestore();
+            deleteObject.mockRestore();
+        }
     });
 
     it('requires parts to complete a multipart session and marks it failed', async () => {
@@ -3799,7 +3875,7 @@ describe('FSService multipart part signing', () => {
         await expirePendingSession(response.sessionId);
         const markFailed = vi.spyOn(
             server.stores.fsEntry,
-            'markPendingEntryFailed',
+            'markPendingEntriesFailed',
         );
 
         let error!: HttpError;
@@ -3818,7 +3894,7 @@ describe('FSService multipart part signing', () => {
             { uuid: response.objectKey, sessionKey: response.objectKey },
         ]);
         expect(markFailed).toHaveBeenCalledWith(
-            response.sessionId,
+            [response.sessionId],
             'Upload session expired',
         );
         markFailed.mockRestore();
@@ -8546,6 +8622,68 @@ describe('FSService AppData root guard', () => {
             fs.remove(owner.userId, { entry: root, recursive: true }),
         );
         expect(await entryAt(owner, `/AppData/${appUid}`)).toBeNull();
+    });
+
+    it('moves an entry for an app only with write on the folder it leaves', async () => {
+        const app = (await server.stores.app.create(
+            {
+                name: `move-${uuidv4()}`,
+                title: 'Move test',
+                index_url: 'https://move.test/',
+            },
+            { ownerUserId: owner.userId },
+        )) as { id: number; uid: string };
+        const grantee = makeActor({
+            user: owner.actor.user,
+            app: { uid: app.uid, id: app.id },
+        });
+        const appRoot = await fs.mkdir(owner.userId, {
+            path: `${owner.home}/AppData/${app.uid}`,
+            createMissingParents: true,
+        });
+        const documents = (await entryAt(owner, '/Documents'))!;
+        const trash = (await entryAt(owner, '/Trash'))!;
+        const [kept, trashed, removed] = await Promise.all(
+            ['kept', 'trashed', 'removed'].map((name) =>
+                writeFile(owner, `${owner.home}/Documents/${name}.txt`, 'x'),
+            ),
+        );
+        for (const file of [kept!, trashed!, removed!]) {
+            await server.services.permission.grantUserAppPermission(
+                owner.actor,
+                app.uid,
+                `fs:${file.uuid}:write`,
+            );
+        }
+        const moveOut = () =>
+            as(grantee, () =>
+                fs.move(owner.userId, {
+                    source: kept!,
+                    destinationParent: appRoot,
+                }),
+            );
+
+        const error = await caught(moveOut);
+        expect(error.statusCode).toBe(403);
+        expect(error.legacyCode).toBe('forbidden');
+
+        // Trashing and deleting an entry it was granted are both a delete.
+        const inTrash = await as(grantee, () =>
+            fs.move(owner.userId, {
+                source: trashed!,
+                destinationParent: trash,
+            }),
+        );
+        expect(inTrash.path.startsWith(`${trash.path}/`)).toBe(true);
+        await as(grantee, () => fs.remove(owner.userId, { entry: removed! }));
+        expect(await entryAt(owner, '/Documents/removed.txt')).toBeNull();
+
+        await server.services.permission.grantUserAppPermission(
+            owner.actor,
+            app.uid,
+            `fs:${documents.uuid}:write`,
+        );
+        expect((await moveOut()).path).toBe(`${appRoot.path}/kept.txt`);
     });
 
     it('leaves the account free to trash, restore and rename a root', async () => {

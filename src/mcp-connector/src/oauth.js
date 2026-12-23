@@ -27,6 +27,8 @@ const FLOW_TTL_MS = 10 * 60 * 1000; // authorize -> callback
 // consent dialog shows it, and the callback only completes a flow that still
 // carries the true one.
 const FORWARDS_TO_PARAM = 'forwards_to';
+// The longest destination AuthMe's dialog shows.
+const MAX_DESTINATION_LENGTH = 255;
 const CODE_TTL_MS = 5 * 60 * 1000; // callback  -> token
 
 const guiOrigin = () => globalThis.puter_gui_origin || DEFAULT_GUI_ORIGIN;
@@ -217,6 +219,7 @@ function parseRedirectUri(value) {
         const url = new URL(value);
         if (!url.host) return null;
         if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) return null;
+        if (destinationOf(value).length > MAX_DESTINATION_LENGTH) return null;
         return isDeploymentHost(url) ? null : url;
     } catch {
         return null;
@@ -408,7 +411,7 @@ async function register(event) {
     if (!Array.isArray(redirectUris) || redirectUris.length === 0 || !redirectUris.every(parseRedirectUri)) {
         return json(400, {
             error: 'invalid_redirect_uri',
-            error_description: 'redirect_uris must be absolute URLs without a fragment, not on this deployment\'s hosts; http is only allowed for loopback',
+            error_description: 'redirect_uris must be absolute URLs without a fragment, with a host of at most 255 characters, not on this deployment\'s hosts; http is only allowed for loopback',
         });
     }
     return json(201, {

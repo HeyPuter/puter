@@ -248,6 +248,8 @@ describe('mcp oauth bridge', () => {
         const accepted = await registerClient([
             'http://localhost:8123/callback',
             'cursor://anysphere.cursor-mcp/oauth/callback',
+            // The longest destination the consent dialog shows.
+            `client://${'a'.repeat(255 - 'client://'.length)}/callback`,
         ]);
         expect(accepted.status).toBe(201);
 
@@ -260,6 +262,7 @@ describe('mcp oauth bridge', () => {
             // No host for the consent dialog to name.
             ['client:/callback'],
             ['client:callback'],
+            [`client://${'a'.repeat(256 - 'client://'.length)}/callback`],
         ]) {
             const { status, body } = await registerClient(redirectUris);
             expect(status).toBe(400);

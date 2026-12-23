@@ -3199,18 +3199,7 @@ export class FSService extends PuterService {
             );
         }
         if (session.expiresAt < Date.now()) {
-            this.#discardSessionThumbnails([session]);
-            try {
-                await this.stores.fsEntry.markPendingEntryFailed(
-                    session.sessionId,
-                    'Upload session expired',
-                );
-            } finally {
-                await this.#releaseSessionUploadReservations([session]);
-            }
-            throw new HttpError(400, 'Upload session expired', {
-                legacyCode: 'session_required',
-            });
+            await this.#refuseExpiredSessions([session]);
         }
         if (session.uploadMode !== 'multipart') {
             throw new HttpError(400, 'Upload session is not multipart', {
@@ -3679,18 +3668,7 @@ export class FSService extends PuterService {
         }
         assertSessionCompletable(session);
         if (session.expiresAt < Date.now()) {
-            this.#discardSessionThumbnails([session]);
-            try {
-                await this.stores.fsEntry.markPendingEntryFailed(
-                    session.sessionId,
-                    'Upload session expired',
-                );
-            } finally {
-                await this.#releaseSessionUploadReservations([session]);
-            }
-            throw new HttpError(400, 'Upload session expired', {
-                legacyCode: 'session_required',
-            });
+            await this.#refuseExpiredSessions([session]);
         }
 
         const createInput = this.#parseSessionMetadata(session);
@@ -3860,18 +3838,7 @@ export class FSService extends PuterService {
         }
 
         if (expiredSessions.length > 0) {
-            this.#discardSessionThumbnails(expiredSessions);
-            try {
-                await this.stores.fsEntry.markPendingEntriesFailed(
-                    expiredSessions.map((session) => session.sessionId),
-                    'Upload session expired',
-                );
-            } finally {
-                await this.#releaseSessionUploadReservations(expiredSessions);
-            }
-            throw new HttpError(400, 'Upload session expired', {
-                legacyCode: 'session_required',
-            });
+            await this.#refuseExpiredSessions(expiredSessions);
         }
 
         const uploadedSizes = new Map<string, number | null>();
@@ -4080,6 +4047,67 @@ export class FSService extends PuterService {
         return response;
     }
 
+    /** Drops whatever a session that will never complete has uploaded. */
+    async #discardSessionUpload(session: PendingUploadSession): Promise<void> {
+        const { bucket, bucketRegion } = session;
+        if (!bucket || !bucketRegion) return;
+        if (session.uploadMode === 'multipart' && session.multipartUploadId) {
+            await this.stores.s3Object.abortMutipartUpload(
+                session.multipartUploadId,
+                bucketRegion,
+                bucket,
+                session.objectKey,
+            );
+        } else if (
+            session.objectKey !== session.overwriteTargetUid &&
+            !(await this.stores.fsEntry.getEntryByUuidFromPrimary(
+                session.objectKey,
+            ))
+        ) {
+            // Never the live key, unless the session predates staging.
+            await this.stores.s3Object.deleteObject(
+                bucket,
+                session.objectKey,
+                bucketRegion,
+            );
+        }
+    }
+
+    /**
+     * Marks expired sessions failed, drops their uploads and reservations, and
+     * refuses the request. A failed cleanup is logged: the answer is the same.
+     */
+    async #refuseExpiredSessions(
+        sessions: PendingUploadSession[],
+    ): Promise<never> {
+        try {
+            // Leaves out a session a concurrent completion got to first.
+            const marked = await this.#failSessions(
+                sessions,
+                'Upload session expired',
+            );
+            await runWithConcurrencyLimit(
+                sessions.filter(({ sessionId }) => marked.has(sessionId)),
+                BATCH_OBJECT_REQUEST_CONCURRENCY,
+                async (session) => {
+                    try {
+                        await this.#discardSessionUpload(session);
+                    } catch (error) {
+                        console.error(
+                            '[fs] expired upload left in storage',
+                            error,
+                        );
+                    }
+                },
+            );
+        } finally {
+            await this.#releaseSessionUploadReservations(sessions);
+        }
+        throw new HttpError(400, 'Upload session expired', {
+            legacyCode: 'session_required',
+        });
+    }
+
     async abortUrlWrite(userId: number, uploadId: string): Promise<void> {
         assertUploadId(uploadId);
         const session =
@@ -4097,33 +4125,7 @@ export class FSService extends PuterService {
         if (session.status === 'completed') return;
 
         try {
-            const bucket = session.bucket;
-            const bucketRegion = session.bucketRegion;
-            if (bucket && bucketRegion) {
-                if (
-                    session.uploadMode === 'multipart' &&
-                    session.multipartUploadId
-                ) {
-                    await this.stores.s3Object.abortMutipartUpload(
-                        session.multipartUploadId,
-                        bucketRegion,
-                        bucket,
-                        session.objectKey,
-                    );
-                } else if (
-                    session.objectKey !== session.overwriteTargetUid &&
-                    !(await this.stores.fsEntry.getEntryByUuidFromPrimary(
-                        session.objectKey,
-                    ))
-                ) {
-                    // Never the live key, unless the session predates staging.
-                    await this.stores.s3Object.deleteObject(
-                        bucket,
-                        session.objectKey,
-                        bucketRegion,
-                    );
-                }
-            }
+            await this.#discardSessionUpload(session);
         } finally {
             try {
                 // A completion landing since the read keeps its thumbnail.
@@ -5329,6 +5331,35 @@ export class FSService extends PuterService {
     }
 
     /**
+     * An app moves its user's entry by `write` on the folder it leaves, not on
+     * the entry alone. Trashing is exempt: it is a delete, which an app may do
+     * to an entry it was granted.
+     */
+    async #assertAppCanMoveOut(
+        source: FSEntry,
+        destinationParent: FSEntry,
+        userId: number,
+    ): Promise<void> {
+        // Another user's entry went by the parent in `#assertCanRestructure`.
+        if (source.userId !== userId) return;
+        const actor = Context.get('actor') as Actor | undefined;
+        if (!actor?.effectiveApp || isOwnersTrash(source, destinationParent)) {
+            return;
+        }
+        const allowed = await this.services.acl.check(
+            actor,
+            this.services.acl.fsDescriptor(pathPosix.dirname(source.path)),
+            'write',
+        );
+        if (allowed) return;
+        throw new HttpError(
+            403,
+            'Moving an item requires write access to the folder it is in',
+            { legacyCode: 'forbidden' },
+        );
+    }
+
+    /**
      * Remove an entry. For directories, descendants are walked and removed
      * (both DB rows and S3 objects). Emits `fs.remove.node` once per removed
      * entry, after its row is deleted, so listeners can clean up side state,
@@ -6026,11 +6057,14 @@ export class FSService extends PuterService {
         }
     }
 
-    /** Marks the sessions failed and discards the thumbnails of those it marked. */
+    /**
+     * Marks the sessions failed and discards the thumbnails of those it marked.
+     * Returns their ids; completed sessions are left alone.
+     */
     async #failSessions(
         sessions: PendingUploadSession[],
         reason: string,
-    ): Promise<void> {
+    ): Promise<Set<string>> {
         const marked = await this.stores.fsEntry.markPendingEntriesFailed(
             sessions.map((session) => session.sessionId),
             reason,
@@ -6038,6 +6072,7 @@ export class FSService extends PuterService {
         this.#discardSessionThumbnails(
             sessions.filter((session) => marked.has(session.sessionId)),
         );
+        return marked;
     }
 
     /**
@@ -6158,6 +6193,7 @@ export class FSService extends PuterService {
         // ACL plus the fs:write class already cover that.
         await this.#assertCrossAppDeleteAllowed(source, 'move');
         await this.#assertCanRestructure(source, userId);
+        await this.#assertAppCanMoveOut(source, destinationParent, userId);
         // Write inside a shared folder reorganizes it, it does not empty it.
         if (
             source.userId !== userId &&

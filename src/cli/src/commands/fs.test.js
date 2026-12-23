@@ -326,6 +326,28 @@ describe('fs cp across the boundary', () => {
     expect(chunks.join('')).toBe('hello');
   });
 
+  it('copies a directory, reporting names that would land outside it', async () => {
+    const { client } = makeClient({
+      entries: { '~/site': dir('~/site') },
+      deep: {
+        '~/site': [
+          entry('~/site/ok.txt', { size: 5 }),
+          entry('~/site/../../escaped.txt', { size: 5 }),
+        ],
+      },
+    });
+    state.client = client;
+    const base = path.dirname(tempFile('placeholder', ''));
+    const destination = path.join(base, 'a', 'b', 'dest');
+
+    await expect(fsCp('puter:/site', destination, { recursive: true })).rejects.toThrow();
+
+    expect(fs.readFileSync(path.join(destination, 'ok.txt'), 'utf8')).toBe('hello');
+    const written = fs.readdirSync(base, { recursive: true }).map(String);
+    expect(written.filter((name) => name.endsWith('escaped.txt'))).toEqual([]);
+    expect(err.concat(out).join('\n')).toContain('cannot be saved inside');
+  });
+
   it('reads stdin into a remote file', async () => {
     const { client, calls } = makeClient({ entries: {} });
     state.client = client;

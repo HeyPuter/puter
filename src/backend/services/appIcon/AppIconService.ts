@@ -25,6 +25,7 @@ import { awaitLater } from '../../util/concurrency.js';
 import {
     APP_ICONS_SUBDOMAIN,
     ensureSystemSite,
+    removeSystemFiles,
 } from '../../util/systemSite.js';
 import { UNLIMITED_STORAGE_ALLOWANCE } from '../fs/FSService.js';
 import type { puterServices } from '../index';
@@ -56,6 +57,8 @@ const SIZED_ICON_FILENAME = (uid: string, size: number) => `${uid}-${size}.png`;
  * 3. Once the original is persisted, the app's `icon` column is rewritten from the
  *    data URL to the canonical endpoint URL so later reads don't re-ship the
  *    base64 payload.
+ * 4. When the app is deleted, on its own or with its owner's account, its PNGs are
+ *    removed.
  */
 export class AppIconService extends PuterService {
     declare protected services: LayerInstances<typeof puterServices>;
@@ -108,8 +111,13 @@ export class AppIconService extends PuterService {
             async (_key: string, data: unknown) => {
                 const d = data as Record<string, unknown> | undefined;
                 if (!d?.app_uid) return;
-                if (d.action === 'icon-migrated' || d.action === 'deleted')
+                if (d.action === 'icon-migrated') return;
+                if (d.action === 'deleted') {
+                    // The app it was merged into may still show its icon.
+                    if (d.merged_into) return;
+                    await this.#removeIcons([String(d.app_uid)]);
                     return;
+                }
                 // Emitters that carry the written row save the read.
                 const carried = (d.app as Record<string, unknown> | undefined)
                     ?.icon;
@@ -129,6 +137,11 @@ export class AppIconService extends PuterService {
                 }
             },
         );
+
+        // An account's apps go with it, without `app.changed`.
+        this.clients.event.on('user.delete', async (_key, data) => {
+            if (data?.appUids?.length) await this.#removeIcons(data.appUids);
+        });
     }
 
     // Let in-flight icon runs finish while the layers they write through are up,
@@ -317,6 +330,28 @@ export class AppIconService extends PuterService {
                 {},
             );
         }
+    }
+
+    /** Remove the original and sized icons of deleted apps. */
+    async #removeIcons(uids: string[]): Promise<void> {
+        const appUids = uids.map((uid) =>
+            uid.startsWith('app-') ? uid : `app-${uid}`,
+        );
+        // A run under way would write its files back after the removal.
+        await Promise.all(
+            appUids.map((uid) => {
+                const run = this.#inFlight.get(uid);
+                if (run) run.next = undefined;
+                return run?.done;
+            }),
+        );
+        const paths = appUids.flatMap((uid) =>
+            [
+                ORIGINAL_ICON_FILENAME(uid),
+                ...APP_ICON_SIZES.map((size) => SIZED_ICON_FILENAME(uid, size)),
+            ].map((filename) => `${APP_ICONS_PATH_PREFIX}/${filename}`),
+        );
+        await removeSystemFiles(this.stores.fsEntry, this.services.fs, paths);
     }
 
     async #writeIcon(filename: string, buffer: Buffer): Promise<void> {

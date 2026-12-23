@@ -22,11 +22,48 @@ import type { FSEntry } from '../stores/fs/FSEntry.js';
 import type { FSEntryStore } from '../stores/fs/FSEntryStore.js';
 import type { SubdomainStore } from '../stores/subdomain/SubdomainStore.js';
 import type { UserStore } from '../stores/user/UserStore.js';
+import type { FSService } from '../services/fs/FSService.js';
+import { runWithConcurrencyLimit } from './concurrency.js';
 import { isUniqueViolation } from './dbError.js';
 
 // The system sites, reserved from user registration.
 export const APP_ICONS_SUBDOMAIN = 'puter-app-icons';
 export const PROFILES_SUBDOMAIN = 'puter-profiles';
+
+const REMOVE_CONCURRENCY = 8;
+
+/**
+ * Remove a system site's files, skipping `paths` that don't exist. Tries every
+ * one, then throws if any could not be removed.
+ */
+export async function removeSystemFiles(
+    fsEntry: FSEntryStore,
+    fs: FSService,
+    paths: string[],
+): Promise<void> {
+    // From the primary: a file written a moment ago has to be found too.
+    const entries = await fsEntry.getEntriesByPathsForUser(0, paths, {
+        crossNamespace: true,
+        primary: true,
+        lineage: false,
+    });
+    let failure: unknown = null;
+    await runWithConcurrencyLimit(
+        entries.filter((entry) => entry !== null && !entry.isDir),
+        REMOVE_CONCURRENCY,
+        async (entry) => {
+            try {
+                await fs.remove(entry!.userId, {
+                    entry: entry!,
+                    systemInitiated: true,
+                });
+            } catch (e) {
+                failure ??= e;
+            }
+        },
+    );
+    if (failure) throw failure;
+}
 
 /**
  * Ensure `dirPath` and every directory above it exist and belong to the system

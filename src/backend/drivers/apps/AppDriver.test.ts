@@ -2343,13 +2343,25 @@ describe('AppDriver alias-group index_url merge', () => {
             appOwner: sourceApp.id,
         });
 
+        const emit = vi.spyOn(server.clients.event, 'emit');
         const updated = await withActor(actor, () =>
             driver.update({
                 uid: created.uid,
                 object: { index_url: `https://${aliasHostC}/` },
             }),
         );
+        const emitted = emit.mock.calls.slice();
+        emit.mockRestore();
         expect(updated.uid).toBe(stubUid);
+        expect(emitted).toContainEqual([
+            'app.changed',
+            expect.objectContaining({
+                app_uid: created.uid,
+                action: 'deleted',
+                merged_into: stubUid,
+            }),
+            {},
+        ]);
 
         // The source row is gone; its subdomain row survives under the joined
         // app rather than cascading away with the source.

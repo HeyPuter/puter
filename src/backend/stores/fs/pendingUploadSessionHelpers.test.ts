@@ -29,7 +29,8 @@ import {
     normalizePendingUploadSession,
     PENDING_UPLOAD_SESSION_PARTITIONS,
     toPendingUploadSession,
-    toPendingUploadSessionExpiresAtSeconds,
+    PENDING_UPLOAD_SESSION_RETENTION_SECONDS,
+    toPendingUploadSessionRecordExpirySeconds,
     toPendingUploadSessionKey,
     toPendingUploadSessionPartition,
     withPendingUploadSessionStatus,
@@ -127,15 +128,17 @@ describe('groupByPendingUploadSessionPartition', () => {
     });
 });
 
-describe('toPendingUploadSessionExpiresAtSeconds', () => {
-    it('rounds milliseconds up to whole seconds', () => {
-        expect(toPendingUploadSessionExpiresAtSeconds(1500)).toBe(2);
-        expect(toPendingUploadSessionExpiresAtSeconds(2000)).toBe(2);
+describe('toPendingUploadSessionRecordExpirySeconds', () => {
+    it('keeps the record past the session, in whole seconds', () => {
+        const kept = PENDING_UPLOAD_SESSION_RETENTION_SECONDS;
+        expect(toPendingUploadSessionRecordExpirySeconds(1500)).toBe(2 + kept);
+        expect(toPendingUploadSessionRecordExpirySeconds(2000)).toBe(2 + kept);
     });
 
-    it('never returns a non-positive expiry', () => {
-        expect(toPendingUploadSessionExpiresAtSeconds(0)).toBe(1);
-        expect(toPendingUploadSessionExpiresAtSeconds(-5000)).toBe(1);
+    it('counts a non-positive expiry as the first second', () => {
+        const kept = PENDING_UPLOAD_SESSION_RETENTION_SECONDS;
+        expect(toPendingUploadSessionRecordExpirySeconds(0)).toBe(1 + kept);
+        expect(toPendingUploadSessionRecordExpirySeconds(-5000)).toBe(1 + kept);
     });
 });
 

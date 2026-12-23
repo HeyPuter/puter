@@ -85,6 +85,9 @@ docker compose version >/dev/null 2>&1 \
 mkdir -p "$PUTER_DIR"
 cd "$PUTER_DIR"
 mkdir -p puter/config puter/data puter/tls
+# Closes everything below to other users of this host. The containers mount
+# directories inside it, so they never pass through it.
+chmod 700 puter
 # Pre-create per-service data dirs and make them writable by any UID.
 # Several upstream images run as non-root inside the container (rustfs
 # uses UID 10001; dynamo is pinned to 1000 in compose), and rustfs's
@@ -136,6 +139,9 @@ if [ "$write_config" = "1" ]; then
     JWT_SECRET_V2=$(openssl rand -hex 64)
     URL_SIGNATURE_SECRET=$(openssl rand -hex 64)
 
+    # Restricted before the secrets are written.
+    touch .env
+    chmod 600 .env
     cat > .env <<EOF
 HTTP_PORT=$PUTER_PORT
 # HTTPS_PORT=443     # uncomment after enabling TLS in caddy/Caddyfile
@@ -223,6 +229,10 @@ EOF
     "trust_proxy": $PUTER_TRUST_PROXY
 }
 EOF
+    # The puter container reads this as UID 1000, which need not be the user
+    # running this script; the 0700 on ./puter is what keeps others out.
+    chmod 755 puter/config
+    chmod 644 puter/config/config.json
 fi
 
 # `https` only works if something in front is actually terminating it. The

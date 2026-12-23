@@ -65,7 +65,7 @@ import {
     normalizePendingUploadSession,
     PendingUploadSessionStatus,
     toPendingUploadSession,
-    toPendingUploadSessionExpiresAtSeconds,
+    toPendingUploadSessionRecordExpirySeconds,
     toPendingUploadSessionKey,
     withPendingUploadSessionStatus,
 } from './pendingUploadSessionHelpers.js';
@@ -644,7 +644,7 @@ export class FSEntryStore extends PuterStore {
                                 ),
                                 value: session,
                                 expireAt:
-                                    toPendingUploadSessionExpiresAtSeconds(
+                                    toPendingUploadSessionRecordExpirySeconds(
                                         session.expiresAt,
                                     ),
                             })),
@@ -2891,19 +2891,6 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
-    /** False when the session is missing or already completed. */
-    async markPendingEntryFailed(
-        sessionId: string,
-        reason: string,
-    ): Promise<boolean> {
-        const marked = await this.#markPendingSessionsWithStatus(
-            [sessionId],
-            'failed',
-            reason,
-        );
-        return marked.has(sessionId);
-    }
-
     /** The ids it marked; missing and completed sessions are left out. */
     async markPendingEntriesFailed(
         sessionIds: string[],
@@ -2963,10 +2950,10 @@ export class FSEntryStore extends PuterStore {
         );
 
         const now = Date.now();
-        // An expired session reads as missing; leave it to the sweep.
+        // One whose record is due to go reads as missing; leave it to that.
         const live = entries.filter(
             ({ session }) =>
-                toPendingUploadSessionExpiresAtSeconds(session.expiresAt) >
+                toPendingUploadSessionRecordExpirySeconds(session.expiresAt) >
                 now / 1000,
         );
         await this.#writePendingUploadSessions(

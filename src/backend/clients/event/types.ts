@@ -222,6 +222,8 @@ export type EventMap = {
         action: string;
         app?: unknown;
         old_app?: unknown;
+        /** On `deleted`, the uid of the app that took this one over. */
+        merged_into?: string;
     };
     'app.new-icon': { app_uid: string; data_url: string };
     'app.opened': { app_uid: string; user_id: number; ts: number };

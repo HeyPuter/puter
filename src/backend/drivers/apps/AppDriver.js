@@ -568,13 +568,13 @@ export class AppDriver extends PuterDriver {
     // event handlers) key off `app_uid`; the full `app` / `old_app`
     // payload lets cache invalidators compute exact origins.
 
-    #emitAppChanged({ app, old_app, action }) {
+    #emitAppChanged({ app, old_app, action, merged_into }) {
         const app_uid = app?.uid ?? old_app?.uid;
         if (!app_uid) return;
         try {
             this.clients.event.emit(
                 'app.changed',
-                { app_uid, app, old_app, action },
+                { app_uid, app, old_app, action, merged_into },
                 {},
             );
         } catch {
@@ -1347,6 +1347,7 @@ export class AppDriver extends PuterDriver {
                     app: null,
                     old_app: sourceApp,
                     action: 'deleted',
+                    merged_into: appToJoin.uid,
                 });
             }
         }

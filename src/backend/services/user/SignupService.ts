@@ -25,6 +25,10 @@ import type {
     EventMetadata,
 } from '../../clients/event/types.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import {
+    hasVerifiedCard,
+    hasVerifiedPhone,
+} from '../../core/http/middleware/gates.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import {
     fitsUserEmail,
@@ -111,6 +115,8 @@ export type SignupGateOutcome =
           code: string | null;
           requestCode?: string;
       };
+
+type SignupAllowed = Extract<SignupGateOutcome, { verdict: 'allowed' }>;
 
 type SignupRefusal = Extract<
     SignupGateOutcome,
@@ -466,6 +472,56 @@ export class SignupService extends PuterService {
         };
     }
 
+    /** `runSignupGate`, throwing the 4xx a refused signup answers with. */
+    async #passSignupGate(input: SignupGateInput): Promise<SignupAllowed> {
+        const gate = await this.runSignupGate(input);
+        if (gate.verdict === 'bonus_code_invalid') {
+            throw bonusCodeInvalidError();
+        }
+        if (gate.verdict !== 'allowed') throw signupRefusedError(gate);
+        return gate;
+    }
+
+    /**
+     * The signup gate for a temp account about to become permanent. Throws the
+     * 4xx a refused signup answers with; otherwise returns what to store with
+     * the promotion. What the account already owes or has verified stands: the
+     * gate only adds requirements, and only lowers its reputation.
+     */
+    async checkSaveAccount(
+        user: UserRow,
+        input: Pick<SignupGateInput, 'req' | 'data' | 'email' | 'fingerprint'>,
+    ): Promise<{
+        columns: Partial<UserRow>;
+        metadata: Record<string, unknown>;
+    }> {
+        const gate = await this.#passSignupGate({
+            ...input,
+            isTemp: false,
+            bonusCode: null,
+        });
+        const needsPhone =
+            gate.requiresPhoneVerification && !hasVerifiedPhone(user);
+        const needsCard =
+            gate.requiresCardVerification && !hasVerifiedCard(user);
+        return {
+            columns: {
+                ...(needsPhone ? { requires_phone_verification: true } : {}),
+                ...(needsCard ? { requires_card_verification: true } : {}),
+                ...(gate.reputation != null &&
+                gate.reputation < (user.reputation ?? 100)
+                    ? { reputation: gate.reputation }
+                    : {}),
+            },
+            metadata: {
+                ...(gate.emailGateLast && (needsPhone || needsCard)
+                    ? { emailGateLast: true }
+                    : {}),
+                ...(gate.emailStream ? { emailStream: gate.emailStream } : {}),
+            },
+        };
+    }
+
     /**
      * A form or temp signup. Returns the account to sign in; throws the 4xx a
      * refused signup answers with.
@@ -533,7 +589,7 @@ export class SignupService extends PuterService {
         const clientIp = requestIp(req);
         const proxyIpChain = req.headers['x-forwarded-for'];
 
-        const gate = await this.runSignupGate({
+        const gate = await this.#passSignupGate({
             req,
             data: body,
             email: body.email,
@@ -541,10 +597,6 @@ export class SignupService extends PuterService {
             fingerprint,
             bonusCode,
         });
-        if (gate.verdict === 'bonus_code_invalid') {
-            throw bonusCodeInvalidError();
-        }
-        if (gate.verdict !== 'allowed') throw signupRefusedError(gate);
 
         const userUuid = uuidv4();
         const emailConfirmCode = generateEmailConfirmCode();

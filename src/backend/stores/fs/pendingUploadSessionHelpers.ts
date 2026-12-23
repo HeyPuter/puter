@@ -55,10 +55,20 @@ export function groupByPendingUploadSessionPartition<T>(
     return [...groups];
 }
 
-export function toPendingUploadSessionExpiresAtSeconds(
+/**
+ * How long a session's record outlives the session, so a late completion or
+ * abort still finds the upload it has to clean up.
+ */
+export const PENDING_UPLOAD_SESSION_RETENTION_SECONDS = 60 * 60;
+
+/** When the record of a session expiring at `expiresAtMs` goes. */
+export function toPendingUploadSessionRecordExpirySeconds(
     expiresAtMs: number,
 ): number {
-    return Math.max(1, Math.ceil(expiresAtMs / 1000));
+    return (
+        Math.max(1, Math.ceil(expiresAtMs / 1000)) +
+        PENDING_UPLOAD_SESSION_RETENTION_SECONDS
+    );
 }
 
 export function toPendingUploadSession(

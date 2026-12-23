@@ -25,6 +25,7 @@ import {
     authmeReturnUrl,
     confirmationSatisfied,
     forwardedDestination,
+    hidesDestination,
     fullTokenAllowed,
     isDeliverableRedirect,
     isDeploymentRedirect,
@@ -237,6 +238,31 @@ describe('forwardedDestination', () => {
         expect(read(relay(`&forwards_to=${'a'.repeat(256)}`))).toBe(null);
         expect(read('javascript:alert(1)//?forwards_to=client.example')).toBe(null);
         expect(read('not a url')).toBe(null);
+    });
+});
+
+describe('hidesDestination', () => {
+    const RELAYS = ['https://mcp.puter.com'];
+    const relay = (query) => `https://mcp.puter.com/oauth/callback?flow=x${query}`;
+    const hides = (url) => hidesDestination(url, RELAYS);
+
+    it('is true when a configured relay names something the dialog cannot show', () => {
+        expect(hides(relay(`&forwards_to=${'a'.repeat(256)}`))).toBe(true);
+        expect(hides(relay('&forwards_to=client.example%20(trusted)'))).toBe(true);
+    });
+
+    it('is false for a destination the dialog shows, or none', () => {
+        expect(hides(relay(`&forwards_to=${'a'.repeat(255)}`))).toBe(false);
+        expect(hides(relay('&forwards_to=mcp.puter.com'))).toBe(false);
+        expect(hides(relay('&forwards_to='))).toBe(false);
+        expect(hides(relay(''))).toBe(false);
+    });
+
+    it('is false for any origin that is not a configured relay', () => {
+        const long = `forwards_to=${'a'.repeat(256)}`;
+        expect(hides(`https://other.example/cb?${long}`)).toBe(false);
+        expect(hidesDestination(relay(`&${long}`), undefined)).toBe(false);
+        expect(hides('not a url')).toBe(false);
     });
 });
 
