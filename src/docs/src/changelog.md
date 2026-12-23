@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 22, 2026
+
+- Fixed the TypeScript type of streaming [`puter.ai.chat()`](/AI/chat/) responses so you can pass them to `new ReadableStream(response)`.
+
 ## December 21, 2026
 
 - Changed [`puter.fs.share()`](/FS/share/) from an app so it rejects with `forbidden` when it asks for a new level on a share or invite the app didn't create. An invite an app sent that nobody has claimed yet is dropped when the user removes the app.
