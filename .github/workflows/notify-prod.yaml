@@ -12,10 +12,16 @@ jobs:
     runs-on: ubuntu-latest
     environment: heyputer-dispatch
     steps:
-      - name: Trigger heyputer build
+      - name: Notify heyputer
+        env:
+          TOKEN: ${{ secrets.HEYPUTER_DISPATCH_TOKEN }}
+          # Whoever merged the pull request.
+          PUSHED_BY: ${{ github.actor }}
         run: |
-          curl -X POST \
-            -H "Authorization: token ${{ secrets.HEYPUTER_DISPATCH_TOKEN }}" \
+          jq -nc --arg by "$PUSHED_BY" \
+            '{event_type: "puter-main-updated", client_payload: {puter_ref: "main", pushed_by: $by}}' |
+          curl -fsS -X POST \
+            -H "Authorization: token $TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             https://api.github.com/repos/HeyPuter/heyputer/dispatches \
-            -d '{"event_type":"puter-main-updated","client_payload":{"puter_ref":"main"}}'
+            -d @-
