@@ -127,6 +127,10 @@ if [ -f .env ] && [ -f puter/config/config.json ] && [ "$PUTER_FORCE" != "1" ]; 
     write_config=0
 fi
 
+# Restricted before any secrets are written, and on a rerun that keeps them.
+touch .env
+chmod 600 .env
+
 if [ "$write_config" = "1" ]; then
     log "generating secrets"
     MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)
@@ -139,9 +143,6 @@ if [ "$write_config" = "1" ]; then
     JWT_SECRET_V2=$(openssl rand -hex 64)
     URL_SIGNATURE_SECRET=$(openssl rand -hex 64)
 
-    # Restricted before the secrets are written.
-    touch .env
-    chmod 600 .env
     cat > .env <<EOF
 HTTP_PORT=$PUTER_PORT
 # HTTPS_PORT=443     # uncomment after enabling TLS in caddy/Caddyfile

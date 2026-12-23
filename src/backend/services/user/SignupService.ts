@@ -504,6 +504,14 @@ export class SignupService extends PuterService {
             gate.requiresPhoneVerification && !hasVerifiedPhone(user);
         const needsCard =
             gate.requiresCardVerification && !hasVerifiedCard(user);
+        const emailGateLast =
+            gate.emailGateLast &&
+            Boolean(
+                needsPhone ||
+                needsCard ||
+                user.requires_phone_verification ||
+                user.requires_card_verification,
+            );
         return {
             columns: {
                 ...(needsPhone ? { requires_phone_verification: true } : {}),
@@ -514,8 +522,9 @@ export class SignupService extends PuterService {
                     : {}),
             },
             metadata: {
-                ...(gate.emailGateLast && (needsPhone || needsCard)
-                    ? { emailGateLast: true }
+                // Cleared too: a save that failed may have left it set.
+                ...(emailGateLast !== isEmailGateLast(user)
+                    ? { emailGateLast }
                     : {}),
                 ...(gate.emailStream ? { emailStream: gate.emailStream } : {}),
             },

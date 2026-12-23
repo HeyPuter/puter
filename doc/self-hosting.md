@@ -149,6 +149,7 @@ cat > puter/config/config.json <<EOF
     "trust_proxy": 1
 }
 EOF
+chmod 755 puter/config && chmod 644 puter/config/config.json
 ```
 
 `config.json` itself has to stay readable by UID 1000, the user the puter container runs as. The `chmod 700 puter` closes it to other users on the host.

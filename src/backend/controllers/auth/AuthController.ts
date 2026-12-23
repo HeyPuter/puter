@@ -3508,6 +3508,9 @@ if (window.opener) {
             });
         }
 
+        // Before the promotion, so a failure leaves an account that can retry.
+        await this.stores.user.updateMetadata(user.id, gate.metadata);
+
         try {
             await this.stores.user.takeEmail(
                 email,
@@ -3538,8 +3541,6 @@ if (window.opener) {
             }
             throw e;
         }
-
-        await this.stores.user.updateMetadata(user.id, gate.metadata);
 
         // Rename the user's FS home so `/<temp>/Desktop` etc.
         // become `/<new>/Desktop`. Without this cascade, any

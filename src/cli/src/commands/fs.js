@@ -497,14 +497,15 @@ async function downloadRemote(ctx, sourceArg, destArg, concurrency) {
     if (skipped > 0) ui.info(`Skipping ${skipped} file(s) that already exist.`);
   }
 
+  const attempted = planned.length + failures.length;
   if (opts.dryRun) {
     for (const file of planned) ui.out(`${file.remote} → ${file.target}`);
     ui.info(`Dry run — ${planned.length} file(s) would be copied.`);
-    reportFailures(failures, files.length, 'copy');
+    reportFailures(failures, attempted, 'copy');
     return;
   }
   if (planned.length === 0) {
-    reportFailures(failures, files.length, 'copy');
+    reportFailures(failures, attempted, 'copy');
     return;
   }
 
@@ -522,7 +523,7 @@ async function downloadRemote(ctx, sourceArg, destArg, concurrency) {
   });
   spinner.stop(`Copied ${copied} of ${planned.length} file(s).`);
 
-  reportFailures(failures, files.length, 'copy');
+  reportFailures(failures, attempted, 'copy');
 }
 
 async function copyWithinDrive(ctx, sourceArg, destArg) {

@@ -3301,6 +3301,29 @@ describe('FSService signed (direct-to-S3) writes', () => {
         await expect(objectSize(response)).rejects.toBeTruthy();
     });
 
+    it('leaves the object and reservation of a session another completion got to', async () => {
+        const response = await start(`${user.home}/Documents/expired-won.txt`);
+        await expirePendingSession(response.sessionId);
+        const markFailed = vi
+            .spyOn(server.stores.fsEntry, 'markPendingEntriesFailed')
+            .mockResolvedValueOnce(new Set());
+        const deleteObject = vi.spyOn(server.stores.s3Object, 'deleteObject');
+        const release = vi.spyOn(server.stores.uploadReservation, 'release');
+        try {
+            await caught(() =>
+                fs.completeUrlWrite(user.userId, {
+                    uploadId: response.sessionId,
+                }),
+            );
+            expect(deleteObject).not.toHaveBeenCalled();
+            expect(release).not.toHaveBeenCalled();
+        } finally {
+            release.mockRestore();
+            deleteObject.mockRestore();
+            markFailed.mockRestore();
+        }
+    });
+
     it('answers an expired session the same when its object cannot be deleted', async () => {
         const response = await start(`${user.home}/Documents/expired-stuck.txt`);
         await expirePendingSession(response.sessionId);
@@ -3877,6 +3900,10 @@ describe('FSService multipart part signing', () => {
             server.stores.fsEntry,
             'markPendingEntriesFailed',
         );
+        const abortUpload = vi.spyOn(
+            server.stores.s3Object,
+            'abortMutipartUpload',
+        );
 
         let error!: HttpError;
         const discards = await collectUploadDiscards(async () => {
@@ -3898,15 +3925,13 @@ describe('FSService multipart part signing', () => {
             'Upload session expired',
         );
         markFailed.mockRestore();
-
-        await server.stores.s3Object
-            .abortMutipartUpload(
-                response.multipartUploadId!,
-                response.bucketRegion,
-                response.bucket,
-                response.objectKey,
-            )
-            .catch(() => undefined);
+        expect(abortUpload).toHaveBeenCalledWith(
+            response.multipartUploadId,
+            response.bucketRegion,
+            response.bucket,
+            response.objectKey,
+        );
+        abortUpload.mockRestore();
     });
 });
 
@@ -8683,7 +8708,17 @@ describe('FSService AppData root guard', () => {
             app.uid,
             `fs:${documents.uuid}:write`,
         );
-        expect((await moveOut()).path).toBe(`${appRoot.path}/kept.txt`);
+        const moved = await moveOut();
+        expect(moved.path).toBe(`${appRoot.path}/kept.txt`);
+
+        // Its own AppData needs no grant.
+        const inside = await fs.mkdir(owner.userId, {
+            path: `${appRoot.path}/inside`,
+        });
+        const again = await as(grantee, () =>
+            fs.move(owner.userId, { source: moved, destinationParent: inside }),
+        );
+        expect(again.path).toBe(`${inside.path}/kept.txt`);
     });
 
     it('leaves the account free to trash, restore and rename a root', async () => {

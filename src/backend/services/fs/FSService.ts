@@ -4080,14 +4080,17 @@ export class FSService extends PuterService {
     async #refuseExpiredSessions(
         sessions: PendingUploadSession[],
     ): Promise<never> {
+        let refused = sessions;
         try {
-            // Leaves out a session a concurrent completion got to first.
             const marked = await this.#failSessions(
                 sessions,
                 'Upload session expired',
             );
+            // One a concurrent completion got to first keeps its object, and
+            // that completion settles its reservation.
+            refused = sessions.filter(({ sessionId }) => marked.has(sessionId));
             await runWithConcurrencyLimit(
-                sessions.filter(({ sessionId }) => marked.has(sessionId)),
+                refused,
                 BATCH_OBJECT_REQUEST_CONCURRENCY,
                 async (session) => {
                     try {
@@ -4101,7 +4104,7 @@ export class FSService extends PuterService {
                 },
             );
         } finally {
-            await this.#releaseSessionUploadReservations(sessions);
+            await this.#releaseSessionUploadReservations(refused);
         }
         throw new HttpError(400, 'Upload session expired', {
             legacyCode: 'session_required',

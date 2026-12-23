@@ -8751,7 +8751,7 @@ describe('AuthController.handleSaveAccount', () => {
         });
     });
 
-    it('stores what the signup gate requires, and mails the code only once that is cleared', async () => {
+    it('stores what the signup gate requires, and mails the code once that is cleared', async () => {
         const { user, actor } = await makeTempActor();
         const send = vi
             .spyOn(server.clients.email, 'send')
@@ -8772,6 +8772,11 @@ describe('AuthController.handleSaveAccount', () => {
                     ),
             );
             expect(send).not.toHaveBeenCalled();
+            await server.stores.user.update(user.id, {
+                requires_phone_verification: 0,
+            });
+            await server.services.signup.sendDeferredConfirmationEmail(user.id);
+            expect(send).toHaveBeenCalledTimes(1);
         } finally {
             send.mockRestore();
         }
@@ -8783,9 +8788,70 @@ describe('AuthController.handleSaveAccount', () => {
         const after = await server.stores.user.getById(user.id, {
             force: true,
         });
-        expect(after!.requires_phone_verification).toBeTruthy();
         expect(after!.reputation).toBe(40);
         expect(after!.metadata).toMatchObject({ emailGateLast: true });
+    });
+
+    it('holds the email back for a check the account already owed', async () => {
+        const { user, actor } = await makeTempActor();
+        await server.stores.user.update(user.id, {
+            phone: `+1556${String(Date.now()).slice(-7)}`,
+            requires_card_verification: 1,
+        });
+        const send = vi
+            .spyOn(server.clients.email, 'send')
+            .mockResolvedValue(null);
+        try {
+            await withSignupValidateOverride(
+                (event) =>
+                    Object.assign(event, {
+                        requires_phone_verification: true,
+                        email_gate_last: true,
+                    }),
+                () =>
+                    controller.handleSaveAccount(
+                        makeReq(saveBody(), { actor }),
+                        makeRes(),
+                    ),
+            );
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            send.mockRestore();
+        }
+    });
+
+    it('stays temporary, and can be saved again, when storing the gate result fails', async () => {
+        const { user, actor } = await makeTempActor();
+        const save = (emailLast: boolean) => {
+            const res = makeRes();
+            return withSignupValidateOverride(
+                (event) =>
+                    Object.assign(event, {
+                        requires_phone_verification: emailLast,
+                        email_gate_last: emailLast,
+                    }),
+                () =>
+                    controller.handleSaveAccount(
+                        makeReq(saveBody(), { actor }),
+                        res,
+                    ),
+            ).then(() => res.body as { user: Record<string, unknown> });
+        };
+        const updateMetadata = vi
+            .spyOn(server.stores.user, 'updateMetadata')
+            .mockRejectedValueOnce(new Error('db down'));
+        await expect(save(true)).rejects.toThrow('db down');
+        updateMetadata.mockRestore();
+        const between = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(between!.password).toBeNull();
+
+        // What an earlier try stored doesn't decide this one.
+        await server.stores.user.updateMetadata(user.id, {
+            emailGateLast: true,
+        });
+        expect((await save(false)).user.email_gate_last).toBe(false);
     });
 
     it('keeps what the account already owes or has verified', async () => {
