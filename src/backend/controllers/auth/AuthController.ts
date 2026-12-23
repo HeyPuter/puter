@@ -2784,17 +2784,29 @@ if (window.opener) {
         // Clearing the forced-change gate is what lets a team seat back
         // in; nothing else writes these two columns to their cleared state.
         // Only over the password this request was let in with.
-        const replaced = await this.stores.user.replacePassword(
-            user.id,
-            user.password ?? null,
-            {
-                password: password_hash,
-                pass_recovery_token: null,
-                change_email_confirm_token: null,
-                requires_password_change: 0,
-                temp_password_expires_at: null,
-            },
-        );
+        let replaced: boolean;
+        try {
+            replaced = await this.stores.user.replacePassword(
+                user.id,
+                user.password ?? null,
+                {
+                    password: password_hash,
+                    pass_recovery_token: null,
+                    change_email_confirm_token: null,
+                    requires_password_change: 0,
+                    temp_password_expires_at: null,
+                },
+            );
+        } catch (e) {
+            if (!isOwnedEmailConflict(e)) throw e;
+            // A first password on an account whose unconfirmed address belongs
+            // to another account.
+            throw new HttpError(
+                400,
+                'This email is already in use. Change the email on this account first.',
+                { legacyCode: 'email_already_in_use' as never },
+            );
+        }
         if (!replaced) {
             throw new HttpError(
                 409,

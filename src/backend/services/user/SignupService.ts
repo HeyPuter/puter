@@ -593,6 +593,8 @@ export class SignupService extends PuterService {
                     release.ids,
                 );
             } catch (e) {
+                // Another account took the address since the check above.
+                if (isOwnedEmailConflict(e)) throw emailTaken();
                 if (
                     await isUsernameTaken(
                         this.stores.user,

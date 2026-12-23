@@ -887,6 +887,45 @@ describe('SignupService.signup refusals', () => {
         ).toBeNull();
     });
 
+    it('refuses a placeholder whose address another account takes before the claim', async () => {
+        const body = signupBody();
+        const placeholder = await server.stores.user.create({
+            username: `ph-${crypto.randomUUID().slice(0, 8)}`,
+            uuid: crypto.randomUUID(),
+            password: null,
+            email: body.email,
+            clean_email: body.email,
+        });
+        const claim = server.stores.user.claimPlaceholder.bind(
+            server.stores.user,
+        );
+        const spy = vi
+            .spyOn(server.stores.user, 'claimPlaceholder')
+            .mockImplementationOnce(async (...args) => {
+                await server.stores.user.create({
+                    username: `own-${crypto.randomUUID().slice(0, 8)}`,
+                    uuid: crypto.randomUUID(),
+                    password: 'hashed',
+                    email: body.email,
+                    clean_email: body.email,
+                });
+                return claim(...args);
+            });
+        try {
+            await expect(formSignup(body)).rejects.toMatchObject({
+                statusCode: 400,
+                message:
+                    'This email already exists in our database. Please use another one.',
+            });
+        } finally {
+            spy.mockRestore();
+        }
+        const after = await server.stores.user.getById(placeholder.id, {
+            force: true,
+        });
+        expect(after?.password).toBeNull();
+    });
+
     it('answers a blocked signup with 403, the listener code and the request code', async () => {
         const body = signupBody();
         await withListener(
