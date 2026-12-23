@@ -272,8 +272,9 @@ export class AbstractDatabaseClient extends PuterClient {
     #replicaDownSince: number | null = null;
 
     /**
-     * What this server's reads will see. A replica that stays unreachable is
-     * skipped, as `read()` does: a restart shouldn't depend on it.
+     * What this server's reads will see. While a replica stays unreachable that
+     * is up to `read()`, which may fail over: a restart shouldn't depend on
+     * it.
      */
     async #appliedOnReplica(): Promise<Set<string> | null> {
         try {
@@ -287,10 +288,10 @@ export class AbstractDatabaseClient extends PuterClient {
             if (Date.now() - this.#replicaDownSince < REPLICA_DOWN_MS)
                 return null;
             console.warn(
-                `[${this.engineName}] replica unreachable, checking migrations on the primary`,
+                `[${this.engineName}] replica unreachable while checking migrations`,
                 err,
             );
-            return readApplied((sql) => this.pread(sql));
+            return readApplied((sql) => this.read(sql));
         }
     }
 

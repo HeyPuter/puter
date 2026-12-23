@@ -117,7 +117,7 @@ for (const [status, file] of changed) {
             `${file}: drops or renames something the running version may use`,
         );
     for (const [statement] of sql.matchAll(
-        /\b(ALTER\s+TABLE|CREATE\s+(UNIQUE\s+|FULLTEXT\s+)?INDEX)\b[^;]*/gi,
+        /\b(ALTER\s+TABLE|CREATE\s+((UNIQUE|FULLTEXT|SPATIAL)\s+)?INDEX)\b[^;]*/gi,
     ))
         if (
             !/\bALGORITHM\s*=\s*INSTANT\b/i.test(statement) &&

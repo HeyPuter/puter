@@ -488,6 +488,15 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
             pool.on('connection', (conn) => {
                 conn.query(
                     `SET SESSION max_execution_time = ${selectTimeoutMs}`,
+                    // MariaDB has no such setting. Unhandled, the error would
+                    // end the connection.
+                    (err) => {
+                        if (err)
+                            console.warn(
+                                '[mysql] no read timeout set:',
+                                err.message,
+                            );
+                    },
                 );
             });
         }

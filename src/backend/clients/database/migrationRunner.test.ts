@@ -176,6 +176,36 @@ describe('on a SQLite file', () => {
         expect((await start()).recorded).toContain('9001_two.sql');
     });
 
+    it('keeps the rows of a table whose parent is rebuilt with foreign keys off', async () => {
+        put(
+            'more/sqlite/9001_a.sql',
+            'CREATE TABLE p (id INTEGER PRIMARY KEY);\n' +
+                'CREATE TABLE c (p INTEGER REFERENCES p(id) ON DELETE CASCADE);\n' +
+                'INSERT INTO p VALUES (1);\nINSERT INTO c VALUES (1);\n',
+        );
+        put(
+            'more/sqlite/9002_b.sql',
+            'PRAGMA foreign_keys = 0;\nBEGIN TRANSACTION;\n' +
+                'CREATE TABLE p2 (id INTEGER PRIMARY KEY);\nINSERT INTO p2 SELECT id FROM p;\n' +
+                'DROP TABLE p;\nALTER TABLE p2 RENAME TO p;\nCOMMIT;',
+        );
+        await start();
+        const client = open('more');
+        await client.onServerStart();
+        expect(await client.read('SELECT * FROM c')).toHaveLength(1);
+        expect(await client.read('PRAGMA foreign_keys')).toEqual([
+            { foreign_keys: 1 },
+        ]);
+        client.onServerShutdown();
+    });
+
+    it('refuses a file that ends its transaction', async () => {
+        put('more/sqlite/9001_a.js', "await write('COMMIT');");
+        await expect(start()).rejects.toThrow(
+            '9001_a.js ended the transaction',
+        );
+    });
+
     it('keeps the count older releases go by, for the files it covered', async () => {
         put('more/sqlite/9001_a.sql');
         expect((await start()).version).toBe(104);

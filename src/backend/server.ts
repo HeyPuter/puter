@@ -1975,6 +1975,8 @@ export class PuterServer {
         if (order === 'topDown') layers = [...layers].reverse();
         for (const layer of layers) {
             for (const instance of Object.values(layer) as WithLifecycle[]) {
+                // Shut down while an earlier one was starting.
+                if (hook === 'onServerStart' && this.#stopping) return;
                 try {
                     await instance[hook]?.();
                 } catch (err) {

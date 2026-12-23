@@ -294,6 +294,7 @@ describe('MySQLDatabaseClient — pool construction', () => {
         pool.connectionHandlers[0](conn);
         expect(conn.query).toHaveBeenCalledWith(
             'SET SESSION max_execution_time = 12000',
+            expect.any(Function),
         );
     });
 

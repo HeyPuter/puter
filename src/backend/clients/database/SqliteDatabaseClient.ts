@@ -30,6 +30,7 @@ import {
     type WriteResult,
 } from './DatabaseClient';
 import {
+    completesLegacyVersion,
     isLegacyMigration,
     legacySchemaVersion,
     legacyVersionOf,
@@ -240,9 +241,10 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
             apply: async (file, record) => {
                 const contents = readFileSync(file.path, 'utf8');
                 // Has no effect inside a transaction, so it is set around it.
-                const foreignKeys = !/^\s*PRAGMA foreign_keys\s*=\s*OFF/im.test(
-                    contents,
-                );
+                const foreignKeys =
+                    !/^\s*PRAGMA\s+foreign_keys\s*[=(]\s*(OFF|0|NO|FALSE)\b/im.test(
+                        contents,
+                    );
                 if (!foreignKeys) this.db.pragma('foreign_keys = OFF');
                 try {
                     await transaction(async () => {
@@ -250,11 +252,15 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
                         if (file.name.endsWith('.js'))
                             await this.applyJsMigration(file.name, contents);
                         else this.applySqlMigration(file.name, contents);
+                        if (!this.db.inTransaction)
+                            throw new Error(
+                                `[sqlite] ${file.name} ended the transaction it runs in`,
+                            );
                         this.db.exec(record);
                         // Releases from before the record go by this count.
                         if (
                             dirname(file.path) === BUNDLED_SQLITE &&
-                            isLegacyMigration(file.name)
+                            completesLegacyVersion(file.name)
                         )
                             this.db.pragma(
                                 `user_version = ${legacyVersionOf(file.name)}`,
@@ -283,7 +289,7 @@ export class SqliteDatabaseClient extends AbstractDatabaseClient {
             const stmt = statements[i].trim();
             // The file already runs in a transaction; one brings its own.
             const code = stmt.replace(/^\s*--.*$/gm, '').trim();
-            if (/^(BEGIN|COMMIT|)$/i.test(code)) continue;
+            if (/^(BEGIN|COMMIT|)( TRANSACTION)?;?$/i.test(code)) continue;
             try {
                 this.db.exec(`${stmt};`);
             } catch (e) {
