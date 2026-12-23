@@ -19,6 +19,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { Actor } from '../../core/actor';
+import { isPermanentRejection } from '../../clients/email/EmailClient.js';
 import { checkRateLimit } from '../../core/http/middleware/rateLimit.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
 import { finalFlush } from '../../util/gracefulShutdown.js';
@@ -83,6 +84,10 @@ const DIGEST_LOCK_SECONDS = 20;
 // Ceiling on how long an entry may sit unflushed: a node dying with the only
 // timer leaves entries behind, and mail this stale is noise rather than news.
 const DIGEST_ENTRY_TTL_SECONDS = 24 * 60 * 60;
+
+/** When an entry queued at `queuedAt` (ms) expires, in epoch seconds. */
+const digestExpiry = (queuedAt: number | undefined): number =>
+    Math.floor((queuedAt ?? 0) / 1000) + DIGEST_ENTRY_TTL_SECONDS;
 
 /**
  * How long past its window an entry must sit before the sweep treats it as
@@ -864,7 +869,7 @@ export class ShareNotificationService extends PuterService {
         await this.stores.kv.set({
             key: `share:digest:${key}:${randomUUID()}`,
             value: record as unknown as Record<string, unknown>,
-            expireAt: Math.floor(Date.now() / 1000) + DIGEST_ENTRY_TTL_SECONDS,
+            expireAt: digestExpiry(record.queuedAt),
         });
 
         if (this.#digestTimers.has(key)) {
@@ -1098,24 +1103,48 @@ export class ShareNotificationService extends PuterService {
                     to: first.to,
                 });
             } catch (err) {
+                if (isPermanentRejection(err)) {
+                    console.warn('[share-notify] digest email refused:', {
+                        key,
+                        dropped: claimed.length,
+                        err,
+                    });
+                    return;
+                }
                 // The entries are claimed but unsent — put them back so a
                 // later flush retries, instead of losing the notification.
                 console.warn('[share-notify] digest email failed:', err);
-                await Promise.allSettled(
-                    claimed.map(({ key: entryKey, record }) =>
-                        this.stores.kv.set({
-                            key: entryKey,
-                            value: record as unknown as Record<string, unknown>,
-                            expireAt:
-                                Math.floor(Date.now() / 1000) +
-                                DIGEST_ENTRY_TTL_SECONDS,
-                        }),
-                    ),
-                );
+                await this.#requeue(key, claimed);
             }
         } catch (err) {
             console.warn('[share-notify] digest flush failed:', err);
         }
+    }
+
+    /** Put claimed entries back, each until the deadline it was queued with. */
+    async #requeue(
+        key: string,
+        claimed: Array<{ key: string; record: DigestEntryRecord }>,
+    ): Promise<void> {
+        const now = Math.floor(Date.now() / 1000);
+        const live = claimed.filter(
+            ({ record }) => digestExpiry(record.queuedAt) > now,
+        );
+        if (live.length < claimed.length) {
+            console.warn('[share-notify] digest entries expired unsent:', {
+                key,
+                dropped: claimed.length - live.length,
+            });
+        }
+        await Promise.allSettled(
+            live.map(({ key: entryKey, record }) =>
+                this.stores.kv.set({
+                    key: entryKey,
+                    value: record as unknown as Record<string, unknown>,
+                    expireAt: digestExpiry(record.queuedAt),
+                }),
+            ),
+        );
     }
 
     /**

@@ -113,6 +113,25 @@ const mergeHeaders = (
     return { ...merged, ...over };
 };
 
+/**
+ * Whether a failed send was refused for good, so the same message would be
+ * refused again. The code check leaves out 5xx replies to login or connection
+ * setup, which say nothing about the message; 503 is a session-state error.
+ */
+export const isPermanentRejection = (err: unknown): boolean => {
+    const { code, responseCode } = (err ?? {}) as {
+        code?: unknown;
+        responseCode?: unknown;
+    };
+    return (
+        (code === 'EENVELOPE' || code === 'EMESSAGE') &&
+        typeof responseCode === 'number' &&
+        responseCode >= 500 &&
+        responseCode < 600 &&
+        responseCode !== 503
+    );
+};
+
 // -- EmailClient ------------------------------------------------------
 
 /**
