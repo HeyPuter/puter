@@ -326,6 +326,37 @@ describe('fs cp across the boundary', () => {
     expect(chunks.join('')).toBe('hello');
   });
 
+  it('copies a directory, reporting names that would land outside it', async () => {
+    const { client } = makeClient({
+      entries: { '~/site': dir('~/site') },
+      deep: {
+        '~/site': [
+          entry('~/site/ok.txt', { size: 5 }),
+          entry('~/site/../../escaped.txt', { size: 5 }),
+        ],
+      },
+    });
+    state.client = client;
+    const base = path.dirname(tempFile('placeholder', ''));
+    const destination = path.join(base, 'a', 'b', 'dest');
+
+    await expect(fsCp('puter:/site', destination, { recursive: true })).rejects.toThrow(
+      '1 of 2 file(s) failed to copy.',
+    );
+    expect(fs.readFileSync(path.join(destination, 'ok.txt'), 'utf8')).toBe('hello');
+
+    // Only what was attempted counts, not the file already there.
+    // An existing destination gets the directory inside it.
+    fs.mkdirSync(path.join(destination, 'site'));
+    fs.writeFileSync(path.join(destination, 'site', 'ok.txt'), 'mine');
+    await expect(
+      fsCp('puter:/site', destination, { recursive: true, clobber: false }),
+    ).rejects.toThrow('1 of 1 file(s) failed to copy.');
+    const written = fs.readdirSync(base, { recursive: true }).map(String);
+    expect(written.filter((name) => name.endsWith('escaped.txt'))).toEqual([]);
+    expect(err.concat(out).join('\n')).toContain('cannot be saved inside');
+  });
+
   it('reads stdin into a remote file', async () => {
     const { client, calls } = makeClient({ entries: {} });
     state.client = client;

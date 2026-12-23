@@ -72,6 +72,7 @@ import {
     authmeRequestUrl,
     authmeReturnUrl,
     forwardedDestination,
+    hidesDestination,
     fullTokenAllowed,
     isDeliverableRedirect,
     isDeploymentRedirect,
@@ -261,7 +262,11 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
         // `javascript:` and `data:` targets execute in *this* document when
         // assigned to `location`, which would be script execution on the
         // account origin rather than a redirect. See `isDeliverableRedirect`.
-        if ( redirectURL && ! isDeliverableRedirect(redirectURL) ) {
+        // A relay naming a destination the dialog can't show is refused too.
+        if ( redirectURL && (
+            ! isDeliverableRedirect(redirectURL)
+            || hidesDestination(redirectURL, window.gui_params?.authmeRelayOrigins)
+        ) ) {
             await UIAlert({ message: i18n('authme_bad_redirect_url') });
             return;
         }

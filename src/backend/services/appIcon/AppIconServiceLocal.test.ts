@@ -673,4 +673,76 @@ describe('AppIconService', () => {
             }
         });
     });
+
+    describe('removal', () => {
+        const iconFiles = async (uid: string) => {
+            const dir = await server.stores.fsEntry.getEntryByPath(ICONS_PATH);
+            const files = await server.stores.fsEntry.listChildren(dir!.uuid);
+            return files.filter((entry) => entry.name.startsWith(uid));
+        };
+
+        const appWithIcons = async () => {
+            const app = await makeApp();
+            await server.clients.event.emitAndWait(
+                'app.new-icon',
+                { app_uid: app.uid, data_url: PNG_DATA_URL },
+                {},
+            );
+            expect((await iconFiles(app.uid)).length).toBeGreaterThan(1);
+            return app;
+        };
+
+        it("removes a deleted app's original and sized icons, and no other app's", async () => {
+            const [app, other] = [await appWithIcons(), await appWithIcons()];
+            await server.clients.event.emitAndWait(
+                'app.changed',
+                { app_uid: app.uid, action: 'deleted', old_app: app },
+                {},
+            );
+            expect(await iconFiles(app.uid)).toEqual([]);
+            expect((await iconFiles(other.uid)).length).toBeGreaterThan(1);
+        });
+
+        it('waits for icons still being written', async () => {
+            const app = await makeApp();
+            const written = server.clients.event.emitAndWait(
+                'app.new-icon',
+                { app_uid: app.uid, data_url: PNG_DATA_URL },
+                {},
+            );
+            await server.clients.event.emitAndWait(
+                'app.changed',
+                { app_uid: app.uid, action: 'deleted', old_app: app },
+                {},
+            );
+            await written;
+            expect(await iconFiles(app.uid)).toEqual([]);
+        });
+
+        it('keeps the icons of an app merged into another', async () => {
+            const app = await appWithIcons();
+            await server.clients.event.emitAndWait(
+                'app.changed',
+                {
+                    app_uid: app.uid,
+                    action: 'deleted',
+                    old_app: app,
+                    merged_into: `app-${uuidv4()}`,
+                },
+                {},
+            );
+            expect((await iconFiles(app.uid)).length).toBeGreaterThan(1);
+        });
+
+        it("removes the icons of a deleted account's apps", async () => {
+            const [a, b] = [await appWithIcons(), await appWithIcons()];
+            await server.clients.event.emitAndWait(
+                'user.delete',
+                { user_id: 1, appUids: [a.uid, b.uid] },
+                {},
+            );
+            expect(await iconFiles(a.uid)).toEqual([]);
+            expect(await iconFiles(b.uid)).toEqual([]);
+        });
+    });
 });

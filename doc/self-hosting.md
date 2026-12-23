@@ -60,6 +60,11 @@ State lives under `./puter/data/<service>/`.
 > ⚠️ **Run this whole block in one shell session.** It generates secrets once and writes them into both `.env` (read by docker compose) and `config.json` (read by Puter). The two files **must** agree on the MariaDB password and the S3 secret — if they drift, MariaDB initialises with one password and Puter tries to log in with another, and you get `ER_ACCESS_DENIED_ERROR`.
 
 ```bash
+mkdir -p puter/config puter/data puter/data/caddy puter/tls
+# Both files hold secrets: keep other users of the host out.
+touch .env && chmod 600 .env
+chmod 700 puter
+
 MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)
 MARIADB_PASSWORD=$(openssl rand -hex 32)
 S3_SECRET_KEY=$(openssl rand -hex 32)
@@ -80,7 +85,6 @@ S3_SECRET_KEY=$S3_SECRET_KEY
 S3_BUCKET=puter-local
 EOF
 
-mkdir -p puter/config puter/data puter/data/caddy puter/tls
 cat > puter/config/config.json <<EOF
 {
     "domain": "puter.localhost",
@@ -145,7 +149,10 @@ cat > puter/config/config.json <<EOF
     "trust_proxy": 1
 }
 EOF
+chmod 755 puter/config && chmod 644 puter/config/config.json
 ```
+
+`config.json` itself has to stay readable by UID 1000, the user the puter container runs as. The `chmod 700 puter` closes it to other users on the host.
 
 Replace `puter.localhost`, `site.puter.localhost`, `host.puter.localhost`, `dev.puter.localhost` and `app.puter.localhost` with your actual domain (or leave it for a localhost-only trial).
 

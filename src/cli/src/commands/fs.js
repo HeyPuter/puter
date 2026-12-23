@@ -14,6 +14,7 @@ import { ensureClient } from '../lib/auth.js';
 import { canAnimate, canPrompt } from '../lib/env.js';
 import { CLIError, messageOf } from '../lib/errors.js';
 import { walk } from '../lib/fswalk.js';
+import { localTarget } from '../lib/localPath.js';
 import {
   appRoot,
   assertMovable,
@@ -435,7 +436,7 @@ async function downloadRemote(ctx, sourceArg, destArg, concurrency) {
 
   if (!info.is_dir) {
     const target = intoDir
-      ? path.join(destination, remoteBasename(source))
+      ? localTarget(destination, remoteBasename(source))
       : destination;
     if (opts.noClobber && fs.existsSync(target)) {
       ui.info(`Skipped ${target} (exists).`);
@@ -460,7 +461,7 @@ async function downloadRemote(ctx, sourceArg, destArg, concurrency) {
   }
 
   const targetDir = intoDir
-    ? path.join(destination, remoteBasename(source))
+    ? localTarget(destination, remoteBasename(source))
     : destination;
   // Entry paths come back resolved (`/username/...`), so relative paths are
   // taken against the source's own resolved path rather than the `~` form.
@@ -479,34 +480,50 @@ async function downloadRemote(ctx, sourceArg, destArg, concurrency) {
     return;
   }
 
-  let planned = files;
+  const failures = [];
+  const writable = [];
+  for (const file of files) {
+    try {
+      writable.push({ ...file, target: localTarget(targetDir, file.rel) });
+    } catch (err) {
+      failures.push({ rel: file.rel, message: messageOf(err) });
+    }
+  }
+
+  let planned = writable;
   if (opts.noClobber) {
-    planned = files.filter((file) => !fs.existsSync(path.join(targetDir, file.rel)));
-    const skipped = files.length - planned.length;
+    planned = writable.filter((file) => !fs.existsSync(file.target));
+    const skipped = writable.length - planned.length;
     if (skipped > 0) ui.info(`Skipping ${skipped} file(s) that already exist.`);
   }
 
+  const attempted = planned.length + failures.length;
   if (opts.dryRun) {
-    for (const file of planned) ui.out(`${file.remote} → ${path.join(targetDir, file.rel)}`);
+    for (const file of planned) ui.out(`${file.remote} → ${file.target}`);
     ui.info(`Dry run — ${planned.length} file(s) would be copied.`);
+    reportFailures(failures, attempted, 'copy');
     return;
   }
-  if (planned.length === 0) return;
+  if (planned.length === 0) {
+    reportFailures(failures, attempted, 'copy');
+    return;
+  }
 
-  const failures = [];
+  let copied = 0;
   let done = 0;
   const spinner = ui.spinner(`Copying ${planned.length} file(s) to ${targetDir}…`);
   await pool(planned, concurrency, async (file) => {
     try {
-      await downloadFile(puter, file.remote, file.size, path.join(targetDir, file.rel));
+      await downloadFile(puter, file.remote, file.size, file.target);
+      copied++;
     } catch (err) {
       failures.push({ rel: file.rel, message: messageOf(err) });
     }
     spinner.message(`Copied ${++done}/${planned.length} file(s)…`);
   });
-  spinner.stop(`Copied ${planned.length - failures.length} of ${planned.length} file(s).`);
+  spinner.stop(`Copied ${copied} of ${planned.length} file(s).`);
 
-  reportFailures(failures, planned.length, 'copy');
+  reportFailures(failures, attempted, 'copy');
 }
 
 async function copyWithinDrive(ctx, sourceArg, destArg) {

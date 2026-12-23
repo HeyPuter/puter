@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 23, 2026
+
+- Changed [`puter.fs.move()`](/FS/move/) from an app so it rejects with `forbidden` when the app can write to an item but not to the folder the item is in. Moving an item to the user's Trash and moving items within the app's own data directory work without a grant on the folder.
+
 ## December 21, 2026
 
 - Changed [`puter.fs.share()`](/FS/share/) from an app so it rejects with `forbidden` when it asks for a new level on a share or invite the app didn't create. An invite an app sent that nobody has claimed yet is dropped when the user removes the app.
