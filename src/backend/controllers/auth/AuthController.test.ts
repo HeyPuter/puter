@@ -13363,4 +13363,35 @@ describe('AuthController password replaced during a sign-in', () => {
         });
         expect(after!.password).toBeNull();
     });
+
+    it('change-password refuses a first password while another account owns the address', async () => {
+        const email = `first-pass-${uuidv4().slice(0, 8)}@test.local`;
+        const { user, actor } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            email,
+            clean_email: email,
+            email_confirmed: 0,
+            password: null,
+        });
+        const { user: owner } = await makeUserAndActor();
+        await server.stores.user.update(owner.id, {
+            email,
+            clean_email: email,
+            email_confirmed: 1,
+        });
+        const req = makeReq({ new_pass: 'a-first-password' }, { actor });
+        (req as unknown as { userProtected: unknown }).userProtected = {
+            user: { ...user, password: null },
+        };
+        await expect(
+            controller.handleChangePassword(req, makeRes()),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'email_already_in_use',
+        });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.password).toBeNull();
+    });
 });
