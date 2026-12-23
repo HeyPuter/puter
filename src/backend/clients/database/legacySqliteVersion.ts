@@ -45,9 +45,9 @@ export const legacyVersionOf = (fileName: string): number => {
 
 /** Whether this is the last, or only, file of a version. */
 export const completesLegacyVersion = (fileName: string): boolean =>
+    // 1 and 2 share a version, and so do 54 and 55.
     isLegacyMigration(fileName) &&
-    legacyVersionOf(String(Number.parseInt(fileName, 10) + 1)) >
-        legacyVersionOf(fileName);
+    ![1, 54].includes(Number.parseInt(fileName, 10));
 
 /** The database's version, or -1 when it has no schema at all. */
 export const legacySchemaVersion = (db: SqliteDatabase): number => {

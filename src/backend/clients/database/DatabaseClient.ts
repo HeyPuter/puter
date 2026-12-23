@@ -304,7 +304,8 @@ export class AbstractDatabaseClient extends PuterClient {
         if (this.config.database?.adoptExistingSchema !== false) return [];
         const tables = await this.pread(
             'SELECT 1 FROM information_schema.tables WHERE table_schema = ' +
-                `${this.case({ postgres: 'current_schema()', otherwise: 'DATABASE()' })} LIMIT 1`,
+                `${this.case({ postgres: 'current_schema()', otherwise: 'DATABASE()' })} ` +
+                "AND table_name <> 'schema_migrations' LIMIT 1",
         );
         if (tables.length === 0) return [];
         throw new Error(

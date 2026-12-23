@@ -196,7 +196,7 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
         try {
             await query(`SELECT pg_advisory_lock(${lock})`);
         } catch (err) {
-            conn.release();
+            conn.release(true);
             throw err;
         }
         return {
@@ -235,8 +235,10 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
             close: async () => {
                 try {
                     await query(`SELECT pg_advisory_unlock(${lock})`);
-                } finally {
                     conn.release();
+                } catch {
+                    // Ending the session frees the lock too.
+                    conn.release(true);
                 }
             },
         };

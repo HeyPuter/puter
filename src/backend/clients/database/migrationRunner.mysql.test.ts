@@ -135,10 +135,12 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)('migrations (MySQL)', () => 
     it('refuses an unrecorded schema when told to', async () => {
         put('1.sql', 'CREATE TABLE IF NOT EXISTS t (id INT);');
         await boot({ adoptExistingSchema: false });
-        await admin(`DROP TABLE \`${database}\`.schema_migrations`);
-        await expect(boot({ adoptExistingSchema: false })).rejects.toThrow(
-            'tables but no record of its migrations',
-        );
+        for (const lose of ['DELETE FROM', 'DROP TABLE']) {
+            await admin(`${lose} \`${database}\`.schema_migrations`);
+            await expect(boot({ adoptExistingSchema: false })).rejects.toThrow(
+                'tables but no record of its migrations',
+            );
+        }
         await boot();
     });
 

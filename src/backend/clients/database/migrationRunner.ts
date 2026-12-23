@@ -169,8 +169,9 @@ export const runMigrations = async (
     session: MigrationSession,
     adopt: () => Promise<string[]>,
 ): Promise<void> => {
-    const applied =
-        (await session.applied()) ?? (await session.start(await adopt()));
+    let applied = await session.applied();
+    // An empty record says no more than a missing one.
+    if (!applied?.size) applied = await session.start(await adopt());
     const pending = pendingOf(files, applied);
     if (pending.length === 0) return;
     console.log(`[${engine}] running ${pending.length} migration(s)`);
