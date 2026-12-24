@@ -121,8 +121,7 @@ interface HandleBudget {
 }
 
 type KvListResult =
-    | unknown[]
-    | { items: unknown[]; cursor?: string; total?: number };
+    unknown[] | { items: unknown[]; cursor?: string; total?: number };
 
 /**
  * A listing of another namespace, cross-app or through a handle: what its
@@ -725,8 +724,7 @@ export class KVStoreDriver extends PuterDriver {
         const decoded = decodeCursor(cursor);
         const reverse = decoded?.reverse === true;
         const position = (reverse ? decoded?.key : decoded) as
-            | { namespace?: unknown; key?: unknown }
-            | undefined;
+            { namespace?: unknown; key?: unknown } | undefined;
         if (position?.namespace !== listing.namespace) throw outsideRegion();
         const key = this.#relativeKey(position.key, listing.prefix);
         return sealCursor(
@@ -1017,9 +1015,10 @@ export class KVStoreDriver extends PuterDriver {
         }
 
         const coerced = items.map((item) => ({
-            key: this.#coerceKey(item.key, args),
-            value: item.value,
-            expireAt: item.expireAt,
+            // A `null` item is refused for its missing key.
+            key: this.#coerceKey(item?.key, args),
+            value: item?.value,
+            expireAt: item?.expireAt,
         }));
 
         const opts = await this.#opts('batchPut', args);

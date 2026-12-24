@@ -275,6 +275,25 @@ describe('KVStoreDriver', () => {
             ).rejects.toMatchObject({ statusCode: 400 });
         });
 
+        it.each([null, undefined, 'x', 5, []])(
+            'rejects a batch holding %j, and writes none of it',
+            async (item) => {
+                await expect(
+                    inCtx(() =>
+                        target.batchPut({
+                            items: [
+                                { key: 'bp-beside-bad', value: 1 },
+                                item as unknown as { key: string; value: 1 },
+                            ],
+                        }),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 400 });
+                expect(
+                    await inCtx(() => target.get({ key: 'bp-beside-bad' })),
+                ).toBeNull();
+            },
+        );
+
         it('rejects when any item has an empty key', async () => {
             await expect(
                 inCtx(() =>
