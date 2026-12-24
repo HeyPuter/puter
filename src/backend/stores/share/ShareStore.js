@@ -1107,10 +1107,12 @@ export class ShareStore extends PuterStore {
         const prior = issuerAppUid ? await this.getAnyone(fsentryId) : null;
         const data = JSON.stringify(this.#attribution(prior, issuerAppUid));
         // The row lock makes this wait for a change of owner underway, so the
-        // link is either refused or there for that change's cleanup.
+        // link is either refused or there for that change's cleanup. MariaDB
+        // has no `FOR SHARE`.
         const lock = this.clients.db.case({
             sqlite: '',
-            otherwise: 'FOR SHARE ',
+            mysql: 'LOCK IN SHARE MODE ',
+            postgres: 'FOR SHARE ',
         });
         const written = await this.clients.db.write(
             'INSERT INTO `share` (`uid`, `issuer_user_id`, `recipient_email`, ' +
