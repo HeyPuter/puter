@@ -25,6 +25,7 @@ import {
     type AiMeteringService,
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import type { UsageInput } from '../../../../../services/metering/types.js';
 import type { DriverStreamResult } from '../../../../meta.js';
 import {
@@ -144,6 +145,13 @@ interface InteractionUsage {
     total_output_tokens?: number;
     output_tokens_by_modality?: InteractionModalityTokens[];
 }
+
+const GEMINI_TTS_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens_by_modality',
+    'total_input_tokens',
+    'output_tokens_by_modality',
+    'total_output_tokens',
+]);
 
 /** The reply as documented; every field is checked before use. */
 interface Interaction {
@@ -422,6 +430,11 @@ export class GeminiTTSProvider implements ITTSProvider {
                 // estimated. Output without a modality breakdown may be refusal
                 // text, so it counts as audio only once audio came back.
                 const usage = interaction.usage;
+                warnUnreadUsageFields(
+                    `gemini:${model}`,
+                    usage,
+                    GEMINI_TTS_USAGE_FIELDS,
+                );
                 const inputTokens = usageTokens(
                     usage?.input_tokens_by_modality,
                     usage?.total_input_tokens,

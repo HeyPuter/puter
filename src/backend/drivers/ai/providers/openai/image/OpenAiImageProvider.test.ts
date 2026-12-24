@@ -51,6 +51,7 @@ import {
     withTestActor,
 } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import { OpenAiImageProvider } from './OpenAiImageProvider.js';
 
 // ── OpenAI SDK mock ─────────────────────────────────────────────────
@@ -935,5 +936,77 @@ describe('OpenAiImageProvider GPT Image 2.6', () => {
         // The metering conversion rounds fractional microcents upward.
         expect(output.costOverride).toBeGreaterThanOrEqual(Number(tokens) * 3000);
         expect(output.costOverride).toBeLessThanOrEqual(Number(tokens) * 3000 + 1);
+    });
+});
+
+describe('OpenAiImageProvider unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on openai:gpt-image-2 is not read by metering`;
+    const READ_FIELDS = {
+        input_tokens: 150,
+        output_tokens: 800,
+        input_tokens_details: {
+            text_tokens: 100,
+            image_tokens: 50,
+            cached_tokens: 20,
+            cached_tokens_details: { text_tokens: 10, image_tokens: 10 },
+            cache_tokens_details: { text_tokens: 10, image_tokens: 10 },
+        },
+        cached_input_tokens: 20,
+    };
+    const generateWith = async (usage: Record<string, unknown>) => {
+        generateMock.mockResolvedValueOnce({
+            data: [{ b64_json: 'AAAA' }],
+            usage,
+        });
+        await withTestActor(() =>
+            makeProvider().generate({
+                model: 'gpt-image-2',
+                prompt: 'hi',
+                ratio: { w: 1024, h: 1024 },
+            }),
+        );
+    };
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        expect(
+            await unreadUsageWarnings(() => generateWith(READ_FIELDS)),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const documented = {
+            input_tokens: 150,
+            input_tokens_details: { image_tokens: 50, text_tokens: 100 },
+            output_tokens: 800,
+            total_tokens: 950,
+            output_tokens_details: { image_tokens: 780, text_tokens: 20 },
+        };
+        expect(
+            await unreadUsageWarnings(() => generateWith(documented)),
+        ).toEqual([
+            unread('total_tokens'),
+            unread('output_tokens_details.image_tokens'),
+            unread('output_tokens_details.text_tokens'),
+        ]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        await generateWith(READ_FIELDS);
+        const plain = batchIncrementUsagesSpy.mock.calls[0];
+        batchIncrementUsagesSpy.mockClear();
+        const probe = {
+            ...READ_FIELDS,
+            input_tokens_details: {
+                ...READ_FIELDS.input_tokens_details,
+                probe_tokens: 5,
+            },
+        };
+        const warnings = await unreadUsageWarnings(async () => {
+            await generateWith(probe);
+            await generateWith(probe);
+        });
+        expect(warnings).toEqual([unread('input_tokens_details.probe_tokens')]);
+        expect(batchIncrementUsagesSpy.mock.calls).toEqual([plain, plain]);
     });
 });

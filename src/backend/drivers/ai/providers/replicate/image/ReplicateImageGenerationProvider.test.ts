@@ -48,6 +48,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import sharp from 'sharp';
 import { ReplicateImageGenerationProvider } from './ReplicateImageGenerationProvider.js';
 import { REPLICATE_IMAGE_GENERATION_MODELS } from './models.js';
@@ -1691,5 +1692,53 @@ describe('Replicate availability gates', () => {
         }))).rejects.toMatchObject({ statusCode: 400, code: 'input_too_large' });
         expect(createPredictionMock).not.toHaveBeenCalled();
         expect(batchIncrementUsagesSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('Replicate catalog billing unread metrics', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on replicate:stability-ai/sdxl is not read by metering`;
+    const generateWith = async (metrics: Record<string, number>) => {
+        createPredictionMock.mockResolvedValueOnce({
+            id: 'runtime',
+            status: 'succeeded',
+            output: ['https://r.example/output.png'],
+            metrics,
+        });
+        await withTestActor(() =>
+            makeProvider().generate({
+                model: 'stability-ai/sdxl',
+                prompt: 'A cup',
+            }),
+        );
+    };
+
+    it('stays quiet for metrics of only the fields metering reads', async () => {
+        expect(
+            await unreadUsageWarnings(() =>
+                generateWith({ predict_time: 12.5 }),
+            ),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        expect(
+            await unreadUsageWarnings(() =>
+                generateWith({ predict_time: 12.5, total_time: 14.2 }),
+            ),
+        ).toEqual([unread('total_time')]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        await generateWith({ predict_time: 12.5 });
+        const plain = batchIncrementUsagesSpy.mock.calls[0];
+        batchIncrementUsagesSpy.mockClear();
+        const probe = { predict_time: 12.5, probe_gpu_seconds: 3 };
+        const warnings = await unreadUsageWarnings(async () => {
+            await generateWith(probe);
+            await generateWith(probe);
+        });
+        expect(warnings).toEqual([unread('probe_gpu_seconds')]);
+        expect(batchIncrementUsagesSpy.mock.calls).toEqual([plain, plain]);
     });
 });

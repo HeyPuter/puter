@@ -45,6 +45,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import { BYTEPLUS_VIDEO_GENERATION_MODELS } from './models.js';
 import { VIDEO_POLL_WINDOW_MS } from '../../../shared/polling.js';
 import { BytePlusVideoProvider } from './BytePlusVideoProvider.js';
@@ -730,5 +731,44 @@ describe('BytePlusVideoProvider.generate seedance 2.5', () => {
             108_000,
             108_000 * rate * 1_000_000,
         );
+    });
+});
+
+describe('BytePlusVideoProvider unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on byteplus-video-generation:dreamina-seedance-2-0-260128 is not read by metering`;
+    const generate = async (usage: Record<string, number>) => {
+        mockTaskFlow(succeededTask({ usage }));
+        await withTestActor(() =>
+            makeProvider().generate({ model: 'seedance-2-0', prompt: 'hi' }),
+        );
+    };
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        expect(
+            await unreadUsageWarnings(() =>
+                generate({ completion_tokens: 108_000 }),
+            ),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        expect(
+            await unreadUsageWarnings(() =>
+                generate({ completion_tokens: 108_000, total_tokens: 108_000 }),
+            ),
+        ).toEqual([unread('total_tokens')]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        await generate({ completion_tokens: 108_000 });
+        const plain = incrementUsageSpy.mock.calls[0];
+        incrementUsageSpy.mockClear();
+        const warnings = await unreadUsageWarnings(async () => {
+            await generate({ completion_tokens: 108_000, probe_seconds: 4 });
+            await generate({ completion_tokens: 108_000, probe_seconds: 4 });
+        });
+        expect(warnings).toEqual([unread('probe_seconds')]);
+        expect(incrementUsageSpy.mock.calls).toEqual([plain, plain]);
     });
 });

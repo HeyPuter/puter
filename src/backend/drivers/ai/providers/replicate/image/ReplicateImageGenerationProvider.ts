@@ -18,7 +18,7 @@
  */
 
 import { assertImagePrompt } from '../../../interfaces/image/imageValidation.js';
-import Replicate from 'replicate';
+import Replicate, { type Prediction } from 'replicate';
 import { formatAspectRatio } from '../../../interfaces/image/imageDimensions.js';
 import {
     inputImageTooLarge,
@@ -38,6 +38,7 @@ import {
     NO_CREDIT_HOLD,
 } from '../../../../../services/metering/types.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
+import { warnUnreadUsageFields } from '../../../../../util/aiUnreadUsage.js';
 import { secureFetch } from '../../../../../util/secureHttp.js';
 import type {
     IGenerateParams,
@@ -78,6 +79,10 @@ const INPUT_MEASURE_MAX_BYTES = 30 * 1024 * 1024;
 const INPUT_MEASURE_TIMEOUT_MS = 30_000;
 
 const PREDICTION_FAILED_PREFIX = 'Prediction failed:';
+
+const REPLICATE_METRICS_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'predict_time',
+]);
 
 // Some community models run a safety checker on the output that rejects a
 // share of seeds for any prompt, and say so by asking for another run.
@@ -383,7 +388,7 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
                     },
                 );
             let output: unknown;
-            let predictionSeconds: number | undefined;
+            let metrics: Prediction['metrics'];
             // A flagged seed is flagged again, so only an unpinned seed is rerun.
             const canRerun = (error: unknown) =>
                 input.seed == null &&
@@ -468,7 +473,7 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
                             );
                         }
                         output = prediction.output;
-                        predictionSeconds = prediction.metrics?.predict_time;
+                        metrics = prediction.metrics;
                         break;
                     } catch (error) {
                         if (rerun >= MAX_SAFETY_RERUNS || !canRerun(error))
@@ -495,6 +500,12 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
             }
 
             if (catalogInput) {
+                warnUnreadUsageFields(
+                    `replicate:${selectedModel.id}`,
+                    metrics,
+                    REPLICATE_METRICS_USAGE_FIELDS,
+                );
+                const predictionSeconds = metrics?.predict_time;
                 // A prediction can't have run longer than it was given.
                 const seconds = Math.min(
                     predictionSeconds ?? 0,

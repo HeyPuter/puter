@@ -44,6 +44,7 @@ import {
 import { makeActor } from '../../../../../core/actor.js';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import {
@@ -594,6 +595,57 @@ describe('OpenAITTSProvider.synthesize on a token-billed model', () => {
         expect(usageType).toBe('openai:gpt-4o-mini-tts:character');
         expect(count).toBe(text.length);
         expect(cost).toBe(OPENAI_TTS_COSTS['gpt-4o-mini-tts']! * text.length);
+    });
+
+    describe('unread usage fields', () => {
+        const unread = (path: string) =>
+            `[ai-chat] usage field ${path} on openai:gpt-4o-mini-tts is not read by metering`;
+        const READ_FIELDS = { input_tokens: 14, output_tokens: 500 };
+        const synthesizeWith = async (usage: Record<string, number>) => {
+            const settled = batchIncrementUsagesSpy.mock.calls.length + 1;
+            speechCreateMock.mockResolvedValueOnce(
+                eventResponse(audioEvent('audio') + doneEvent(usage)),
+            );
+            await readStreamResult(
+                await withTestActor(() =>
+                    makeProvider().synthesize({ text: 'hi' }),
+                ),
+            );
+            await vi.waitFor(() =>
+                expect(batchIncrementUsagesSpy).toHaveBeenCalledTimes(settled),
+            );
+        };
+
+        it('stays quiet for a usage of only the fields metering reads', async () => {
+            expect(
+                await unreadUsageWarnings(() => synthesizeWith(READ_FIELDS)),
+            ).toEqual([]);
+        });
+
+        it('names the documented fields metering does not read', async () => {
+            expect(
+                await unreadUsageWarnings(() =>
+                    synthesizeWith({
+                        input_tokens: 14,
+                        output_tokens: 500,
+                        total_tokens: 514,
+                    }),
+                ),
+            ).toEqual([unread('total_tokens')]);
+        });
+
+        it('warns once about an unknown count and charges the same', async () => {
+            await synthesizeWith(READ_FIELDS);
+            const plain = batchIncrementUsagesSpy.mock.calls[0];
+            batchIncrementUsagesSpy.mockClear();
+            const probe = { ...READ_FIELDS, probe_characters: 2 };
+            const warnings = await unreadUsageWarnings(async () => {
+                await synthesizeWith(probe);
+                await synthesizeWith(probe);
+            });
+            expect(warnings).toEqual([unread('probe_characters')]);
+            expect(batchIncrementUsagesSpy.mock.calls).toEqual([plain, plain]);
+        });
     });
 });
 

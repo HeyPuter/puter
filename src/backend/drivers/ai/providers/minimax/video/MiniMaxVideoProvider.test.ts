@@ -43,6 +43,7 @@ import { PuterServer } from '../../../../../server.js';
 import { setupTestServer } from '../../../../../testUtil.js';
 import { withTestActor } from '../../../shared/integrationTestUtil.js';
 import { withAiCostFactor } from '../../../../../util/aiCostFactor.js';
+import { unreadUsageWarnings } from '../../../../../util/aiUnreadUsageTestUtil.js';
 import type { IGenerateVideoParams } from '../../../interfaces/video/types.js';
 import { VIDEO_POLL_WINDOW_MS } from '../../../shared/polling.js';
 import { MiniMaxVideoProvider } from './MiniMaxVideoProvider.js';
@@ -1004,5 +1005,58 @@ describe('MiniMaxVideoProvider after the caller leaves', () => {
         ).toMatchObject({ statusCode: 504 });
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(incrementUsageSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('MiniMaxVideoProvider unread usage fields', () => {
+    const unread = (path: string) =>
+        `[ai-chat] usage field ${path} on minimax-video-generation:minimax-h3 is not read by metering`;
+    const generateWith = async (usage: Record<string, number>) => {
+        mockH3Flow(h3Task({ usage }));
+        await generate({ model: 'minimax-h3', seconds: 5 });
+    };
+
+    it('stays quiet for a usage of only the fields metering reads', async () => {
+        expect(
+            await unreadUsageWarnings(() =>
+                generateWith({ output_seconds: 5 }),
+            ),
+        ).toEqual([]);
+    });
+
+    it('names the documented fields metering does not read', async () => {
+        const documented = {
+            total_seconds: 8,
+            input_seconds: 3,
+            output_seconds: 5,
+            input_image_count: 1,
+            input_audio_seconds: 6,
+            total_tokens: 273890,
+            prompt_tokens: 13500,
+            completion_tokens: 260390,
+        };
+        expect(
+            await unreadUsageWarnings(() => generateWith(documented)),
+        ).toEqual([
+            unread('total_seconds'),
+            unread('input_seconds'),
+            unread('input_image_count'),
+            unread('input_audio_seconds'),
+            unread('total_tokens'),
+            unread('prompt_tokens'),
+            unread('completion_tokens'),
+        ]);
+    });
+
+    it('warns once about an unknown count and charges the same', async () => {
+        await generateWith({ output_seconds: 5 });
+        const plain = incrementUsageSpy.mock.calls[0];
+        incrementUsageSpy.mockClear();
+        const warnings = await unreadUsageWarnings(async () => {
+            await generateWith({ output_seconds: 5, probe_frames: 120 });
+            await generateWith({ output_seconds: 5, probe_frames: 120 });
+        });
+        expect(warnings).toEqual([unread('probe_frames')]);
+        expect(incrementUsageSpy.mock.calls).toEqual([plain, plain]);
     });
 });
