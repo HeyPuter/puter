@@ -135,9 +135,10 @@
  */
 
 /**
- * What `Teams.createMember()` resolves to.
+ * What `Teams.createMember()` resolves to. The password is null for an address
+ * on a domain that requires single sign-on: the account has none.
  *
- * @typedef {TeamMember & TemporaryCredential} CreatedTeamMember
+ * @typedef {TeamMember & { temporaryPassword: string | null }} CreatedTeamMember
  */
 
 /**
