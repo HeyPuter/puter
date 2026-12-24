@@ -24,9 +24,9 @@ We pay bounties for issues that threaten user security and privacy, or the secur
 A report must show how an attacker can directly perform the action against another account or the system. It is not eligible if it:
 
 - Starts from access the attacker should not already have: a stolen session or token, the victim's password, a root or full-access token, or script execution on `puter.com`.
-- Needs the victim to do more than ordinary use (opening a link or an app), such as publishing their own secrets, sending a verification link to an address they don't control, or approving a prompt that accurately states what it grants.
+- Needs the victim to do more than ordinary use (opening a link or an app), such as publishing their own secrets, sending a verification link to an address they don't control, approving a prompt that accurately states what it grants, or downloading a file and running it.
 - Gives the attacker nothing they couldn't already get through a supported API.
-- Only reproduces in a non-default or development setup (SQLite, a `custom` OIDC provider, an unset outbound proxy, cookies or config planted by hand). Findings in the open-source code must affect `puter.com` or a default self-hosted install.
+- Only reproduces in a non-default or development setup (SQLite, a `custom` OIDC provider, an unset outbound proxy, cookies or config planted by hand). Findings in the open-source code must affect `puter.com` or a default self-hosted install. An issue that only reproduces on a local or self-hosted install may not be eligible if it depends on a configuration we don't support on `puter.com`, such as temporary accounts, hosted sites served under the GUI's own domain, or an install missing apps that `puter.com` has.
 - Is in a work-in-progress feature. Smaller bugs in features that are still in development may be excluded.
 
 **Shared state.** Sharing files, KV entries, or cross-app KV access means the sharer trusts the sharee. Exploits that depend on that trust, such as a sharee misusing access the sharer granted, may be treated as hardening or lower severity.
@@ -56,6 +56,15 @@ The following have already been reviewed and determined **not to be vulnerabilit
 - **JWT "algorithm confusion" / unpinned `algorithms` in `jwt.verify`.** Puter's session tokens are HMAC-signed (HS256) with a server-side secret, and there is no asymmetric public key anywhere in the verification path, so `alg`-substitution attacks do not apply. Explicitly pinning `algorithms` is a fine hardening PR, but it is not a vulnerability.
 - **Static-source "SQL injection" in internal pagination.** Findings such as `LIMIT ${limit}` in list/notification queries: the limit is numerically coerced and clamped before it reaches the query, so it is not reachable with attacker-controlled string input. Hardening PRs to the internal stores are welcome, but these are not exploitable as reported.
 - **Deprecated `saveTo*` GUI app messages.** The legacy `saveToDesktop` / `saveToDocuments` / etc. app-IPC handlers can create — never overwrite — new files in standard user folders. The behavior is non-destructive, path-traversal-safe, and deprecated (slated for removal); it is not treated as a sandbox escape.
+- **Claiming an app's external origin before its owner does.** Until we verify who owns an origin, the first app registered with an `index_url` on an external site is treated as that site's app. This is by design until origin verification ships.
+- **An app publishing a folder it can write to.** An app the user gave write access to a folder can publish that folder as a website, and the site stays up after the app's access is removed. The site belongs to the user, who can take it down at any time. (A person the folder is shared with needs `manage` to publish it.)
+- **Races with a share being revoked or an item being moved.** This covers a sharee's upload that finishes just after access is removed, a share added while its item is moved, and a WebDAV lock a sharee still holds. We treat these as hardening, under the same trust as _Shared state_ above.
+- **KV writes that return the value.** `incr`, `update` and similar calls return the stored value to an app that was granted changes only. The prompt the user approves says "read and change".
+- **Files an app creates in another app's AppData** after the user gave it write access to all of AppData or to their home folder. Without a way to read or delete the other app's data, this is hardening.
+- **Tokens and workers a user created outliving sign-out or a password reset.** They are account credentials with their own lifetime, and the user can revoke them in Settings.
+- **Sign-in popups that skip a click or the account picker** when the site only receives its own app token, which the user can revoke. A site receiving another site's token, or a full account token, is still in scope.
+- **Giving your own account away**, such as changing its email to an address someone else controls.
+- **Thumbnail storage that doesn't count toward a storage quota.** Thumbnails are capped in size and rate limited.
 - **Best-practice suggestions** such as login/registration username enumeration (kept intentionally for UX) or unauthenticated unsubscribe links (industry norm).
 - **Rate-limiting suggestions for TURN credential issuance** (intentional; not billed per tunnel).
 
