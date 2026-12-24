@@ -18,7 +18,7 @@
  */
 
 import { assertImagePrompt } from '../../../interfaces/image/imageValidation.js';
-import Replicate from 'replicate';
+import Replicate, { type Prediction } from 'replicate';
 import { formatAspectRatio } from '../../../interfaces/image/imageDimensions.js';
 import {
     inputImageTooLarge,
@@ -61,6 +61,7 @@ import {
     sanitizeUpstreamMessage,
 } from '../../../../util/upstreamErrors.js';
 import { SAMPLE_IMAGE_URL } from '../../../shared/testMode.js';
+import { JobHold, pollUntilSettled } from '../../../shared/polling.js';
 
 const DEFAULT_MODEL = 'black-forest-labs/flux-schnell';
 const DEFAULT_RATIO = { w: 1024, h: 1024 };
@@ -69,6 +70,8 @@ const PREDICTION_WINDOW_MS = 10 * 60 * 1000;
 const CLEANUP_WINDOW_MS = 30_000;
 // Holds outlive the prediction window, its creation and cleanup.
 const HOLD_TTL_MS = PREDICTION_WINDOW_MS + 5 * 60 * 1000;
+// A prediction can't have run longer than it was given.
+const MAX_BILLED_SECONDS = (PREDICTION_WINDOW_MS + CLEANUP_WINDOW_MS) / 1000;
 
 // Input images are caller-supplied URLs fetched before the credit gate can
 // price them, so the fan-out is bounded in count, concurrency, bytes and time.
@@ -95,6 +98,9 @@ const unreadableInputImage = () =>
     new HttpError(400, 'An input image could not be read', {
         legacyCode: 'bad_request',
     });
+
+const isRunning = (prediction: Prediction) =>
+    prediction.status === 'starting' || prediction.status === 'processing';
 
 const imageMimeType = (format: string) =>
     format === 'svg' ? 'image/svg+xml' : `image/${format}`;
@@ -339,6 +345,7 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
         // surcharge on top of it once it is known.
         const outputOnlyCost = estimateCost(0);
         const outputHold = await holdCredits(outputOnlyCost);
+        const followHold = new JobHold(outputHold);
         let inputHold = NO_CREDIT_HOLD;
         try {
             const measured = await this.#measureInputs(
@@ -371,134 +378,42 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
                       singleImage: singleImage && sent(singleImage),
                   });
 
-            const deadline = Date.now() + PREDICTION_WINDOW_MS;
-            const expired = () => Date.now() >= deadline;
-            const timeout = () =>
-                new HttpError(
-                    504,
-                    'Timed out waiting for Replicate image generation',
-                    {
-                        legacyCode: 'upstream_timeout',
-                        fields: { provider: 'replicate' },
-                    },
+            const outputUrl = (prediction: Prediction): string => {
+                const output = prediction.output;
+                const url = this.#extractUrl(
+                    selectedModel.outputIndex !== undefined &&
+                        Array.isArray(output)
+                        ? output[selectedModel.outputIndex]
+                        : output,
                 );
-            let output: unknown;
-            let predictionSeconds: number | undefined;
-            // A flagged seed is flagged again, so only an unpinned seed is rerun.
-            const canRerun = (error: unknown) =>
-                input.seed == null &&
-                !signal?.aborted &&
-                !expired() &&
-                error instanceof Error &&
-                error.message.startsWith(PREDICTION_FAILED_PREFIX) &&
-                SAFETY_RERUN_HINT.test(error.message);
-            try {
-                for (let rerun = 0; ; rerun++) {
-                    try {
-                        let interrupted: unknown;
-                        // Keep the creation response so a disconnect cannot discard the ID needed to cancel.
-                        let prediction = await this.#client.predictions.create({
-                            ...(selectedModel.replicateVersion
-                                ? { version: selectedModel.replicateVersion }
-                                : {
-                                      model: selectedModel.replicateId as `${string}/${string}`,
-                                  }),
-                            input,
-                            wait: 60,
-                        });
-                        const pending = () =>
-                            prediction.status === 'starting' ||
-                            prediction.status === 'processing';
-                        if (pending() && !signal?.aborted && !expired()) {
-                            try {
-                                prediction = await this.#client.wait(
-                                    prediction,
-                                    { interval: 2000 },
-                                    async (current) =>
-                                        signal?.aborted ||
-                                        expired() ||
-                                        !['starting', 'processing'].includes(
-                                            current.status,
-                                        ),
-                                );
-                            } catch (error) {
-                                // Only our own abort or deadline is an interruption worth
-                                // cancelling for. A poll failure or the SDK's "Prediction
-                                // failed" throw is the prediction's real outcome: it must
-                                // not cancel a healthy run or bill a stale one.
-                                if (!signal?.aborted && !expired()) throw error;
-                            }
-                        }
-                        if (signal?.aborted) interrupted = aborted();
-                        else if (expired()) interrupted = timeout();
-                        if (interrupted && pending()) {
-                            try {
-                                prediction =
-                                    await this.#client.predictions.cancel(
-                                        prediction.id,
-                                    );
-                            } catch {
-                                // Recheck briefly for a completed result; the upstream deadline bounds remaining work.
-                            }
-                            if (pending()) {
-                                const cleanupDeadline =
-                                    Date.now() + CLEANUP_WINDOW_MS;
-                                prediction = await this.#client.wait(
-                                    prediction,
-                                    { interval: 2000 },
-                                    async (current) =>
-                                        Date.now() >= cleanupDeadline ||
-                                        !['starting', 'processing'].includes(
-                                            current.status,
-                                        ),
-                                );
-                            }
-                        }
-                        if (prediction.status !== 'succeeded' && interrupted) {
-                            throw interrupted;
-                        }
-                        if (
-                            prediction.status === 'failed' ||
-                            prediction.status === 'canceled' ||
-                            (prediction.status as string) === 'aborted'
-                        ) {
-                            if (signal?.aborted) throw aborted();
-                            throw new Error(
-                                `Prediction failed: ${typeof prediction.error === 'string' && prediction.error ? prediction.error : prediction.status}`,
-                            );
-                        }
-                        output = prediction.output;
-                        predictionSeconds = prediction.metrics?.predict_time;
-                        break;
-                    } catch (error) {
-                        if (rerun >= MAX_SAFETY_RERUNS || !canRerun(error))
-                            throw error;
-                    }
+                if (!url) {
+                    throw new HttpError(
+                        400,
+                        'Failed to extract image URL from Replicate response',
+                        { legacyCode: 'unknown_error' },
+                    );
                 }
-            } catch (err) {
-                if (signal?.aborted) throw aborted();
-                if (expired()) throw timeout();
-                throw this.#translatePredictionFailure(err);
-            }
-
-            const selectedOutput =
-                selectedModel.outputIndex !== undefined && Array.isArray(output)
-                    ? output[selectedModel.outputIndex]
-                    : output;
-            const url = this.#extractUrl(selectedOutput);
-            if (!url) {
-                throw new HttpError(
-                    400,
-                    'Failed to extract image URL from Replicate response',
-                    { legacyCode: 'unknown_error' },
-                );
-            }
-
-            if (catalogInput) {
-                // A prediction can't have run longer than it was given.
+                return url;
+            };
+            const billSucceeded = async (
+                prediction: Prediction,
+                url: string,
+            ) => {
+                if (!catalogInput) {
+                    this.#recordUsage(
+                        actor,
+                        selectedModel,
+                        outputMp,
+                        goFast,
+                        inputMp,
+                        generationMode,
+                    );
+                    return;
+                }
+                const predictionSeconds = prediction.metrics?.predict_time;
                 const seconds = Math.min(
                     predictionSeconds ?? 0,
-                    (PREDICTION_WINDOW_MS + CLEANUP_WINDOW_MS) / 1000,
+                    MAX_BILLED_SECONDS,
                 );
                 if (
                     selectedModel.costs.second !== undefined &&
@@ -525,22 +440,160 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
                         seconds,
                     }).filter((component) => component.usageAmount > 0),
                 );
-            } else
-                this.#recordUsage(
-                    actor,
+            };
+            // Replicate bills a canceled run for the time it ran.
+            const billCanceled = (prediction: Prediction) => {
+                const ran = prediction.metrics?.predict_time;
+                if (!catalogInput || typeof ran !== 'number' || !(ran > 0))
+                    return;
+                const runtime = catalogCostComponents(
                     selectedModel,
-                    outputMp,
-                    goFast,
-                    inputMp,
-                    generationMode,
+                    catalogInput,
+                    {
+                        inputMp,
+                        outputMp,
+                        seconds: Math.min(ran, MAX_BILLED_SECONDS),
+                    },
+                ).filter(
+                    (component) =>
+                        component.usageType ===
+                        `replicate:${selectedModel.id}:second`,
                 );
+                if (runtime.length > 0)
+                    this.#meteringService.batchIncrementUsages(actor, runtime);
+            };
+            const bill = async (prediction: Prediction) => {
+                if (prediction.status === 'succeeded')
+                    await billSucceeded(prediction, outputUrl(prediction));
+                else if (
+                    prediction.status === 'canceled' ||
+                    (prediction.status as string) === 'aborted'
+                )
+                    billCanceled(prediction);
+            };
+
+            const deadline = Date.now() + PREDICTION_WINDOW_MS;
+            const expired = () => Date.now() >= deadline;
+            const timeout = () =>
+                new HttpError(
+                    504,
+                    'Timed out waiting for Replicate image generation',
+                    {
+                        legacyCode: 'upstream_timeout',
+                        fields: { provider: 'replicate' },
+                    },
+                );
+            let succeeded: Prediction;
+            let billed = false;
+            // A flagged seed is flagged again, so only an unpinned seed is rerun.
+            const canRerun = (error: unknown) =>
+                input.seed == null &&
+                !signal?.aborted &&
+                !expired() &&
+                error instanceof Error &&
+                error.message.startsWith(PREDICTION_FAILED_PREFIX) &&
+                SAFETY_RERUN_HINT.test(error.message);
+            try {
+                for (let rerun = 0; ; rerun++) {
+                    try {
+                        let interrupted: unknown;
+                        // Keep the creation response so a disconnect cannot discard the ID needed to cancel.
+                        let prediction = await this.#client.predictions.create({
+                            ...(selectedModel.replicateVersion
+                                ? { version: selectedModel.replicateVersion }
+                                : {
+                                      model: selectedModel.replicateId as `${string}/${string}`,
+                                  }),
+                            input,
+                            wait: 60,
+                        });
+                        const pending = () => isRunning(prediction);
+                        if (pending() && !signal?.aborted && !expired()) {
+                            try {
+                                prediction = await this.#client.wait(
+                                    prediction,
+                                    { interval: 2000 },
+                                    async (current) =>
+                                        signal?.aborted ||
+                                        expired() ||
+                                        !['starting', 'processing'].includes(
+                                            current.status,
+                                        ),
+                                );
+                            } catch (error) {
+                                // Only our own abort or deadline is an interruption worth
+                                // cancelling for. A poll failure or the SDK's "Prediction
+                                // failed" throw is the prediction's real outcome: it must
+                                // not cancel a healthy run or bill a stale one.
+                                if (!signal?.aborted && !expired()) throw error;
+                            }
+                        }
+                        if (signal?.aborted) interrupted = aborted();
+                        else if (expired()) interrupted = timeout();
+                        if (interrupted) {
+                            if (pending()) {
+                                try {
+                                    prediction =
+                                        await this.#client.predictions.cancel(
+                                            prediction.id,
+                                        );
+                                } catch {
+                                    // Recheck briefly for a completed result; the upstream deadline bounds remaining work.
+                                }
+                            }
+                            const { id } = prediction;
+                            prediction = await pollUntilSettled({
+                                provider: 'replicate',
+                                providerLabel: 'Replicate',
+                                noun: 'image',
+                                intervalMs: 2000,
+                                windowMs: CLEANUP_WINDOW_MS,
+                                initial: prediction,
+                                fetch: () => this.#client.predictions.get(id),
+                                isPending: isRunning,
+                                meter: async (current) => {
+                                    if (current) await bill(current);
+                                    billed = true;
+                                },
+                                hold: followHold,
+                            });
+                        }
+                        if (prediction.status !== 'succeeded' && interrupted) {
+                            throw interrupted;
+                        }
+                        if (
+                            prediction.status === 'failed' ||
+                            prediction.status === 'canceled' ||
+                            (prediction.status as string) === 'aborted'
+                        ) {
+                            await bill(prediction);
+                            if (signal?.aborted) throw aborted();
+                            throw new Error(
+                                `Prediction failed: ${typeof prediction.error === 'string' && prediction.error ? prediction.error : prediction.status}`,
+                            );
+                        }
+                        succeeded = prediction;
+                        break;
+                    } catch (error) {
+                        if (rerun >= MAX_SAFETY_RERUNS || !canRerun(error))
+                            throw error;
+                    }
+                }
+            } catch (err) {
+                if (signal?.aborted) throw aborted();
+                if (expired()) throw timeout();
+                throw this.#translatePredictionFailure(err);
+            }
+
+            const url = outputUrl(succeeded);
+            if (!billed) await billSucceeded(succeeded, url);
 
             if (signal?.aborted) throw aborted();
             // A prediction that finished during deadline cleanup is paid for and
             // usable, so the caller gets the image rather than a 504.
             return url;
         } finally {
-            await Promise.all([outputHold.release(), inputHold.release()]);
+            await Promise.all([followHold.release(), inputHold.release()]);
         }
     }
 
