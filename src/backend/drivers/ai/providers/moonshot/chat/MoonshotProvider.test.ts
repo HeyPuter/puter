@@ -191,9 +191,9 @@ describe('MoonshotProvider construction', () => {
 // ── Model catalog ───────────────────────────────────────────────────
 
 describe('MoonshotProvider model catalog', () => {
-    it('returns kimi-k2.6 as the default', () => {
+    it('returns kimi-k3.1-pro as the default', () => {
         const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('kimi-k2.6');
+        expect(provider.getDefaultModel()).toBe('kimi-k3.1-pro');
     });
 
     it('omits the unavailable K3.1 highspeed model and its speed route', async () => {
@@ -502,11 +502,11 @@ describe('MoonshotProvider model resolution', () => {
             }),
         );
 
-        expect(createMock.mock.calls[0]![0].model).toBe('kimi-k2.6');
+        expect(createMock.mock.calls[0]![0].model).toBe('kimi-k3.1-pro');
         expect(recordSpy).toHaveBeenCalledWith(
             expect.any(Object),
             expect.anything(),
-            'moonshotai:kimi-k2.6',
+            'moonshotai:kimi-k3.1-pro',
             expect.any(Object),
         );
     });

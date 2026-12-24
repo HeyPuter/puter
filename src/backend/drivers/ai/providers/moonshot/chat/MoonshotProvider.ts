@@ -59,7 +59,7 @@ export class MoonshotProvider extends OpenAICompatProvider {
                 baseURL: config.apiBaseUrl ?? 'https://api.moonshot.ai/v1',
                 ...sdkClientOptions(),
             }),
-            defaultModel: 'kimi-k2.6',
+            defaultModel: 'kimi-k3.1-pro',
             models: () => MOONSHOT_MODELS,
             meteringPrefix: 'moonshotai',
             usageFields: new Set([

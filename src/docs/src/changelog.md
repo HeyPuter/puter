@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 24, 2026
+
+- Changed the `kimi` model name in [`puter.ai.chat()`](/AI/chat/#moonshot-kimi-models), and the default model for `provider: 'moonshotai'`, to Kimi K3.1 Pro instead of Kimi K2.6. Moonshot is retiring Kimi K2.6 and Kimi K2.7 Code, so move calls that name them to `kimi-k3.1-pro` or `kimi-k3`.
+
 ## December 23, 2026
 
 - Changed [`puter.fs.move()`](/FS/move/) from an app so it rejects with `forbidden` when the app can write to an item but not to the folder the item is in. Moving an item to the user's Trash and moving items within the app's own data directory work without a grant on the folder.
