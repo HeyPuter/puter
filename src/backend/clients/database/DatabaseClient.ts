@@ -17,13 +17,21 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { readdirSync, readFileSync } from 'fs';
-import { isAbsolute, resolve as resolvePath } from 'path';
 import type { IConfig } from '../../types';
 import { Span } from '../../util/span.js';
 import { PuterClient } from '../types';
 import { assertBindableParams } from './bindableParams.js';
-import { compareMigrationFilenames } from './migrationFilenames.js';
+import {
+    findMigrations,
+    pendingOf,
+    readApplied,
+    runMigrations,
+    waitForMigrations,
+    type MigrationSession,
+} from './migrationRunner.js';
+
+/** How long a replica may fail before a start stops waiting for it. */
+const REPLICA_DOWN_MS = 30_000;
 
 export interface WriteResult {
     insertId: number | bigint;
@@ -68,12 +76,6 @@ export interface BatchWriteOptions {
 }
 
 type SqlJsonPath = readonly [string, ...string[]];
-
-/** The slice of a pooled connection that migrations need. */
-export interface MigrationConnection {
-    query(sql: string): Promise<unknown>;
-    release(): void;
-}
 
 /**
  * Base database client. Subclasses must override every method that throws here.
@@ -236,91 +238,79 @@ export class AbstractDatabaseClient extends PuterClient {
     }
 
     /**
-     * Apply the `.sql` files named `<engineName>*` in each configured migration
-     * directory, in filename order. Files must be idempotent: nothing records
-     * which ones already ran. A failure aborts startup. `transactional` wraps
-     * each file in BEGIN/COMMIT, for engines whose DDL can roll back.
+     * Bring the schema up to date before anything uses it;
+     * `database.migrations` decides whether this server runs what is missing or
+     * waits for it.
      */
-    protected async applyMigrationPaths(
-        connect: () => Promise<MigrationConnection>,
-        splitStatements: (contents: string) => string[],
-        { transactional }: { transactional: boolean },
+    protected async migrate(
+        openSession: () => Promise<MigrationSession>,
     ): Promise<void> {
-        const paths = this.config.database?.migrationPaths;
-        if (!paths || paths.length === 0) return;
+        const mode = this.config.database?.migrations ?? 'run';
+        if (mode === 'off') return;
+        const files = findMigrations(this.engineName, this.config);
+        if (files.length === 0) return;
 
-        const tag = `[${this.engineName}]`;
-        const conn = await connect();
-        try {
-            for (const rawPath of paths) {
-                const dir = isAbsolute(rawPath)
-                    ? rawPath
-                    : resolvePath(process.cwd(), rawPath);
-
-                let files: string[];
+        if (mode === 'run') {
+            const applied = await readApplied((sql) => this.pread(sql));
+            if (pendingOf(files, applied).length > 0) {
+                const session = await openSession();
                 try {
-                    files = readdirSync(dir)
-                        .filter(
-                            (f) =>
-                                f.endsWith('.sql') &&
-                                f.startsWith(this.engineName),
-                        )
-                        .sort(compareMigrationFilenames);
-                } catch (e) {
-                    throw new Error(
-                        `${tag} migration path is unreadable: ${dir}`,
-                        {
-                            cause: e,
-                        },
+                    await runMigrations(this.engineName, files, session, () =>
+                        this.adoptSchema(),
                     );
-                }
-
-                if (files.length === 0) {
-                    console.log(`${tag} no migrations in ${dir}`);
-                    continue;
-                }
-
-                console.log(
-                    `${tag} running migrations from ${dir}: ${files.length} file(s)`,
-                );
-
-                for (const file of files) {
-                    const contents = readFileSync(
-                        resolvePath(dir, file),
-                        'utf8',
-                    );
-                    const statements = splitStatements(contents);
-                    if (transactional) await conn.query('BEGIN');
-                    try {
-                        for (let i = 0; i < statements.length; i++) {
-                            try {
-                                await conn.query(statements[i]);
-                            } catch (e) {
-                                throw new Error(
-                                    `${tag} failed to apply ${file} at statement ${i}`,
-                                    { cause: e },
-                                );
-                            }
-                        }
-                        if (transactional) await conn.query('COMMIT');
-                    } catch (e) {
-                        if (transactional) {
-                            try {
-                                await conn.query('ROLLBACK');
-                            } catch {
-                                // the original failure is the one worth surfacing
-                            }
-                        }
-                        throw e;
-                    }
-                    console.log(
-                        `${tag} applied ${file} (${statements.length} statements)`,
-                    );
+                } finally {
+                    await session.close();
                 }
             }
-        } finally {
-            conn.release();
+            if (!this.hasReadReplica()) return;
         }
+        await waitForMigrations(this.engineName, files, () =>
+            this.#appliedOnReplica(),
+        );
+    }
+
+    #replicaDownSince: number | null = null;
+
+    /**
+     * What this server's reads will see. While a replica stays unreachable that
+     * is up to `read()`, which may fail over: a restart shouldn't depend on
+     * it.
+     */
+    async #appliedOnReplica(): Promise<Set<string> | null> {
+        try {
+            const applied = await readApplied((sql) =>
+                this.replicaRead(sql, []),
+            );
+            this.#replicaDownSince = null;
+            return applied;
+        } catch (err) {
+            this.#replicaDownSince ??= Date.now();
+            if (Date.now() - this.#replicaDownSince < REPLICA_DOWN_MS)
+                return null;
+            console.warn(
+                `[${this.engineName}] replica unreachable while checking migrations`,
+                err,
+            );
+            return readApplied((sql) => this.read(sql));
+        }
+    }
+
+    /**
+     * The migrations an existing schema already includes, asked once when the
+     * database has no record of any. None by default: every file runs again,
+     * which files must allow.
+     */
+    protected async adoptSchema(): Promise<string[]> {
+        if (this.config.database?.adoptExistingSchema !== false) return [];
+        const tables = await this.pread(
+            'SELECT 1 FROM information_schema.tables WHERE table_schema = ' +
+                `${this.case({ postgres: 'current_schema()', otherwise: 'DATABASE()' })} ` +
+                "AND table_name <> 'schema_migrations' LIMIT 1",
+        );
+        if (tables.length === 0) return [];
+        throw new Error(
+            `[${this.engineName}] the database has tables but no record of its migrations`,
+        );
     }
 
     /**

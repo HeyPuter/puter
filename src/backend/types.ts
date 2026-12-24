@@ -595,7 +595,6 @@ export interface IDatabaseConfig {
      * true` to run against pgmock.
      */
     inMemory?: boolean;
-    targetVersion?: number;
     // mysql
     host?: string;
     port?: number;
@@ -626,13 +625,26 @@ export interface IDatabaseConfig {
      */
     acquireTimeoutMs?: number;
     /**
-     * Ordered list of directories whose `.sql` files are run sequentially at
-     * server start (mysql/postgres engines). Numbered migration filenames sort
-     * numerically; directories are processed in array order. Files MUST be
-     * idempotent — there is no per-file applied-state tracking. Relative paths
+     * Directories of migrations, run in this order. Each holds a folder per
+     * engine (`mysql/`, `postgres/`, `sqlite/`); a directory without them
+     * supplies its files named `<engine>*`. Files run in name order, once each:
+     * the `schema_migrations` table records them. MySQL and Postgres run only
+     * what is listed here; SQLite always runs the bundled ones first.
+     * `PUTER_MIGRATION_PATHS` (separated like `PATH`) adds more. Relative paths
      * resolve from `process.cwd()`.
      */
     migrationPaths?: string[];
+    /**
+     * What this server does about missing migrations before it starts
+     * listening: `run` them (the default; servers starting together take
+     * turns), `wait` until another server has, or `off` to start regardless.
+     */
+    migrations?: 'run' | 'wait' | 'off';
+    /**
+     * A database with tables but no `schema_migrations` runs every file again,
+     * which files allow. `false` refuses to start on one instead.
+     */
+    adoptExistingSchema?: boolean;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
 mkdirSync('dist', { recursive: true });
 writeFileSync(
@@ -46,13 +46,14 @@ if ( existsSync('dist/src/puter-js') ) {
 
 // tsc only emits .js for .ts inputs. Non-source files the runtime needs
 // (SQL migrations + .dbmig.js scripts resolved relative to __dirname) have
-// to be copied over by hand — otherwise `SqliteDatabaseClient.runMigrations`
-// throws ENOENT on first boot.
+// to be copied over by hand. The copy starts empty: every migration in the
+// folder runs, so one left from an older build would too.
 const COPY_DIRS = [
     ['src/backend/clients/database/migrations', 'dist/src/backend/clients/database/migrations'],
 ];
 for ( const [from, to] of COPY_DIRS ) {
     if ( ! existsSync(from) ) continue;
+    rmSync(to, { recursive: true, force: true });
     mkdirSync(to, { recursive: true });
     cpSync(from, to, { recursive: true });
 }

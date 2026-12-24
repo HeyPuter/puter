@@ -1843,6 +1843,14 @@ export class PuterServer {
             }
         }
 
+        // Clients first: the database brings its schema up to date here, and no
+        // request may be served before that. A failure here still has a server
+        // to shut down.
+        this.#server = httpServer;
+        await this.#runHook('bottomUp', 'onServerStart', [this.clients]);
+        // Told to stop while migrations ran or were waited for.
+        if (this.#stopping) return;
+
         if (!noHttpServer) {
             // Await 'listening' (and full boot below) so callers can rely on
             // the server being reachable once start() resolves — test
@@ -1871,7 +1879,12 @@ export class PuterServer {
                 '************************************************************\n',
             );
 
-            await this.#runHook('bottomUp', 'onServerStart');
+            await this.#runHook('bottomUp', 'onServerStart', [
+                this.stores,
+                this.services,
+                this.controllers,
+                this.drivers,
+            ]);
             console.log('PuterServer has fully booted.');
 
             // CLI: `--server` (optionally `--puter-backend=<gui-origin>`)
@@ -1934,7 +1947,12 @@ export class PuterServer {
             } as unknown as http.Server;
             // Tests still need onServerStart to fire so stores can
             // bootstrap (e.g. SystemKVStore creates its dynalite table).
-            await this.#runHook('bottomUp', 'onServerStart');
+            await this.#runHook('bottomUp', 'onServerStart', [
+                this.stores,
+                this.services,
+                this.controllers,
+                this.drivers,
+            ]);
         }
     }
 
@@ -1946,17 +1964,19 @@ export class PuterServer {
     async #runHook(
         order: 'bottomUp' | 'topDown',
         hook: 'onServerStart' | 'onServerPrepareShutdown' | 'onServerShutdown',
-    ) {
-        const layers = [
+        layers: object[] = [
             this.clients,
             this.stores,
             this.services,
             this.controllers,
             this.drivers,
-        ];
-        if (order === 'topDown') layers.reverse();
+        ],
+    ) {
+        if (order === 'topDown') layers = [...layers].reverse();
         for (const layer of layers) {
             for (const instance of Object.values(layer) as WithLifecycle[]) {
+                // Shut down while an earlier one was starting.
+                if (hook === 'onServerStart' && this.#stopping) return;
                 try {
                     await instance[hook]?.();
                 } catch (err) {
@@ -1999,6 +2019,7 @@ export class PuterServer {
     }
 
     #prepareShutdownHooks: Promise<void> | null = null;
+    #stopping = false;
 
     /**
      * Run every layer's `onServerPrepareShutdown` exactly once, whichever of
@@ -2014,6 +2035,7 @@ export class PuterServer {
     }
 
     async prepareShutdown(info: ServerDrainInfo = {}) {
+        this.#stopping = true;
         if (this.#server) {
             await this.#runDrainStartHooks(info);
             this.#server.close(async () => {
@@ -2033,6 +2055,7 @@ export class PuterServer {
     }
 
     async shutdown() {
+        this.#stopping = true;
         this.#removeProcessGuards?.();
         this.#removeProcessGuards = null;
         if (this.#server) {
