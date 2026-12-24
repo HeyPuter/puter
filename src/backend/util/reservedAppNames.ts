@@ -17,6 +17,17 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+/** Apps the platform opens files with, looked up by name. */
+export const FILE_OPENER_APP_NAMES = [
+    'code',
+    'editor',
+    'viewer',
+    'pdf',
+    'player',
+] as const;
+
+export type FileOpenerAppName = (typeof FILE_OPENER_APP_NAMES)[number];
+
 /**
  * Builtin app names the platform launches by name, and ones that would read as
  * part of the platform. Compared lowercase.
@@ -27,6 +38,7 @@ const RESERVED_APP_NAMES: ReadonlySet<string> = new Set([
     'explorer',
     'scim',
     'trash',
+    ...FILE_OPENER_APP_NAMES,
 ]);
 
 // The app an origin's first sign-in creates is named after its `app-<uuid>` uid.
