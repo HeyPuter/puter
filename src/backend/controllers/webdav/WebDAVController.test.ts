@@ -18,6 +18,7 @@ import { FULL_API_ACCESS } from '../../services/permission/consts.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import { createSecret as otpCreateSecret } from '../../services/auth/OTPUtil.js';
 import type { EventMap } from '../../clients/event/types.js';
+import { createLock } from './locks.js';
 import type { WebDAVController } from './WebDAVController.js';
 
 let server: PuterServer;
@@ -3067,6 +3068,151 @@ describe('WebDAVController verbs', () => {
             expect(written.statusCode).toBe(204);
         });
 
+        describe('on an entry shared for writing', () => {
+            const body = 'v2';
+            const put = (
+                actor: unknown,
+                path: string,
+                headers: Record<string, string> = {},
+            ) =>
+                dispatch({
+                    method: 'PUT',
+                    path,
+                    actor,
+                    headers: { 'content-length': '2', ...headers },
+                    content: body,
+                });
+            const propfind = async (actor: unknown, path: string) =>
+                (
+                    await dispatch({
+                        method: 'PROPFIND',
+                        path,
+                        actor,
+                        headers: { depth: '0' },
+                    })
+                ).body as string;
+            const unlock = (actor: unknown, path: string, token: string) =>
+                dispatch({
+                    method: 'UNLOCK',
+                    path,
+                    actor,
+                    headers: { 'lock-token': `<${token}>` },
+                });
+
+            const lockedByRecipient = async () => {
+                const owner = await makeUser();
+                const recipient = await makeUser();
+                const path = `/${owner.username}/Documents/shared-locked.txt`;
+                await putFile(owner.actor, path, 'v1');
+                const entry =
+                    (await server.stores.fsEntry.getEntryByPath(path))!;
+                const share = {
+                    uid: entry.uuid,
+                    recipient: { username: recipient.username! },
+                };
+                const grant = (to: typeof recipient, mode: 'read' | 'write') =>
+                    server.services.share.share(owner.actor as never, {
+                        ...share,
+                        recipient: { username: to.username! },
+                        mode,
+                    });
+                await grant(recipient, 'write');
+                const { token } = await lockPath(recipient.actor, path);
+                return { owner, recipient, path, share, grant, token };
+            };
+
+            it("stops blocking once its holder can't write there", async () => {
+                const { owner, recipient, path, share, token } =
+                    await lockedByRecipient();
+                expect((await put(owner.actor, path)).statusCode).toBe(423);
+
+                await server.services.share.unshare(
+                    owner.actor as never,
+                    share,
+                );
+                expect((await put(owner.actor, path)).statusCode).toBe(204);
+                expect(
+                    (
+                        await put(recipient.actor, path, {
+                            if: `(<${token}>)`,
+                        })
+                    ).statusCode,
+                ).toBe(404);
+            });
+
+            it('gives way to a new lock and to a move the same way', async () => {
+                const { owner, path, share } = await lockedByRecipient();
+                await server.services.share.unshare(
+                    owner.actor as never,
+                    share,
+                );
+                const { token } = await lockPath(owner.actor, path);
+                const moved = await dispatch({
+                    method: 'MOVE',
+                    path,
+                    actor: owner.actor,
+                    headers: {
+                        destination: `${path}.moved`,
+                        host: 'dav.puter.localhost',
+                        if: `(<${token}>)`,
+                    },
+                });
+                expect(moved.statusCode).toBe(201);
+            });
+
+            it('can be found and cleared by the owner while its holder still has access', async () => {
+                const { owner, path, token } = await lockedByRecipient();
+                const xml = await propfind(owner.actor, path);
+                expect(xml).toContain('<D:activelock>');
+                expect(xml).toContain(token);
+
+                expect(
+                    (await unlock(owner.actor, path, token)).statusCode,
+                ).toBe(204);
+                expect((await put(owner.actor, path)).statusCode).toBe(204);
+            });
+
+            it('keeps its token from other recipients, who cannot clear it', async () => {
+                const { owner, recipient, path, grant, token } =
+                    await lockedByRecipient();
+                const other = await makeUser();
+                await grant(other, 'write');
+
+                const xml = await propfind(other.actor, path);
+                expect(xml).toContain('<D:activelock>');
+                expect(xml).not.toContain('urn:uuid:');
+                expect(
+                    (await unlock(other.actor, path, token)).statusCode,
+                ).toBe(403);
+                expect((await put(owner.actor, path)).statusCode).toBe(423);
+
+                expect(await propfind(recipient.actor, path)).toContain(token);
+                expect(
+                    (await unlock(recipient.actor, path, token)).statusCode,
+                ).toBe(204);
+            });
+
+            it('honours a lock with no holder on record until it goes', async () => {
+                const owner = await makeUser();
+                const path = `/${owner.username}/Documents/old-lock.txt`;
+                await putFile(owner.actor, path, 'v1');
+                const token = await createLock(
+                    server.clients.redis as never,
+                    path,
+                    'exclusive',
+                );
+                expect((await put(owner.actor, path)).statusCode).toBe(423);
+                expect(
+                    (await put(owner.actor, path, { if: `(<${token}>)` }))
+                        .statusCode,
+                ).toBe(204);
+                expect(
+                    (await unlock(owner.actor, path, token)).statusCode,
+                ).toBe(204);
+                expect((await put(owner.actor, path)).statusCode).toBe(204);
+            });
+        });
+
         it('treats a collection addressed with a trailing slash as the same lock target', async () => {
             const { actor, username } = await makeUser();
             const dir = `/${username}/Documents/slash-locked`;
@@ -3194,6 +3340,24 @@ describe('WebDAVController verbs', () => {
         };
         const propfind = (path: string, actor: unknown, depth = '1') =>
             davRequest('PROPFIND', path, actor, { depth });
+
+        it("reports a lock on a shared file without the owner's real path", async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const { dirPath } = await shareFolder(owner, recipient, 'write');
+            const realPath = `${dirPath}/plan.txt`;
+            expect(
+                (await davRequest('LOCK', realPath, owner.actor)).statusCode,
+            ).toBe(200);
+
+            // Addressed by its real path, which the answer still masks.
+            const xml = String(
+                (await propfind(realPath, recipient.actor, '0')).body,
+            );
+            expect(xml).toContain('<D:lockroot>');
+            expect(xml).not.toContain('/Documents/');
+            expect(xml).not.toContain('urn:uuid:');
+        });
 
         // The DAV controller authenticates in-controller, after the request
         // context snapshotted an empty `req.actor` — so it has to place the

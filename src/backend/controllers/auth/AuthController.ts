@@ -1387,9 +1387,15 @@ if (window.opener) {
             });
 
         const code = generateEmailConfirmCode();
-        await this.stores.user.update(user.id, {
-            email_confirm_code: code,
-        });
+        const stored = await this.stores.user.setConfirmCodeIfCurrent(
+            user.id,
+            user.email,
+            { email_confirm_code: code },
+        );
+        if (!stored) {
+            res.json({ sent: false });
+            return;
+        }
 
         const sent = await this.services.signup.sendConfirmationEmail(
             user,
@@ -3413,11 +3419,11 @@ if (window.opener) {
             throw new HttpError(404, 'User not found', {
                 legacyCode: 'not_found',
             });
-        if (user.password !== null || user.email !== null) {
-            throw new HttpError(400, 'This is not a temporary account.', {
+        const notTemporary = () =>
+            new HttpError(400, 'This is not a temporary account.', {
                 legacyCode: 'temporary_accounts_not_allowed' as never,
             });
-        }
+        if (user.password !== null || user.email !== null) throw notTemporary();
 
         // Validation
         if (
@@ -3511,8 +3517,9 @@ if (window.opener) {
         // Before the promotion, so a failure leaves an account that can retry.
         await this.stores.user.updateMetadata(user.id, gate.metadata);
 
+        let promoted: boolean;
         try {
-            await this.stores.user.takeEmail(
+            promoted = await this.stores.user.takeEmail(
                 email,
                 release.map(({ id }) => id),
                 user.id,
@@ -3527,6 +3534,7 @@ if (window.opener) {
                     requires_email_confirmation: 1,
                     ...gate.columns,
                 },
+                { onlyIfTemporary: true },
             );
         } catch (e) {
             if (isOwnedEmailConflict(e)) {
@@ -3541,6 +3549,8 @@ if (window.opener) {
             }
             throw e;
         }
+        // A parallel save promoted it since the check above.
+        if (!promoted) throw notTemporary();
 
         // Rename the user's FS home so `/<temp>/Desktop` etc.
         // become `/<new>/Desktop`. Without this cascade, any

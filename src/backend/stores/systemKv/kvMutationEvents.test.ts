@@ -126,6 +126,24 @@ describe('what a mutation announces', () => {
         });
     });
 
+    it('reports only the keys that landed when part of a batch is refused', async () => {
+        const items = [
+            ...Array.from({ length: 25 }, (_, i) => ({ key: `k${i}`, value: i })),
+            // Within the value cap as JSON, over it as stored.
+            { key: 'big', value: Array(190_000).fill(1) },
+        ];
+        await expect(store.batchPut({ items }, opts)).rejects.toMatchObject({
+            code: 'value_too_large',
+        });
+
+        const landed = items.slice(0, 25);
+        expect(onlyMutation()).toMatchObject({
+            keys: landed.map(({ key }) => key),
+            op: 'set',
+            values: landed.map(({ value }) => value),
+        });
+    });
+
     it('says nothing for a batch with nothing in it', async () => {
         await store.batchPut({ items: [] }, opts);
         await store.batchDel({ keys: [] }, opts);
