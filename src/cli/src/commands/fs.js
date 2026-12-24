@@ -185,7 +185,14 @@ function formatSize(bytes) {
     value /= 1024;
     unit++;
   }
-  const rounded = unit === 0 ? value : value < 10 ? value.toFixed(1) : Math.round(value);
+  if (unit === 0) return `${value} ${SIZE_UNITS[0]}`;
+  // Round before settling on the unit: 1023.6 KB is "1.0 MB", not "1024 KB".
+  if (Math.round(value) >= 1024 && unit < SIZE_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  const tenths = value.toFixed(1);
+  const rounded = Number(tenths) < 10 ? tenths : Math.round(value);
   return `${rounded} ${SIZE_UNITS[unit]}`;
 }
 
