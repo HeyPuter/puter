@@ -1088,7 +1088,8 @@ export class ShareStore extends PuterStore {
     /**
      * Record a link share, or move the node's existing one to a new mode. One
      * statement on the (fsentry, anyone) key, so two owners' sessions setting
-     * it at once settle on one row.
+     * it at once settle on one row. Null, with nothing written, unless the
+     * issuer owns the node as the statement runs.
      *
      * @param {object} input
      * @param {number} input.issuerUserId
@@ -1105,13 +1106,19 @@ export class ShareStore extends PuterStore {
         // As the other upserts: re-issuing may lose the app, never switch it.
         const prior = issuerAppUid ? await this.getAnyone(fsentryId) : null;
         const data = JSON.stringify(this.#attribution(prior, issuerAppUid));
-        await this.clients.db.write(
+        // The row lock makes this wait for a change of owner underway, so the
+        // link is either refused or there for that change's cleanup.
+        const lock = this.clients.db.case({
+            sqlite: '',
+            otherwise: 'FOR SHARE ',
+        });
+        const written = await this.clients.db.write(
             'INSERT INTO `share` (`uid`, `issuer_user_id`, `recipient_email`, ' +
                 '`fsentry_id`, `anyone`, `mode`, `data`, ' +
                 '`entry_owner_user_id`, `applied_at`) ' +
-                'VALUES (?, ?, ?, ?, 1, ?, ?, ' +
-                '(SELECT `user_id` FROM `fsentries` WHERE `id` = ?), ' +
-                'CURRENT_TIMESTAMP) ' +
+                'SELECT ?, ?, ?, `fsentries`.`id`, 1, ?, ?, ' +
+                '`fsentries`.`user_id`, CURRENT_TIMESTAMP FROM `fsentries` ' +
+                `WHERE \`fsentries\`.\`id\` = ? AND \`fsentries\`.\`user_id\` = ? ${lock}` +
                 this.clients.db.upsertClause(
                     ['fsentry_id', 'anyone'],
                     ['mode', 'data', 'issuer_user_id'],
@@ -1121,15 +1128,16 @@ export class ShareStore extends PuterStore {
                 issuerUserId,
                 // NOT NULL since `0067`; nobody in particular has an address.
                 '',
-                fsentryId,
                 mode,
                 data,
                 fsentryId,
+                issuerUserId,
                 mode,
                 data,
                 issuerUserId,
             ],
         );
+        if (!written.anyRowsAffected) return null;
         // As `upsertActive`: only the primary knows the row this settled on.
         return this.getAnyone(fsentryId, { primary: true });
     }
