@@ -42,10 +42,12 @@ const RANGE_URL = 'https://api.pwnedpasswords.com/range/';
 
 let server: PuterServer;
 let config: IConfig;
+let emailConfig: IConfig['email'];
 
 beforeAll(async () => {
     server = await setupTestServer();
     config = (server.services.signIn as unknown as { config: IConfig }).config;
+    emailConfig = config.email;
 });
 afterAll(async () => {
     await server?.shutdown();
@@ -54,6 +56,7 @@ afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     delete config.pwnedPasswords;
+    config.email = emailConfig;
 });
 
 const sha1 = (password: string) =>
@@ -379,6 +382,63 @@ describe('credential exposure notices', () => {
             sources: ['edge'],
             passwordTag: expect.stringMatching(/^[0-9a-f]{16}$/),
         });
+    });
+});
+
+describe('dormant sign-in confirmation codes', () => {
+    const dormantSignIn = async (beforeStore?: (user: UserRow) => unknown) => {
+        const user = await newUser({
+            email_confirmed: false,
+            last_activity_ts: new Date(Date.now() - 400 * DAY_MS)
+                .toISOString()
+                .slice(0, 19)
+                .replace('T', ' '),
+        } as never);
+        const users = server.stores.user;
+        const store = users.setConfirmCodeIfCurrent.bind(users);
+        vi.spyOn(users, 'setConfirmCodeIfCurrent').mockImplementationOnce(
+            async (...args) => {
+                await beforeStore?.(user);
+                return store(...args);
+            },
+        );
+        const sent = mails();
+        config.email = { host: 'smtp.example.com' } as IConfig['email'];
+        const deferred: Array<() => Promise<void>> = [];
+        await server.services.signIn.signIn({
+            req: fakeReq(),
+            user,
+            method: 'password',
+            device: Promise.resolve(null),
+            openSession: async () => ({
+                sessionUuid: uuidv4(),
+                guiToken: 'gui',
+            }),
+            afterResponse: (task) => deferred.push(task),
+        });
+        for (const task of deferred) await task();
+        const codes = sent.filter(
+            ({ template }) => template === 'email_verification_code',
+        );
+        return { row: await users.getById(user.id, { force: true }), codes };
+    };
+
+    it('mails a code to the address the account has', async () => {
+        const { row, codes } = await dormantSignIn();
+        expect(codes.map(({ to }) => to)).toEqual([row!.email]);
+        expect(row!.email_confirm_code).toMatch(/^\d{6}$/);
+        expect(row!.requires_email_confirmation).toBeTruthy();
+    });
+
+    it('keeps the gate but stores and mails no code once the address changed', async () => {
+        const { row, codes } = await dormantSignIn((user) =>
+            server.stores.user.update(user.id, {
+                email: `moved-${uuidv4()}@example.com`,
+            }),
+        );
+        expect(codes).toEqual([]);
+        expect(row!.email_confirm_code).toBeNull();
+        expect(row!.requires_email_confirmation).toBeTruthy();
     });
 });
 
