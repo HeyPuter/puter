@@ -2459,12 +2459,12 @@ describe('KVStoreDriver', () => {
                 )!.monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
             );
 
-        // Spend the actor's whole monthly allowance and, unless told not to,
-        // the storage reserve after it, so the next call is the first one it
-        // can't afford.
         // Buffered usage settles on a one-second timer, `waitFor`'s own limit.
         const SETTLED = { timeout: 4000 };
 
+        // Spend the actor's whole monthly allowance and, unless told not to,
+        // the storage reserve after it, so the next call is the first one it
+        // can't afford.
         const exhaust = async (
             spender: Actor,
             { reserve = true }: { reserve?: boolean } = {},
