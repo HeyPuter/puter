@@ -132,6 +132,7 @@ import {
     signingConfigFromAppConfig,
     toLegacyEntry,
 } from './legacyFsHelpers.js';
+import { malformedMultipart } from './malformedMultipart.js';
 
 // Shape only: version and variant nibbles aren't checked, so a row whose uuid
 // wasn't minted by an RFC-conforming generator still resolves.
@@ -182,15 +183,6 @@ function resolveBatchRef(raw: string, refs: Map<string, string>): string {
     // Rejects non-normalized results, so `$ref/../x` can't escape.
     return normalizeAbsolutePath(base + rest);
 }
-
-const malformedMultipart = (err: unknown): HttpError =>
-    err instanceof HttpError
-        ? err
-        : new HttpError(
-              400,
-              `Malformed multipart body${err instanceof Error ? `: ${err.message}` : ''}`,
-              { legacyCode: 'bad_request' },
-          );
 
 const tooLarge = (message: string): HttpError =>
     new HttpError(413, message, { legacyCode: 'too_large' });
@@ -1027,9 +1019,7 @@ export class LegacyFSController extends PuterController {
             // Trash, and `null`/`{}` when restoring. See
             // `src/gui/src/helpers.js` → `window.move_items`.
             newMetadata: (body.new_metadata ?? undefined) as
-                | Record<string, unknown>
-                | null
-                | undefined,
+                Record<string, unknown> | null | undefined,
         });
         const overwrittenEntry = replacedByMove(overwriteTarget, moved, name);
         const oldPath = source.path;
@@ -1266,7 +1256,7 @@ export class LegacyFSController extends PuterController {
         // and the thumbnails extension is what turns it into a storage
         // pointer; accepting a pointer here would let a caller name an object
         // the server would then sign reads of, and delete, on their behalf.
-        if (!thumbnail.startsWith('data:'))
+        if (typeof thumbnail !== 'string' || !thumbnail.startsWith('data:'))
             throw new HttpError(400, '`thumbnail` must be a data: URL', {
                 legacyCode: 'bad_request',
             });
@@ -1511,8 +1501,7 @@ export class LegacyFSController extends PuterController {
         }
 
         type SignedOrEmpty =
-            | (SignedFile & { path?: string })
-            | Record<string, never>;
+            (SignedFile & { path?: string }) | Record<string, never>;
         const result: { signatures: SignedOrEmpty[]; token?: string } = {
             signatures: [],
         };
@@ -1687,7 +1676,11 @@ export class LegacyFSController extends PuterController {
                 : targetEntry.path;
             const assertWritable = () =>
                 targetEntry.isDir
-                    ? assertCanCreate(this.services.acl, callerActor, targetPath)
+                    ? assertCanCreate(
+                          this.services.acl,
+                          callerActor,
+                          targetPath,
+                      )
                     : assertAccess(
                           this.services.acl,
                           callerActor,

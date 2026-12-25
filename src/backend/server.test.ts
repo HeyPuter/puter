@@ -43,7 +43,7 @@ import {
     type JobDefinition,
 } from './services/jobs/JobScheduler.ts';
 import {
-    allocateEphemeralPort,
+    allocateTestPort,
     createTestUser,
     setupTestServer,
 } from './testUtil.ts';
@@ -98,7 +98,7 @@ describe('PuterServer host header validation', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -562,7 +562,7 @@ describe('PuterServer subdomain routing on a multi-label root domain', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -615,7 +615,7 @@ describe('PuterServer host header validation — permissive modes', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -657,7 +657,7 @@ describe('PuterServer behind a trusted proxy', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -710,7 +710,7 @@ describe('PuterServer host header validation — custom domains with every host 
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -783,7 +783,7 @@ describe('PuterServer request parsing', () => {
                 body: req.body,
             });
         });
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -1030,7 +1030,7 @@ describe('PuterServer claimed subdomains', () => {
         extension.get('/hello', (_req: Request, res: Response) => {
             res.send('root hello');
         });
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -1226,7 +1226,7 @@ describe('PuterServer main-pipeline claims', () => {
         extension.get('/everywhere', { subdomain: '*' }, (_req, res) => {
             res.send('everywhere');
         });
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -1468,7 +1468,7 @@ describe('PuterServer route option validation', () => {
                 res.json({ ok: true })) as unknown as RequestHandler,
         });
 
-        const listenPort = await allocateEphemeralPort();
+        const listenPort = await allocateTestPort();
         const server = await setupTestServer(
             {
                 port: listenPort,
@@ -1630,7 +1630,7 @@ describe('PuterServer HTTP alarm gate', () => {
                 }) as unknown as RequestHandler,
             },
         );
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
@@ -1862,7 +1862,7 @@ describe('PuterServer keep-alive timeout', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             { port, keep_alive_timeout: 300 } as unknown as IConfig,
             { listen: true },
@@ -1929,7 +1929,7 @@ describe('PuterServer lifecycle hooks', () => {
     it.each([false, true])(
         'continues teardown after failing hooks with listener callback %s',
         async (prepareFirst) => {
-            const port = await allocateEphemeralPort();
+            const port = await allocateTestPort();
             const server = await setupTestServer(
                 { port } as unknown as IConfig,
                 { listen: true },
@@ -1999,7 +1999,7 @@ describe('PuterServer lifecycle hooks', () => {
     );
 
     it('runs drain-start and prepare-shutdown bottom-up, once, before tearing down', async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         const server = await setupTestServer({ port } as unknown as IConfig, {
             listen: true,
         });
@@ -2049,7 +2049,7 @@ describe('PuterServer lifecycle hooks', () => {
     });
 
     it('keeps accepting connections until every drain-start hook settles, without one holding up another', async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         const server = await setupTestServer({ port } as unknown as IConfig, {
             listen: true,
         });
@@ -2088,7 +2088,7 @@ describe('PuterServer lifecycle hooks', () => {
     });
 
     it('runs every drain-start hook when one of them throws', async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         const server = await setupTestServer({ port } as unknown as IConfig, {
             listen: true,
         });
@@ -2118,7 +2118,7 @@ describe('PuterServer lifecycle hooks', () => {
 
 describe('PuterServer shutdown during prepare', () => {
     it('waits for prepare hooks the drain already started before tearing down', async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         const server = await setupTestServer({ port } as unknown as IConfig, {
             listen: true,
         });
@@ -2186,7 +2186,7 @@ describe('PuterServer jobs replacement', () => {
  */
 describe('PuterServer shutdown order', () => {
     it('tears layers down top-down: drivers, controllers, services, stores, clients', async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         const server = await setupTestServer({ port } as unknown as IConfig, {
             listen: true,
         });
@@ -2222,7 +2222,7 @@ describe('PuterServer shutdown order', () => {
     // close() only drops connections idle at that moment; one mid-request
     // stays open until PuterServer severs it after the prepare hooks.
     it('finishes while a connection is mid-request', async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         const server = await setupTestServer({ port } as unknown as IConfig, {
             listen: true,
         });

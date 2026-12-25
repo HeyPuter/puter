@@ -37,7 +37,7 @@ import {
     NOTIF_RECEIPT_EVENT,
 } from './notificationSocket.js';
 import {
-    allocateEphemeralPort,
+    allocateTestPort,
     createTestUser,
     setupTestServer,
     type TestUserCredentials,
@@ -124,7 +124,7 @@ const withServer = (opts: {
     };
 
     beforeAll(async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         state.server = await setupTestServer(
             {
                 port,

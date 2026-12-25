@@ -23,6 +23,7 @@ import { requireCreditsGate } from '../../core/http/middleware/gates.js';
 import {
     actorMonthRecord,
     createTestUser,
+    flushUsage,
     setupPuterTestEnv,
     spendAllowance,
     type PuterTestEnv,
@@ -98,7 +99,7 @@ describe('metering enforcement over HTTP', () => {
         expectTypes: string[],
     ) => {
         const metering = env.server.services.metering;
-        await metering.flushBufferedUsages();
+        await flushUsage(env.server);
         const before = (await reserveUsed(actor)) ?? 0;
         const buffered = vi.spyOn(metering, 'bufferIncrementUsages');
         const usages: UsageInput[] = [];
@@ -116,7 +117,7 @@ describe('metering enforcement over HTTP', () => {
         } finally {
             buffered.mockRestore();
         }
-        await metering.flushBufferedUsages();
+        await flushUsage(env.server);
         return { usages, drawn: ((await reserveUsed(actor)) ?? 0) - before };
     };
 
