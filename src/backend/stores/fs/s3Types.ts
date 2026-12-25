@@ -75,6 +75,8 @@ export interface ServerUploadInput {
     body: Buffer | Uint8Array | string | Readable;
     contentLength?: number;
     sizeHint?: number;
+    /** Bytes a streamed `body` has produced so far. */
+    streamedSize?: () => number;
 }
 
 export interface GetObjectInput {
