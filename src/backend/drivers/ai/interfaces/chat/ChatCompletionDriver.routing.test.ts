@@ -688,6 +688,7 @@ describe('ChatCompletionDriver OpenRouter account policy block', () => {
                 message: 'Model not available: openrouter:openai/o1-pro',
                 fields: expect.objectContaining({ upstreamStatus: 404 }),
             });
+            expect(err.alarmSeverity).toBeUndefined();
             expect(JSON.stringify(err.fields)).not.toMatch(
                 /policy|http|request id/i,
             );
