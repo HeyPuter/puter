@@ -119,6 +119,16 @@ const makeUser = async (
     };
 };
 
+/**
+ * MySQL's refusal of a row whose parent is gone. SQLite declares no foreign
+ * keys on `fsentries`, so tests force it.
+ */
+const missingParentError = () =>
+    Object.assign(new Error('Cannot add or update a child row'), {
+        code: 'ER_NO_REFERENCED_ROW_2',
+        errno: 1452,
+    });
+
 const writeFile = async (
     user: TestUser,
     path: string,
@@ -6736,25 +6746,23 @@ describe('FSService copies racing onto one destination', () => {
         expect(await entryAt(user, '/Desktop/held-src')).toBeNull();
     });
 
-    // SQLite declares no foreign keys on `fsentries`, so the refusal MySQL
-    // gives a row whose parent is gone is forced here.
     it('answers 409 when a directory the copy is filling was deleted', async () => {
         await seedTree('gone-src', 'x');
         const source = (await entryAt(user, '/Documents/gone-src'))!;
         const destinationParent = (await entryAt(user, '/Desktop'))!;
-        const store = server.stores.fsEntry;
-        const insert = store.createNonFileEntry.bind(store);
-        let calls = 0;
+        const { db } = server.clients;
+        const original = db.write.bind(db);
+        let inserts = 0;
         const spy = vi
-            .spyOn(store, 'createNonFileEntry')
-            .mockImplementation(async (...args: Parameters<typeof insert>) => {
-                calls += 1;
+            .spyOn(db, 'write')
+            .mockImplementation(async (sql: string, params?: unknown[]) => {
+                if (!sql.includes('INSERT INTO fsentries')) {
+                    return original(sql, params);
+                }
+                inserts += 1;
                 // The first row is the copy's own root.
-                if (calls === 1) return insert(...args);
-                throw Object.assign(
-                    new Error('Cannot add or update a child row'),
-                    { code: 'ER_NO_REFERENCED_ROW_2', errno: 1452 },
-                );
+                if (inserts === 1) return original(sql, params);
+                throw missingParentError();
             });
 
         let refused: HttpError;
@@ -6765,13 +6773,12 @@ describe('FSService copies racing onto one destination', () => {
         } finally {
             spy.mockRestore();
         }
+        expect(inserts).toBeGreaterThan(1);
         expect(refused.statusCode).toBe(409);
         expect(refused.legacyCode).toBe('conflict');
     });
 });
 
-// SQLite declares no foreign keys on `fsentries`, so the refusal MySQL gives a
-// row whose parent is gone is forced here.
 describe('FSService writes into a folder deleted under them', () => {
     let user: TestUser;
     beforeAll(async () => {
@@ -6788,10 +6795,7 @@ describe('FSService writes into a folder deleted under them', () => {
                 if (!params?.includes(parent.uuid)) {
                     return original(sql, params);
                 }
-                throw Object.assign(
-                    new Error('Cannot add or update a child row'),
-                    { code: 'ER_NO_REFERENCED_ROW_2', errno: 1452 },
-                );
+                throw missingParentError();
             });
         try {
             const error = await caught(() => run(parent));
@@ -6811,6 +6815,13 @@ describe('FSService writes into a folder deleted under them', () => {
         expectRefused((parent) =>
             fs.touch(user.userId, { path: `${parent.path}/late.txt` }),
         ));
+
+    it('refuses a shortcut', async () => {
+        const target = (await entryAt(user, '/Documents'))!;
+        await expectRefused((parent) =>
+            fs.mkshortcut(user.userId, { parent, name: 'late-link', target }),
+        );
+    });
 
     it('refuses a move and leaves the source where it was', async () => {
         const source = await writeFile(
