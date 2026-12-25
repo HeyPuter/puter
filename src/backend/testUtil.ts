@@ -2,7 +2,6 @@ import bcrypt from 'bcrypt';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { ServerResponse, type IncomingMessage } from 'node:http';
 import { createServer } from 'node:net';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,22 +115,34 @@ export type SetupTestServerOptions = {
     listen?: boolean;
 };
 
-/**
- * Grab a free port by binding to 0 and releasing it. Done up-front (rather than
- * letting the server listen on 0) so the port is known while building config —
- * `origin` / `api_base_url` consumers like LocalWorkerService read it at
- * construction time.
- */
-export const allocateEphemeralPort = (): Promise<number> =>
+// Below every platform's ephemeral range, which outgoing connections and
+// `listen(0)` draw from, so neither can take a port between probe and boot.
+const TEST_PORT_MIN = 20_000;
+const TEST_PORT_COUNT = 10_000;
+
+const isPortFree = (port: number): Promise<boolean> =>
     new Promise((resolve, reject) => {
         const probe = createServer();
         probe.unref();
-        probe.on('error', reject);
-        probe.listen(0, '127.0.0.1', () => {
-            const { port } = probe.address() as AddressInfo;
-            probe.close(() => resolve(port));
-        });
+        probe.on('error', (e: NodeJS.ErrnoException) =>
+            e.code === 'EADDRINUSE' ? resolve(false) : reject(e),
+        );
+        probe.listen(port, () => probe.close(() => resolve(true)));
     });
+
+/**
+ * Pick a free port and release it. Done up-front (rather than letting the
+ * server listen on 0) so the port is known while building config — `origin` /
+ * `api_base_url` consumers like LocalWorkerService read it at construction
+ * time.
+ */
+export const allocateTestPort = async (): Promise<number> => {
+    for (;;) {
+        const port =
+            TEST_PORT_MIN + Math.floor(Math.random() * TEST_PORT_COUNT);
+        if (await isPortFree(port)) return port;
+    }
+};
 
 // The JSON module's payload lives on `.default` — merging the namespace
 // itself would bury every value under a stray `default` key.
@@ -180,7 +191,7 @@ export const setupTestServer = async (
     config.providers.ollama ??= { enabled: false };
 
     if (options?.listen) {
-        if (!config.port) config.port = await allocateEphemeralPort();
+        if (!config.port) config.port = await allocateTestPort();
         // Derive from `domain` so the advertised origins match the host
         // the subdomain gates expect (`api.<domain>` for API routes).
         const host = config.domain ?? '127.0.0.1';
@@ -236,14 +247,14 @@ export const setupTestServer = async (
 const PORT_ATTEMPTS = 3;
 
 /**
- * `allocateEphemeralPort` releases the port before boot listens on it, and
- * another process can take it in between, so boot again on a fresh one.
+ * `allocateTestPort` releases the port before boot listens on it, and another
+ * process can take it in between, so boot again on a fresh one.
  */
 const bootOnFreshPort = async <T>(
     boot: (port: number) => Promise<T>,
 ): Promise<T> => {
     for (let attempt = 1; ; attempt++) {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         try {
             return await boot(port);
         } catch (e) {
@@ -546,6 +557,15 @@ export const withAiCostFactorHook = async <T>(
     } finally {
         events.off('ai.cost.factor.*', hook);
     }
+};
+
+/**
+ * Write out all usage buffered so far. The first flush may only join a timer's
+ * cycle that began before the latest of it, and the second covers the rest.
+ */
+export const flushUsage = async (server: PuterServer): Promise<void> => {
+    await server.services.metering.flushBufferedUsages();
+    await server.services.metering.flushBufferedUsages();
 };
 
 /** An account's usage record for the current month, read exactly. */

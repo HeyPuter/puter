@@ -29,7 +29,7 @@ import type { IConfig } from '../../types';
 import type { PuterServer } from '../../server';
 import { installSeatStub } from '../../testFixtures/seatStub';
 import {
-    allocateEphemeralPort,
+    allocateTestPort,
     createTestUser,
     setupTestServer,
     type TestUserCredentials,
@@ -615,7 +615,7 @@ describe('OpenAIRealtimeRelayService relay', () => {
         });
         const upstreamPort = (upstream.address() as AddressInfo).port;
 
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
