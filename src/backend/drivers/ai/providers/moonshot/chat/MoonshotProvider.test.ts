@@ -781,6 +781,34 @@ describe('Kimi K3.1 Pro', () => {
         expect(withFunction.tool_choice).toBe('auto');
     });
 
+    it('forces a named tool by requiring it as the only one', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValue(response());
+        const tool = (name: string) => ({
+            type: 'function',
+            function: { name },
+        });
+        const send = async (tool_choice: unknown) => {
+            await withTestActor(() =>
+                provider.complete({
+                    model: models[0]!,
+                    messages: user('hi'),
+                    tools: [tool('lookup'), tool('save')],
+                    tool_choice,
+                } as never),
+            );
+            return createMock.mock.lastCall![0];
+        };
+
+        const named = await send({ type: 'tool', name: 'save' });
+        expect(named.tools).toEqual([tool('save')]);
+        expect(named.tool_choice).toBe('required');
+
+        const any = await send({ type: 'any' });
+        expect(any.tools).toHaveLength(2);
+        expect(any.tool_choice).toBe('required');
+    });
+
     it('rejects an unsupported reasoning effort before inference', async () => {
         const { provider } = makeProvider();
         await expect(
