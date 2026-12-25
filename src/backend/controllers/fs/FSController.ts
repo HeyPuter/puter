@@ -116,6 +116,7 @@ import type {
     ThumbnailUploadPrepareItem,
     ThumbnailUploadPreparePayload,
 } from './types.js';
+import { malformedMultipart } from './malformedMultipart.js';
 class UploadProgressTracker implements UploadProgressTrackerLike {
     total = 0;
     progress = 0;
@@ -627,7 +628,12 @@ export class FSController extends PuterController {
                 parseFailure = new Error(String(error));
             };
 
-            const busboy = Busboy({ headers: req.headers });
+            let busboy: ReturnType<typeof Busboy>;
+            try {
+                busboy = Busboy({ headers: req.headers });
+            } catch (error) {
+                throw malformedMultipart(error);
+            }
 
             busboy.on('field', (fieldName, value, info) => {
                 if (
@@ -869,7 +875,7 @@ export class FSController extends PuterController {
             });
             let bodyAbandoned = false;
             busboy.on('error', (error) => {
-                if (!bodyAbandoned) failParse(error);
+                if (!bodyAbandoned) failParse(malformedMultipart(error));
                 stopWaitingForBody();
             });
             busboy.once('close', stopWaitingForBody);
@@ -2340,8 +2346,7 @@ export class FSController extends PuterController {
         // the ActorUser type. Access via the escape hatch until a proper
         // storage-quota mechanism is in place.
         const actorUser = req.actor?.user as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
 
         const candidates = [
             this.#toStorageCapacityCandidate(actorUser?.free_storage),
