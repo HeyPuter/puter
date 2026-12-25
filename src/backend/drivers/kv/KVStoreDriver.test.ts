@@ -23,6 +23,7 @@ import { kvNamespace } from '../../stores/systemKv/SystemKVStore.ts';
 import {
     actorMonthRecord,
     createTestUser,
+    flushUsage,
     setupTestServer,
     spendAllowance,
 } from '../../testUtil.ts';
@@ -1395,12 +1396,7 @@ describe('KVStoreDriver', () => {
 
         it('buffers a call’s usage and writes it on the next flush, one count per call', async () => {
             const metering = server.services.metering;
-            // The first may join a timer's cycle that began before the last call.
-            const flushAll = async () => {
-                await metering.flushBufferedUsages();
-                await metering.flushBufferedUsages();
-            };
-            await flushAll();
+            await flushUsage(server);
             const writes = async () =>
                 (await metering.getActorCurrentMonthUsageDetails(actor)).usage[
                     'kv:write'
@@ -1414,7 +1410,7 @@ describe('KVStoreDriver', () => {
             } finally {
                 direct.mockRestore();
             }
-            await flushAll();
+            await flushUsage(server);
             expect(await writes()).toBe(before + 2);
         });
     });
