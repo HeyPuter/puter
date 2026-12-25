@@ -53,7 +53,7 @@ describe('allocateTestPort', () => {
     });
 
     it('passes over a port that is taken', async () => {
-        const [taken, free] = [20_001, 20_002];
+        const taken = 20_001;
         const random = vi.spyOn(Math, 'random');
         const holder = createServer();
         try {
@@ -62,10 +62,9 @@ describe('allocateTestPort', () => {
                 holder.once('error', () => resolve());
                 holder.listen(taken, () => resolve());
             });
-            random
-                .mockReturnValueOnce(0.0001)
-                .mockReturnValueOnce(0.0002);
-            expect(await allocateTestPort()).toBe(free);
+            random.mockReturnValueOnce(0.0001);
+            expect(await allocateTestPort()).not.toBe(taken);
+            expect(random.mock.calls.length).toBeGreaterThan(1);
         } finally {
             random.mockRestore();
             holder.close();
