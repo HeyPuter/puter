@@ -2,7 +2,7 @@ import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { INTERNAL_AUTH_HEADER } from '../../core/http/middleware/internalAuth.js';
 import type { PuterServer } from '../../server.js';
-import { allocateEphemeralPort, setupTestServer } from '../../testUtil.js';
+import { allocateTestPort, setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 
 const SECRET = 'wisp-relay-test-secret';
@@ -12,7 +12,7 @@ describe('relay endpoints', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,
