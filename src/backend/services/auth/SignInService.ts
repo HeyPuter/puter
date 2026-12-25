@@ -517,7 +517,7 @@ export class SignInService extends PuterService {
             {},
         );
 
-        if (emailCode) {
+        if (emailCode && user.email_confirm_code === emailCode) {
             const gated = user;
             input.afterResponse(async () => {
                 await this.services.signup.sendConfirmationEmail(
@@ -1186,6 +1186,17 @@ export class SignInService extends PuterService {
             await this.stores.user.updateMetadata(user.id, {
                 [PHONE_AT_DORMANT_SIGN_IN]: user.phone ?? null,
             });
+        }
+        if (gates.emailCode) {
+            const stored = await this.stores.user.setConfirmCodeIfCurrent(
+                user.id,
+                user.email as string,
+                { ...patch, email_confirm_code: gates.emailCode },
+            );
+            if (stored) return { ...user, ...patch, metadata };
+            // The address changed: the gates still hold, without this code.
+            delete patch.email_confirm_code;
+            if (Object.keys(patch).length === 0) return { ...user, metadata };
         }
         await this.stores.user.update(user.id, patch);
         return { ...user, ...patch, metadata };

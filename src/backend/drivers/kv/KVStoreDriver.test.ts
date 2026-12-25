@@ -722,6 +722,184 @@ describe('KVStoreDriver', () => {
                 code: 'value_not_a_number',
             });
         });
+
+        describe('with a ttl', () => {
+            const onClock = async (
+                fn: (at: (seconds: number) => void) => Promise<void>,
+            ) => {
+                vi.useFakeTimers({ toFake: ['Date'] });
+                const start = Date.now();
+                try {
+                    await fn((seconds) =>
+                        vi.setSystemTime(start + seconds * 1000),
+                    );
+                } finally {
+                    vi.useRealTimers();
+                }
+            };
+
+            it.each([
+                ['incr' as const, 1],
+                ['decr' as const, -1],
+            ])(
+                '%s gives a new key the expiry',
+                async (op, expected) => {
+                    await onClock((at) =>
+                        inCtx(async () => {
+                            expect(
+                                await target[op]({
+                                    key: 'fresh',
+                                    pathAndAmountMap: { '': 1 },
+                                    ttl: 60,
+                                }),
+                            ).toBe(expected);
+                            at(59);
+                            expect(await target.get({ key: 'fresh' })).toBe(
+                                expected,
+                            );
+                            at(61);
+                            expect(await target.get({ key: 'fresh' })).toBeNull();
+                        }),
+                    );
+                },
+            );
+
+            it('starts a key that had expired again from 0 with the new expiry', async () => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        await target.set({
+                            key: 'lapsed',
+                            value: 5,
+                            expireAt: Math.floor(Date.now() / 1000) - 5,
+                        });
+                        expect(
+                            await target.incr({
+                                key: 'lapsed',
+                                pathAndAmountMap: { '': 1 },
+                                ttl: 60,
+                            }),
+                        ).toBe(1);
+                        at(59);
+                        expect(await target.get({ key: 'lapsed' })).toBe(1);
+                        at(61);
+                        expect(await target.get({ key: 'lapsed' })).toBeNull();
+                    }),
+                );
+            });
+
+            it('gives a live key without an expiry the expiry', async () => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        await target.set({ key: 'plain', value: 5 });
+                        expect(
+                            await target.incr({
+                                key: 'plain',
+                                pathAndAmountMap: { '': 1 },
+                                ttl: 60,
+                            }),
+                        ).toBe(6);
+                        at(59);
+                        expect(await target.get({ key: 'plain' })).toBe(6);
+                        at(61);
+                        expect(await target.get({ key: 'plain' })).toBeNull();
+                    }),
+                );
+            });
+
+            it('keeps the expiry a live key already has', async () => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        const bump = (ttl: number) =>
+                            target.incr({
+                                key: 'window',
+                                pathAndAmountMap: { '': 1 },
+                                ttl,
+                            });
+                        expect(await bump(60)).toBe(1);
+                        at(30);
+                        expect(await bump(120)).toBe(2);
+                        at(31);
+                        expect(await bump(1)).toBe(3);
+                        at(59);
+                        expect(await target.get({ key: 'window' })).toBe(3);
+                        at(61);
+                        expect(await target.get({ key: 'window' })).toBeNull();
+                    }),
+                );
+            });
+
+            it('applies the expiry to a path map', async () => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        expect(
+                            await target.incr({
+                                key: 'nested',
+                                pathAndAmountMap: { 'hits.today': 2 },
+                                ttl: 60,
+                            }),
+                        ).toEqual({ hits: { today: 2 } });
+                        at(61);
+                        expect(await target.get({ key: 'nested' })).toBeNull();
+                    }),
+                );
+            });
+
+            it('reads a numeric-string ttl as seconds', async () => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        expect(
+                            await target.incr({
+                                key: 'stringTtl',
+                                pathAndAmountMap: { '': 1 },
+                                ttl: '60' as never,
+                            }),
+                        ).toBe(1);
+                        at(59);
+                        expect(await target.get({ key: 'stringTtl' })).toBe(1);
+                        at(61);
+                        expect(await target.get({ key: 'stringTtl' })).toBeNull();
+                    }),
+                );
+            });
+
+            it.each([
+                ['omitted', undefined],
+                ['null', null],
+                ['an empty string', ''],
+                ['false', false],
+            ])('leaves the key without an expiry when ttl is %s', async (_label, ttl) => {
+                await onClock((at) =>
+                    inCtx(async () => {
+                        await target.incr({
+                            key: 'forever',
+                            pathAndAmountMap: { '': 1 },
+                            ttl: ttl as never,
+                        });
+                        at(10 * 365 * 24 * 60 * 60);
+                        expect(await target.get({ key: 'forever' })).toBe(1);
+                    }),
+                );
+            });
+
+            it.each(
+                (['incr', 'decr'] as const).flatMap((op) =>
+                    [0, -1, 0.5, 1.5, NaN, Infinity, 'soon', '0', '1.5', ' ', true].map(
+                        (ttl) => [op, ttl] as const,
+                    ),
+                ),
+            )('%s refuses a ttl of %s with ttl_invalid and writes nothing', async (op, ttl) => {
+                await expect(
+                    inCtx(() =>
+                        target[op]({
+                            key: 'refused',
+                            pathAndAmountMap: { '': 1 },
+                            ttl: ttl as never,
+                        }),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 400, code: 'ttl_invalid' });
+                expect(await inCtx(() => target.get({ key: 'refused' }))).toBeNull();
+            });
+        });
     });
 
     describe('expireAt / expire', () => {
@@ -1134,6 +1312,87 @@ describe('KVStoreDriver', () => {
     // grant lands in `user_to_app_permissions` and the driver resolves the
     // target app row for its existence and sharing checks.
     describe('metering', () => {
+        /** The `kv:write` units billed for `call`, which has to fail. */
+        const writesBilledForFailure = async (
+            call: () => Promise<unknown>,
+            error: Record<string, unknown>,
+        ) => {
+            const billed = vi.spyOn(
+                server.services.metering,
+                'bufferIncrementUsages',
+            );
+            try {
+                await expect(inCtx(call)).rejects.toMatchObject(error);
+                return billed.mock.calls
+                    .filter(([payer]) => payer === actor)
+                    .flatMap(([, usages]) => usages)
+                    .filter(({ usageType }) => usageType === 'kv:write')
+                    .reduce((sum, { usageAmount }) => sum + usageAmount, 0);
+            } finally {
+                billed.mockRestore();
+            }
+        };
+        // Within the value cap as JSON, over it as stored.
+        const oversized = () => Array(190_000).fill(1);
+
+        it('bills a batch write for the items stored before one is refused', async () => {
+            const items = Array.from({ length: 25 }, (_, i) => ({
+                key: `landed-${i}`,
+                value: 'x'.repeat(2_000) as unknown,
+            }));
+            expect(
+                await writesBilledForFailure(
+                    () =>
+                        target.batchPut({
+                            items: [...items, { key: 'big', value: oversized() }],
+                        }),
+                    { code: 'value_too_large' },
+                ),
+            ).toBeGreaterThanOrEqual(50);
+            expect(await inCtx(() => target.get({ key: 'landed-24' }))).toBe(
+                items[24].value,
+            );
+            expect(await inCtx(() => target.get({ key: 'big' }))).toBeNull();
+        });
+
+        it('bills a path write for the containers it created before it was refused', async () => {
+            expect(
+                await writesBilledForFailure(
+                    () =>
+                        target.update({
+                            key: 'doc',
+                            pathAndValueMap: { 'a.b': oversized() },
+                        }),
+                    { code: 'value_too_large' },
+                ),
+            ).toBeGreaterThan(0);
+            expect(await inCtx(() => target.get({ key: 'doc' }))).toEqual({
+                a: {},
+            });
+        });
+
+        it('bills a flush for the pages deleted before one fails', async () => {
+            await inCtx(() => target.set({ key: 'flushed', value: 1 }));
+            const { dynamo } = server.clients;
+            const query = dynamo.query.bind(dynamo);
+            const page = vi
+                .spyOn(dynamo, 'query')
+                .mockImplementationOnce(async (...args) => ({
+                    ...(await query(...args)),
+                    LastEvaluatedKey: { namespace: 'n', key: 'flushed' },
+                }))
+                .mockRejectedValueOnce(new Error('unreachable'));
+            try {
+                expect(
+                    await writesBilledForFailure(() => target.flush({}), {
+                        message: 'unreachable',
+                    }),
+                ).toBeGreaterThan(0);
+            } finally {
+                page.mockRestore();
+            }
+        });
+
         it('buffers a call’s usage and writes it on the next flush, one count per call', async () => {
             const metering = server.services.metering;
             await metering.flushBufferedUsages();
@@ -1456,6 +1715,16 @@ describe('KVStoreDriver', () => {
                     target.update({
                         key: 'doc',
                         pathAndValueMap: { a: 1 },
+                        ttl: 60,
+                        optConfig,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            await expect(
+                crossApp(calendarActor, uid, (optConfig) =>
+                    target.incr({
+                        key: 'counter',
+                        pathAndAmountMap: { '': 1 },
                         ttl: 60,
                         optConfig,
                     }),

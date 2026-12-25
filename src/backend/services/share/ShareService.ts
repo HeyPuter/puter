@@ -251,6 +251,11 @@ const soleMode = (rows: Array<{ mode?: unknown }>): string | null => {
     return modes.size === 1 && mode ? mode : null;
 };
 
+const notOwnersLink = (): HttpError =>
+    new HttpError(403, 'Only the owner can share with anyone with the link', {
+        legacyCode: 'forbidden',
+    });
+
 /** The address an invite row was aimed at, as the sharer typed it. */
 const invitedAddress = (row: {
     data?: unknown;
@@ -3317,6 +3322,8 @@ export class ShareService extends PuterService {
                 mode,
                 issuerAppUid: this.#actingAppUid(actor),
             });
+            // It changed owner since `entry` was read.
+            if (!row) throw notOwnersLink();
             this.#ownerShared(entry.userId);
             this.#announceGranted(
                 {
@@ -3375,12 +3382,7 @@ export class ShareService extends PuterService {
                 { legacyCode: 'forbidden' },
             );
         }
-        if (entry.userId === userId) return;
-        throw new HttpError(
-            403,
-            'Only the owner can share with anyone with the link',
-            { legacyCode: 'forbidden' },
-        );
+        if (entry.userId !== userId) throw notOwnersLink();
     }
 
     /** One grant, resolved per member at scan time; one unit of quota. */
