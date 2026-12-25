@@ -95,7 +95,7 @@ export function toMember (row) {
 export function toCreatedMember (row) {
     return {
         ...toMember(row),
-        temporaryPassword: /** @type {string} */ (field(row, 'temporaryPassword', 'temporary_password')),
+        temporaryPassword: /** @type {string | null} */ (field(row, 'temporaryPassword', 'temporary_password')),
     };
 }
 

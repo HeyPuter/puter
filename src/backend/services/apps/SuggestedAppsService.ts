@@ -24,6 +24,7 @@ import {
     extractPuterHostedSubdomain,
     hostedIndexUrlBackingsAreUnavailable,
 } from '../../util/hostedAppBacking.js';
+import type { FileOpenerAppName } from '../../util/reservedAppNames.js';
 import { PuterService } from '../types.js';
 
 // -- Extension → suggested app names mapping -------------------------
@@ -153,7 +154,7 @@ const MEDIA_EXTS = new Set([
 ]);
 
 function suggestionsForExtension(ext: string): {
-    names: string[];
+    names: FileOpenerAppName[];
     isFallback: boolean;
 } {
     const lower = ext.toLowerCase();

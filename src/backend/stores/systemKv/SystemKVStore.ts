@@ -18,7 +18,10 @@
  */
 
 import { metrics } from '@opentelemetry/api';
-import type { SortKeyCondition } from '../../clients/dynamodb/DDBClient';
+import {
+    partialBatchWriteOf,
+    type SortKeyCondition,
+} from '../../clients/dynamodb/DDBClient';
 import type { KvMutation } from '../../clients/event/types';
 import type { Actor } from '../../core/actor';
 import {
@@ -35,6 +38,7 @@ import {
     normalizeOffset,
 } from '../../util/pagination';
 import { runWithConcurrencyLimit } from '../../util/concurrency';
+import { coerceTtlSeconds } from '../../util/ttl';
 import { PuterStore } from '../types';
 import {
     cacheTtlSecondsFor,
@@ -334,24 +338,6 @@ const coerceExpiry = (value: unknown, label: string): number | null => {
     });
 };
 
-/**
- * An `update` ttl in seconds: `null` clears it; omitted, `''` or `false` keep
- * it (`undefined`).
- */
-const coerceTtlSeconds = (value: unknown): number | null | undefined => {
-    if (value === null) return null;
-    if (value === undefined || value === '' || value === false)
-        return undefined;
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-    if (typeof value === 'string' && value.trim() !== '') {
-        const n = Number(value);
-        if (Number.isFinite(n)) return n;
-    }
-    throw new HttpError(400, 'kv: ttl must be a number', {
-        code: 'ttl_invalid',
-    });
-};
-
 /** A write refused because the stored value isn't the type the op needs. */
 const isTypeMismatch = (err: unknown): boolean =>
     (err as Error)?.name === 'ValidationException' &&
@@ -533,6 +519,33 @@ const addUsage = (a: KVUsage, b: KVUsage): KVUsage => ({
     write: a.write + b.write,
     cachedRead: a.cachedRead + b.cachedRead,
 });
+
+const failedCallUsage = new WeakMap<object, KVUsage>();
+
+/** Capacity consumed by the call that threw `err`, for the caller to bill. */
+export const kvUsageOfFailure = (err: unknown): KVUsage | undefined =>
+    failedCallUsage.get(err as object);
+
+/**
+ * `thrown`, carrying `spent` and what its `cause` already carried for
+ * {@link kvUsageOfFailure}.
+ */
+const withFailedUsage = <E>(cause: unknown, thrown: E, spent: KVUsage): E => {
+    if (thrown && typeof thrown === 'object') {
+        const carried = kvUsageOfFailure(cause);
+        failedCallUsage.set(thrown, carried ? addUsage(spent, carried) : spent);
+    }
+    return thrown;
+};
+
+/** The write usage of a batch that failed after some of its items landed. */
+const partialBatchUsage = (err: unknown): KVUsage =>
+    writeUsage(
+        partialBatchWriteOf(err)?.ConsumedCapacity.reduce(
+            (sum, { CapacityUnits }) => sum + CapacityUnits,
+            0,
+        ),
+    );
 
 const ensureActor = (opts?: KVOpts): Actor => opts?.actor ?? SYSTEM_ACTOR;
 
@@ -1628,6 +1641,22 @@ export class SystemKVStore extends PuterStore {
     }
 
     /**
+     * The `keys` a failed batch write did land. Drops the cached reads of all
+     * of them: one whose request died midway may have landed too.
+     */
+    async #settleFailedBatch(
+        err: unknown,
+        namespace: string,
+        keys: string[],
+    ): Promise<string[]> {
+        await this.#invalidate(namespace, keys);
+        const partial = partialBatchWriteOf(err);
+        if (!partial) return [];
+        const unwritten = new Set(partial.unwritten.map(({ key }) => key));
+        return keys.filter((key) => !unwritten.has(key));
+    }
+
+    /**
      * A flush is a namespace-level marker rather than a per-key fan-out, so a
      * large namespace doesn't turn into an unbounded event.
      */
@@ -2247,11 +2276,17 @@ export class SystemKVStore extends PuterStore {
             try {
                 return { response: await write(), resetUsage };
             } catch (e) {
-                if (!isConditionRefused(e)) throw e;
+                if (!isConditionRefused(e))
+                    throw withFailedUsage(e, e, resetUsage);
+                // What the refused attempt wrote before its refusal.
+                resetUsage = addUsage(
+                    resetUsage,
+                    kvUsageOfFailure(e) ?? emptyUsage(),
+                );
                 if (attempt >= MAX_LIVE_WRITE_ATTEMPTS) {
                     // A caller can trigger this via contention, so it must
                     // stay a retryable 503, not a 4xx, and must not page.
-                    throw new HttpError(
+                    const contended = new HttpError(
                         503,
                         'kv: too many writers are contending for this key right now; try again',
                         {
@@ -2260,14 +2295,17 @@ export class SystemKVStore extends PuterStore {
                             noAlarm: true,
                         },
                     );
+                    throw withFailedUsage(null, contended, resetUsage);
                 }
-                resetUsage = addUsage(
-                    resetUsage,
-                    addUsage(
-                        writeUsage(1),
+                resetUsage = addUsage(resetUsage, writeUsage(1));
+                try {
+                    resetUsage = addUsage(
+                        resetUsage,
                         await this.#dropIfExpired(namespace, key),
-                    ),
-                );
+                    );
+                } catch (dropError) {
+                    throw withFailedUsage(dropError, dropError, resetUsage);
+                }
             }
         }
     }
@@ -2609,7 +2647,22 @@ export class SystemKVStore extends PuterStore {
         try {
             response = await this.clients.dynamo.batchPut(putParams);
         } catch (e) {
-            throw valueWriteError(e);
+            const landed = await this.#settleFailedBatch(e, namespace, [
+                ...byKey.keys(),
+            ]);
+            this.#emitMutation(
+                opts,
+                namespace,
+                landed,
+                'set',
+                landed.map((key) => byKey.get(key)!.value),
+                disableSharing ? landed : undefined,
+            );
+            throw withFailedUsage(
+                e,
+                valueWriteError(e),
+                addUsage(probeUsage, partialBatchUsage(e)),
+            );
         }
         await this.#committed(
             opts,
@@ -2763,12 +2816,34 @@ export class SystemKVStore extends PuterStore {
             opts,
         );
 
-        const response = await this.clients.dynamo.batchDel(
-            uniqueKeys.map((key) => ({
-                table: this.tableName,
-                key: { namespace, key },
-            })),
-        );
+        let response: Awaited<ReturnType<typeof this.clients.dynamo.batchDel>>;
+        try {
+            response = await this.clients.dynamo.batchDel(
+                uniqueKeys.map((key) => ({
+                    table: this.tableName,
+                    key: { namespace, key },
+                })),
+            );
+        } catch (e) {
+            const landed = await this.#settleFailedBatch(
+                e,
+                namespace,
+                uniqueKeys,
+            );
+            this.#emitMutation(
+                opts,
+                namespace,
+                landed,
+                'del',
+                landed.map((): unknown => null),
+                isForeignNamespace(opts) ? undefined : landed,
+            );
+            throw withFailedUsage(
+                e,
+                e,
+                addUsage(probeUsage, partialBatchUsage(e)),
+            );
+        }
         await this.#committed(
             opts,
             namespace,
@@ -3171,6 +3246,8 @@ export class SystemKVStore extends PuterStore {
                 usage = addUsage(usage, page.usage);
                 pageKey = page.pageKey;
             } while (pageKey);
+        } catch (e) {
+            throw withFailedUsage(e, e, usage);
         } finally {
             this.#emitMutation(opts, namespace, [], 'flush');
         }
@@ -3274,6 +3351,12 @@ export class SystemKVStore extends PuterStore {
                             0,
                         ) ?? 0,
                     ),
+                );
+            } catch (e) {
+                throw withFailedUsage(
+                    e,
+                    e,
+                    addUsage(usage, partialBatchUsage(e)),
                 );
             } finally {
                 // A failed batch may still have deleted some of these, so
@@ -3464,7 +3547,11 @@ export class SystemKVStore extends PuterStore {
             response = outcome.response.response;
             createPathsUsage = outcome.response.createPathsUsage;
         } catch (e) {
-            throw pathWriteError(e, 'incr', key, paths);
+            throw withFailedUsage(
+                e,
+                pathWriteError(e, 'incr', key, paths),
+                probeUsage,
+            );
         }
         await this.#committed(
             opts,
@@ -3508,7 +3595,15 @@ export class SystemKVStore extends PuterStore {
     }
 
     async decr<T extends Record<string, number>>(
-        { key, pathAndAmountMap }: { key: string; pathAndAmountMap: T },
+        {
+            key,
+            pathAndAmountMap,
+            expireAt,
+        }: {
+            key: string;
+            pathAndAmountMap: T;
+            expireAt?: number | null;
+        },
         opts?: KVOpts,
     ): Promise<
         KVResult<T extends { '': number } ? number : RecursiveRecord<number>>
@@ -3518,7 +3613,7 @@ export class SystemKVStore extends PuterStore {
         const negated = Object.fromEntries(
             Object.entries(pathAndAmountMap).map(([k, v]) => [k, -v]),
         ) as T;
-        return this.incr({ key, pathAndAmountMap: negated }, opts);
+        return this.incr({ key, pathAndAmountMap: negated, expireAt }, opts);
     }
 
     async add(
@@ -3600,7 +3695,11 @@ export class SystemKVStore extends PuterStore {
             response = outcome.response.response;
             createPathsUsage = outcome.response.createPathsUsage;
         } catch (e) {
-            throw pathWriteError(e, 'add', key, paths);
+            throw withFailedUsage(
+                e,
+                pathWriteError(e, 'add', key, paths),
+                probeUsage,
+            );
         }
         await this.#committed(
             opts,
@@ -3825,7 +3924,11 @@ export class SystemKVStore extends PuterStore {
             response = outcome.response.response;
             createPathsUsage = outcome.response.createPathsUsage;
         } catch (e) {
-            throw pathWriteError(e, 'update', key, paths);
+            throw withFailedUsage(
+                e,
+                pathWriteError(e, 'update', key, paths),
+                probeUsage,
+            );
         }
 
         await this.#committed(
@@ -4011,31 +4114,32 @@ export class SystemKVStore extends PuterStore {
                   );
 
         try {
-            usage = addUsage(
-                usage,
-                writeUsage(await this.createPaths(namespace, key, pathList)),
-            );
+            await this.createPaths(namespace, key, pathList, (units) => {
+                usage = addUsage(usage, writeUsage(units));
+            });
             return { response: await runUpdate(), createPathsUsage: usage };
         } catch (e) {
             // createPaths may have committed containers before this failed.
             await this.#invalidate(namespace, [key]);
-            throw e;
+            throw withFailedUsage(e, e, usage);
         }
     }
 
     /**
-     * Create missing parent containers and return write units consumed. Indexed
-     * ancestors must already exist. The root skeleton goes first (for a key
-     * with no value it creates everything), then one write per depth,
-     * shallowest first, split only where the expression budget requires.
+     * Create missing parent containers, reporting the units of each write that
+     * lands to `spent`. Indexed ancestors must already exist. The root skeleton
+     * goes first (for a key with no value it creates everything), then one
+     * write per depth, shallowest first, split only where the expression budget
+     * requires.
      */
     private async createPaths(
         namespace: string,
         key: string,
         pathList: PathToken[][],
-    ): Promise<number> {
+        spent: (units: number) => void,
+    ): Promise<void> {
         const plan = planCreatePaths(pathList);
-        if (!plan.nestedMapValue) return 0;
+        if (!plan.nestedMapValue) return;
 
         // Guarded like every other write here, so a lapsed row refuses
         // instead of raising a raw document-path error.
@@ -4050,11 +4154,9 @@ export class SystemKVStore extends PuterStore {
             { ...rootRenderer.names, ...rootLive.names },
             { condition: rootLive.expression },
         );
-        let writeUnits = Number(
-            rootResponse.ConsumedCapacity?.CapacityUnits ?? 0,
-        );
+        spent(Number(rootResponse.ConsumedCapacity?.CapacityUnits ?? 0));
         if (objectsEqual(rootResponse.Attributes?.value, plan.nestedMapValue)) {
-            return writeUnits;
+            return;
         }
 
         for (const depthEntries of plan.layers) {
@@ -4080,11 +4182,8 @@ export class SystemKVStore extends PuterStore {
                     { ...renderer.names, ...live.names },
                     { condition: live.expression },
                 );
-                writeUnits += Number(
-                    response.ConsumedCapacity?.CapacityUnits ?? 0,
-                );
+                spent(Number(response.ConsumedCapacity?.CapacityUnits ?? 0));
             }
         }
-        return writeUnits;
     }
 }

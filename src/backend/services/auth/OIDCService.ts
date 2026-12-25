@@ -399,8 +399,9 @@ export class OIDCService extends PuterService {
      * Step 2 also requires `email_verified !== false` on the OIDC side,
      * otherwise a malicious IdP could claim someone else's email.
      *
-     * The email-match path does NOT touch the existing user's password, so
-     * password login keeps working.
+     * The email-match path does NOT touch a password the user chose, so
+     * password login keeps working. One still waiting to be replaced goes; see
+     * `#finishSetup`.
      */
     async resolveOrCreateUser(
         provider: string,
@@ -434,7 +435,15 @@ export class OIDCService extends PuterService {
                 code: decision.code ?? undefined,
             };
         }
-        if (linked) return { user: linked, standing };
+        if (linked) {
+            const current = decision.accounts_changed
+                ? await this.stores.user.getById(linked.id, { force: true })
+                : null;
+            return {
+                user: await this.#finishSetup(current ?? linked, userinfo),
+                standing,
+            };
+        }
 
         // 2/3. Email match branch.
         let release: UserRow[] = [];
@@ -483,7 +492,7 @@ export class OIDCService extends PuterService {
                         error: outcome.error ?? 'Failed to link provider.',
                     };
                 }
-                return { user: byEmail };
+                return { user: await this.#finishSetup(byEmail, userinfo) };
             }
         }
 
@@ -549,6 +558,51 @@ export class OIDCService extends PuterService {
         return link?.userId === found.id && link.holdsAddress
             ? { linked: found, standing }
             : { linked: null };
+    }
+
+    /**
+     * An account still on a password somebody else set, as one staff created,
+     * has nothing to choose once a provider vouches for its confirmed address:
+     * that password goes, with its recovery link and sessions. A team's seat
+     * keeps the requirement, since a reset is how its team takes it back; a
+     * team that leaves sign-in to its provider lifts it as the identity is
+     * validated. Best effort: the next sign-in tries again.
+     */
+    async #finishSetup(
+        user: UserRow,
+        userinfo: { email?: unknown; email_verified?: unknown },
+    ): Promise<UserRow> {
+        if (!user.requires_password_change) return user;
+        const claimed =
+            userinfo.email_verified === true &&
+            typeof userinfo.email === 'string'
+                ? userinfo.email
+                : null;
+        if (
+            !claimed ||
+            !user.email ||
+            !user.email_confirmed ||
+            cleanEmail(claimed) !== cleanEmail(user.email)
+        )
+            return user;
+        try {
+            if (await this.stores.team?.getOrgSeat(user.id)) return user;
+            const dropped = await this.stores.user.confirmEmailIfCurrent(
+                user.id,
+                user.email,
+                { dropPassword: true },
+            );
+            if (!dropped) return user;
+            await this.services.auth.revokeInteractiveSessionsForUserId(
+                user.id,
+            );
+            await this.services.team?.recordPasswordSelfChange(user.id);
+        } catch (e) {
+            console.warn('[oidc] finishing account setup failed:', e);
+        }
+        return (
+            (await this.stores.user.getById(user.id, { force: true })) ?? user
+        );
     }
 
     /** Asks `oidc.account.validate` listeners about an identity. */

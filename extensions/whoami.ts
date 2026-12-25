@@ -30,8 +30,9 @@ const timeago = (() => {
     return new TimeAgo('en-US');
 })();
 
-// What an app actor may receive from `whoami.details` listeners. Anything
-// else a listener adds describes the account, and only ships to user actors.
+// What every app actor may receive from `whoami.details` listeners. Anything
+// else a listener adds describes the account, and ships to an app only when the
+// listener names it in the event's `app.visibleKeys`.
 const APP_VISIBLE_LISTENER_KEYS: ReadonlySet<string> = new Set([
     'subscribed',
     'paid_storage',
@@ -190,10 +191,17 @@ export const handleWhoami = async (
         : new Set(
               Object.keys(details).filter((key) => details[key] !== undefined),
           );
+    const visibleKeys = new Set(APP_VISIBLE_LISTENER_KEYS);
     try {
         await clients.event.emitAndWait(
             'whoami.details',
-            { user, details, isUser, standing },
+            {
+                user,
+                details,
+                isUser,
+                standing,
+                ...(app ? { app: { uid: app.uid, visibleKeys } } : {}),
+            },
             {},
         );
     } catch {
@@ -201,7 +209,7 @@ export const handleWhoami = async (
     }
     if (builtKeys) {
         for (const key of Object.keys(details)) {
-            if (!builtKeys.has(key) && !APP_VISIBLE_LISTENER_KEYS.has(key)) {
+            if (!builtKeys.has(key) && !visibleKeys.has(key)) {
                 delete details[key];
             }
         }

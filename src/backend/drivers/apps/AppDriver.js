@@ -218,7 +218,15 @@ export class AppDriver extends PuterDriver {
         const actor = requireContextActor();
         this.#requireUserOrAppActor(actor);
 
-        const fields = await this.#validateInput(object, { isCreate: true });
+        const fields = await this.#validateInput(object, {
+            isCreate: true,
+            allowReservedName: Boolean(options?.dedupe_name),
+        });
+        if (isReservedAppName(fields.name)) {
+            // Before the join below, which passes `object` on.
+            fields.name = await this.#dedupeName(fields.name);
+            object = { ...object, name: fields.name };
+        }
 
         // Puter-hosted index_url handling (custom domains included). Order
         // matches v1 AppES:
@@ -254,19 +262,7 @@ export class AppDriver extends PuterDriver {
         // Name conflict handling
         if (await nameTaken) {
             if (options?.dedupe_name) {
-                let candidate;
-                let i = 0;
-                do {
-                    const randString = Math.random().toString(36).slice(2, 6);
-                    candidate = `${fields.name}-${randString}`;
-
-                    if (i >= 3)
-                        throw new HttpError(400, 'Failed to dedupe app name', {
-                            legacyCode: 'app_name_already_in_use',
-                        });
-                    i++;
-                } while (await this.appStore.existsByName(candidate));
-                fields.name = candidate;
+                fields.name = await this.#dedupeName(fields.name);
             } else {
                 throw new HttpError(
                     400,
@@ -421,6 +417,11 @@ export class AppDriver extends PuterDriver {
     }
 
     async update({ uid, id, object } = {}) {
+        return this.#update({ uid, id, object });
+    }
+
+    /** `allowReservedName` is for a name the caller's own app already held. */
+    async #update({ uid, id, object }, { allowReservedName = false } = {}) {
         if (!object || typeof object !== 'object') {
             throw new HttpError(400, 'Missing or invalid `object`', {
                 legacyCode: 'bad_request',
@@ -440,6 +441,7 @@ export class AppDriver extends PuterDriver {
         const fields = await this.#validateInput(object, {
             isCreate: false,
             existing: app,
+            allowReservedName,
         });
 
         // Started before the index_url checks so they add no round trip.
@@ -612,9 +614,26 @@ export class AppDriver extends PuterDriver {
         return !(await this.appStore.existsByName(name));
     }
 
+    /** `name` with a random suffix that makes it free. */
+    async #dedupeName(name) {
+        let candidate;
+        let i = 0;
+        do {
+            const randString = Math.random().toString(36).slice(2, 6);
+            candidate = `${name}-${randString}`;
+
+            if (i >= 3)
+                throw new HttpError(400, 'Failed to dedupe app name', {
+                    legacyCode: 'app_name_already_in_use',
+                });
+            i++;
+        } while (await this.appStore.existsByName(candidate));
+        return candidate;
+    }
+
     // -- Validation ---------------------------------------------------
 
-    async #validateInput(object, { isCreate, existing }) {
+    async #validateInput(object, { isCreate, existing, allowReservedName }) {
         const out = {};
 
         // `name`, `title` and `index_url` can be left out of an update, but
@@ -625,7 +644,11 @@ export class AppDriver extends PuterDriver {
                 maxLen: APP_NAME_MAX_LEN,
                 regex: APP_NAME_REGEX,
             });
-            if (out.name !== existing?.name && isReservedAppName(out.name)) {
+            if (
+                !allowReservedName &&
+                out.name !== existing?.name &&
+                isReservedAppName(out.name)
+            ) {
                 throw new HttpError(400, '`name` is reserved', {
                     legacyCode: 'bad_request',
                 });
@@ -1353,11 +1376,15 @@ export class AppDriver extends PuterDriver {
         }
 
         if (shouldReapplyRequestedNameAfterMerge) {
-            joinedApp = await this.update({
-                uid: appToJoin.uid,
-                object: { name: requestedJoinedName },
-                options,
-            });
+            // Reserved only when the source app held it: the update that led
+            // here refused any other.
+            joinedApp = await this.#update(
+                {
+                    uid: appToJoin.uid,
+                    object: { name: requestedJoinedName },
+                },
+                { allowReservedName: true },
+            );
         }
 
         return joinedApp;

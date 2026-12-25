@@ -1267,6 +1267,33 @@ describe('OIDCService.resolveOrCreateUser — account listeners', () => {
         expect(result).toMatchObject({ user: { id: user.id } });
     });
 
+    it('answers a linked account as a listener left it', async () => {
+        const user = await makeUser();
+        const sub = `changed-${user.uuid}`;
+        await server.stores.oidc.link(user.id, 'google', sub, null);
+        await server.stores.user.update(user.id, {
+            requires_password_change: 1,
+        });
+        const result = await withListener(
+            async (event) => {
+                await server.stores.user.update(user.id, {
+                    requires_password_change: 0,
+                });
+                event.accounts_changed = true;
+            },
+            () =>
+                oidc().resolveOrCreateUser('google', {
+                    sub,
+                    email: 'work@corp.example',
+                    email_verified: true,
+                }),
+        );
+        expect(
+            'user' in result && Boolean(result.user.requires_password_change),
+        ).toBe(false);
+        expect('user' in result && result.user.password).toBe('hash');
+    });
+
     it('ignores what a listener that throws had set', async () => {
         const user = await makeUser();
         const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1530,6 +1557,113 @@ describe('OIDCService.resolveOrCreateUser — linked seats', () => {
         } finally {
             vi.restoreAllMocks();
         }
+    });
+});
+
+describe('OIDCService.resolveOrCreateUser — a password somebody else set', () => {
+    /** An account as staff create one: confirmed, on a password nobody chose. */
+    const pendingAccount = async (fields: Record<string, unknown> = {}) => {
+        const username = `pw-${Math.random().toString(36).slice(2, 10)}`;
+        const email = `${username}@example.com`;
+        const { id } = await server.stores.user.create({
+            username,
+            uuid: uuidv4(),
+            password: 'hash',
+            email,
+            clean_email: email,
+            email_confirmed: true,
+        } as never);
+        await server.stores.user.update(id, {
+            requires_password_change: 1,
+            temp_password_expires_at: Math.floor(Date.now() / 1000) + 3600,
+            pass_recovery_token: uuidv4(),
+            ...fields,
+        });
+        return { id, email, sub: `sub-${username}` };
+    };
+    const signIn = (sub: string, email: string, provider = 'google') =>
+        oidc().resolveOrCreateUser(provider, {
+            sub,
+            email,
+            email_verified: true,
+        });
+    const stored = async (id: number) =>
+        (await server.stores.user.getById(id, { force: true }))!;
+
+    it('removes it at the first sign-in, with its link and sessions', async () => {
+        const account = await pendingAccount();
+        const revoke = vi.spyOn(
+            server.services.auth,
+            'revokeInteractiveSessionsForUserId',
+        );
+        try {
+            const result = await signIn(account.sub, account.email);
+            expect('user' in result && result.user.id).toBe(account.id);
+            expect(
+                'user' in result &&
+                    Boolean(result.user.requires_password_change),
+            ).toBe(false);
+            expect(revoke).toHaveBeenCalledWith(account.id);
+        } finally {
+            revoke.mockRestore();
+        }
+        const row = await stored(account.id);
+        expect(row.password).toBeNull();
+        expect(Boolean(row.requires_password_change)).toBe(false);
+        expect(row.pass_recovery_token).toBeNull();
+        expect(row.temp_password_expires_at).toBeNull();
+    });
+
+    it('removes it for an account linked before', async () => {
+        const account = await pendingAccount();
+        await server.stores.oidc.link(account.id, 'google', account.sub, null);
+        await signIn(account.sub, account.email);
+        expect((await stored(account.id)).password).toBeNull();
+    });
+
+    it('keeps it when a linked identity has another address', async () => {
+        const account = await pendingAccount();
+        await server.stores.oidc.link(account.id, 'google', account.sub, null);
+        await signIn(account.sub, 'someone-else@example.com');
+        const row = await stored(account.id);
+        expect(row.password).toBe('hash');
+        expect(Boolean(row.requires_password_change)).toBe(true);
+    });
+
+    it("keeps it on a team's seat, whose team may have reset it", async () => {
+        const seat = await pendingAccount();
+        const restore = installSeatStub(server as never, [seat.id]);
+        try {
+            await signIn(seat.sub, seat.email);
+        } finally {
+            restore();
+        }
+        const row = await stored(seat.id);
+        expect(row.password).toBe('hash');
+        expect(Boolean(row.requires_password_change)).toBe(true);
+    });
+
+    it('leaves a password the user chose alone', async () => {
+        const account = await pendingAccount({ requires_password_change: 0 });
+        await signIn(account.sub, account.email);
+        expect((await stored(account.id)).password).toBe('hash');
+    });
+
+    it('still signs in when it could not be removed', async () => {
+        const account = await pendingAccount();
+        const drop = vi
+            .spyOn(server.stores.user, 'confirmEmailIfCurrent')
+            .mockRejectedValueOnce(new Error('db down'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const result = await signIn(account.sub, account.email);
+            expect('user' in result && result.user.id).toBe(account.id);
+        } finally {
+            drop.mockRestore();
+            warn.mockRestore();
+        }
+        await signIn(account.sub, account.email);
+        expect((await stored(account.id)).password).toBeNull();
     });
 });
 

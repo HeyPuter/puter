@@ -4958,6 +4958,40 @@ describe('AuthController.handleSendConfirmEmail', () => {
         expect(String(after!.email_confirm_code).length).toBe(6);
     });
 
+    it('stores no code and sends nothing when the address changed meanwhile', async () => {
+        const { user, actor } = await makeUserAndActor();
+        const before = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        const users = server.stores.user;
+        const store = users.setConfirmCodeIfCurrent.bind(users);
+        const interleaved = vi
+            .spyOn(users, 'setConfirmCodeIfCurrent')
+            .mockImplementationOnce(async (...args) => {
+                await users.update(user.id, {
+                    email: `moved-${uuidv4()}@test.local`,
+                });
+                return store(...args);
+            });
+        const send = vi
+            .spyOn(server.clients.email, 'send')
+            .mockResolvedValue({ messageId: 'm' } as never);
+        const res = makeRes();
+        try {
+            await controller.handleSendConfirmEmail(
+                makeReq({}, { actor }),
+                res,
+            );
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            send.mockRestore();
+            interleaved.mockRestore();
+        }
+        expect(res.body).toEqual({ sent: false });
+        const after = await users.getById(user.id, { force: true });
+        expect(after!.email_confirm_code).toBe(before!.email_confirm_code);
+    });
+
     // The resend is the recovery path for a lost code, so it must not fail
     // silently either.
     it('alarms, and still answers 200 with sent: false, when the resend send throws', async () => {
@@ -7348,6 +7382,59 @@ describe('AuthController.handleSaveAccount address conflicts', () => {
         expect(
             (await server.stores.user.getById(seat.id, { force: true }))!.email,
         ).toBe(email);
+    });
+
+    it('promotes a temp account once when two saves overlap', async () => {
+        const tempRes = makeRes();
+        await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
+        const temp = (await server.stores.user.getByUuid(
+            (tempRes.body as { user: { uuid: string } }).user.uuid,
+        ))!;
+        const actor = {
+            user: {
+                id: temp.id,
+                uuid: temp.uuid,
+                username: temp.username,
+                email: null,
+                email_confirmed: false,
+            },
+        } as Actor;
+        const save = (name: string) =>
+            controller.handleSaveAccount(
+                makeReq(
+                    {
+                        username: name,
+                        email: `${name}@test.local`,
+                        password: 'correct-horse-battery',
+                    },
+                    { actor },
+                ),
+                makeRes(),
+            );
+        const [first, second] = [`save_a_${uniq()}`, `save_b_${uniq()}`];
+        const take = server.stores.user.takeEmail.bind(server.stores.user);
+        const rename = vi.spyOn(server.stores.fsEntry, 'renameUserHome');
+        // The second save runs whole between the first one's check and write.
+        vi.spyOn(server.stores.user, 'takeEmail').mockImplementationOnce(
+            async (...args) => {
+                await save(second);
+                return take(...args);
+            },
+        );
+        try {
+            await expect(save(first)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'temporary_accounts_not_allowed',
+            });
+            expect(rename.mock.calls).toEqual([[temp.id, second]]);
+        } finally {
+            vi.restoreAllMocks();
+        }
+        const row = await server.stores.user.getById(temp.id, { force: true });
+        expect(row).toMatchObject({
+            username: second,
+            email: `${second}@test.local`,
+        });
     });
 
     it('refuses to promote a temp account onto a taken address', async () => {

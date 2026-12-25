@@ -20,7 +20,7 @@ puter.apps.create(options)
 
 #### `name` (required)
 
-The name of the app to create. App names are unique across all Puter accounts. If any app already has this name, the promise will be rejected. Names in the form of an app UID (`app-` followed by a UUID) are reserved and rejected.
+The name of the app to create. App names are unique across all Puter accounts. If any app already has this name, the promise will be rejected. Names in the form of an app UID (`app-` followed by a UUID) and the names of Puter's own apps, such as `editor` and `player`, are reserved and rejected.
 
 #### `indexURL` (required)
 
@@ -45,7 +45,7 @@ An object containing the options for the app to create. The object can contain t
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `name` | `String` | Required. The name of the app to create. App names are unique across all Puter accounts. If any app already has this name, the promise will be rejected. Names in the form of an app UID (`app-` followed by a UUID) are reserved and rejected. |
+| `name` | `String` | Required. The name of the app to create. App names are unique across all Puter accounts. If any app already has this name, the promise will be rejected. Names in the form of an app UID (`app-` followed by a UUID) and the names of Puter's own apps, such as `editor` and `player`, are reserved and rejected. |
 | `indexURL` | `String` | Required. The URL of the app's index page. This URL must be accessible to the user. If it's missing, the promise will be rejected. |
 | `title` | `String` | The human-readable title of the app. If it's missing, the app will be created with `name` as its title. |
 | `description` | `String` | The description of the app aimed at the end user. |
@@ -55,7 +55,7 @@ An object containing the options for the app to create. The object can contain t
 | `background` | `Boolean` | Whether the app should run in the background. Defaults to `false`. |
 | `feedbackEnabled` | `Boolean` | Whether users can send feedback to you through [`puter.ui.showFeedbackDialog()`](/UI/showFeedbackDialog/). Defaults to `false`. |
 | `metadata` | `Object` | An object containing custom metadata for the app. This can be used to store arbitrary key-value pairs associated with the app. At most 16 KiB when serialized as JSON. |
-| `dedupeName` | `Boolean` | Whether to deduplicate the app name if it already exists. Defaults to `false`. |
+| `dedupeName` | `Boolean` | Whether to deduplicate the app name if it already exists or is reserved. Defaults to `false`. |
 
 ## Return value
 

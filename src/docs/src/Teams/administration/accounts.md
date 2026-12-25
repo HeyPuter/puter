@@ -128,6 +128,8 @@ curl -X POST https://api.puter.com/teams/$TEAM/members \
 
 `POST /teams/:uid/members`, owner or admin, session only. `username` is required and `email` is optional. The account starts as an ordinary member. The temporary password is shown once, so deliver it to the person yourself. They must choose their own password at first sign-in.
 
+When `email` is on a domain of the team's that requires single sign-on, the account has no password: `temporaryPassword` is `null`, the address counts as confirmed, and the person signs in with the domain's provider.
+
 | Status | `code` | Meaning |
 | -- | -- | -- |
 | 400 | `bad_request` | The username or email isn't valid. |
@@ -143,7 +145,7 @@ To have accounts created from your identity provider instead, see [SCIM](/Teams/
 
 ## Credentials
 
-All three are `POST`, owner or admin, session only, and an admin can only act on ordinary members and not on its own account. Resets share a limit of 20 a day. Each is recorded in the activity log, and Puter emails the person when the account has an address.
+All three are `POST`, owner or admin, session only, and an admin can only act on ordinary members and not on its own account. Resets share a limit of 20 a day. Both password routes answer `409` `member_uses_sso` for an account on a domain that requires single sign-on, since it has no password. Each is recorded in the activity log, and Puter emails the person when the account has an address.
 
 | Route | Does | Answer |
 | -- | -- | -- |
