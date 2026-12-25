@@ -50,6 +50,7 @@ export type {
     ListTTSEnginesOptions,
     ListTTSVoicesOptions,
     OcrAnnotationFormat,
+    OcrJsonSchema,
     RealtimeOptions,
     RealtimeTextEvent,
     RealtimeAudioEvent,
