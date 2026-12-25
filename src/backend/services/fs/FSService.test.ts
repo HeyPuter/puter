@@ -6770,6 +6770,63 @@ describe('FSService copies racing onto one destination', () => {
     });
 });
 
+// SQLite declares no foreign keys on `fsentries`, so the refusal MySQL gives a
+// row whose parent is gone is forced here.
+describe('FSService writes into a folder deleted under them', () => {
+    let user: TestUser;
+    beforeAll(async () => {
+        user = await makeUser();
+    });
+
+    const expectRefused = async (run: (parent: FSEntry) => Promise<unknown>) => {
+        const parent = (await entryAt(user, '/Desktop'))!;
+        const db = server.clients.db;
+        const original = db.write.bind(db);
+        const write = vi
+            .spyOn(db, 'write')
+            .mockImplementation(async (sql: string, params?: unknown[]) => {
+                if (!params?.includes(parent.uuid)) {
+                    return original(sql, params);
+                }
+                throw Object.assign(
+                    new Error('Cannot add or update a child row'),
+                    { code: 'ER_NO_REFERENCED_ROW_2', errno: 1452 },
+                );
+            });
+        try {
+            const error = await caught(() => run(parent));
+            expect(error.statusCode).toBe(409);
+            expect(error.legacyCode).toBe('conflict');
+        } finally {
+            write.mockRestore();
+        }
+    };
+
+    it('refuses a mkdir', () =>
+        expectRefused((parent) =>
+            fs.mkdir(user.userId, { path: `${parent.path}/late` }),
+        ));
+
+    it('refuses a touch', () =>
+        expectRefused((parent) =>
+            fs.touch(user.userId, { path: `${parent.path}/late.txt` }),
+        ));
+
+    it('refuses a move and leaves the source where it was', async () => {
+        const source = await writeFile(
+            user,
+            `${user.home}/Documents/stays.txt`,
+            'x',
+        );
+        await expectRefused((destinationParent) =>
+            fs.move(user.userId, { source, destinationParent }),
+        );
+        expect((await entryAt(user, '/Documents/stays.txt'))?.uuid).toBe(
+            source.uuid,
+        );
+    });
+});
+
 describe('FSService copy event dispatch', () => {
     let eventsServer: PuterServer;
     let eventsFs: FSService;
