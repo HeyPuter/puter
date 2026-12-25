@@ -2462,6 +2462,9 @@ describe('KVStoreDriver', () => {
         // Spend the actor's whole monthly allowance and, unless told not to,
         // the storage reserve after it, so the next call is the first one it
         // can't afford.
+        // Buffered usage settles on a one-second timer, `waitFor`'s own limit.
+        const SETTLED = { timeout: 4000 };
+
         const exhaust = async (
             spender: Actor,
             { reserve = true }: { reserve?: boolean } = {},
@@ -2533,10 +2536,13 @@ describe('KVStoreDriver', () => {
                 () => target.set({ key: 'k', value: 'v' }),
                 fakeResponse().res,
             );
-            await vi.waitFor(async () =>
-                expect(
-                    (await actorMonthRecord(server, actor))?.storageReserveUsed,
-                ).toBeGreaterThan(0),
+            await vi.waitFor(
+                async () =>
+                    expect(
+                        (await actorMonthRecord(server, actor))
+                            ?.storageReserveUsed,
+                    ).toBeGreaterThan(0),
+                SETTLED,
             );
         });
 
@@ -2553,10 +2559,12 @@ describe('KVStoreDriver', () => {
             // The worker's write has settled, past its spent allowance.
             const { monthUsageAllowance } =
                 await server.services.metering.getActorSubscription(worker);
-            await vi.waitFor(async () =>
-                expect(
-                    (await actorMonthRecord(server, worker))?.total,
-                ).toBeGreaterThan(monthUsageAllowance),
+            await vi.waitFor(
+                async () =>
+                    expect(
+                        (await actorMonthRecord(server, worker))?.total,
+                    ).toBeGreaterThan(monthUsageAllowance),
+                SETTLED,
             );
             expect(
                 (await actorMonthRecord(server, worker))?.storageReserveUsed,
