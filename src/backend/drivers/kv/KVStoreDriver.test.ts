@@ -1395,7 +1395,12 @@ describe('KVStoreDriver', () => {
 
         it('buffers a call’s usage and writes it on the next flush, one count per call', async () => {
             const metering = server.services.metering;
-            await metering.flushBufferedUsages();
+            // The first may join a timer's cycle that began before the last call.
+            const flushAll = async () => {
+                await metering.flushBufferedUsages();
+                await metering.flushBufferedUsages();
+            };
+            await flushAll();
             const writes = async () =>
                 (await metering.getActorCurrentMonthUsageDetails(actor)).usage[
                     'kv:write'
@@ -1409,7 +1414,7 @@ describe('KVStoreDriver', () => {
             } finally {
                 direct.mockRestore();
             }
-            await metering.flushBufferedUsages();
+            await flushAll();
             expect(await writes()).toBe(before + 2);
         });
     });
