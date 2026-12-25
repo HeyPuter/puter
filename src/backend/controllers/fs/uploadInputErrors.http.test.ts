@@ -179,6 +179,7 @@ describe('content types', () => {
         'a/😀',
         { a: 1 },
         ['text/plain'],
+        5,
     ];
     const start = (path: string, contentType: unknown, extra = {}) => ({
         fileMetadata: { path, size: 5, contentType, ...extra },
@@ -248,17 +249,13 @@ describe('completing a multipart upload', () => {
         user = env.users.admin;
     });
 
-    it.each([
-        ['/fs/completeWrite', (body: unknown) => body],
-        ['/fs/completeBatchWrite', (body: unknown) => [body]],
-    ])('%s needs every part', async (route, wrap) => {
-        const path = newPath();
-        await writeText(path, 'good');
+    /** A two-part upload with both parts sent, ready to complete. */
+    const uploadTwoParts = async (path: string, overwrite = false) => {
         const started = await post('/fs/startWrite', {
             fileMetadata: {
                 path,
                 size: env.server.services.fs.getMaxSingleUploadSize() + 10,
-                overwrite: true,
+                overwrite,
             },
             uploadMode: 'multipart',
         });
@@ -275,10 +272,38 @@ describe('completing a multipart upload', () => {
             });
             parts.push({ partNumber, etag: put.headers.get('etag')! });
         }
+        return { session, parts };
+    };
+
+    it.each([
+        ['/fs/completeWrite', (body: unknown) => body],
+        ['/fs/completeBatchWrite', (body: unknown) => [body]],
+    ])('%s needs every part', async (route, wrap) => {
+        const path = newPath();
+        await writeText(path, 'good');
+        const { session, parts } = await uploadTwoParts(path, true);
         const complete = (sent: typeof parts) =>
             post(route, wrap({ uploadId: session.sessionId, parts: sent }));
 
         await expectBadRequest(await complete([parts[1]!]), /every part/);
         expect(await contentOf(path)).toBe('good');
+    });
+
+    it('leaves the rest of a batch to complete after one item lacks a part', async () => {
+        const [bad, good] = await Promise.all([
+            uploadTwoParts(newPath()),
+            uploadTwoParts(newPath()),
+        ]);
+        const item = { uploadId: good.session.sessionId, parts: good.parts };
+
+        await expectBadRequest(
+            await post('/fs/completeBatchWrite', [
+                { uploadId: bad.session.sessionId, parts: [bad.parts[0]!] },
+                item,
+            ]),
+            /every part/,
+        );
+
+        expect((await post('/fs/completeBatchWrite', [item])).status).toBe(200);
     });
 });

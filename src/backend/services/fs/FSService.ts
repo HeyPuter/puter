@@ -200,9 +200,10 @@ const storageLimitError = () =>
 
 /** The store sends the type as a header; one that can't be sent is refused. */
 const assertStorableContentType = (contentType: unknown): void => {
+    if (contentType === undefined || contentType === null) return;
     if (
-        typeof contentType !== 'object' &&
-        /^[\t\x20-\x7e\x80-\xff]*$/.test(String(contentType))
+        typeof contentType === 'string' &&
+        /^[\t\x20-\x7e\x80-\xff]*$/.test(contentType)
     ) {
         return;
     }
@@ -1588,19 +1589,11 @@ export class FSService extends PuterService {
         });
     }
 
-    async #completeMultipartObject(
+    /** The part list a completion was given, which must hold every part. */
+    #requireEveryPart(
         session: PendingUploadSession,
-        createInput: FSEntryCreateInput,
         parts: unknown,
-    ): Promise<void> {
-        if (!session.multipartUploadId) {
-            throw new HttpError(
-                400,
-                'Multipart upload id missing from session',
-                { legacyCode: 'bad_request' },
-            );
-        }
-
+    ): MultipartCompletePart[] {
         const completeParts = this.#toMultipartParts(
             parts,
             session.multipartPartCount,
@@ -1623,6 +1616,23 @@ export class FSService extends PuterService {
                 { legacyCode: 'bad_request' },
             );
         }
+        return completeParts;
+    }
+
+    async #completeMultipartObject(
+        session: PendingUploadSession,
+        createInput: FSEntryCreateInput,
+        parts: unknown,
+    ): Promise<void> {
+        if (!session.multipartUploadId) {
+            throw new HttpError(
+                400,
+                'Multipart upload id missing from session',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
+        const completeParts = this.#requireEveryPart(session, parts);
 
         try {
             await this.stores.s3Object.completeMultipartUpload(
@@ -3900,16 +3910,26 @@ export class FSService extends PuterService {
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
         );
-        const multipartCompletions = await runWithConcurrencyLimitSettled(
-            multipartItems,
-            BATCH_OBJECT_REQUEST_CONCURRENCY,
-            (item) =>
-                this.#completeMultipartObject(
-                    item.session,
-                    item.finalData,
-                    item.request.parts,
-                ),
+        // Every part list is checked before any completion, for the same reason.
+        const partLists = await Promise.allSettled(
+            multipartItems.map(async (item) =>
+                this.#requireEveryPart(item.session, item.request.parts),
+            ),
         );
+        const multipartCompletions = partLists.some(
+            (list) => list.status === 'rejected',
+        )
+            ? partLists
+            : await runWithConcurrencyLimitSettled(
+                  multipartItems,
+                  BATCH_OBJECT_REQUEST_CONCURRENCY,
+                  (item) =>
+                      this.#completeMultipartObject(
+                          item.session,
+                          item.finalData,
+                          item.request.parts,
+                      ),
+              );
 
         const failedMultipartItems: Array<{
             sessionId: string;
