@@ -11852,6 +11852,19 @@ body.dashboard-mode .notifications-close-all {
     color: var(--dashboard-text-primary);
 }
 
+.auth-confirm-opener-text {
+    text-align: center;
+}
+
+.auth-confirm-opener-text + .auth-confirm-opener-text {
+    margin-top: 12px;
+}
+
+.auth-confirm-opener-continue:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
 .auth-badge {
     display: flex;
     align-items: center;

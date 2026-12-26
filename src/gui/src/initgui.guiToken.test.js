@@ -66,6 +66,7 @@ vi.mock('./UI/UIItem.js', () => ({ default: vi.fn() }));
 vi.mock('./UI/UIWindow.js', () => ({ default: vi.fn(async () => null) }));
 vi.mock('./UI/UIWindowProgress.js', () => ({ default: vi.fn() }));
 vi.mock('./UI/UIWindowSaveAccount.js', () => ({ default: vi.fn() }));
+vi.mock('./UI/Auth/UIAuthConfirmOpener.js', () => ({ default: vi.fn(async () => false) }));
 vi.mock('./UI/Auth/UIAuthLogin.js', () => ({ default: vi.fn(async () => false) }));
 vi.mock('./UI/Auth/UIAuthSignup.js', () => ({ default: vi.fn(async () => false) }));
 vi.mock('./UI/Auth/UIAuthAccountPicker.js', () => ({ default: vi.fn(async () => true) }));
@@ -745,6 +746,7 @@ describe('a popup that signs its opener in', () => {
     const APP = { token: 'app-token', app_uid: 'app-1' };
     const TEMP = { ...USER, username: 'temp_user', is_temp: true };
     let opener;
+    let UIAuthConfirmOpener;
     let UIAuthLogin;
     let UIAuthSignup;
     let UIAuthAccountPicker;
@@ -775,7 +777,7 @@ describe('a popup that signs its opener in', () => {
     const bootPopup = async ({ action, params = '', session = true, firstVisit = false, savedUsers = [], answers = {} }) => {
         if ( ! session ) routes['/get-gui-token'] = () => [401, { code: 'token_auth_failed' }];
         return boot({
-            url: `/action/${action}?embedded_in_popup=true&msg_id=m1${params}`,
+            url: `${action ? `/action/${action}` : '/'}?embedded_in_popup=true&msg_id=m1${params}`,
             // A session known only from its cookie, unless a test stores one.
             signedOut: firstVisit || ! session,
             savedUsers,
@@ -783,10 +785,12 @@ describe('a popup that signs its opener in', () => {
                 window.first_visit_ever = firstVisit;
             },
             mocks: async () => {
+                ({ default: UIAuthConfirmOpener } = await import('./UI/Auth/UIAuthConfirmOpener.js'));
                 ({ default: UIAuthLogin } = await import('./UI/Auth/UIAuthLogin.js'));
                 ({ default: UIAuthSignup } = await import('./UI/Auth/UIAuthSignup.js'));
                 ({ default: UIAuthAccountPicker } = await import('./UI/Auth/UIAuthAccountPicker.js'));
-                for ( const dialog of [UIAuthLogin, UIAuthSignup, UIAuthAccountPicker] ) dialog.mockClear();
+                for ( const dialog of [UIAuthConfirmOpener, UIAuthLogin, UIAuthSignup, UIAuthAccountPicker] ) dialog.mockClear();
+                UIAuthConfirmOpener.mockResolvedValue(!!answers.confirm);
                 UIAuthLogin.mockResolvedValue(!!answers.login);
                 UIAuthSignup.mockResolvedValue(!!answers.signup);
                 UIAuthAccountPicker.mockResolvedValue(!!answers.picker);
@@ -819,11 +823,61 @@ describe('a popup that signs its opener in', () => {
 
     it('relays no token for that session until the account is picked', async () => {
         const params = `${TEMP_REQUEST}&cross_origin_isolated=true&signin_session=s1`;
-        await bootPopup({ action: 'sign-in', params, firstVisit: true, answers: { picker: false } });
+        await bootPopup({ action: 'sign-in', params, firstVisit: true, answers: { confirm: true, picker: false } });
         expect(count('POST api/login/set')).toBe(0);
 
-        await bootPopup({ action: 'sign-in', params, firstVisit: true, answers: { picker: true } });
+        await bootPopup({ action: 'sign-in', params, firstVisit: true, answers: { confirm: true, picker: true } });
         expect(count('POST api/login/set')).toBe(1);
+    });
+
+    describe('through the relay', () => {
+        const RELAY = '&cross_origin_isolated=true&signin_session=s1';
+        const everyForm = { login: true, signup: true, picker: true };
+
+        it.each([
+            ['an action-less popup', { action: '' }],
+            ['the account picker', { action: 'sign-in' }],
+            ['several saved accounts', {
+                action: 'sign-in',
+                params: '&request_auth=true',
+                savedUsers: [{ uuid: OTHER, username: 'bob', auth_token: guiToken({ user: OTHER }) }],
+            }],
+            ['a provider sign-in that just finished', { action: 'sign-in', params: '&opener_state=proof', provider: true }],
+            ['a login form', { action: 'login' }],
+            ['a signup form', { action: 'signup' }],
+            ['a signup without a session', { action: 'sign-in', session: false }],
+            ['a temporary user', { action: 'sign-in', params: TEMP_REQUEST, session: false, firstVisit: true }],
+        ])('asks for %s to confirm the site before anything else', async (_, { provider, params = '', ...popup }) => {
+            // The site is connected already, so the check below returns a token too.
+            routes['/auth/check-app'] = () => [200, { ...APP, authenticated: true }];
+            if ( provider ) {
+                routes['/auth/oidc/verify-popup-return'] = () => [200, {
+                    valid: true, opener_origin: SITE, oidc_login: true, user_uuid: USER.uuid,
+                }];
+            }
+            await bootPopup({ ...popup, params: `${params}${RELAY}`, answers: { ...everyForm, confirm: false } });
+
+            expect(UIAuthConfirmOpener).toHaveBeenCalledTimes(1);
+            for ( const dialog of [UIAuthLogin, UIAuthSignup, UIAuthAccountPicker] ) expect(dialog).not.toHaveBeenCalled();
+            for ( const path of ['api/auth/get-user-app-token', 'api/auth/check-app', 'api/login/set', 'gui/signup'] ) {
+                expect(count(`POST ${path}`)).toBe(0);
+            }
+            expect(tokensHandedOver()).toEqual([]);
+        });
+
+        it.each(['', 'sign-in', 'login', 'signup'])('relays the token once the site is confirmed (action: "%s")', async (action) => {
+            await bootPopup({ action, params: RELAY, answers: { ...everyForm, confirm: true } });
+
+            expect(UIAuthConfirmOpener).toHaveBeenCalledTimes(1);
+            expect(count('POST api/login/set')).toBe(1);
+        });
+
+        it('asks nothing more of a popup that answers its opener directly', async () => {
+            await bootPopup({ action: 'sign-in', answers: { picker: true } });
+
+            expect(UIAuthConfirmOpener).not.toHaveBeenCalled();
+            expect(tokensHandedOver()).toEqual([[APP.token, SITE]]);
+        });
     });
 
     it('creates the temporary user and signs the opener in without a picker when there is no session', async () => {
