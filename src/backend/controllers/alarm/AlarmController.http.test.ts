@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INTERNAL_AUTH_HEADER } from '../../core/http/middleware/internalAuth.js';
 import type { PuterServer } from '../../server.js';
 import type { ActiveCall } from '../../services/alarm/AlarmCallService.js';
-import { allocateEphemeralPort, setupTestServer } from '../../testUtil.js';
+import { allocateTestPort, setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { formatCalls } from './AlarmController.js';
 
@@ -34,7 +34,7 @@ describe('GET /alarms/calls', () => {
     let port: number;
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer(
             {
                 port,

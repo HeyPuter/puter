@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { setupPuterTestEnv } from './testUtil.ts';
+import { createServer } from 'node:net';
+import { describe, expect, it, vi } from 'vitest';
+import { allocateTestPort, setupPuterTestEnv } from './testUtil.ts';
 
 // Exercises the client-facing test environment: a real HTTP listener on an
 // ephemeral port, deterministic seeded users, and both auth paths clients
@@ -38,4 +39,35 @@ describe('setupPuterTestEnv', () => {
             await env.shutdown();
         }
     }, 120_000);
+});
+
+describe('allocateTestPort', () => {
+    it('picks a port no outgoing connection or `listen(0)` can take', async () => {
+        const ports = await Promise.all(
+            Array.from({ length: 50 }, () => allocateTestPort()),
+        );
+        for (const port of ports) {
+            expect(port).toBeGreaterThanOrEqual(20_000);
+            expect(port).toBeLessThan(30_000);
+        }
+    });
+
+    it('passes over a port that is taken', async () => {
+        const taken = 20_001;
+        const random = vi.spyOn(Math, 'random');
+        const holder = createServer();
+        try {
+            await new Promise<void>((resolve) => {
+                // Already in use by something else is just as taken.
+                holder.once('error', () => resolve());
+                holder.listen(taken, () => resolve());
+            });
+            random.mockReturnValueOnce(0.0001);
+            expect(await allocateTestPort()).not.toBe(taken);
+            expect(random.mock.calls.length).toBeGreaterThan(1);
+        } finally {
+            random.mockRestore();
+            holder.close();
+        }
+    });
 });
