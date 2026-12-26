@@ -245,6 +245,8 @@ window.byte_format = (bytes) => {
     if ( i >= sizes.length ) i = sizes.length - 1;
     // Whole bytes have no fraction: "0 Bytes", "1 Byte", "512 Bytes".
     if ( i === 0 ) return `${bytes} ${bytes === 1 ? 'Byte' : 'Bytes'}`;
+    // Round before settling on the unit: 1,048,575 bytes is "1.00 MB", not "1024.00 KB".
+    if ( Number((bytes / Math.pow(1024, i)).toFixed(2)) >= 1024 && i < sizes.length - 1 ) i++;
     return `${(bytes / Math.pow(1024, i)).toFixed(2) } ${ sizes[i]}`;
 };
 

@@ -455,6 +455,19 @@ describe('fs stat and cat', () => {
     expect(JSON.parse(out.join('\n')).uid).toBe('uid-a.txt');
   });
 
+  it('picks the size unit after rounding', async () => {
+    const sizes = { 1048575: '1.0 MB', 1048064: '1.0 MB', 10188: '9.9 KB', 10189: '10 KB', 1047552: '1023 KB' };
+    for (const [size, label] of Object.entries(sizes)) {
+      const { client } = makeClient({
+        entries: { '~/a.txt': entry('~/a.txt', { size: Number(size) }) },
+      });
+      state.client = client;
+      out.length = 0;
+      await fsStat('puter:/a.txt', {});
+      expect(out[2]).toBe(`size:     ${size} (${label})`);
+    }
+  });
+
   it('refuses to cat a directory', async () => {
     const { client } = makeClient({ entries: { '~/dist': dir('~/dist') } });
     state.client = client;
