@@ -191,9 +191,9 @@ describe('MoonshotProvider construction', () => {
 // ── Model catalog ───────────────────────────────────────────────────
 
 describe('MoonshotProvider model catalog', () => {
-    it('returns kimi-k2.6 as the default', () => {
+    it('returns kimi-k3.1-pro as the default', () => {
         const { provider } = makeProvider();
-        expect(provider.getDefaultModel()).toBe('kimi-k2.6');
+        expect(provider.getDefaultModel()).toBe('kimi-k3.1-pro');
     });
 
     it('omits the unavailable K3.1 highspeed model and its speed route', async () => {
@@ -502,11 +502,11 @@ describe('MoonshotProvider model resolution', () => {
             }),
         );
 
-        expect(createMock.mock.calls[0]![0].model).toBe('kimi-k2.6');
+        expect(createMock.mock.calls[0]![0].model).toBe('kimi-k3.1-pro');
         expect(recordSpy).toHaveBeenCalledWith(
             expect.any(Object),
             expect.anything(),
-            'moonshotai:kimi-k2.6',
+            'moonshotai:kimi-k3.1-pro',
             expect.any(Object),
         );
     });
@@ -779,6 +779,34 @@ describe('Kimi K3.1 Pro', () => {
         const [withFunction] = createMock.mock.calls[1]!;
         expect(withFunction.tools).toEqual([fn]);
         expect(withFunction.tool_choice).toBe('auto');
+    });
+
+    it('forces a named tool by requiring it as the only one', async () => {
+        const { provider } = makeProvider();
+        createMock.mockResolvedValue(response());
+        const tool = (name: string) => ({
+            type: 'function',
+            function: { name },
+        });
+        const send = async (tool_choice: unknown) => {
+            await withTestActor(() =>
+                provider.complete({
+                    model: models[0]!,
+                    messages: user('hi'),
+                    tools: [tool('lookup'), tool('save')],
+                    tool_choice,
+                } as never),
+            );
+            return createMock.mock.lastCall![0];
+        };
+
+        const named = await send({ type: 'tool', name: 'save' });
+        expect(named.tools).toEqual([tool('save')]);
+        expect(named.tool_choice).toBe('required');
+
+        const any = await send({ type: 'any' });
+        expect(any.tools).toHaveLength(2);
+        expect(any.tool_choice).toBe('required');
     });
 
     it('rejects an unsupported reasoning effort before inference', async () => {

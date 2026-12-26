@@ -51,6 +51,22 @@ const replayedReasoning = (message: PuterMessage): string | undefined => {
     return typeof reasoning === 'string' ? reasoning : undefined;
 };
 
+/**
+ * Moonshot refuses a `tool_choice` that names a tool while a model thinks, but
+ * takes `required`, so a named tool is sent as the only one.
+ */
+const forceByRequired = (params: Record<string, unknown>) => {
+    type Named = { function?: { name?: string } };
+    const name = (params.tool_choice as Named | undefined)?.function?.name;
+    if (name === undefined) return params;
+    const tools = (params.tools as Named[]).filter(
+        (tool) => tool.function?.name === name,
+    );
+    return tools.length > 0
+        ? { ...params, tools, tool_choice: 'required' }
+        : params;
+};
+
 export class MoonshotProvider extends OpenAICompatProvider {
     constructor(config: ChatProviderConfig, meteringService: MeteringService) {
         super(meteringService, {
@@ -59,7 +75,7 @@ export class MoonshotProvider extends OpenAICompatProvider {
                 baseURL: config.apiBaseUrl ?? 'https://api.moonshot.ai/v1',
                 ...sdkClientOptions(),
             }),
-            defaultModel: 'kimi-k2.6',
+            defaultModel: 'kimi-k3.1-pro',
             models: () => MOONSHOT_MODELS,
             meteringPrefix: 'moonshotai',
             usageFields: new Set([
@@ -129,7 +145,7 @@ export class MoonshotProvider extends OpenAICompatProvider {
         }
         // The K3 series deprecates `max_tokens` in favour of `max_completion_tokens`.
         const { max_tokens, ...rest } = params;
-        return {
+        return forceByRequired({
             ...rest,
             ...openAICompatParams(
                 // The tools actually sent, so `tool_choice` follows them.
@@ -149,6 +165,6 @@ export class MoonshotProvider extends OpenAICompatProvider {
             ),
             max_completion_tokens:
                 max_tokens ?? K31_DEFAULT_MAX_COMPLETION_TOKENS,
-        };
+        });
     }
 }

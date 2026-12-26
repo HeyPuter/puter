@@ -2,6 +2,11 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 25, 2026
+
+- Changed the `kimi` model name in [`puter.ai.chat()`](/AI/chat/#moonshot-kimi-models), and the default model for `provider: 'moonshotai'`, to Kimi K3.1 Pro instead of Kimi K2.6. Kimi K3.1 Pro accepts only `low`, `high` and `max` for `reasoning_effort`, and other values fail with `400 bad_request`. Moonshot is retiring Kimi K2.6 and Kimi K2.7 Code, so move calls that name them to `kimi-k3.1-pro` or `kimi-k3`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) failing or ignoring `toolChoice` when it names a tool on Kimi K3.1 Pro.
+
 ## December 24, 2026
 
 - Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) to reject `code`, `editor`, `viewer`, `pdf` and `player` as new app names. An app that already has one keeps it. With `dedupeName`, a reserved name now gets a suffix like a taken one.
