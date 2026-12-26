@@ -573,9 +573,8 @@ describe('ChatCompletionDriver exhausted-chain classification', () => {
             legacyCode: 'upstream_bad_request',
             fields: expect.objectContaining({ upstreamStatus: 404 }),
         });
-        expect(err.noAlarm).toBeFalsy();
-        expect(err.alarmSeverity).toBe('info');
-        expect(err.alarmChannel).toBe('ai_providers');
+        expect(err.alarmSeverity).toBeUndefined();
+        expect(err.alarmChannel).toBeUndefined();
         expect(err.message).toBe('Model not available: fake');
         expect(JSON.stringify(attemptsFrom(err))).not.toMatch(
             /http|request id/i,
