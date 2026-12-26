@@ -55,6 +55,25 @@ describe('the usage limit dialog', () => {
         expect(window.open).not.toHaveBeenCalled();
     });
 
+    it('lets the next refusal open a dialog after Escape', () => {
+        const onUpgrade = vi.fn();
+        const onTopUp = vi.fn();
+        showUsageLimitDialog('Not enough credit.', { onUpgrade, onTopUp });
+        const dialog = part('dialog');
+
+        dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+
+        expect(shown()).toBeNull();
+        expect(dialog.open).toBe(false);
+        expect(onUpgrade).not.toHaveBeenCalled();
+        expect(onTopUp).not.toHaveBeenCalled();
+        expect(window.open).not.toHaveBeenCalled();
+
+        showUsageLimitDialog('Not enough storage space available.', { title: 'Out of Storage' });
+        expect(part('dialog').open).toBe(true);
+        expect(part('h2').textContent).toBe('Out of Storage');
+    });
+
     it('stays open on a click inside the dialog', () => {
         showUsageLimitDialog('Not enough credit.');
 
