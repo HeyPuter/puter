@@ -981,6 +981,56 @@ describe('S3ObjectStore telling a stalled upload body from a store failure', () 
     });
 });
 
+describe('S3ObjectStore with a body that ends short of its length', () => {
+    /** A store that reads the whole body, then never answers. */
+    const silentUpload = (size: number, body: Readable) => {
+        const { store, send } = makeFakeStore({ maxSingleUploadSize: 100 });
+        send.mockImplementation((async (
+            command: { input: { Body: Readable } },
+            { abortSignal }: { abortSignal: AbortSignal },
+        ) => {
+            for await (const _chunk of command.input.Body) {
+                // drain
+            }
+            if (!abortSignal.aborted) {
+                await new Promise((_, reject) => {
+                    abortSignal.addEventListener('abort', () =>
+                        reject(abortSignal.reason),
+                    );
+                });
+            }
+            throw abortSignal.reason;
+        }) as never);
+        return store.uploadFromServer(
+            {
+                bucket,
+                objectKey: 'k',
+                contentType: 'text/plain',
+                body,
+                sizeHint: size,
+                streamedSize: () => 3,
+            },
+            region,
+        );
+    };
+
+    it('fails without waiting for the store', async () => {
+        const failure = silentUpload(5, Readable.from([Buffer.from('abc')]));
+        await expect(failure).rejects.toSatisfy(isIncompleteBodyError);
+    });
+
+    it('keeps the error of a source that failed part way', async () => {
+        const lost = new Error('source went away');
+        const body = Readable.from(
+            (async function* () {
+                yield Buffer.from('abc');
+                throw lost;
+            })(),
+        );
+        await expect(silentUpload(5, body)).rejects.toBe(lost);
+    });
+});
+
 describe('S3ObjectStore failure handling', () => {
     it('aborts the multipart upload and rethrows when a part upload fails', async () => {
         const { store: fake, sent } = makeFakeStore({
