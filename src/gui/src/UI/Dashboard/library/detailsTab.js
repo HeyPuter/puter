@@ -24,7 +24,7 @@ import { createFieldControl, createTagInput } from './fieldControls.js';
 import { createFieldDraft } from './fieldDraft.js';
 import { fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, hasChange, MEASURED_FIELDS, valueIn } from './fields.js';
 import { createFieldSuggestions } from './fieldSuggestions.js';
-import { changeInTurn, loadPreview } from './libraryClient.js';
+import { changeInTurn, loadPreview, MAX_TURN_MS } from './libraryClient.js';
 
 /**
  * The details of a file or folder in the properties dialog: its values by
@@ -110,10 +110,12 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
     const store = async (changes) => {
         // By uid: another file may be at the path by now.
         const request = { uid: file.uid, changes };
+        const sentAt = Date.now();
         try {
             return await puter.fs.setMetadata(request);
         } catch ( err ) {
-            if ( isRefusal(err) ) throw err;
+            // Later changes may have gone ahead of one that took too long.
+            if ( isRefusal(err) || Date.now() - sentAt >= MAX_TURN_MS ) throw err;
             // It may have been made. Once more does no harm, and what a read
             // finds can be older than this.
             return puter.fs.setMetadata(request);

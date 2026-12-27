@@ -23,6 +23,7 @@ import '../../../lib/jquery-3.6.1/jquery-3.6.1.min.js';
 
 globalThis.i18n = (key, vars) => (vars && ! Array.isArray(vars) ? `${key}(${Object.values(vars).join('|')})` : key);
 const { createDetailsTab } = await import('./detailsTab.js');
+const { changeInTurn } = await import('./libraryClient.js');
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -338,6 +339,20 @@ describe('details of a file or folder', () => {
             expect(details.values.tags).toEqual(['boats', 'sea']);
         });
 
+        it('doesn’t send one again that took long, as later ones may have gone ahead', async () => {
+            await open();
+            const now = vi.spyOn(Date, 'now');
+            setMetadata.mockImplementationOnce(async () => {
+                now.mockReturnValue(Date.now() + 10_000);
+                throw new Error('Failed to fetch');
+            });
+            commit('title', 'A');
+            await settle();
+            now.mockRestore();
+            expect(setMetadata).toHaveBeenCalledTimes(1);
+            expect(errorOf('title')).toBe('Failed to fetch');
+        });
+
         it('doesn’t send a refused change again', async () => {
             await open();
             setMetadata.mockRejectedValueOnce({ code: 'forbidden' });
@@ -357,13 +372,15 @@ describe('details of a file or folder', () => {
             commit('title', 'A');
             await settle();
             tab.destroy();
+            // As several files are changed at once.
+            changeInTurn(['u1'], () => setMetadata({ uid: 'u1', changes: { title: 'Many' } }));
             await open();
             commit('title', 'B');
             await settle();
             lose();
             await settle();
             expect(setMetadata.mock.calls.map(([{ changes }]) => changes)).toEqual([
-                { description: 'At dusk' }, { description: 'At dusk' }, { title: 'A' }, { title: 'B' },
+                { description: 'At dusk' }, { description: 'At dusk' }, { title: 'A' }, { title: 'Many' }, { title: 'B' },
             ]);
             expect(details.values).toMatchObject({ title: 'B', description: 'At dusk' });
             expect(control('title').value).toBe('B');

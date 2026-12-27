@@ -111,6 +111,21 @@ describe('changing many files', () => {
         answers.later.resolve('stored');
         expect(await later).toBe('stored');
     });
+
+    it('doesn’t wait long for one that hangs', async () => {
+        vi.useFakeTimers();
+        try {
+            changeInTurn(['hangs'], () => new Promise(() => {}));
+            puter.fs.setMetadata.mockResolvedValue([{ uid: 'hangs' }]);
+            const many = setDetailsOnMany([{ uid: 'hangs' }], { title: 'B' });
+            await vi.advanceTimersByTimeAsync(9_900);
+            expect(puter.fs.setMetadata).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(200);
+            expect((await many).done).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe('whether a file’s versions are kept', () => {

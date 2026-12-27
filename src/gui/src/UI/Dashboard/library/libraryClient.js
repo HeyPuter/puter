@@ -60,6 +60,8 @@ export const countMatches = async (params, { isWanted = () => true } = {}) => {
     }
 };
 
+/** How long a change waits for earlier ones: a request can hang for minutes. */
+export const MAX_TURN_MS = 10_000;
 /** The last change under way to a file's details, by its uid. */
 const changing = new Map();
 
@@ -74,7 +76,11 @@ const changing = new Map();
  * @returns {Promise<T>}
  */
 export const changeInTurn = async (uids, send) => {
-    const turn = Promise.allSettled(uids.map(uid => changing.get(uid))).then(send);
+    const earlier = uids.map(uid => changing.get(uid)).filter(Boolean);
+    const turn = (earlier.length === 0 ? Promise.resolve() : Promise.race([
+        Promise.allSettled(earlier),
+        new Promise(resolve => setTimeout(resolve, MAX_TURN_MS)),
+    ])).then(send);
     for ( const uid of uids ) changing.set(uid, turn);
     try {
         return await turn;
