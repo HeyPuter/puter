@@ -39,6 +39,8 @@ describe('details of a file or folder', () => {
         control('tags').value = text;
         control('tags').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     };
+    /** For a reason nobody knows, so it's sent once more. */
+    const failNext = message => setMetadata.mockRejectedValueOnce({ message }).mockRejectedValueOnce({ message });
     const listed = () => [...panel.querySelectorAll('[data-field]')].map(node => node.dataset.field);
     const button = text => [...panel.querySelectorAll('button')].find(node => node.textContent === text);
     const open = async (canWrite = true, type = 'text/plain', isDir = false) => {
@@ -58,7 +60,7 @@ describe('details of a file or folder', () => {
                 if ( change === null ) delete values[name];
                 else if ( Array.isArray(change) || typeof change !== 'object' ) values[name] = change;
                 else if ( ! Array.isArray(values[name] ?? []) ) throw { code: 'invalid_metadata', message: `\`${name}\` is not a list` };
-                else values[name] = [...(values[name] ?? []).filter(tag => ! change.remove?.includes(tag)), ...(change.add ?? [])];
+                else values[name] = [...new Set([...(values[name] ?? []).filter(tag => ! change.remove?.includes(tag)), ...(change.add ?? [])])];
             }
             details.values = values;
             return { path: '/alice/a.jpg', uid, values: { ...values } };
@@ -136,7 +138,7 @@ describe('details of a file or folder', () => {
 
     it('shows why a value was refused, keeps it to be fixed, and lets it be sent again', async () => {
         await open();
-        setMetadata.mockRejectedValueOnce({ message: '<i>no</i>' });
+        failNext('<i>no</i>');
         commit('plates', '-1');
         await settle();
         expect(row('plates').querySelector('.library-field-error').textContent).toBe('<i>no</i>');
@@ -144,7 +146,7 @@ describe('details of a file or folder', () => {
         expect(control('plates').value).toBe('-1');
         commit('plates', '-1');
         await settle();
-        expect(setMetadata).toHaveBeenCalledTimes(2);
+        expect(setMetadata).toHaveBeenCalledTimes(3);
         expect(row('plates').querySelector('.library-field-error').textContent).toBe('');
     });
 
@@ -161,7 +163,7 @@ describe('details of a file or folder', () => {
             control('plates').focus();
             commit('plates', '12');
             await settle();
-            setMetadata.mockRejectedValueOnce({ message: 'no' });
+            failNext('no');
             commit('plates', '-1');
             await settle();
             expect(shown).toEqual(['library_saved', 'no']);
@@ -190,7 +192,7 @@ describe('details of a file or folder', () => {
 
     it('takes a refused tag back off', async () => {
         await open();
-        setMetadata.mockRejectedValueOnce({ message: 'no' });
+        failNext('no');
         control('tags').value = 'x';
         control('tags').dispatchEvent(new Event('blur'));
         await settle();
@@ -200,7 +202,7 @@ describe('details of a file or folder', () => {
     describe('with several changes on their way', () => {
         const refuseFirst = () => setMetadata.mockImplementationOnce(async () => {
             await settle();
-            throw { message: 'no' };
+            throw { code: 'forbidden' };
         });
         const settleAll = async () => {
             for ( let i = 0; i < 4; i++ ) await settle();
@@ -315,11 +317,39 @@ describe('details of a file or folder', () => {
                 throw new Error('Failed to fetch');
             });
         };
+        const loseBothAnswers = () => {
+            loseAnswer();
+            loseAnswer();
+        };
         const errorOf = name => row(name).querySelector('.library-field-error').textContent;
+
+        it('sends the change once more, and shows what is stored then', async () => {
+            await open();
+            addTag('sea');
+            addTag('pier');
+            await settle();
+            loseAnswer();
+            [...row('tags').querySelectorAll('.library-tag-remove')].at(-1).click();
+            await settle();
+            expect(setMetadata.mock.calls.map(([{ changes }]) => changes.tags)).toEqual([
+                { add: ['sea'] }, { add: ['pier'] }, { remove: ['pier'] }, { remove: ['pier'] },
+            ]);
+            expect([tags(), errorOf('tags')]).toEqual([['boats', 'sea'], '']);
+            expect(details.values.tags).toEqual(['boats', 'sea']);
+        });
+
+        it('doesn’t send a refused change again', async () => {
+            await open();
+            setMetadata.mockRejectedValueOnce({ code: 'forbidden' });
+            commit('title', 'A');
+            await settle();
+            expect(setMetadata).toHaveBeenCalledTimes(1);
+            expect(errorOf('title')).toBe('library_error_access');
+        });
 
         it('puts the old value back when that is entered again', async () => {
             await open();
-            loseAnswer();
+            loseBothAnswers();
             commit('title', 'A');
             await settle();
             expect(errorOf('title')).toBe('Failed to fetch');
@@ -330,32 +360,11 @@ describe('details of a file or folder', () => {
             expect(errorOf('title')).toBe('');
         });
 
-        it('sends the next value in any case when what is stored can’t be read', async () => {
-            await open();
-            loseAnswer();
-            puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
-            commit('title', 'A');
-            await settle();
-            commit('title', '<b>Pier</b>');
-            await settle();
-            expect(details.values.title).toBe('<b>Pier</b>');
-        });
-
-        it('shows a tag that was added all the same', async () => {
-            await open();
-            loseAnswer();
-            addTag('pier');
-            await settle();
-            expect(errorOf('tags')).toBe('Failed to fetch');
-            expect(tags()).toEqual(['boats', 'pier']);
-        });
-
         it('leaves another field’s outcome open when a second one gets no answer either', async () => {
             Object.assign(details, { values: { ...details.values, credit: 'Ana' }, embedded: ['credit'] });
             await open();
             for ( const [name, value] of [['title', 'A'], ['description', 'At dusk']] ) {
-                loseAnswer();
-                puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
+                loseBothAnswers();
                 commit(name, value);
                 await settle();
             }
@@ -365,8 +374,7 @@ describe('details of a file or folder', () => {
             expect(errorOf('title')).toBe('');
             // Which said that the other one was stored.
             expect([control('description').value, errorOf('description')]).toEqual(['At dusk', '']);
-            loseAnswer();
-            puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
+            loseBothAnswers();
             commit('credit', 'Harbour');
             await settle();
             const isFromFile = () => ! row('credit').querySelector('.library-from-file').hidden;
@@ -378,8 +386,7 @@ describe('details of a file or folder', () => {
 
         it('leaves another field’s outcome open when a second one is refused', async () => {
             await open();
-            loseAnswer();
-            puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
+            loseBothAnswers();
             commit('title', 'A');
             await settle();
             setMetadata.mockRejectedValueOnce({ code: 'invalid_metadata' });
@@ -396,26 +403,21 @@ describe('details of a file or folder', () => {
             expect(errorOf('plates')).toBe('');
         });
 
-        it('doesn’t show older values that are read for those that were saved', async () => {
-            const older = structuredClone(details);
+        it('keeps showing what was saved before, until an answer has it all', async () => {
             await open();
             commit('title', 'A');
             addTag('sea');
             await settle();
             await settle();
-            puter.fs.getMetadata.mockResolvedValue(older);
-            loseAnswer();
+            loseBothAnswers();
             commit('description', 'At dusk');
             await settle();
-            loseAnswer();
+            loseBothAnswers();
             addTag('pier');
             await settle();
             expect(control('title').value).toBe('A');
             expect(tags()).toEqual(['boats', 'sea']);
-            commit('title', 'A');
-            await settle();
-            expect(setMetadata).toHaveBeenCalledTimes(4);
-            // The next answer has it all.
+            expect(errorOf('tags')).toBe('Failed to fetch');
             commit('title', 'B');
             await settle();
             expect(tags()).toEqual(['boats', 'sea', 'pier']);
@@ -629,14 +631,14 @@ describe('details of a file or folder', () => {
         });
 
         it('keeps a new field that couldn’t be saved, saying why', async () => {
-            setMetadata.mockRejectedValueOnce({ message: 'no' });
+            failNext('no');
             type('Shelf');
             valueBox().value = 'B2';
             await add();
             expect(row('shelf').querySelector('.library-field-error').textContent).toBe('no');
             control('shelf').dispatchEvent(new Event('change'));
             await settle();
-            expect(setMetadata).toHaveBeenCalledTimes(2);
+            expect(setMetadata).toHaveBeenCalledTimes(3);
             expect(row('shelf').querySelector('.library-field-error').textContent).toBe('');
         });
     });
@@ -667,7 +669,7 @@ describe('details of a file or folder', () => {
 
     it('saves what was being typed when the dialog closes, and reports it if that fails', async () => {
         await open();
-        setMetadata.mockRejectedValueOnce({ message: 'gone' });
+        failNext('gone');
         const box = control('tags');
         box.focus();
         box.value = 'late';

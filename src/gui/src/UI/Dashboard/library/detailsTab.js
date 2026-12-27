@@ -108,17 +108,18 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         }
     };
 
-    /**
-     * After an answer that never came. What is read can be older than what was
-     * saved before, so it only counts where it has the change.
-     */
-    const lookFor = async (name, change) => {
-        onChanged?.();
+    /** Makes a change, and answers with all the file has. */
+    const store = async (changes) => {
+        // By uid: another file may be at the path by now.
+        const request = { uid: file.uid, changes };
         try {
-            const read = await puter.fs.getMetadata({ uid: file.uid });
-            const value = valueIn(read.values, name);
-            if ( hasChange(value, change) ) details.values = { ...details.values, [name]: value };
-        } catch { /* Still not known */ }
+            return await puter.fs.setMetadata(request);
+        } catch ( err ) {
+            if ( isRefusal(err) ) throw err;
+            // It may have been made. Once more does no harm, and what a read
+            // finds can be older than this.
+            return puter.fs.setMetadata(request);
+        }
     };
 
     const save = (row, change) => {
@@ -128,13 +129,12 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             let refusal = '';
             row.setBusy(true);
             try {
-                // By uid: another file may be at the path by now.
-                const { values } = await puter.fs.setMetadata({ uid: file.uid, changes: { [name]: change } });
+                const { values } = await store({ [name]: change });
                 takeOver(name, values);
             } catch ( err ) {
                 refusal = errorText(err);
                 unsaved.set(name, change);
-                if ( ! isRefusal(err) ) await lookFor(name, change);
+                if ( ! isRefusal(err) ) onChanged?.();
             }
             row.unanswered--;
             row.setBusy(false);
