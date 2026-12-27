@@ -39,6 +39,7 @@ import {
     KvPrivateEntryError,
     compareKeys,
     kvNamespace,
+    kvUsageOfFailure,
     type KvListBound,
     type KVOpts,
     type KVUsage,
@@ -481,19 +482,21 @@ export class KVStoreDriver extends PuterDriver {
     }
 
     /**
-     * Run one store call. Through a handle, an error naming a stored key names
-     * the caller's relative key instead, and a write refused for a private
-     * entry gets the refusal any call the handle doesn't allow gets.
+     * Run one store call; one that fails is still billed for what it consumed.
+     * Through a handle, an error naming a stored key names the caller's
+     * relative key instead, and a write refused for a private entry gets the
+     * refusal any call the handle doesn't allow gets.
      */
     async #inRegion<T>(
         opts: DriverKvOpts,
         keys: readonly string[],
         call: () => Promise<T>,
     ): Promise<T> {
-        if (opts.handlePrefix === undefined) return call();
         try {
             return await call();
         } catch (err) {
+            await this.#meterFailure(opts, err);
+            if (opts.handlePrefix === undefined) throw err;
             if (err instanceof KvPrivateEntryError) throw handleAccessDenied();
             throw relativizeError(err, opts.handlePrefix, keys);
         }
@@ -905,6 +908,17 @@ export class KVStoreDriver extends PuterDriver {
             await metering.bufferIncrementUsages(actor, usages);
     }
 
+    /** Bill for what a failed call consumed; its own error still stands. */
+    async #meterFailure(opts: DriverKvOpts, err: unknown): Promise<void> {
+        const usage = kvUsageOfFailure(err);
+        if (!usage) return;
+        try {
+            await this.#meter(opts, usage);
+        } catch (e) {
+            console.warn('[kv] metering a failed call failed:', e);
+        }
+    }
+
     /**
      * A call on one key: the key checked, then `validate`, then the options and
      * gates, then `call` with the key as stored. Its usage is metered.
@@ -1150,7 +1164,9 @@ export class KVStoreDriver extends PuterDriver {
 
     async flush(args: { optConfig?: KvOptConfig }): Promise<boolean> {
         const opts = await this.#opts('flush', args);
-        const { res, usage } = await this.stores.kv.flush(opts);
+        const { res, usage } = await this.#inRegion(opts, [], () =>
+            this.stores.kv.flush(opts),
+        );
         await this.#meter(opts, usage);
         return res;
     }

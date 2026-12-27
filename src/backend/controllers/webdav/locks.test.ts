@@ -25,9 +25,9 @@ import {
     createLock,
     deleteLock,
     extractLockToken,
+    getBlockingLocks,
     getFileLocks,
     getLockIfValid,
-    hasWritePermission,
     MAX_LOCK_TIMEOUT_SECONDS,
     parseLockTimeout,
     refreshLock,
@@ -110,6 +110,28 @@ describe('createLock / getLockIfValid', () => {
             lockScope: 'exclusive',
             lockType: 'write',
         });
+    });
+
+    it('keeps the holder through a refresh, and leaves it out when none was given', async () => {
+        const path = uniquePath('held.txt');
+        const held = await createLock(redis, path, 'shared', 60, 42);
+        const unheld = await createLock(redis, path, 'shared', 60);
+        await refreshLock(redis, held);
+        await refreshLock(redis, unheld);
+
+        expect((await getLockIfValid(redis, held))?.holderUserId).toBe(42);
+        const holders = new Map(
+            (await getFileLocks(redis, path)).map((lock) => [
+                lock.lockToken,
+                lock.holderUserId,
+            ]),
+        );
+        expect(holders).toEqual(
+            new Map([
+                [held, 42],
+                [unheld, undefined],
+            ]),
+        );
     });
 
     it('returns null for a token that was never issued', async () => {
@@ -248,30 +270,31 @@ describe('refreshLock', () => {
     });
 });
 
-describe('hasWritePermission', () => {
+describe('getBlockingLocks', () => {
+    const writable = async (...args: Parameters<typeof getBlockingLocks>) =>
+        (await getBlockingLocks(...args)).length === 0;
+
     it('allows a write to an unlocked path', async () => {
-        expect(
-            await hasWritePermission(redis, uniquePath('free.txt'), null),
-        ).toBe(true);
+        expect(await writable(redis, uniquePath('free.txt'), null)).toBe(true);
     });
 
     it('denies a write to a locked path with no token', async () => {
         const path = uniquePath('locked.txt');
         await createLock(redis, path, 'exclusive');
-        expect(await hasWritePermission(redis, path, null)).toBe(false);
+        expect(await writable(redis, path, null)).toBe(false);
     });
 
     it('allows the lock holder through with its own token', async () => {
         const path = uniquePath('holder.txt');
         const token = await createLock(redis, path, 'exclusive');
-        expect(await hasWritePermission(redis, path, token)).toBe(true);
+        expect(await writable(redis, path, token)).toBe(true);
     });
 
     it('denies a token that has expired', async () => {
         const path = uniquePath('stale.txt');
         const token = await createLock(redis, path, 'exclusive');
         await redis.del(`dav:lock:${token}`);
-        expect(await hasWritePermission(redis, path, token)).toBe(false);
+        expect(await writable(redis, path, token)).toBe(false);
     });
 
     it('denies a token issued for an unrelated path', async () => {
@@ -282,15 +305,13 @@ describe('hasWritePermission', () => {
             uniquePath('elsewhere.txt'),
             'exclusive',
         );
-        expect(await hasWritePermission(redis, locked, elsewhere)).toBe(false);
+        expect(await writable(redis, locked, elsewhere)).toBe(false);
     });
 
     it('lets a directory lock cover its descendants', async () => {
         const dir = uniquePath('covered');
         const token = await createLock(redis, dir, 'exclusive');
-        expect(await hasWritePermission(redis, `${dir}/c.txt`, token)).toBe(
-            true,
-        );
+        expect(await writable(redis, `${dir}/c.txt`, token)).toBe(true);
     });
 
     it('does not let a lock cover a sibling sharing its name prefix', async () => {
@@ -298,7 +319,7 @@ describe('hasWritePermission', () => {
         const sibling = `${dir}c`;
         await createLock(redis, sibling, 'shared');
         const token = await createLock(redis, dir, 'shared');
-        expect(await hasWritePermission(redis, sibling, token)).toBe(false);
+        expect(await writable(redis, sibling, token)).toBe(false);
     });
 
     it("denies when another holder's exclusive lock also covers the path", async () => {
@@ -308,19 +329,19 @@ describe('hasWritePermission', () => {
         const ownToken = await createLock(redis, filePath, 'shared');
         // The caller's own shared lock is skipped, but the ancestor's
         // exclusive lock belongs to someone else and still blocks.
-        expect(await hasWritePermission(redis, filePath, ownToken)).toBe(false);
+        expect(await writable(redis, filePath, ownToken)).toBe(false);
     });
 
     it('allows a shared-lock holder past other shared locks', async () => {
         const path = uniquePath('shared-ok.txt');
         await createLock(redis, path, 'shared');
         const mine = await createLock(redis, path, 'shared');
-        expect(await hasWritePermission(redis, path, mine)).toBe(true);
+        expect(await writable(redis, path, mine)).toBe(true);
     });
 
     it('ignores a corrupt per-path lock map instead of throwing', async () => {
         const path = uniquePath('corrupt.txt');
         await redis.set(`dav:locks:${path}`, 'not-json');
-        expect(await hasWritePermission(redis, path, null)).toBe(true);
+        expect(await writable(redis, path, null)).toBe(true);
     });
 });

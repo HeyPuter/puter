@@ -893,9 +893,12 @@ export class SignupService extends PuterService {
                 : null;
         if (!code) {
             code = generateEmailConfirmCode();
-            await this.stores.user.update(user.id, {
-                email_confirm_code: code,
-            });
+            const stored = await this.stores.user.setConfirmCodeIfCurrent(
+                user.id,
+                user.email as string,
+                { email_confirm_code: code },
+            );
+            if (!stored) return;
         }
         await this.sendConfirmationEmail(user, 'deferred', { code });
     }

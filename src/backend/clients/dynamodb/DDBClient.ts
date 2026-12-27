@@ -148,6 +148,20 @@ const throttledBatchError = () =>
         code: 'db_unavailable',
     });
 
+/** What a failed batch write got through before its error. */
+export interface PartialBatchWrite {
+    ConsumedCapacity: { TableName: string; CapacityUnits: number }[];
+    /** Items and keys not known to be written. */
+    unwritten: Record<string, unknown>[];
+}
+
+const partialBatchWrites = new WeakMap<object, PartialBatchWrite>();
+
+/** What the failed `batchPut` or `batchDel` that threw `err` did write. */
+export const partialBatchWriteOf = (
+    err: unknown,
+): PartialBatchWrite | undefined => partialBatchWrites.get(err as object);
+
 /** A put's or delete's refusal condition. */
 interface WriteCondition {
     expression: string;
@@ -410,16 +424,21 @@ export class DDBClient extends PuterClient {
         // before the error is thrown, so no write lands after the caller's
         // cleanup.
         let failed = false;
+        const unwritten: WriteRequest[] = [];
 
         const outcomes = await runWithConcurrencyLimitSettled(
             chunk(params, MAX_BATCH_WRITE_ITEMS),
             BATCH_WRITE_CONCURRENCY,
             async (chunk) => {
-                if (failed) return;
+                if (failed) {
+                    unwritten.push(...chunk.map(({ request }) => request));
+                    return;
+                }
                 const requestItems: BatchWriteItems = {};
                 for (const { table, request } of chunk) {
                     (requestItems[table] ??= []).push(request);
                 }
+                let left: BatchWriteItems = requestItems;
                 try {
                     const drained = await this.#sendWithUnprocessedRetry(
                         requestItems,
@@ -437,13 +456,15 @@ export class DDBClient extends PuterClient {
                                     `a batch write to ${Object.keys(pending).join(', ')}`,
                             );
                             capacity.add(response.ConsumedCapacity);
-                            return response.UnprocessedItems as
-                                BatchWriteItems | undefined;
+                            left = (response.UnprocessedItems ??
+                                {}) as BatchWriteItems;
+                            return left;
                         },
                     );
                     if (!drained) throw throttledBatchError();
                 } catch (error) {
                     failed = true;
+                    unwritten.push(...Object.values(left).flat());
                     throw error;
                 }
             },
@@ -452,7 +473,19 @@ export class DDBClient extends PuterClient {
             (outcome): outcome is PromiseRejectedResult =>
                 outcome.status === 'rejected',
         );
-        if (rejected) throw rejected.reason;
+        if (rejected) {
+            const { reason } = rejected;
+            if (reason && typeof reason === 'object') {
+                partialBatchWrites.set(reason, {
+                    ConsumedCapacity: capacity.entries(),
+                    unwritten: unwritten.map(
+                        ({ PutRequest, DeleteRequest }) =>
+                            PutRequest?.Item ?? DeleteRequest?.Key ?? {},
+                    ),
+                });
+            }
+            throw reason;
+        }
 
         return { ConsumedCapacity: capacity.entries() };
     }

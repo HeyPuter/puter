@@ -1423,8 +1423,14 @@ export type EventMap = {
             email?: string;
             app_name?: string;
         };
-        /** False for an app actor: add only `subscribed` / `paid_storage` then. */
+        /** False for an app actor, sent only the keys in `app.visibleKeys`. */
         isUser: boolean;
+        /**
+         * The app asking; unset for a user actor. Any other key a listener adds
+         * to `details` is dropped unless the listener, having decided this app
+         * may have it, adds its name to `visibleKeys`.
+         */
+        app?: { uid: string; visibleKeys: Set<string> };
         /** What the account is in its teams; undefined when not known. */
         standing?: TeamStanding | null;
     };

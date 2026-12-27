@@ -2,6 +2,10 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 24, 2026
+
+- Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) to reject `code`, `editor`, `viewer`, `pdf` and `player` as new app names. An app that already has one keeps it. With `dedupeName`, a reserved name now gets a suffix like a taken one.
+
 ## December 23, 2026
 
 - Changed [`puter.fs.move()`](/FS/move/) from an app so it rejects with `forbidden` when the app can write to an item but not to the folder the item is in. Moving an item to the user's Trash and moving items within the app's own data directory work without a grant on the folder.

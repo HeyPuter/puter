@@ -668,6 +668,34 @@ describe('UserStore', () => {
             expect(await emailOf(taker.id)).toBe(taker.email);
         });
 
+        it('takeEmail with onlyIfTemporary writes nothing to a taker that has a password', async () => {
+            const email = `take-${rand()}@test.local`;
+            const make = (password: string | null) =>
+                server.stores.user.create({
+                    username: `ut-${rand()}`,
+                    uuid: uuidv4(),
+                    password,
+                    email: null,
+                });
+            const take = (id: number) =>
+                server.stores.user.takeEmail(
+                    email,
+                    [],
+                    id,
+                    { email, clean_email: cleanEmail(email) },
+                    { onlyIfTemporary: true },
+                );
+            const [permanent, temporary] = [
+                await make('hashed'),
+                await make(null),
+            ];
+            expect(await take(permanent.id)).toBe(false);
+            expect(await emailOf(permanent.id)).toBeNull();
+            expect(await take(temporary.id)).toBe(true);
+            expect(await take(temporary.id)).toBe(false);
+            expect(await emailOf(temporary.id)).toBe(email);
+        });
+
         it('confirmEmailIfCurrent leaves the rival its address when the taker moved on', async () => {
             const email = `take-${rand()}@test.local`;
             const rival = await unconfirmedHolder(email);

@@ -24,9 +24,9 @@ import type { Cluster } from 'ioredis';
 /**
  * Redis-backed WebDAV lock store.
  *
- * Two key families: `dav:lock:<token>` → JSON `{ path, lockScope, lockType }`
- * (per-token metadata) `dav:locks:<path>` → JSON `{ <token>: { lockScope,
- * lockType, expiresAt }, ... }` (per-path map)
+ * Two key families: `dav:lock:<token>` → JSON `{ path, lockScope, lockType,
+ * holderUserId }` (per-token metadata) `dav:locks:<path>` → JSON `{ <token>: {
+ * lockScope, lockType, holderUserId, expiresAt }, ... }` (per-path map)
  *
  * Each token key expires with its own lock; the path map lives as long as its
  * longest-lived entry, and expired entries in it are ignored.
@@ -36,19 +36,27 @@ export const MAX_LOCK_TIMEOUT_SECONDS = 3600;
 const LOCK_PREFIX = 'dav:lock:';
 const LOCKS_PREFIX = 'dav:locks:';
 
-export interface LockInfo {
-    lockToken: string;
+interface LockDetails {
     lockScope: 'exclusive' | 'shared';
     lockType: 'write';
+    /** Who took it; absent on locks that predate the field. */
+    holderUserId?: number;
+}
+
+interface LockMeta extends LockDetails {
     path: string;
 }
 
-interface PathLockEntry {
-    lockScope: 'exclusive' | 'shared';
-    lockType: 'write';
+export interface LockInfo extends LockMeta {
+    lockToken: string;
+}
+
+interface PathLockEntry extends LockDetails {
     /** Epoch ms. */
     expiresAt: number;
 }
+
+export type ActiveLock = LockInfo & PathLockEntry;
 
 type PathLockMap = Record<string, PathLockEntry>;
 
@@ -72,10 +80,11 @@ export async function createLock(
     filePath: string,
     lockScope: 'exclusive' | 'shared',
     timeoutSeconds: number = MAX_LOCK_TIMEOUT_SECONDS,
+    holderUserId?: number,
 ): Promise<string> {
     const lockToken = `urn:uuid:${randomUUID()}`;
-    const lockType = 'write';
-    const meta = JSON.stringify({ path: filePath, lockScope, lockType });
+    const lock: LockDetails = { lockScope, lockType: 'write', holderUserId };
+    const meta = JSON.stringify({ path: filePath, ...lock });
 
     // Per-token metadata
     await redis.set(`${LOCK_PREFIX}${lockToken}`, meta, 'EX', timeoutSeconds);
@@ -83,8 +92,7 @@ export async function createLock(
     // Per-path map — merge with any existing locks on this path
     const pathMap = await getPathLockMap(redis, filePath);
     pathMap[lockToken] = {
-        lockScope,
-        lockType,
+        ...lock,
         expiresAt: Date.now() + timeoutSeconds * 1000,
     };
     await writePathLockMap(redis, filePath, pathMap);
@@ -113,24 +121,32 @@ export async function refreshLock(
 ): Promise<boolean> {
     const raw = await redis.get(`${LOCK_PREFIX}${lockToken}`);
     if (!raw) return false;
-    const meta = JSON.parse(raw) as {
-        path: string;
-        lockScope: 'exclusive' | 'shared';
-        lockType: 'write';
-    };
+    const { path, ...lock } = JSON.parse(raw) as LockMeta;
 
     await redis.set(`${LOCK_PREFIX}${lockToken}`, raw, 'EX', timeoutSeconds);
 
     // Re-add the entry even if the path map expired, so the lock keeps
     // blocking other writers.
-    const pathMap = await getPathLockMap(redis, meta.path);
+    const pathMap = await getPathLockMap(redis, path);
     pathMap[lockToken] = {
-        lockScope: meta.lockScope,
-        lockType: meta.lockType,
+        ...lock,
         expiresAt: Date.now() + timeoutSeconds * 1000,
     };
-    await writePathLockMap(redis, meta.path, pathMap);
+    await writePathLockMap(redis, path, pathMap);
     return true;
+}
+
+/** Active locks taken on exactly this path. */
+export async function getLocksAt(
+    redis: Cluster,
+    filePath: string,
+): Promise<ActiveLock[]> {
+    const map = await getPathLockMap(redis, filePath);
+    return Object.entries(map).map(([lockToken, entry]) => ({
+        lockToken,
+        path: filePath,
+        ...entry,
+    }));
 }
 
 /**
@@ -140,20 +156,12 @@ export async function refreshLock(
 export async function getFileLocks(
     redis: Cluster,
     filePath: string,
-): Promise<LockInfo[]> {
-    const results: LockInfo[] = [];
+): Promise<ActiveLock[]> {
+    const results: ActiveLock[] = [];
     // Walk up the path hierarchy
     let current = filePath;
     for (;;) {
-        const map = await getPathLockMap(redis, current);
-        for (const [token, info] of Object.entries(map)) {
-            results.push({
-                lockToken: token,
-                lockScope: info.lockScope,
-                lockType: info.lockType,
-                path: current,
-            });
-        }
+        results.push(...(await getLocksAt(redis, current)));
         if (current === '/') break;
         current = pathPosix.dirname(current);
     }
@@ -167,40 +175,30 @@ export async function getLockIfValid(
 ): Promise<LockInfo | null> {
     const raw = await redis.get(`${LOCK_PREFIX}${lockToken}`);
     if (!raw) return null;
-    const meta = JSON.parse(raw) as {
-        path: string;
-        lockScope: 'exclusive' | 'shared';
-        lockType: 'write';
-    };
-    return { lockToken, ...meta };
+    return { lockToken, ...(JSON.parse(raw) as LockMeta) };
 }
 
 /**
- * Check whether the caller has write permission under WebDAV locking rules.
- * Returns true if the write is allowed.
+ * The locks a write to `filePath` may not pass. Every one covering it, unless
+ * the caller presents a live token taken on the path or an ancestor: then only
+ * other exclusive ones.
  */
-export async function hasWritePermission(
+export async function getBlockingLocks(
     redis: Cluster,
     filePath: string,
     headerLockToken: string | null,
-): Promise<boolean> {
+): Promise<LockInfo[]> {
     const locks = await getFileLocks(redis, filePath);
-    if (locks.length === 0) return true; // no locks → allowed
-    if (!headerLockToken) return false; // locks exist but no token → denied
+    if (locks.length === 0 || !headerLockToken) return locks;
 
-    // Verify the provided token
     const myLock = await getLockIfValid(redis, headerLockToken);
-    if (!myLock) return false; // token expired or invalid
+    if (!myLock || !isSameOrDescendant(filePath, myLock.path)) return locks;
 
-    // Token's path must match or be an ancestor of the target
-    if (!isSameOrDescendant(filePath, myLock.path)) return false;
-
-    // Check lock scope rules
-    for (const lock of locks) {
-        if (lock.lockToken === headerLockToken) continue; // skip our own lock
-        if (lock.lockScope === 'exclusive') return false; // blocked by another exclusive
-    }
-    return true;
+    return locks.filter(
+        (lock) =>
+            lock.lockToken !== headerLockToken &&
+            lock.lockScope === 'exclusive',
+    );
 }
 
 // -- Internals -------------------------------------------------------

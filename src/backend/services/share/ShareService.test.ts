@@ -1315,17 +1315,66 @@ describe('ShareService', () => {
 
             // Only a missed cleanup writes one of these, and hiding it is how
             // the owner ends up unable to find the thing granting access.
-            await server.stores.share.upsertAnyone({
-                issuerUserId: other.user.id,
+            const link = await server.stores.share.upsertAnyone({
+                issuerUserId: owner.user.id,
                 fsentryId: file.id,
                 mode: 'write',
             });
+            await server.clients.db.write(
+                'UPDATE `share` SET `issuer_user_id` = ? WHERE `id` = ?',
+                [other.user.id, link!.id],
+            );
 
             expect(
                 (await server.services.share.listSharedByMe(owner.actor)).items,
             ).toContainEqual(
                 expect.objectContaining({ anyone: true, entryUid: file.uuid }),
             );
+        });
+
+        it('is refused, and nothing is written, when the file changes owner before the write', async () => {
+            const owner = await makeUser();
+            paid.add(owner.user.uuid);
+            const newOwner = await makeUser();
+            const stranger = await makeUser();
+            const file = await makeFile(owner.user);
+            const destination = await server.stores.fsEntry.getEntryByPath(
+                `/${newOwner.user.username}/Documents`,
+            );
+
+            // The move and its cleanup run whole between the owner check and
+            // the insert.
+            const upsert = server.stores.share.upsertAnyone.bind(
+                server.stores.share,
+            );
+            const interleaved = vi
+                .spyOn(server.stores.share, 'upsertAnyone')
+                .mockImplementationOnce(async (input) => {
+                    const moved = await server.services.fs.move(owner.user.id, {
+                        source: file,
+                        destinationParent: destination!,
+                    });
+                    await server.services.share.onEntryOwnerChanged(moved);
+                    return upsert(input);
+                });
+            try {
+                await expect(
+                    share(owner.actor, {
+                        uid: file.uuid,
+                        recipient: anyone,
+                        mode: 'read',
+                    }),
+                ).rejects.toMatchObject({
+                    statusCode: 403,
+                    legacyCode: 'forbidden',
+                });
+            } finally {
+                interleaved.mockRestore();
+            }
+            const moved = await server.stores.fsEntry.getEntryByUuid(file.uuid);
+            expect(moved!.userId).toBe(newOwner.user.id);
+            expect(await linkRows(file.id)).toEqual([]);
+            expect(await canRead(stranger.actor, moved!.path)).toBe(false);
         });
 
         it('goes with a file that changes owner, with its other grants, and nothing else is read', async () => {

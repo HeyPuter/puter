@@ -19,7 +19,7 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { describe, expect, it } from 'vitest';
-import { isReservedAppName } from './reservedAppNames';
+import { FILE_OPENER_APP_NAMES, isReservedAppName } from './reservedAppNames';
 
 describe('isReservedAppName', () => {
     it('reserves builtin app names, whatever the case', () => {
@@ -36,6 +36,13 @@ describe('isReservedAppName', () => {
         }
     });
 
+    it('reserves the names files are opened by', () => {
+        for (const name of FILE_OPENER_APP_NAMES) {
+            expect(isReservedAppName(name)).toBe(true);
+            expect(isReservedAppName(name.toUpperCase())).toBe(true);
+        }
+    });
+
     it('reserves app-uid-shaped names, whatever the case', () => {
         const uid = `app-${uuidv4()}`;
         expect(isReservedAppName(uid)).toBe(true);
@@ -47,6 +54,8 @@ describe('isReservedAppName', () => {
             'my-app',
             'app-center-2',
             'my-app-center',
+            'video-player',
+            'pdf-editor',
             'appcenter',
             'app-not-a-uuid',
         ]) {

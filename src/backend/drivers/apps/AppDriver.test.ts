@@ -593,6 +593,30 @@ describe('AppDriver.create', () => {
         expect(String(second.name).startsWith(name)).toBe(true);
     });
 
+    it('dedupes a file opener name when `dedupe_name` is true, and refuses it otherwise', async () => {
+        const { actor } = await makeUser();
+        const create = (options?: { dedupe_name: boolean }) =>
+            withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: 'player',
+                        title: 't',
+                        index_url: uniqueIndexUrl(),
+                    },
+                    options,
+                }),
+            );
+
+        await expect(create()).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+        });
+        expect((await create({ dedupe_name: true })).name).toMatch(
+            /^player-[a-z0-9]+$/,
+        );
+        expect(await driver.isNameAvailable('Editor')).toBe(false);
+    });
+
     it('rejects a non-image data: icon with 400', async () => {
         const { actor } = await makeUser();
         await expect(
@@ -916,18 +940,18 @@ describe('AppDriver.update', () => {
     it('keeps updating an app that already holds a builtin app name', async () => {
         const { actor, userId } = await makeUser();
         const existing = await server.stores.app.create(
-            { name: 'APP-CENTER', title: 't', index_url: uniqueIndexUrl() },
+            { name: 'editor', title: 't', index_url: uniqueIndexUrl() },
             { ownerUserId: userId },
         );
         try {
             const updated = await withActor(actor, () =>
                 driver.update({
                     uid: existing.uid,
-                    object: { name: 'APP-CENTER', title: 'Renamed' },
+                    object: { name: 'editor', title: 'Renamed' },
                 }),
             );
             expect(updated).toMatchObject({
-                name: 'APP-CENTER',
+                name: 'editor',
                 title: 'Renamed',
             });
         } finally {
@@ -3673,6 +3697,51 @@ describe('AppDriver update merging into a bootstrap row', () => {
 
     afterAll(() => {
         delete driverConfig().app_origin_aliases;
+    });
+
+    it('carries a builtin app name the source already held onto the joined row', async () => {
+        const { actor, userId } = await makeUser();
+        const host = `alias-n-${Math.random().toString(36).slice(2, 10)}.test`;
+        driverConfig().app_origin_aliases = [[aliasHost], [host]];
+        const stubUid = `app-${uuidv4()}`;
+        await server.stores.app.createFromOrigin(stubUid, `https://${host}`);
+        const source = await server.stores.app.create(
+            { name: 'code', title: 't', index_url: uniqueIndexUrl() },
+            { ownerUserId: userId },
+        );
+        try {
+            const merged = await withActor(actor, () =>
+                driver.update({
+                    uid: source.uid,
+                    object: { index_url: `https://${host}/`, name: 'code' },
+                }),
+            );
+            expect(merged).toMatchObject({ uid: stubUid, name: 'code' });
+        } finally {
+            const joined = await server.stores.app.getByUid(stubUid);
+            await server.stores.app.delete(joined!.id);
+        }
+    });
+
+    it('joins a create under a suffixed name when `dedupe_name` meets a reserved one', async () => {
+        const { actor } = await makeUser();
+        const host = `alias-d-${Math.random().toString(36).slice(2, 10)}.test`;
+        driverConfig().app_origin_aliases = [[aliasHost], [host]];
+        const stubUid = `app-${uuidv4()}`;
+        await server.stores.app.createFromOrigin(stubUid, `https://${host}`);
+
+        const joined = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: 'viewer',
+                    title: 't',
+                    index_url: `https://${host}/`,
+                },
+                options: { dedupe_name: true },
+            }),
+        );
+        expect(joined.uid).toBe(stubUid);
+        expect(joined.name).toMatch(/^viewer-[a-z0-9]+$/);
     });
 
     it('keeps every merged uid resolving to the joined row, and applies a requested rename last', async () => {

@@ -32,7 +32,11 @@ import {
     vi,
 } from 'vitest';
 import type { IConfig } from '../../types';
-import { DDBClient, type SortKeyCondition } from './DDBClient';
+import {
+    DDBClient,
+    partialBatchWriteOf,
+    type SortKeyCondition,
+} from './DDBClient';
 
 const TABLE = 'kv-items';
 const GSI = 'by-kind';
@@ -923,6 +927,57 @@ describe('DDBClient — batch write chunks and TTL sweep', () => {
         ).rejects.toThrow('bad item');
         // The first wave fails; none of the six chunks queued behind it run.
         expect(calls.length).toBeLessThanOrEqual(4);
+    });
+
+    it('tells what a failed batch wrote and what it cost', async () => {
+        const pkOf = (request: {
+            PutRequest: { Item: { pk: { S: string } } };
+        }) => request.PutRequest.Item.pk.S;
+        handlers = {
+            BatchWriteItem: (body) => {
+                const requests = (
+                    body.RequestItems as Record<
+                        string,
+                        Parameters<typeof pkOf>[0][]
+                    >
+                )[TABLE];
+                // The retry of the one item left over is refused.
+                if (requests.length === 1) {
+                    return {
+                        status: 400,
+                        __type: 'com.amazon.coral.validate#ValidationException',
+                        message: 'bad item',
+                    };
+                }
+                const left = requests.filter((r) => pkOf(r) === 'item-30');
+                return {
+                    UnprocessedItems: left.length ? { [TABLE]: left } : {},
+                    ConsumedCapacity: [
+                        {
+                            TableName: TABLE,
+                            CapacityUnits: requests.length - left.length,
+                        },
+                    ],
+                };
+            },
+        };
+
+        let thrown: unknown;
+        try {
+            await stubClient().batchPut(
+                Array.from({ length: 50 }, (_, i) => ({
+                    table: TABLE,
+                    item: { pk: `item-${i}` },
+                })),
+            );
+        } catch (e) {
+            thrown = e;
+        }
+        expect((thrown as Error).message).toBe('bad item');
+        expect(partialBatchWriteOf(thrown)).toEqual({
+            ConsumedCapacity: [{ TableName: TABLE, CapacityUnits: 49 }],
+            unwritten: [{ pk: 'item-30' }],
+        });
     });
 
     it('lets chunks already in flight finish before rejecting', async () => {
