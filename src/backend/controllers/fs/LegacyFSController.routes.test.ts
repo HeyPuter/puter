@@ -330,6 +330,22 @@ describe('LegacyFSController inline routes', () => {
         expect(entry.external).toBe(false);
         // Owner ids are internal and must not ride along.
         expect(entry).not.toHaveProperty('owner_user_id');
+
+        const forApp = makeRes();
+        await routeHandler('get', '/get-launch-apps')(
+            makeReq({
+                actor: makeActor({
+                    ...actor,
+                    app: { uid: `app-${uuidv4()}` },
+                }),
+            }),
+            forApp.res,
+            (() => {}) as never,
+        );
+        expect(forApp.captured.body).toMatchObject({
+            recommended: expect.any(Array),
+            recent: [],
+        });
     });
 
     it('pairs a recent app icon with a direct subdomain URL at the asked size', async () => {
