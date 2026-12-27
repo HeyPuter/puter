@@ -34,6 +34,11 @@ describe('details of a file or folder', () => {
         control(name).value = value;
         control(name).dispatchEvent(new Event('change'));
     };
+    const tags = () => [...row('tags').querySelectorAll('.library-tag-text')].map(node => node.textContent);
+    const addTag = (text) => {
+        control('tags').value = text;
+        control('tags').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    };
     const listed = () => [...panel.querySelectorAll('[data-field]')].map(node => node.dataset.field);
     const button = text => [...panel.querySelectorAll('button')].find(node => node.textContent === text);
     const open = async (canWrite = true, type = 'text/plain', isDir = false) => {
@@ -197,11 +202,6 @@ describe('details of a file or folder', () => {
             await settle();
             throw { message: 'no' };
         });
-        const tags = () => [...row('tags').querySelectorAll('.library-tag-text')].map(node => node.textContent);
-        const addTag = (text) => {
-            control('tags').value = text;
-            control('tags').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-        };
         const settleAll = async () => {
             for ( let i = 0; i < 4; i++ ) await settle();
         };
@@ -285,16 +285,26 @@ describe('details of a file or folder', () => {
 
     it('doesn’t say "Saved" under a tag that is too long', async () => {
         await open();
-        const add = async (tag) => {
-            control('tags').value = tag;
-            control('tags').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-            await settle();
-        };
-        await add('pier');
-        expect(row('tags').querySelector('.library-saved').textContent).toBe('library_saved');
-        await add('x'.repeat(129));
-        expect(row('tags').querySelector('.library-field-error').textContent).toBe('library_tag_long(128)');
-        expect(row('tags').querySelector('.library-saved').textContent).toBe('');
+        const said = () => ['saved', 'field-error'].map(name => row('tags').querySelector(`.library-${name}`).textContent);
+        addTag('pier');
+        await settle();
+        expect(said()).toEqual(['library_saved', '']);
+        addTag('x'.repeat(129));
+        await settle();
+        expect(said()).toEqual(['', 'library_tag_long(128)']);
+        // Nor when an earlier one is saved meanwhile.
+        control('tags').value = '';
+        control('tags').dispatchEvent(new Event('input'));
+        expect(said()).toEqual(['', '']);
+        addTag('sea');
+        addTag('x'.repeat(129));
+        await settle();
+        expect(details.values.tags).toContain('sea');
+        expect(said()).toEqual(['', 'library_tag_long(128)']);
+        expect(control('tags').getAttribute('aria-invalid')).toBe('true');
+        addTag('dusk');
+        await settle();
+        expect(said()).toEqual(['library_saved', '']);
     });
 
     describe('after an answer that never came', () => {
@@ -334,11 +344,82 @@ describe('details of a file or folder', () => {
         it('shows a tag that was added all the same', async () => {
             await open();
             loseAnswer();
-            control('tags').value = 'pier';
-            control('tags').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+            addTag('pier');
             await settle();
             expect(errorOf('tags')).toBe('Failed to fetch');
-            expect([...row('tags').querySelectorAll('.library-tag-text')].map(node => node.textContent)).toEqual(['boats', 'pier']);
+            expect(tags()).toEqual(['boats', 'pier']);
+        });
+
+        it('leaves another field’s outcome open when a second one gets no answer either', async () => {
+            Object.assign(details, { values: { ...details.values, credit: 'Ana' }, embedded: ['credit'] });
+            await open();
+            for ( const [name, value] of [['title', 'A'], ['description', 'At dusk']] ) {
+                loseAnswer();
+                puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
+                commit(name, value);
+                await settle();
+            }
+            commit('title', '<b>Pier</b>');
+            await settle();
+            expect(details.values.title).toBe('<b>Pier</b>');
+            expect(errorOf('title')).toBe('');
+            // Which said that the other one was stored.
+            expect([control('description').value, errorOf('description')]).toEqual(['At dusk', '']);
+            loseAnswer();
+            puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
+            commit('credit', 'Harbour');
+            await settle();
+            const isFromFile = () => ! row('credit').querySelector('.library-from-file').hidden;
+            expect(isFromFile()).toBe(true);
+            commit('title', 'B');
+            await settle();
+            expect(isFromFile()).toBe(false);
+        });
+
+        it('leaves another field’s outcome open when a second one is refused', async () => {
+            await open();
+            loseAnswer();
+            puter.fs.getMetadata.mockRejectedValueOnce(new Error('Failed to fetch'));
+            commit('title', 'A');
+            await settle();
+            setMetadata.mockRejectedValueOnce({ code: 'invalid_metadata' });
+            commit('plates', '-1');
+            await settle();
+            expect(errorOf('title')).toBe('Failed to fetch');
+            commit('title', '<b>Pier</b>');
+            await settle();
+            expect(details.values.title).toBe('<b>Pier</b>');
+            expect([control('plates').value, errorOf('plates')]).toEqual(['-1', 'library_error_value']);
+            // The value there still is.
+            commit('plates', '4');
+            await settle();
+            expect(errorOf('plates')).toBe('');
+        });
+
+        it('doesn’t show older values that are read for those that were saved', async () => {
+            const older = structuredClone(details);
+            await open();
+            commit('title', 'A');
+            addTag('sea');
+            await settle();
+            await settle();
+            puter.fs.getMetadata.mockResolvedValue(older);
+            loseAnswer();
+            commit('description', 'At dusk');
+            await settle();
+            loseAnswer();
+            addTag('pier');
+            await settle();
+            expect(control('title').value).toBe('A');
+            expect(tags()).toEqual(['boats', 'sea']);
+            commit('title', 'A');
+            await settle();
+            expect(setMetadata).toHaveBeenCalledTimes(4);
+            // The next answer has it all.
+            commit('title', 'B');
+            await settle();
+            expect(tags()).toEqual(['boats', 'sea', 'pier']);
+            expect([errorOf('tags'), errorOf('description')]).toEqual(['', '']);
         });
     });
 

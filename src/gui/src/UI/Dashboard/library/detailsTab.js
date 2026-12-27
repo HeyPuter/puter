@@ -22,7 +22,7 @@ import { dialogButton, el, setInert, t, uniqueId } from './dom.js';
 import { errorText, isRefusal } from './errors.js';
 import { createFieldControl, createTagInput } from './fieldControls.js';
 import { createFieldDraft } from './fieldDraft.js';
-import { fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, MEASURED_FIELDS, valueIn } from './fields.js';
+import { fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, hasChange, MEASURED_FIELDS, valueIn } from './fields.js';
 import { createFieldSuggestions } from './fieldSuggestions.js';
 import { loadPreview } from './libraryClient.js';
 
@@ -46,7 +46,10 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
     let previewUrl = null;
     let shown = false;
     let writable = false;
+    /** What the server said it has: when it was opened, and with each change it took. */
     let details = { values: {}, embedded: [] };
+    /** The last change to a field, by name, while nothing says it was made: it was refused, or got no answer. */
+    const unsaved = new Map();
     /** One save at a time, so an earlier one can't land last. */
     let saving = Promise.resolve();
 
@@ -63,35 +66,58 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
     };
 
     /**
-     * Shows what the server said last, except in fields with changes it hasn't
-     * answered.
+     * Shows what is stored in a field, unless changes to it are still on their
+     * way.
      *
-     * @param {Object} answered - The row whose change was answered last
-     * @param {string} refusal - Why it was refused, if it was
+     * @param {Object} row
+     * @param {boolean} wasAnswered - Whether that was about this field
      */
-    const showStored = (answered, refusal) => {
-        for ( const row of rows.values() ) {
-            if ( row.unanswered > 0 || ! row.editor ) continue;
-            const value = valueIn(details.values, row.field.name);
-            if ( fitsType(row.field.type, value) ) {
-                row.editor.settle(value, row === answered && refusal !== '');
-            } else if ( row === answered || ! row.node.contains(document.activeElement) ) {
-                // Somebody else gave it another kind of value.
-                const [field] = fieldsToShow({ [row.field.name]: value });
-                const next = createRow(field);
-                const focused = row.node.contains(document.activeElement);
-                row.node.replaceWith(next.node);
-                if ( focused ) next.editor.control.focus();
-                if ( row === answered ) next.setError(refusal);
-            }
+    const showStored = (row, wasAnswered) => {
+        if ( row.unanswered > 0 || ! row.editor ) return;
+        const { name, type } = row.field;
+        const value = valueIn(details.values, name);
+        if ( fitsType(type, value) ) {
+            row.editor.settle(value, unsaved.has(name));
+            return;
+        }
+        // Somebody else gave it another kind of value.
+        const focused = row.node.contains(document.activeElement);
+        if ( focused && ! wasAnswered ) return;
+        const [field] = fieldsToShow({ [name]: value });
+        const next = createRow(field);
+        row.node.replaceWith(next.node);
+        if ( focused ) next.editor.control.focus();
+        next.setError(row.refusal);
+        next.editor.settle(value, unsaved.has(name));
+    };
+
+    const noteMade = (name) => {
+        unsaved.delete(name);
+        // What someone set is no longer the photo's own.
+        details.embedded = details.embedded.filter(other => other !== name);
+        rows.get(name).setFromFile(false);
+        rows.get(name).setError('');
+    };
+
+    /** The answer to a change has everything the file has now, so it can show that earlier ones were made after all. */
+    const takeOver = (name, values) => {
+        details.values = values;
+        noteMade(name);
+        for ( const [other, change] of unsaved ) {
+            if ( hasChange(valueIn(values, other), change) ) noteMade(other);
         }
     };
 
-    /** After an answer that never came: the change may have been made. */
-    const readAgain = async () => {
+    /**
+     * After an answer that never came. What is read can be older than what was
+     * saved before, so it only counts where it has the change.
+     */
+    const lookFor = async (name, change) => {
         onChanged?.();
         try {
-            details = await puter.fs.getMetadata({ uid: file.uid });
+            const read = await puter.fs.getMetadata({ uid: file.uid });
+            const value = valueIn(read.values, name);
+            if ( hasChange(value, change) ) details.values = { ...details.values, [name]: value };
         } catch { /* Still not known */ }
     };
 
@@ -104,24 +130,23 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             try {
                 // By uid: another file may be at the path by now.
                 const { values } = await puter.fs.setMetadata({ uid: file.uid, changes: { [name]: change } });
-                details.values = values ?? details.values;
-                // What someone set is no longer the photo's own.
-                details.embedded = details.embedded.filter(other => other !== name);
+                takeOver(name, values);
             } catch ( err ) {
                 refusal = errorText(err);
-                if ( ! isRefusal(err) ) await readAgain();
+                unsaved.set(name, change);
+                if ( ! isRefusal(err) ) await lookFor(name, change);
             }
             row.unanswered--;
             row.setBusy(false);
-            row.setError(refusal);
             if ( refusal ) {
+                row.setError(refusal);
                 if ( abort.signal.aborted ) onLateError?.(`${fieldLabel(name)}: ${refusal}`);
             } else {
-                row.setFromFile(false);
                 onChanged?.();
             }
             saySaved(refusal ? null : row);
-            showStored(row, refusal);
+            // A failure says nothing about the other fields.
+            for ( const other of refusal ? [row] : rows.values() ) showStored(other, other === row);
         };
         // One that couldn't be shown doesn't hold up the next.
         saving = saving.then(send, send);
@@ -140,21 +165,30 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         const reveal = (message) => {
             if ( row.node.contains(document.activeElement) ) message.scrollIntoView?.({ block: 'nearest' });
         };
+        /** What is in the box now goes before what became of an earlier change. */
+        const showError = () => {
+            const message = row.problem || row.refusal;
+            error.textContent = message;
+            if ( message ) reveal(error);
+            row.editor?.control.setAttribute('aria-invalid', String(!! message));
+        };
         const row = {
             field,
             editor: null,
             /** Why what was typed isn't sent. */
             problem: '',
+            /** Why the last change to it wasn't saved. */
+            refusal: '',
             unanswered: 0,
             setSaved: (isSaved) => {
-                saved.textContent = isSaved ? t('library_saved') : '';
-                if ( isSaved ) reveal(saved);
+                const isShown = isSaved && ! row.problem;
+                saved.textContent = isShown ? t('library_saved') : '';
+                if ( isShown ) reveal(saved);
             },
             setBusy: busy => row.node.classList.toggle('is-saving', busy),
             setError: (message) => {
-                error.textContent = message;
-                if ( message ) reveal(error);
-                row.editor?.control.setAttribute('aria-invalid', String(!! message));
+                row.refusal = message;
+                showError();
             },
             setFromFile: (fromFile) => {
                 note.hidden = ! fromFile;
@@ -172,8 +206,8 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         } else {
             const suggest = () => suggestions.values(field.name);
             const sayWhy = (problem) => {
-                row.setError(problem);
                 row.problem = problem;
+                showError();
                 if ( problem ) row.setSaved(false);
             };
             const editor = field.type === 'list'

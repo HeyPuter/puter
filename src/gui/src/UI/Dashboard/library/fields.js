@@ -58,6 +58,19 @@ export const isStandard = (name) => Object.hasOwn(STANDARD_FIELDS, name);
 /** What a file has in a field, or undefined. */
 export const valueIn = (values, name) => (Object.hasOwn(values, name) ? values[name] : undefined);
 
+/**
+ * Whether a field's value has a change to it in it.
+ *
+ * @param {unknown} value
+ * @param {unknown} change - As it is sent: a value, null to clear, or tags to `add` or `remove`
+ */
+export const hasChange = (value, change) => {
+    if ( change === null || typeof change !== 'object' ) return (value ?? null) === change;
+    const { add = [], remove = [] } = Array.isArray(change) ? { add: change } : change;
+    const items = Array.isArray(value) ? value : [];
+    return add.every(item => items.includes(item)) && ! remove.some(item => items.includes(item));
+};
+
 const isDay = (value) => {
     if ( ! /^\d{4}-\d{2}-\d{2}$/.test(value) ) return false;
     const day = new Date(`${value}T00:00:00Z`);
