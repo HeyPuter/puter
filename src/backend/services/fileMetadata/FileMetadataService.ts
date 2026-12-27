@@ -218,6 +218,7 @@ export class FileMetadataService extends PuterService {
             for (const entry of written) {
                 this.#emit('fs.metadata.updated', { entry, actorUserId });
             }
+            this.services.fs.publishMetadataChange(written);
         }
         return entries.map((entry) => results.get(entry.id)!);
     }

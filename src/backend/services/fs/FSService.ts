@@ -6727,6 +6727,23 @@ export class FSService extends PuterService {
         })();
     }
 
+    /** Publish that the metadata of `entries` changed, as a write would be. */
+    publishMetadataChange(entries: FSEntry[]): void {
+        // Many files are often changed at once; their folder is read once.
+        const above = new Map<string, () => Promise<AncestorChain>>();
+        this.#dispatchEvents('fs.metadata.updated', entries, {
+            ancestors: async (entry) => {
+                const folder = pathPosix.dirname(entry.path);
+                const chain = above.get(folder) ?? this.#memoizedChain(folder);
+                above.set(folder, chain);
+                return [
+                    { uid: entry.uid, path: entry.path },
+                    ...(await chain()),
+                ];
+            },
+        });
+    }
+
     /**
      * Publish entries a copy created as a plain `add` — the same thing a write
      * or an upload publishes. Events-API dispatch only: `fs.create.*` on the

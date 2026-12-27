@@ -261,6 +261,9 @@ describe('lookupPublicSubject', () => {
     it('resolves a registered key', () => {
         expect(lookupPublicSubject('fs.move.node')?.subject).toBe('fs:*:move');
         expect(lookupPublicSubject('fs.rename')?.subject).toBe('fs:*:move');
+        expect(lookupPublicSubject('fs.metadata.updated')?.subject).toBe(
+            'fs:*:meta',
+        );
     });
 
     it('fails closed on an unregistered key', () => {
