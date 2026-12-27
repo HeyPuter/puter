@@ -313,6 +313,38 @@ export default suite('events', {
         }
     },
 
+    'delivers a metadata change once for each file, without its values': async (t) => {
+        const dir = await makeDir(t, 'events-meta');
+        const files = [`${dir}/a.txt`, `${dir}/b.txt`, `${dir}/c.txt`];
+        for (const file of files) await t.puter.fs.write(file, 'x');
+        await t.puter.fs.setMetadata(files[2]!, { status: 'draft' });
+        const seen: Delivered[] = [];
+
+        const sub = await open(t, `fs:${dir}:meta`, (event) => seen.push(event));
+        try {
+            await t.puter.fs.setMetadata(files, { status: 'draft' });
+            await waitFor(() => seen.length >= 2, DELIVERY_TIMEOUT_MS);
+            await sleep(QUIET_MS);
+
+            // The third already said so.
+            t.assert.deepEqual(
+                seen.map((event) => event.path).sort(),
+                files.slice(0, 2),
+            );
+            const [event] = seen as [Delivered];
+            t.assert.deepEqual(
+                Object.keys(event).sort(),
+                ['id', 'op', 'path', 'self', 'seq', 'subject', 'ts', 'uid', 'viaWorker'],
+            );
+            t.assert.equal(event.op, 'meta');
+            t.assert.equal(event.subject, `fs:${event.uid}:meta`);
+            const { values } = await t.puter.fs.getMetadata({ uid: event.uid! });
+            t.assert.equal(values.status, 'draft');
+        } finally {
+            await sub.off();
+        }
+    },
+
     'off stops delivery and can be called more than once': async (t) => {
         const dir = await makeDir(t, 'events-off');
         const seen: Delivered[] = [];

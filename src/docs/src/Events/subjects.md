@@ -25,7 +25,7 @@ notif:<appId>:<audience>
 
 - **Path**: absolute (`/alice/Documents`), home-relative (`~/Documents`), or relative (`inbox` or `./inbox`). A relative path resolves the same way [`puter.fs`](/FS/) paths do, under your app's `AppData` folder in an app and under home otherwise. A folder covers everything under it, at any depth.
 - **Uid**: the `uid` of a file or folder, to follow one node wherever it moves. A relative name shaped like a uid is read as one. Write `./<name>` to mean the path.
-- **Op**: one of `add`, `write`, `move`, `remove`, `meta`. Leave it off to get all of them. No change emits `meta`.
+- **Op**: one of `add`, `write`, `move`, `remove`, `meta`. Leave it off to get all of them. A `meta` event is a change to the [metadata](#watching-metadata) of a file or folder.
 
 ```js
 await puter.events.onLocal('fs:~/Documents', handler);                  // everything under Documents
@@ -52,6 +52,20 @@ When the node a subscription is attached to is deleted, what happens depends on 
 
 - **A uid, or a path that existed when you subscribed.** The subscription gets the final `remove` and then ends with `reason: 'anchor_deleted'`. Subscribe again to watch the path once it's back. [`onLocal()`](/Events/onLocal/#subscriptions-the-server-ends) reports this through `onError`. A persistent subscription is deleted, and its holder gets an `app.events.ended` notification on `notif:app-user`, which you can read with [`fetch()`](/Events/fetch/).
 - **A pattern, or a path that didn't exist yet.** The subscription moves up to the nearest folder that still exists and that you can read, and keeps watching, so recreating the path resumes delivery. If there's no such folder (for example, the owner of a folder shared with you deleted it), or the pattern would grow past its limits, it ends the same way.
+
+### Watching metadata
+
+A `meta` event says that the metadata of a file or folder changed, such as its title or tags. It names the item, not the new values, so read those with [`getMetadata()`](/FS/getMetadata/):
+
+```js
+await puter.events.onLocal('fs:~/Pictures:meta', async ({ event }) => {
+    if (event.op === 'gap') return refreshEverything();
+    const { values } = await puter.fs.getMetadata({ uid: event.uid });
+    showTitle(event.uid, values.title);
+});
+```
+
+A [`setMetadata()`](/FS/setMetadata/) call on several files sends one event for each file it changed, and none for a file that already had those values. A copy sends an `add`, which covers the metadata it was given.
 
 ## Key-value data
 
@@ -153,7 +167,7 @@ The handler is called with `{ event }`. A file change carries:
 | --- | --- | --- |
 | `id` | `String` | Unique id for the event. |
 | `subject` | `String` | The node it happened to, as `fs:<uid>:<op>`. Not the subject you subscribed with. |
-| `op` | `String` | `add` (a create, or a copy's destination), `write`, `move` (a move or a rename), or `remove`. |
+| `op` | `String` | `add` (a create, or a copy's destination), `write`, `move` (a move or a rename), `remove`, or `meta` (a [metadata change](#watching-metadata)). |
 | `uid` | `String` | The uid of the node that changed. |
 | `path` | `String` | The path of the node that changed. In another user's files, it's a [masked path](/FS/listShared/), `/<owner>/<uid>/<name>/…`, where `<uid>` and `<name>` are those of the node the subscription is attached to. |
 | `from` | `String` | On a `move`, the path the node left, masked the same way. Only present when the subscription was watching that location. |

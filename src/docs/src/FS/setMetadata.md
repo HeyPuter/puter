@@ -10,6 +10,8 @@ Any file or folder can hold any field, so there is nothing to declare first. A f
 
 You need write access to each file. Metadata is stored by Puter next to the file, so setting it does not change the file's contents. A downloaded original still contains whatever metadata is inside the file, including values you changed or cleared here.
 
+To react when metadata changes, [subscribe to `meta` events](/Events/subjects/#watching-metadata).
+
 ## Syntax
 
 ```js
