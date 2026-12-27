@@ -24,8 +24,10 @@ import {
     CreateMultipartUploadCommand,
     DeleteObjectCommand,
     DeleteObjectsCommand,
+    GetBucketVersioningCommand,
     GetObjectCommand,
     HeadObjectCommand,
+    ListObjectVersionsCommand,
     PutObjectCommand,
     type S3Client,
     UploadPartCommand,
@@ -35,11 +37,15 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Readable } from 'node:stream';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type {
+    BucketVersioning,
     CopyObjectInput,
     DeleteObjectsInput,
     GetObjectInput,
     GetObjectResult,
+    ListObjectVersionsInput,
     MultipartCompleteInput,
+    ObjectHead,
+    ObjectVersion,
     ServerUploadInput,
     SignedMultipartPartUrlsInput,
     SignedReadInput,
@@ -50,8 +56,13 @@ import type {
 import { UPLOAD_BODY_STALLED } from '../../clients/s3/S3Client.js';
 import { asNumber } from '../../core/http/requestBody.js';
 import { recordStorageOps } from '../../core/storageOps.js';
+import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
+import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { Span } from '../../util/span.js';
 import { PuterStore } from '../types.js';
+
+/** How long what a bucket said of its versioning is gone by. */
+const BUCKET_VERSIONING_TTL_MS = 5 * 60_000;
 
 /**
  * Clamp a requested presign lifetime to 1 minute–1 hour; a bad value gets the
@@ -77,6 +88,60 @@ export function isMissingObjectError(err: unknown): boolean {
         e.Code === 'NoSuchKey'
     );
 }
+
+/**
+ * True when a request naming an object version failed because there is no such
+ * version: gone, malformed, or a delete marker. A HEAD has no error body, so
+ * there only the status tells.
+ */
+export function isMissingVersionError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as {
+        name?: unknown;
+        Code?: unknown;
+        $metadata?: { httpStatusCode?: number };
+    };
+    const status = e.$metadata?.httpStatusCode;
+    return (
+        isMissingObjectError(err) ||
+        e.name === 'NoSuchVersion' ||
+        e.name === 'InvalidArgument' ||
+        status === 404 ||
+        status === 405 ||
+        (status === 400 && e.Code === undefined)
+    );
+}
+
+/**
+ * Whether a write was stored as a version of its own, which the next write
+ * leaves in place. A bucket that keeps none returns no id, or `null` by name.
+ */
+export const isKeptVersion = (versionId?: string): versionId is string =>
+    Boolean(versionId) && versionId !== 'null';
+
+/** True when the store holds the object in an archive tier it can't serve from. */
+export function isArchivedObjectError(err: unknown): boolean {
+    const name = (err as { name?: unknown } | null)?.name;
+    return (
+        name === 'InvalidObjectState' || name === 'ObjectNotInActiveTierError'
+    );
+}
+
+/** True when a read's range starts at or past the end of the object. */
+export function isInvalidRangeError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: unknown; Code?: unknown };
+    return e.name === 'InvalidRange' || e.Code === 'InvalidRange';
+}
+
+const ARCHIVE_STORAGE_CLASSES = new Set<unknown>(['GLACIER', 'DEEP_ARCHIVE']);
+
+const copySourceOf = (input: CopyObjectInput): string => {
+    const source = `${input.sourceBucket}/${encodeURIComponent(input.sourceKey)}`;
+    return input.sourceVersionId === undefined
+        ? source
+        : `${source}?versionId=${encodeURIComponent(input.sourceVersionId)}`;
+};
 
 /**
  * True when the store rejected an upload because the body ended before the
@@ -146,6 +211,11 @@ export function isRejectedPartsError(err: unknown): boolean {
  * regional `S3Client` pool exposed by `clients.s3`.
  */
 export class S3ObjectStore extends PuterStore {
+    readonly #versioning = new BoundedTtlMap<string, BucketVersioning>({
+        maxEntries: 100,
+        ttlMs: BUCKET_VERSIONING_TTL_MS,
+    });
+
     #getClientForRegion(region: string): S3Client {
         return this.clients.s3.get(region);
     }
@@ -454,14 +524,15 @@ export class S3ObjectStore extends PuterStore {
         );
     }
 
+    /** Returns the version stored, as every method that stores an object does. */
     @Span('s3.completeMultipartUpload')
     async completeMultipartUpload(
         input: MultipartCompleteInput,
         region: string,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('write');
-        await client.send(
+        const { VersionId } = await client.send(
             new CompleteMultipartUploadCommand({
                 Bucket: input.bucket,
                 Key: input.objectKey,
@@ -479,6 +550,7 @@ export class S3ObjectStore extends PuterStore {
                 },
             }),
         );
+        return VersionId;
     }
 
     @Span('s3.abortMutipartUpload')
@@ -503,7 +575,7 @@ export class S3ObjectStore extends PuterStore {
     async uploadFromServer(
         input: ServerUploadInput,
         region: string,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         const client = this.#getClientForRegion(region);
         const maxSingleUploadSize = this.getMaxSingleUploadSize();
         const resolvedContentLength = this.#resolveContentLength(input);
@@ -524,7 +596,7 @@ export class S3ObjectStore extends PuterStore {
             const streamed = input.body instanceof Readable ? input.body : null;
             streamed?.once('error', onBodyError);
             try {
-                await client.send(
+                const { VersionId } = await client.send(
                     new PutObjectCommand({
                         Bucket: input.bucket,
                         Key: input.objectKey,
@@ -543,6 +615,7 @@ export class S3ObjectStore extends PuterStore {
                     }),
                     { abortSignal: abort.signal },
                 );
+                return VersionId;
             } catch (error) {
                 if (
                     streamed &&
@@ -555,10 +628,9 @@ export class S3ObjectStore extends PuterStore {
             } finally {
                 streamed?.off('error', onBodyError);
             }
-            return;
         }
 
-        await this.#uploadFromServerMultipart(
+        return this.#uploadFromServerMultipart(
             input,
             region,
             this.#resolveMultipartPartSize(),
@@ -571,30 +643,153 @@ export class S3ObjectStore extends PuterStore {
      * authoritative size of a direct-to-S3 (signed-URL) upload against the
      * client-declared size, which is otherwise untrusted.
      */
-    @Span('s3.headObjectSize')
     async headObjectSize(
         bucket: string,
         objectKey: string,
         region: string,
     ): Promise<number | null> {
+        return (await this.headObject(bucket, objectKey, region)).size;
+    }
+
+    /** What a HEAD says about an object, or about one earlier version of it. */
+    @Span('s3.headObject')
+    async headObject(
+        bucket: string,
+        objectKey: string,
+        region: string,
+        versionId?: string,
+    ): Promise<ObjectHead> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('read');
         const response = await client.send(
             new HeadObjectCommand({
                 Bucket: bucket,
                 Key: objectKey,
+                ...(versionId !== undefined ? { VersionId: versionId } : {}),
             }),
         );
-        return typeof response.ContentLength === 'number'
-            ? response.ContentLength
-            : null;
+        return {
+            size:
+                typeof response.ContentLength === 'number'
+                    ? response.ContentLength
+                    : null,
+            contentType: response.ContentType ?? null,
+            etag: response.ETag ?? null,
+            metadata: response.Metadata ?? {},
+            versionId: response.VersionId,
+            archived:
+                response.ArchiveStatus !== undefined ||
+                (ARCHIVE_STORAGE_CLASSES.has(response.StorageClass) &&
+                    !response.Restore?.includes('ongoing-request="false"')),
+        };
     }
 
+    /** Whether the bucket keeps what an overwrite replaces, as of lately. */
+    @Span('s3.bucketVersioning')
+    async bucketVersioning(
+        bucket: string,
+        region: string,
+    ): Promise<BucketVersioning> {
+        const key = `${region}/${bucket}`;
+        const known = this.#versioning.get(key);
+        if (known) return known;
+        recordStorageOps('read');
+        let versioning: BucketVersioning = 'unknown';
+        try {
+            const { Status } = await this.#getClientForRegion(region).send(
+                new GetBucketVersioningCommand({ Bucket: bucket }),
+            );
+            if (!Status) return 'none';
+            versioning = Status === 'Enabled' ? 'enabled' : 'suspended';
+        } catch (err) {
+            const status = (
+                err as { $metadata?: { httpStatusCode?: number } } | null
+            )?.$metadata?.httpStatusCode;
+            if (status === 501) return 'none';
+            if (status !== 403) throw err;
+            console.warn(
+                `[s3] not allowed to read the versioning state of ${bucket}`,
+            );
+        }
+        this.#versioning.set(key, versioning);
+        return versioning;
+    }
+
+    /**
+     * The stored versions of exactly `objectKey`, newest first and without
+     * delete markers, up to a thousand. `next` resumes after the last of them
+     * when the key may have more.
+     */
+    @Span('s3.listObjectVersions')
+    async listObjectVersions(
+        input: ListObjectVersionsInput,
+        region: string,
+    ): Promise<{ versions: ObjectVersion[]; next?: string }> {
+        const { bucket, objectKey, after } = input;
+        // Object stores price a listing like a write.
+        recordStorageOps('write');
+        const response = await this.#getClientForRegion(region).send(
+            new ListObjectVersionsCommand({
+                Bucket: bucket,
+                Prefix: objectKey,
+                OptionalObjectAttributes: ['RestoreStatus'],
+                ...(after !== undefined
+                    ? { KeyMarker: objectKey, VersionIdMarker: after }
+                    : {}),
+            }),
+        );
+        // The prefix also matches longer keys, which sort after this one.
+        const versions = (response.Versions ?? []).flatMap((version) =>
+            version.Key === objectKey && version.VersionId
+                ? [
+                      {
+                          versionId: version.VersionId,
+                          size: version.Size ?? 0,
+                          modified: version.LastModified ?? null,
+                          isCurrent: Boolean(version.IsLatest),
+                          archived:
+                              ARCHIVE_STORAGE_CLASSES.has(
+                                  version.StorageClass,
+                              ) &&
+                              !(
+                                  version.RestoreStatus?.RestoreExpiryDate &&
+                                  !version.RestoreStatus.IsRestoreInProgress
+                              ),
+                      },
+                  ]
+                : [],
+        );
+        return {
+            versions,
+            ...(response.IsTruncated &&
+            response.NextKeyMarker === objectKey &&
+            response.NextVersionIdMarker
+                ? { next: response.NextVersionIdMarker }
+                : {}),
+        };
+    }
+
+    /** A stored object's ETag, or null when there is no such object. */
+    async headObjectETag(
+        bucket: string,
+        objectKey: string,
+        region: string,
+    ): Promise<string | null> {
+        try {
+            return (await this.headObject(bucket, objectKey, region)).etag;
+        } catch (err) {
+            if (isMissingObjectError(err)) return null;
+            throw err;
+        }
+    }
+
+    /** With `versionId`, deletes that version for good, leaving no marker. */
     @Span('s3.deleteObject')
     async deleteObject(
         bucket: string,
         objectKey: string,
         region: string,
+        versionId?: string,
     ): Promise<void> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('delete');
@@ -603,6 +798,9 @@ export class S3ObjectStore extends PuterStore {
                 new DeleteObjectCommand({
                     Bucket: bucket,
                     Key: objectKey,
+                    ...(versionId !== undefined
+                        ? { VersionId: versionId }
+                        : {}),
                 }),
             );
         } catch (err) {
@@ -666,37 +864,45 @@ export class S3ObjectStore extends PuterStore {
 
     // Server-side copy. Avoids downloading/re-uploading bytes.
     @Span('s3.copyObject')
-    async copyObject(input: CopyObjectInput, region: string): Promise<void> {
+    async copyObject(
+        input: CopyObjectInput,
+        region: string,
+    ): Promise<string | undefined> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('write');
-        await client.send(
+        const { VersionId } = await client.send(
             new CopyObjectCommand({
                 Bucket: input.destinationBucket,
                 Key: input.destinationKey,
-                CopySource: `${input.sourceBucket}/${encodeURIComponent(input.sourceKey)}`,
+                CopySource: copySourceOf(input),
                 ...(input.contentType
                     ? { ContentType: input.contentType }
                     : {}),
                 ...(input.metadataDirective
                     ? { MetadataDirective: input.metadataDirective }
                     : {}),
+                ...(input.metadata ? { Metadata: input.metadata } : {}),
             }),
         );
+        return VersionId;
     }
 
     /** Most S3 implementations refuse a single-request copy beyond this. */
     static readonly MAX_SINGLE_COPY_BYTES = 5 * 1024 * 1024 * 1024;
 
-    /** Server-side copy of any size: one request, or part by part past the cap. */
+    /**
+     * Server-side copy of any size: one request, or part by part past the cap,
+     * `partsAtOnce` of them under way at a time.
+     */
     @Span('s3.copyObjectOfAnySize')
     async copyObjectOfAnySize(
         input: CopyObjectInput,
         region: string,
         size: number,
-    ): Promise<void> {
+        { partsAtOnce = 1 }: { partsAtOnce?: number } = {},
+    ): Promise<string | undefined> {
         if (size <= S3ObjectStore.MAX_SINGLE_COPY_BYTES) {
-            await this.copyObject(input, region);
-            return;
+            return this.copyObject(input, region);
         }
 
         const client = this.#getClientForRegion(region);
@@ -712,6 +918,7 @@ export class S3ObjectStore extends PuterStore {
                 ...(input.contentType
                     ? { ContentType: input.contentType }
                     : {}),
+                ...(input.metadata ? { Metadata: input.metadata } : {}),
             }),
         );
         const uploadId = created.UploadId;
@@ -719,31 +926,50 @@ export class S3ObjectStore extends PuterStore {
             throw new Error('Copy could not start a multipart upload');
         }
 
-        try {
-            const parts: Array<{ partNumber: number; etag: string }> = [];
-            for (let offset = 0, partNumber = 1; offset < size; partNumber++) {
-                const end = Math.min(offset + partSize, size) - 1;
-                recordStorageOps('write');
-                const copied = await client.send(
-                    new UploadPartCopyCommand({
-                        Bucket: input.destinationBucket,
-                        Key: input.destinationKey,
-                        UploadId: uploadId,
-                        PartNumber: partNumber,
-                        CopySource: `${input.sourceBucket}/${encodeURIComponent(input.sourceKey)}`,
-                        CopySourceRange: `bytes=${offset}-${end}`,
-                    }),
-                );
-                const etag = copied.CopyPartResult?.ETag;
-                if (!etag) {
-                    throw new Error(
-                        `Copy returned no ETag for part ${partNumber}`,
-                    );
-                }
-                parts.push({ partNumber, etag });
-                offset = end + 1;
+        const copyPart = async (offset: number, index: number) => {
+            const partNumber = index + 1;
+            const end = Math.min(offset + partSize, size) - 1;
+            recordStorageOps('write');
+            const copied = await client.send(
+                new UploadPartCopyCommand({
+                    Bucket: input.destinationBucket,
+                    Key: input.destinationKey,
+                    UploadId: uploadId,
+                    PartNumber: partNumber,
+                    CopySource: copySourceOf(input),
+                    CopySourceRange: `bytes=${offset}-${end}`,
+                }),
+            );
+            const etag = copied.CopyPartResult?.ETag;
+            if (!etag) {
+                throw new Error(`Copy returned no ETag for part ${partNumber}`);
             }
-            await this.completeMultipartUpload(
+            return { partNumber, etag };
+        };
+
+        try {
+            const offsets = Array.from(
+                { length: Math.ceil(size / partSize) },
+                (_, index) => index * partSize,
+            );
+            const failures: unknown[] = [];
+            // Each is waited for: a part that lands after the abort is kept.
+            const copied = await runWithConcurrencyLimit(
+                offsets,
+                partsAtOnce,
+                async (offset, index) => {
+                    if (failures.length > 0) return [];
+                    try {
+                        return [await copyPart(offset, index)];
+                    } catch (error) {
+                        failures.push(error);
+                        return [];
+                    }
+                },
+            );
+            if (failures.length > 0) throw failures[0];
+            const parts = copied.flat();
+            return await this.completeMultipartUpload(
                 {
                     bucket: input.destinationBucket,
                     objectKey: input.destinationKey,
@@ -775,6 +1001,9 @@ export class S3ObjectStore extends PuterStore {
                 Bucket: input.bucket,
                 Key: input.objectKey,
                 ...(input.range ? { Range: input.range } : {}),
+                ...(input.versionId !== undefined
+                    ? { VersionId: input.versionId }
+                    : {}),
             }),
         );
 
@@ -852,7 +1081,7 @@ export class S3ObjectStore extends PuterStore {
         input: ServerUploadInput,
         region: string,
         partSize: number,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('write');
         const createResult = await client.send(
@@ -959,7 +1188,7 @@ export class S3ObjectStore extends PuterStore {
                     }),
                 );
                 recordStorageOps('write');
-                await client.send(
+                const stored = await client.send(
                     new PutObjectCommand({
                         Bucket: input.bucket,
                         Key: input.objectKey,
@@ -968,11 +1197,11 @@ export class S3ObjectStore extends PuterStore {
                         ContentLength: 0,
                     }),
                 );
-                return;
+                return stored.VersionId;
             }
 
             recordStorageOps('write');
-            await client.send(
+            const { VersionId } = await client.send(
                 new CompleteMultipartUploadCommand({
                     Bucket: input.bucket,
                     Key: input.objectKey,
@@ -982,6 +1211,7 @@ export class S3ObjectStore extends PuterStore {
                     },
                 }),
             );
+            return VersionId;
         } catch (error) {
             recordStorageOps('delete');
             await client
