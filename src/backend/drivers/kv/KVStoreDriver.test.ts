@@ -2539,11 +2539,12 @@ describe('KVStoreDriver', () => {
                 () => target.set({ key: 'k', value: 'v' }),
                 fakeResponse().res,
             );
-            await vi.waitFor(async () =>
+            await vi.waitFor(async () => {
+                await server.services.metering.flushBufferedUsages();
                 expect(
                     (await actorMonthRecord(server, actor))?.storageReserveUsed,
-                ).toBeGreaterThan(0),
-            );
+                ).toBeGreaterThan(0);
+            });
         });
 
         it('leaves a worker session off the reserve', async () => {
@@ -2559,11 +2560,12 @@ describe('KVStoreDriver', () => {
             // The worker's write has settled, past its spent allowance.
             const { monthUsageAllowance } =
                 await server.services.metering.getActorSubscription(worker);
-            await vi.waitFor(async () =>
+            await vi.waitFor(async () => {
+                await server.services.metering.flushBufferedUsages();
                 expect(
                     (await actorMonthRecord(server, worker))?.total,
-                ).toBeGreaterThan(monthUsageAllowance),
-            );
+                ).toBeGreaterThan(monthUsageAllowance);
+            });
             expect(
                 (await actorMonthRecord(server, worker))?.storageReserveUsed,
             ).toBeUndefined();
