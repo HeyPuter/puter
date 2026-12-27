@@ -91,5 +91,7 @@ describe('file library', () => {
                 fileContent: 'x',
             },
         });
+        // It's indexed just after, which counts too.
+        await new Promise((resolve) => setTimeout(resolve, 100));
     });
 });
