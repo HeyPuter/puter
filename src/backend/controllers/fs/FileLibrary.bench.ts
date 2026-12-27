@@ -25,18 +25,17 @@ describe('file library', () => {
                 fileContent: content,
             });
         }
-        await Promise.all(
-            DEPARTMENTS.map((department, d) =>
-                env.request('/fs/metadata/set', {
-                    json: {
-                        paths: Array.from({ length: PHOTOS / 4 }, (_, i) =>
-                            photo(i * 4 + d),
-                        ),
-                        changes: { department, year: 2020 + d },
-                    },
-                }),
-            ),
-        );
+        // One at a time: an account without an email may have two running.
+        for (const [d, department] of DEPARTMENTS.entries()) {
+            await env.request('/fs/metadata/set', {
+                json: {
+                    paths: Array.from({ length: PHOTOS / 4 }, (_, i) =>
+                        photo(i * 4 + d),
+                    ),
+                    changes: { department, year: 2020 + d },
+                },
+            });
+        }
         // Every photo has to be in the index before the first run.
         for (let tries = 0; tries < 20; tries++) {
             await env.server.services.backgroundTasks.sweep();
