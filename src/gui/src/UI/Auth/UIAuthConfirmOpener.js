@@ -53,6 +53,7 @@ export default function UIAuthConfirmOpener () {
     input_guard = guard_input({
         win: window,
         doc: document,
+        dialog: $screen.get(0),
         ms: INPUT_PROTECTION_MS,
         on_change: (ready) => $continue.prop('disabled', ! ready),
     });
