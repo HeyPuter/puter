@@ -139,6 +139,7 @@ async function UIEnablePushDialog (options = {}) {
         input_guard = guard_input({
             win: window,
             doc: document,
+            dialog: el_dialog,
             ms: INPUT_PROTECTION_MS,
             on_change: (ready) => {
                 sync_buttons();
