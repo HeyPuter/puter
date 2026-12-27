@@ -1,0 +1,648 @@
+/*
+ * Copyright (C) 2024-present Puter Technologies Inc.
+ *
+ * This file is part of Puter.
+ *
+ * Puter is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+import { createHash } from 'node:crypto';
+import { ReadUnansweredError } from '../../clients/database/DatabaseClient.js';
+import { isAccountContext, type Actor } from '../../core/actor.js';
+import { HttpError } from '../../core/http/HttpError.js';
+import type { MetadataValue } from '../../stores/fileMetadata/types.js';
+import {
+    FileSearchQueryStore,
+    type SearchCondition,
+    type SearchFieldUse,
+    type SearchFieldValue,
+    type SearchPosition,
+    type SearchScope,
+} from '../../stores/fileSearch/FileSearchQueryStore.js';
+import type { FSEntry } from '../../stores/fs/FSEntry.js';
+import type { puterStores } from '../../stores/index.js';
+import type { IExtensionStoreInstances } from '../../stores/types.js';
+import type { LayerInstances } from '../../types.js';
+import { runWithConcurrencyLimit } from '../../util/concurrency.js';
+import { fileLibraryFor } from '../../util/fileLibrary.js';
+import { isTrashedPath } from '../../util/hostedAppBacking.js';
+import { openCursor, sealCursor } from '../../util/pagination.js';
+import { learnShareRoots } from '../fs/sharePathMask.js';
+import type { puterServices } from '../index.js';
+import { PuterService } from '../types.js';
+import { matchesInside } from './normalise.js';
+import {
+    fieldsToOffer,
+    fieldType,
+    isFixedType,
+    type SearchFieldType,
+    useOfValues,
+} from './searchFields.js';
+import {
+    type FileSearchCountsRequest,
+    type FileSearchQuery,
+    type FileSearchRequest,
+    isFileProperty,
+    MAX_COUNTED_FIELDS,
+} from './searchRequest.js';
+
+/** Shared items one search without a `path` looks in. */
+const MAX_SHARED_ROOTS = 100;
+const SHARE_PAGE = 200;
+const MAX_SHARE_PAGES = 5;
+const ACCESS_CONCURRENCY = 8;
+const VALUES_CONCURRENCY = 2;
+
+export interface FileSearchResult {
+    entries: FSEntry[];
+    cursor?: string;
+    /** Missing though asked for when counting took too long. */
+    total?: number;
+    /** Some owner's files are still being indexed. */
+    indexing: boolean;
+    /** Metadata by entry uuid, when it was asked for. */
+    metadata?: Map<string, Record<string, MetadataValue>>;
+}
+
+export interface FileSearchField {
+    name: string;
+    type: SearchFieldType;
+    /** The most common ones first. Numbers and dates come without. */
+    values?: Array<{ value: string; count: number }>;
+}
+
+export interface FileSearchCounts {
+    /** Missing when counting took too long. */
+    total?: number;
+    /** Less any that took too long to count. */
+    fields: FileSearchField[];
+    /** Some owner's files are still being indexed. */
+    indexing: boolean;
+}
+
+/** A count, or undefined when it ran out of time. */
+const unlessTooSlow = async <T>(
+    counted: Promise<T>,
+): Promise<T | undefined> => {
+    try {
+        return await counted;
+    } catch (err) {
+        if (err instanceof ReadUnansweredError) return undefined;
+        throw err;
+    }
+};
+
+/** Numbers and dates are filtered by range, so their values aren't counted. */
+const hasValues = (type: SearchFieldType): boolean =>
+    type !== 'number' && type !== 'date';
+
+const isUnder = (path: string, folder: string): boolean =>
+    path.startsWith(`${folder}/`);
+
+/**
+ * Searches the file index. What the actor may read is settled against the live
+ * permissions first, and items, totals and other counts all come from that.
+ */
+export class FileSearchQueryService extends PuterService {
+    declare protected stores: LayerInstances<typeof puterStores> &
+        IExtensionStoreInstances;
+    declare protected services: LayerInstances<typeof puterServices>;
+
+    /**
+     * Search below `folder`, which the caller has checked the actor can read;
+     * or without one, everything of the account's own and shared with it. An
+     * app or a scoped token has to name a folder, and otherwise finds nothing.
+     */
+    async search(
+        actor: Actor,
+        request: FileSearchRequest,
+        folder?: FSEntry,
+    ): Promise<FileSearchResult> {
+        const pin = this.#pin(actor, request, folder);
+        const after = this.#openCursor(request, pin);
+
+        const { scopes, searched, indexing } = await this.#prepare(
+            actor,
+            request,
+            folder,
+        );
+        const conditions = this.#conditions(request);
+        const [page, total] = await Promise.all([
+            searched.length > 0
+                ? this.stores.fileSearchQuery.page(searched, conditions, {
+                      sortBy: request.sortBy,
+                      sortOrder: request.sortOrder,
+                      limit: request.limit,
+                      after,
+                  })
+                : { rows: [], next: undefined },
+            request.includeTotal
+                ? unlessTooSlow(
+                      this.stores.fileSearchQuery.count(searched, conditions),
+                  )
+                : undefined,
+        ]);
+
+        const entries = await this.#hydrate(
+            page.rows.map((row) => row.id),
+            scopes,
+        );
+        const cursor = page.next
+            ? sealCursor(
+                  { value: page.next.value, id: page.next.id, pin },
+                  this.config.jwt_secret_v2,
+              )
+            : undefined;
+        return {
+            entries,
+            indexing,
+            ...(cursor ? { cursor } : {}),
+            ...(total !== undefined ? { total } : {}),
+            ...(request.customMetadata
+                ? {
+                      metadata:
+                          await this.services.fileMetadata.getValuesFor(
+                              entries,
+                          ),
+                  }
+                : {}),
+        };
+    }
+
+    /**
+     * How many files the same search finds, and which values they have. All of
+     * it shares one time limit, and what doesn't make it is left out.
+     */
+    async counts(
+        actor: Actor,
+        request: FileSearchCountsRequest,
+        folder?: FSEntry,
+    ): Promise<FileSearchCounts> {
+        const { searched, indexing } = await this.#prepare(
+            actor,
+            request,
+            folder,
+        );
+        const { fileSearchQuery } = this.stores;
+        const deadline = fileSearchQuery.countDeadline();
+        const counting = unlessTooSlow(
+            fileSearchQuery.count(
+                searched,
+                this.#conditions(request),
+                deadline,
+            ),
+        );
+        const [total, fields] = await Promise.all([
+            counting,
+            this.#countFields(searched, request, counting, deadline),
+        ]);
+        return {
+            ...(total !== undefined ? { total } : {}),
+            fields,
+            indexing,
+        };
+    }
+
+    // -- Fields and values ------------------------------------------------
+
+    async #countFields(
+        scopes: SearchScope[],
+        request: FileSearchCountsRequest,
+        counting: Promise<number | undefined>,
+        deadline: number,
+    ): Promise<FileSearchField[]> {
+        if (request.fields?.length === 0) return [];
+        const { fileSearchQuery } = this.stores;
+        const conditions = this.#conditions(request);
+        const uses = await unlessTooSlow(
+            fileSearchQuery.fieldsInUse(scopes, conditions, deadline),
+        );
+        if (!uses) return [];
+
+        // A field filtered by stays on offer, whatever else is in use.
+        const filtered = request.filters
+            .map((filter) => filter.field)
+            .filter((field) => !isFileProperty(field));
+        // Few matches say little of a field: ask everything searched as well.
+        // The first field is `kind`, which every file has.
+        const isFew =
+            conditions.length > 0 &&
+            (uses[0]?.files ?? 0) < FileSearchQueryStore.limits.fieldSample;
+        const everywhere =
+            !request.fields && isFew && uses.length + filtered.length > 0
+                ? await unlessTooSlow(
+                      fileSearchQuery.fieldsInUse(scopes, [], deadline),
+                  )
+                : undefined;
+        const wanted = (
+            request.fields ?? [
+                ...new Set([
+                    ...filtered,
+                    ...fieldsToOffer(uses, everywhere ?? uses),
+                ]),
+            ]
+        ).slice(0, MAX_COUNTED_FIELDS);
+        const own = await this.#usesOfPicked(scopes, request, wanted, deadline);
+        const names = wanted.filter((name) => own.get(name) !== null);
+        const typeOf = (name: string, values: SearchFieldValue[] = []) =>
+            fieldType(
+                name,
+                own.get(name) ??
+                    [...uses, ...(everywhere ?? [])].find(
+                        (use) => use.field === name,
+                    ) ??
+                    useOfValues(name, values),
+            );
+        const listed = names.filter((name) => hasValues(typeOf(name)));
+        const values = await this.#countValues(scopes, request, listed, {
+            deadline,
+            atLeast: await counting,
+        });
+        return names.flatMap((name): FileSearchField[] => {
+            const counted = values.get(name);
+            if (!counted && listed.includes(name)) return [];
+            const type = typeOf(name, counted);
+            if (!counted || !hasValues(type)) return [{ name, type }];
+            return [
+                {
+                    name,
+                    type,
+                    values: counted.map(({ label, count }) => ({
+                        value: label,
+                        count,
+                    })),
+                },
+            ];
+        });
+    }
+
+    /**
+     * What the picked fields among `names` hold in the files their values are
+     * counted over, which are more than those that match. Null for one that
+     * took too long.
+     */
+    async #usesOfPicked(
+        scopes: SearchScope[],
+        request: FileSearchCountsRequest,
+        names: string[],
+        deadline: number,
+    ): Promise<Map<string, SearchFieldUse | null | undefined>> {
+        const picked = names.filter(
+            (name) =>
+                !isFixedType(name) &&
+                request.filters.some(
+                    ({ field, pick }) => pick && field === name,
+                ),
+        );
+        const uses = await runWithConcurrencyLimit(
+            picked,
+            VALUES_CONCURRENCY,
+            async (name) => {
+                const found = await unlessTooSlow(
+                    this.stores.fileSearchQuery.fieldsInUse(
+                        scopes,
+                        this.#conditions(request, name),
+                        deadline,
+                        name,
+                    ),
+                );
+                return found ? found[0] : null;
+            },
+        );
+        return new Map(picked.map((name, i) => [name, uses[i]]));
+    }
+
+    /** By field, less any that took too long. */
+    async #countValues(
+        scopes: SearchScope[],
+        request: FileSearchCountsRequest,
+        fields: string[],
+        options: { deadline: number; atLeast?: number },
+    ): Promise<Map<string, SearchFieldValue[]>> {
+        const picked = request.filters
+            .filter((filter) => filter.pick)
+            .map((filter) => filter.field);
+        // Fields with no picks of their own count the same matches.
+        const alike = fields.filter((field) => !picked.includes(field));
+        const groups = [
+            ...(alike.length > 0 ? [alike] : []),
+            ...fields
+                .filter((field) => picked.includes(field))
+                .map((field) => [field]),
+        ];
+        const counted = await runWithConcurrencyLimit(
+            groups,
+            VALUES_CONCURRENCY,
+            (group) =>
+                unlessTooSlow(
+                    this.stores.fileSearchQuery.fieldValues(
+                        scopes,
+                        this.#conditions(
+                            request,
+                            group === alike ? undefined : group[0],
+                        ),
+                        group,
+                        // Leaving out a pick only finds more.
+                        options,
+                    ),
+                ),
+        );
+        return new Map(counted.flatMap((group) => [...(group ?? [])]));
+    }
+
+    // -- What is asked ----------------------------------------------------
+
+    /**
+     * Where the actor may look, and where the search does: nowhere when no file
+     * can match.
+     */
+    async #prepare(
+        actor: Actor,
+        { matchesNothing }: FileSearchQuery,
+        folder?: FSEntry,
+    ): Promise<{
+        scopes: SearchScope[];
+        searched: SearchScope[];
+        indexing: boolean;
+    }> {
+        const scopes = await this.#scopesFor(actor, folder);
+        const { indexing } =
+            scopes.length > 0
+                ? await this.services.fileSearch.prepareSearch(
+                      scopes.map((scope) => scope.ownerId),
+                  )
+                : { indexing: false };
+        return { scopes, searched: matchesNothing ? [] : scopes, indexing };
+    }
+
+    /** `without`: the field whose own picks don't count. */
+    #conditions(
+        { words, filters }: FileSearchQuery,
+        without?: string,
+    ): SearchCondition[] {
+        return [
+            ...words.map(
+                (word) =>
+                    ({
+                        type: 'word',
+                        word,
+                        inside: matchesInside(word),
+                    }) as const,
+            ),
+            ...filters
+                .filter((filter) => !filter.pick || filter.field !== without)
+                .flatMap((filter) => filter.conditions),
+        ];
+    }
+
+    // -- Cursors ----------------------------------------------------------
+
+    /**
+     * What a cursor only continues: this search, in this place, by this account
+     * and app. How much is returned of each result may change on the way.
+     */
+    #pin(actor: Actor, request: FileSearchRequest, folder?: FSEntry): string {
+        const { words, matchesNothing, sortBy, sortOrder } = request;
+        const filters = [...request.filters].sort((a, b) =>
+            a.field < b.field ? -1 : 1,
+        );
+        return createHash('sha256')
+            .update(
+                JSON.stringify([
+                    actor.user?.id ?? null,
+                    actor.effectiveApp?.uid ?? null,
+                    folder?.uuid ?? null,
+                    words,
+                    matchesNothing,
+                    filters,
+                    sortBy,
+                    sortOrder,
+                ]),
+            )
+            .digest('base64url');
+    }
+
+    #openCursor(
+        request: FileSearchRequest,
+        pin: string,
+    ): SearchPosition | undefined {
+        const opened = openCursor(request.cursor, this.config.jwt_secret_v2);
+        if (!opened) return undefined;
+        const { value, id } = opened;
+        if (
+            opened.pin !== pin ||
+            typeof value !==
+                (request.sortBy === 'name' ? 'string' : 'number') ||
+            !Number.isSafeInteger(id)
+        )
+            throw new HttpError(400, 'This cursor is from another search', {
+                legacyCode: 'bad_request',
+            });
+        return { value: value as string | number, id: id as number };
+    }
+
+    // -- Scopes -----------------------------------------------------------
+
+    async #scopesFor(actor: Actor, folder?: FSEntry): Promise<SearchScope[]> {
+        if (folder) return this.#folderScope(actor, folder);
+        if (!isAccountContext(actor)) return [];
+        return this.#accountScopes(actor);
+    }
+
+    async #folderScope(actor: Actor, folder: FSEntry): Promise<SearchScope[]> {
+        if (isTrashedPath(folder.path)) return [];
+        const home = `/${folder.path.split('/')[1]}`;
+        const app = actor.effectiveApp;
+        let path = folder.path;
+        // An app that can read a whole home still finds no other app's data.
+        if (app && path === `${home}/AppData`) path = `${path}/${app.uid}`;
+        return [
+            {
+                ownerId: folder.userId,
+                folders: [path],
+                entryIds: [],
+                excluded:
+                    path === home
+                        ? await this.#hiddenIn(home, Boolean(app))
+                        : [],
+                wholeHome: path === home,
+                checkLive:
+                    !isAccountContext(actor) || actor.user.id !== folder.userId,
+            },
+        ];
+    }
+
+    /** The account's own files, and what others have shared with it. */
+    async #accountScopes(actor: Actor): Promise<SearchScope[]> {
+        const home = `/${actor.user.username}`;
+        const [excluded, shared] = await Promise.all([
+            this.#hiddenIn(home, true),
+            this.#sharedRoots(actor),
+        ]);
+        await learnShareRoots(shared, actor);
+
+        const byOwner = new Map<number, FSEntry[]>();
+        for (const root of shared) {
+            const roots = byOwner.get(root.userId);
+            if (roots) roots.push(root);
+            else byOwner.set(root.userId, [root]);
+        }
+        const others = await runWithConcurrencyLimit(
+            [...byOwner],
+            ACCESS_CONCURRENCY,
+            async ([ownerId, roots]): Promise<SearchScope> => {
+                const folders = roots
+                    .filter((root) => root.isDir)
+                    .map((root) => root.path);
+                const homes = folders.filter(
+                    (path) => path.lastIndexOf('/') === 0,
+                );
+                return {
+                    ownerId,
+                    folders,
+                    // A shared folder is a result of its own, too.
+                    entryIds: roots.map((root) => root.id),
+                    excluded: (
+                        await Promise.all(
+                            homes.map((path) => this.#hiddenIn(path, true)),
+                        )
+                    ).flat(),
+                    wholeHome: homes.length > 0,
+                    checkLive: true,
+                };
+            },
+        );
+        return [
+            {
+                ownerId: actor.user.id as number,
+                folders: [home],
+                entryIds: [],
+                excluded,
+                wholeHome: true,
+            },
+            ...others,
+        ];
+    }
+
+    /** The parts of a home no search of the whole of it reaches. */
+    async #hiddenIn(
+        home: string,
+        appData: boolean,
+    ): Promise<SearchScope['excluded']> {
+        const paths = [
+            `${home}/Trash`,
+            ...(appData ? [`${home}/AppData`] : []),
+        ];
+        const entries = await Promise.all(
+            paths.map((path) => this.stores.fsEntry.getEntryByPath(path)),
+        );
+        return paths.map((path, index) => ({
+            path,
+            id: entries[index]?.id ?? null,
+        }));
+    }
+
+    /**
+     * What others shared with the account or its teams, and it can read right
+     * now by that: neither a link share nor a Public folder brings an item in.
+     * An item inside another one here is left to that one. Items of owners who
+     * have metadata off are left out.
+     */
+    async #sharedRoots(actor: Actor): Promise<FSEntry[]> {
+        const account: Actor = { user: actor.user, effectiveApp: null };
+        const holderId = actor.user.id as number;
+        const groupIds =
+            (await this.stores.team?.listGroupIdsForUser(holderId)) ?? [];
+
+        const readable = new Map<number, FSEntry>();
+        let cursor: string | undefined;
+        for (let i = 0; i < MAX_SHARE_PAGES; i++) {
+            const page = await this.stores.share.listByHolder(holderId, {
+                limit: SHARE_PAGE,
+                cursor,
+                groupIds,
+            });
+            const entries = await this.stores.fsEntry.getEntriesByIds(
+                page.items.map((row: { fsentry_id: unknown }) =>
+                    Number(row.fsentry_id),
+                ),
+            );
+            const others = [...entries.values()].filter(
+                (entry) =>
+                    entry.userId !== holderId &&
+                    fileLibraryFor(this.config, entry.userId).metadata &&
+                    !readable.has(entry.id) &&
+                    !isTrashedPath(entry.path),
+            );
+            const allowed = await runWithConcurrencyLimit(
+                others,
+                ACCESS_CONCURRENCY,
+                (entry) =>
+                    this.services.acl.check(
+                        account,
+                        this.services.acl.fsDescriptor(entry.path),
+                        'read',
+                        { publicFolders: false, anyoneLinks: false },
+                    ),
+            );
+            for (const [index, entry] of others.entries())
+                if (allowed[index]) readable.set(entry.id, entry);
+            cursor = page.cursor;
+            if (!cursor || readable.size >= MAX_SHARED_ROOTS) break;
+        }
+
+        const roots: FSEntry[] = [];
+        const byDepth = [...readable.values()].sort(
+            (a, b) => a.path.length - b.path.length,
+        );
+        for (const entry of byDepth) {
+            const inside = roots.some(
+                (root) =>
+                    root.isDir &&
+                    root.userId === entry.userId &&
+                    isUnder(entry.path, root.path),
+            );
+            if (!inside) roots.push(entry);
+        }
+        return roots.slice(0, MAX_SHARED_ROOTS);
+    }
+
+    // -- Results ----------------------------------------------------------
+
+    /**
+     * The live entries behind `ids`, in that order, less any that has since
+     * been deleted, moved out of scope or given to someone else.
+     */
+    async #hydrate(ids: number[], scopes: SearchScope[]): Promise<FSEntry[]> {
+        const live = await this.stores.fsEntry.getEntriesByIds(ids);
+        return ids.flatMap((id) => {
+            const entry = live.get(id);
+            return entry && scopes.some((scope) => this.#covers(scope, entry))
+                ? [entry]
+                : [];
+        });
+    }
+
+    #covers(scope: SearchScope, entry: FSEntry): boolean {
+        if (entry.userId !== scope.ownerId || isTrashedPath(entry.path))
+            return false;
+        if (scope.entryIds.includes(entry.id)) return true;
+        return (
+            scope.folders.some((path) => isUnder(entry.path, path)) &&
+            !scope.excluded.some(
+                ({ path }) => entry.path === path || isUnder(entry.path, path),
+            )
+        );
+    }
+}
