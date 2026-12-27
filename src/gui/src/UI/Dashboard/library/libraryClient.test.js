@@ -18,7 +18,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { countMatches, keepsVersions, libraryEnabled, setDetailsOnMany } from './libraryClient.js';
+import { changeInTurn, countMatches, keepsVersions, libraryEnabled, setDetailsOnMany } from './libraryClient.js';
 
 beforeEach(() => {
     vi.stubGlobal('window', { gui_params: {} });
@@ -86,6 +86,30 @@ describe('changing many files', () => {
         // By uid: another file may be at the path by now.
         expect(puter.fs.setMetadata.mock.calls[2][0]).toEqual({ uids: ['u1000', 'u1001', 'u1002'], changes: { title: 'x' } });
         expect(progress).toEqual([500, 1000, 1003]);
+    });
+
+    it('waits for earlier changes to any of the files, and later ones wait for it', async () => {
+        const answers = {};
+        const send = name => () => new Promise((resolve, reject) => {
+            answers[name] = { resolve, reject };
+        });
+        const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+        puter.fs.setMetadata.mockImplementation(send('many'));
+        const first = changeInTurn(['a'], send('first'));
+        const many = setDetailsOnMany([{ uid: 'a' }, { uid: 'b' }], { title: 'B' });
+        const later = changeInTurn(['b'], send('later'));
+        changeInTurn(['c'], send('other'));
+        await settle();
+        expect(Object.keys(answers)).toEqual(['first', 'other']);
+        answers.first.reject(new Error('Failed to fetch'));
+        await expect(first).rejects.toThrow('Failed to fetch');
+        await settle();
+        expect(Object.keys(answers)).toEqual(['first', 'other', 'many']);
+        answers.many.resolve([{ uid: 'a' }, { uid: 'b' }]);
+        expect((await many).done).toBe(2);
+        await settle();
+        answers.later.resolve('stored');
+        expect(await later).toBe('stored');
     });
 });
 

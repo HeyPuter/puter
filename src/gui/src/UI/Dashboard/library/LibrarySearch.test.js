@@ -958,6 +958,7 @@ describe('search in the Files tab', () => {
         nameBox.dispatchEvent(new Event('input'));
         document.querySelector('.library-field-form .library-field-control').value = '7';
         $('.library-bulk-dialog .dashboard-dialog-btn-primary')[0].click();
+        await settle();
         expect(puter.fs.setMetadata.mock.calls[0][0].changes).toEqual({ AssetID: 7 });
     });
 

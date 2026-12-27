@@ -60,6 +60,31 @@ export const countMatches = async (params, { isWanted = () => true } = {}) => {
     }
 };
 
+/** The last change under way to a file's details, by its uid. */
+const changing = new Map();
+
+/**
+ * Sends a change to the details of files once the earlier ones to them have
+ * been answered, so that an older one can't land last. Wherever they come from:
+ * a dialog may have been closed since.
+ *
+ * @template T
+ * @param {string[]} uids
+ * @param {() => Promise<T>} send
+ * @returns {Promise<T>}
+ */
+export const changeInTurn = async (uids, send) => {
+    const turn = Promise.allSettled(uids.map(uid => changing.get(uid))).then(send);
+    for ( const uid of uids ) changing.set(uid, turn);
+    try {
+        return await turn;
+    } finally {
+        for ( const uid of uids ) {
+            if ( changing.get(uid) === turn ) changing.delete(uid);
+        }
+    }
+};
+
 /**
  * Applies the same changes to any number of items. When a request fails the
  * rest still go out, and its own items are `unknown` unless it was refused.
@@ -74,19 +99,18 @@ export const setDetailsOnMany = async (items, changes, { onProgress } = {}) => {
     const unknown = [];
     let done = 0;
     for ( let at = 0; at < items.length; at += MAX_ITEMS_PER_CHANGE ) {
-        const batch = items.slice(at, at + MAX_ITEMS_PER_CHANGE);
+        const uids = items.slice(at, at + MAX_ITEMS_PER_CHANGE).map(({ uid }) => uid);
         try {
-            const results = await puter.fs.setMetadata({ uids: batch.map(item => item.uid), changes });
+            const results = await changeInTurn(uids, () => puter.fs.setMetadata({ uids, changes }));
             for ( const result of results ) {
                 if ( result.error ) failed.push({ uid: result.uid, error: result.error });
                 else done++;
             }
         } catch ( err ) {
-            const uids = batch.map(({ uid }) => uid);
             if ( isRefusal(err) ) failed.push(...uids.map(uid => ({ uid, error: err })));
             else unknown.push(...uids);
         }
-        onProgress?.(at + batch.length);
+        onProgress?.(at + uids.length);
     }
     return { done, failed, unknown };
 };

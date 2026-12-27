@@ -24,27 +24,7 @@ import { createFieldControl, createTagInput } from './fieldControls.js';
 import { createFieldDraft } from './fieldDraft.js';
 import { fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, hasChange, MEASURED_FIELDS, valueIn } from './fields.js';
 import { createFieldSuggestions } from './fieldSuggestions.js';
-import { loadPreview } from './libraryClient.js';
-
-/** The last save under way, by the uid of its file. */
-const saves = new Map();
-
-/**
- * One at a time for each file, so that an earlier one can't land last, also
- * from a dialog that was closed since.
- */
-const saveInTurn = (uid, send) => {
-    const turn = (saves.get(uid) ?? Promise.resolve()).then(async () => {
-        try {
-            await send();
-        } catch ( err ) {
-            // It couldn't be shown, which doesn't hold up the next.
-            console.error('Failed to show a change to the details:', err);
-        }
-        if ( saves.get(uid) === turn ) saves.delete(uid);
-    });
-    saves.set(uid, turn);
-};
+import { changeInTurn, loadPreview } from './libraryClient.js';
 
 /**
  * The details of a file or folder in the properties dialog: its values by
@@ -140,12 +120,12 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         }
     };
 
-    const save = (row, change) => {
+    const save = async (row, change) => {
         const { name } = row.field;
         row.unanswered++;
-        saveInTurn(file.uid, async () => {
+        row.setBusy(true);
+        const send = async () => {
             let refusal = '';
-            row.setBusy(true);
             try {
                 const { values } = await store({ [name]: change });
                 takeOver(name, values);
@@ -155,7 +135,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
                 if ( ! isRefusal(err) ) onChanged?.();
             }
             row.unanswered--;
-            row.setBusy(false);
+            row.setBusy(row.unanswered > 0);
             if ( refusal ) {
                 row.setError(refusal);
                 if ( abort.signal.aborted ) onLateError?.(`${fieldLabel(name)}: ${refusal}`);
@@ -165,7 +145,12 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             saySaved(refusal ? null : row);
             // A failure says nothing about the other fields.
             for ( const other of refusal ? [row] : rows.values() ) showStored(other, other === row);
-        });
+        };
+        try {
+            await changeInTurn([file.uid], send);
+        } catch ( err ) {
+            console.error('Failed to show a change to the details:', err);
+        }
     };
 
     /** The row of a field, in place of the one it may have had. */
