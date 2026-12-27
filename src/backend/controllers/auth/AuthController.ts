@@ -4166,14 +4166,22 @@ if (window.opener) {
                 meta: meta ?? undefined,
             });
         } else {
+            // One entry that can't be revoked, such as a path whose file is
+            // gone, doesn't keep the rest granted.
+            const failures: unknown[] = [];
             for (const entry of list) {
-                await this.services.permission.revokeUserAppPermission(
-                    req.actor!,
-                    app_uid,
-                    entry,
-                    meta ?? undefined,
-                );
+                try {
+                    await this.services.permission.revokeUserAppPermission(
+                        req.actor!,
+                        app_uid,
+                        entry,
+                        meta ?? undefined,
+                    );
+                } catch (error) {
+                    failures.push(error);
+                }
             }
+            if (failures.length > 0) throw failures[0];
         }
         res.json({});
     }
