@@ -765,6 +765,52 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
         }
     });
 
+    it('holds a version author once, until the file goes', async () => {
+        const uuid = '33333333-3333-4333-8333-333333333333';
+        await client.write(
+            'INSERT INTO `user` (`uuid`, `username`) VALUES (?, ?)',
+            [uuid, 'version-author'],
+        );
+        const [author] = await client.read(
+            'SELECT `id` FROM `user` WHERE `uuid` = ?',
+            [uuid],
+        );
+        await client.write(
+            'INSERT INTO `fsentries` (`uuid`, `name`, `user_id`, `modified`) ' +
+                'SELECT ?, ?, MIN(`id`), 0 FROM `user`',
+            [uuid, 'versioned.txt'],
+        );
+        const [entry] = await client.read(
+            'SELECT `id` FROM `fsentries` WHERE `uuid` = ?',
+            [uuid],
+        );
+        const record = (versionId: string) =>
+            client.write(
+                'INSERT INTO `fsentry_versions` ' +
+                    '(`fsentry_id`, `fsentry_uuid`, `version_id`, `user_id`) VALUES (?, ?, ?, ?)',
+                [entry!.id, uuid, versionId, author!.id],
+            );
+        const recorded = () =>
+            client.read(
+                'SELECT `version_id`, `user_id` FROM `fsentry_versions` ORDER BY `id`',
+            );
+
+        await record('v');
+        // Ids differing in case are different versions.
+        await record('V');
+        await expect(record('v')).rejects.toThrow(/UNIQUE/iu);
+
+        await client.write('DELETE FROM `user` WHERE `id` = ?', [author!.id]);
+        expect(await recorded()).toEqual([
+            { version_id: 'v', user_id: null },
+            { version_id: 'V', user_id: null },
+        ]);
+        await client.write('DELETE FROM `fsentries` WHERE `id` = ?', [
+            entry!.id,
+        ]);
+        expect(await recorded()).toEqual([]);
+    });
+
     it('indexes notification.created_at for the retention sweep', async () => {
         const rows = await client.read('PRAGMA index_list(`notification`)');
         expect(rows.map((r) => String(r.name))).toContain(
@@ -954,10 +1000,10 @@ describe('SqliteDatabaseClient — boot and migrations', { timeout: DISK_MIGRATI
 
 describe('SqliteDatabaseClient — databases from before the record', () => {
     it.each([
-        // Versions that name a file, and the last one there was.
+        // Versions that name a file, up to the last one there was.
         [23, '0025_system-user.dbmig.js', '0026_user-groups.dbmig.js'],
         [68, '0072_notification-scope.sql', '0073_notification-created-at.sql'],
-        [104, '0108_team-directory-version.sql', undefined],
+        [104, '0108_team-directory-version.sql', '0109_file-metadata-search.sql'],
     ])('takes version %i as everything up to %s', async (version, last, next) => {
         const applied = BUNDLED.filter((n) => legacyVersionOf(n) <= version);
         expect(applied.at(-1)).toBe(last);

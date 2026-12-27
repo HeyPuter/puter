@@ -21,12 +21,15 @@ import { readFileSync } from 'node:fs';
 import { metrics } from '@opentelemetry/api';
 import { createPool, ExecuteValues, type Pool } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
+import { withTimeout } from '../../util/concurrency.js';
 import { Span } from '../../util/span.js';
 import { assertBindableParams } from './bindableParams.js';
 import {
     AbstractDatabaseClient,
     type BatchEntry,
     type BatchWriteOptions,
+    type ReadAloneOptions,
+    ReadUnansweredError,
     type WriteResult,
 } from './DatabaseClient';
 import {
@@ -44,6 +47,8 @@ const DEFAULT_SELECT_TIMEOUT_MS = 30_000;
 const DEFAULT_CONNECTION_LIMIT = 30;
 const IDLE_TIMEOUT_MS = 60_000;
 const MIGRATION_LOCK_WAIT_S = 5;
+/** How long past its limit a statement can go on before its server is gone. */
+const SERVER_GONE_MS = 30_000;
 const MIGRATION_LOCK_TRIES = 20;
 
 const replicaFailoverCounter = metrics
@@ -78,6 +83,9 @@ const mapMysqlWriteResult = (header: unknown): WriteResult => {
     };
 };
 
+/** Applies to the next transaction on the connection, and only that one. */
+const NEXT_READ_COMMITTED = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED';
+
 /** Modes that change how the driver's escaped text is read. */
 const TEXT_BATCH_UNSAFE_MODES = ['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES'];
 
@@ -90,6 +98,8 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     private dbReplica!: SQLBatcher;
     /** Primary pool, SELECT-only: same rows as `db`, coalesced like the replica. */
     private dbPrimaryRead!: SQLBatcher;
+    /** The replica's pool, one statement per flush. */
+    private dbReplicaAlone!: SQLBatcher;
     private configuration = Configuration.SINGLE;
     /** Whether text batches are safe on this pool's sessions; see below. */
     #textBatchSafe: boolean | undefined;
@@ -140,6 +150,13 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                 ? primaryReadFlushes
                 : { count: 0 },
         );
+
+        // Not `readOnly`, which would run a statement that was stopped again.
+        this.dbReplicaAlone = new SQLBatcher(this.replicaPool, {
+            maxBatchSize: 1,
+            poolLabel: 'replica',
+            acquireTimeoutMs: this.config.database?.acquireTimeoutMs,
+        });
 
         await this.migrate(() => this.#openMigrationSession());
     }
@@ -243,9 +260,68 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         params: unknown[] = [],
     ): Promise<Record<string, unknown>[]> {
         assertBindableParams(query, params);
+        return this.#readWithFailover(this.dbReplica, query, params);
+    }
+
+    @Span('db.readAlone', (query: string) => ({ 'db.statement': query }))
+    override async readAlone(
+        query: string,
+        params: unknown[] = [],
+        { deadline }: ReadAloneOptions = {},
+    ): Promise<Record<string, unknown>[]> {
+        assertBindableParams(query, params);
+        if (deadline === undefined)
+            return this.#readWithFailover(this.dbReplicaAlone, query, params);
+        try {
+            return await this.#readUntil(deadline, query, params);
+        } catch (cause) {
+            if (
+                (cause as { code?: string })?.code === 'ER_QUERY_TIMEOUT' ||
+                MySQLDatabaseClient.isFailoverWorthy(cause)
+            )
+                throw new ReadUnansweredError({ cause });
+            throw cause;
+        }
+    }
+
+    /** Straight from the pool: a batcher retries, and sends what is overdue. */
+    async #readUntil(
+        deadline: number,
+        query: string,
+        params: unknown[],
+    ): Promise<Record<string, unknown>[]> {
+        this.timeLeft(deadline);
+        const conn = await this.replicaPool.promise().getConnection();
+        try {
+            const ms = this.timeLeft(deadline);
+            const limited = query.replace(
+                /^\s*SELECT\b/iu,
+                `SELECT /*+ MAX_EXECUTION_TIME(${ms}) */`,
+            );
+            // MariaDB reads the hint as a comment and runs to the end, so this
+            // waits well past the limit before it takes the server for gone.
+            const [rows] = await withTimeout(
+                conn.query(limited, params),
+                ms + SERVER_GONE_MS,
+                () => {
+                    conn.destroy();
+                    return new ReadUnansweredError();
+                },
+            );
+            return rows as Record<string, unknown>[];
+        } finally {
+            conn.release();
+        }
+    }
+
+    async #readWithFailover(
+        replica: SQLBatcher,
+        query: string,
+        params: unknown[],
+    ): Promise<Record<string, unknown>[]> {
         let result;
         try {
-            result = await this.dbReplica.execute(query, params);
+            result = await replica.execute(query, params);
         } catch (error) {
             // Replica-side degradation (batcher load-shed or a transient
             // connection failure) shouldn't fail reads while the primary is
@@ -299,16 +375,19 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         {
             singleRoundTrip = false,
             retryLockConflicts: retry = false,
+            readCommitted = false,
         }: BatchWriteOptions = {},
     ): Promise<WriteResult[]> {
         if (entries.length === 0) return [];
-        const once = () => this.#batchWriteOnce(entries, singleRoundTrip);
+        const once = () =>
+            this.#batchWriteOnce(entries, singleRoundTrip, readCommitted);
         return retry ? retryLockConflicts(once) : once();
     }
 
     async #batchWriteOnce(
         entries: BatchEntry[],
         singleRoundTrip: boolean,
+        readCommitted: boolean,
     ): Promise<WriteResult[]> {
         for (const { statement, values } of entries)
             assertBindableParams(statement, values);
@@ -319,9 +398,10 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         // dedicated connection so BEGIN/COMMIT/ROLLBACK only scope `entries`.
         const conn = await this.primaryPool.promise().getConnection();
         if (asText && (await this.#escapesAsDriverAssumes(conn))) {
-            return this.#batchWriteAsText(conn, entries);
+            return this.#batchWriteAsText(conn, entries, readCommitted);
         }
         try {
+            if (readCommitted) await conn.query(NEXT_READ_COMMITTED);
             await conn.beginTransaction();
             try {
                 const results: WriteResult[] = [];
@@ -376,11 +456,16 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     async #batchWriteAsText(
         conn: PoolConnection,
         entries: BatchEntry[],
+        readCommitted: boolean,
     ): Promise<WriteResult[]> {
+        const before = [
+            ...(readCommitted ? [NEXT_READ_COMMITTED] : []),
+            'START TRANSACTION',
+        ];
         // Newlines between statements, so nothing an entry ends with can
         // swallow the next one.
         const sql = [
-            'START TRANSACTION',
+            ...before,
             ...entries.map(({ statement }) =>
                 statement.trim().replace(/[;\s]+$/u, ''),
             ),
@@ -413,7 +498,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
             // can't tell what ran, so the connection doesn't go back either.
             const headers = Array.isArray(results) ? results : [];
             if (
-                headers.length !== entries.length + 2 ||
+                headers.length !== before.length + entries.length + 1 ||
                 headers.some(
                     (h) => !h || typeof h !== 'object' || Array.isArray(h),
                 )
@@ -428,7 +513,9 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                     'batchWrite: unexpected results from a single-round-trip batch; rolled back',
                 );
             }
-            return entries.map((_, i) => mapMysqlWriteResult(headers[i + 1]));
+            return entries.map((_, i) =>
+                mapMysqlWriteResult(headers[before.length + i]),
+            );
         } finally {
             if (!destroyed) conn.release();
         }
