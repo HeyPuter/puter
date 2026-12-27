@@ -646,6 +646,9 @@
  * @property {Record<string, SearchCondition>} [where] As for `search()`.
  * @property {string[]} [fields] Up to 10 metadata fields, or `kind`, to count the values of. Left
  * out, the ones worth filtering the matches by.
+ * @property {string} [valuePrefix] Count only the values of `fields` that start with this text.
+ * @property {string} [fieldPrefix] Get the fields in use whose names start with this text, without
+ * their values. An empty string gets all of them. Goes without `fields`.
  */
 
 /**
@@ -657,12 +660,13 @@
  * @property {string} name
  * @property {'number' | 'date' | 'boolean' | 'list' | 'text'} type
  * @property {{ value: string, count: number }[]} [values] The most common first, at most 50. Numbers
- * and dates come without.
+ * and dates come without, and so does every field with `fieldPrefix`.
  */
 
 /**
  * @typedef {Object} SearchCounts
- * @property {number} [total] Number of matches. Left out when counting it took too long.
+ * @property {number} [total] Number of matches. Left out when counting it took too long, and with
+ * `fieldPrefix` or `valuePrefix`.
  * @property {SearchFieldCounts[]} fields A field is left out when counting it took too long.
  * @property {boolean} [indexing] `true` while the index is still being built, so counts may be low.
  * @property {boolean} [sharesOmitted] `true` when more is shared with the user than one search looks

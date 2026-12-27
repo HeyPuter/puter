@@ -2029,6 +2029,16 @@ export default suite('fs', {
         t.assert.equal(counts.fields[0]?.name, 'city');
         t.assert.equal(counts.fields[0]?.values?.[0]?.count, 1);
 
+        const names = await t.puter.fs.searchCounts({ path: dir, fieldPrefix: 'CI' });
+        t.assert.deepEqual(names.fields, [{ name: 'city', type: 'text' }]);
+        const cities = await t.puter.fs.searchCounts({
+            path: dir,
+            fields: ['city'],
+            valuePrefix: 'val',
+        });
+        t.assert.equal(cities.fields[0]?.values?.[0]?.value, 'Valencia');
+        t.assert.equal(cities.total, undefined);
+
         const byName = await eventually(
             () => t.puter.fs.search('hill', { path: dir }),
             (p) => p.items.length === 1,
