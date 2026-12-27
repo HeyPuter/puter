@@ -324,6 +324,8 @@ describe('editing several items', () => {
         find('.library-bulk-tags input').value = 'pier';
         await apply();
         find('.dashboard-dialog-close').click();
+        // A dialog that closes is gone a little later.
+        await new Promise(resolve => setTimeout(resolve, 250));
         expect(document.querySelector('.dashboard-dialog-overlay')).not.toBeNull();
         expect(find('.dashboard-dialog-message')).toBeNull();
         finish(items.map(({ uid }) => ({ uid, values: {} })));
