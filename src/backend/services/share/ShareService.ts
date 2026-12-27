@@ -64,7 +64,11 @@ import {
     actorHasSubscription,
     assertActorHasSubscription,
 } from '../metering/enforcement.js';
-import { carriesClosedAppData } from '../permission/appDataScopes';
+import {
+    appDataOwnerOf,
+    carriesClosedAppData,
+    closedAppDataOwners,
+} from '../permission/appDataScopes';
 import { MANAGE_PERM_PREFIX } from '../permission/consts';
 import {
     fsEntryPermission,
@@ -568,6 +572,23 @@ export class ShareService extends PuterService {
             return this.#scheduleCreateFanOut(entry).catch(() => {});
         });
 
+        // An app can't share a folder holding a closed app's AppData, so its
+        // share of one doesn't outlast that app moving in.
+        this.clients.event.on('fs.create.directory', (_key, data, meta) => {
+            if (fromAnotherNode(meta)) return;
+            const entry = (data as { node?: FSEntry })?.node;
+            if (!entry?.uuid || !appDataOwnerOf(entry.path)) return;
+            // Only the app's root: what is made inside it changes nothing.
+            if (appDataOwnerOf(pathPosix.dirname(entry.path))) return;
+            return this.#withdrawAppSharesAbove(entry).catch((err) => {
+                console.warn(
+                    '[ShareService] failed to withdraw app shares above closed AppData:',
+                    entry.uuid,
+                    err,
+                );
+            });
+        });
+
         this.clients.event.on('fs.rename', (_key, data, meta) => {
             if (fromAnotherNode(meta)) return;
             const { node: entry, old_path: oldPath } = (data ?? {}) as {
@@ -937,6 +958,45 @@ export class ShareService extends PuterService {
             this.stores.share.listGroupReachingMembers(ids),
         ]);
         return { rows: [...direct, ...viaGroup], nodesById };
+    }
+
+    /**
+     * Withdraw what other apps shared of the folders above `root`, a new
+     * AppData root, when its app keeps its data closed. The user's own shares
+     * stand, and an unclaimed invite is checked when it is claimed.
+     */
+    async #withdrawAppSharesAbove(root: FSEntry): Promise<void> {
+        const [closed] = await closedAppDataOwners(
+            this.stores.app,
+            [root.path],
+            '',
+        );
+        if (!closed || !(await this.#ownerHasShares(root.userId))) return;
+        const ancestors = await this.stores.fsEntry.getAncestors(
+            pathPosix.dirname(root.path),
+        );
+        const ids = ancestors.map((node) => node.id);
+        const [direct, viaTeam] = await Promise.all([
+            this.stores.share.listReaching(ids),
+            this.stores.share.listGroupOnFsentries(ids),
+        ]);
+        const byOtherApps = [...direct, ...viaTeam].filter((row) => {
+            const app = issuedByApp(row)?.toLowerCase();
+            return app && app !== closed;
+        });
+        if (byOtherApps.length === 0) return;
+        const owner = await this.stores.user.getById(root.userId);
+        if (!owner) return;
+        let failure: unknown;
+        for (const row of byOtherApps) {
+            try {
+                await this.revokeSharedByMe(this.#actorFor(owner), row.uid);
+            } catch (err) {
+                // One that can't be withdrawn doesn't keep the others.
+                failure ??= err;
+            }
+        }
+        if (failure) throw failure;
     }
 
     /** `userId`'s username, or null for none; cached per process. */

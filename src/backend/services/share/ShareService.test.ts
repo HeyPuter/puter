@@ -4395,6 +4395,69 @@ describe('ShareService', () => {
             expect(await canRead(byUser.claimer.actor, root.path)).toBe(true);
         });
 
+        it("loses its shares of its user's AppData when a closed app is set up there", async () => {
+            const owner = await makeUser();
+            const byApp = await makeUser();
+            const byUser = await makeUser();
+            const app = await makeApp(owner.user.id);
+            await provisionAppData(owner, app);
+            const appData = await appDataOf(owner);
+            await grantAppReach(owner, app, appData);
+            await share(asApp(owner, app), {
+                uid: appData.uuid,
+                recipient: { username: byApp.user.username },
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: appData.uuid,
+                recipient: { username: byUser.user.username },
+                mode: 'read',
+            });
+
+            // An app that shares its data changes nothing.
+            const open = await provisionAppData(
+                owner,
+                await makeApp(owner.user.id),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            for (const { actor } of [byApp, byUser])
+                expect(await canRead(actor, open.path)).toBe(true);
+
+            const closed = await provisionAppData(
+                owner,
+                await makeClosedApp(owner.user.id),
+            );
+            await vi.waitFor(async () =>
+                expect(await canRead(byApp.actor, closed.path)).toBe(false),
+            );
+            expect(await canRead(byUser.actor, closed.path)).toBe(true);
+            const left = await server.services.share.listSharesOf(owner.actor, {
+                uid: appData.uuid,
+            });
+            expect(left.map((s) => s.holder?.username)).toEqual([
+                byUser.user.username,
+            ]);
+        });
+
+        it("keeps its share of its user's AppData when its own folder is set up", async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const other = await makeApp(owner.user.id);
+            await provisionAppData(owner, other);
+            const appData = await appDataOf(owner);
+            const closed = await makeClosedApp(owner.user.id);
+            await grantAppReach(owner, closed, appData);
+            await share(asApp(owner, closed), {
+                uid: appData.uuid,
+                recipient: { username: recipient.user.username },
+                mode: 'read',
+            });
+
+            const root = await provisionAppData(owner, closed);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            expect(await canRead(recipient.actor, root.path)).toBe(true);
+        });
+
         it("shares its user's AppData while every app there shares", async () => {
             const owner = await makeUser();
             const recipient = await makeUser();
