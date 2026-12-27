@@ -26,6 +26,26 @@ import { fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, hasChang
 import { createFieldSuggestions } from './fieldSuggestions.js';
 import { loadPreview } from './libraryClient.js';
 
+/** The last save under way, by the uid of its file. */
+const saves = new Map();
+
+/**
+ * One at a time for each file, so that an earlier one can't land last, also
+ * from a dialog that was closed since.
+ */
+const saveInTurn = (uid, send) => {
+    const turn = (saves.get(uid) ?? Promise.resolve()).then(async () => {
+        try {
+            await send();
+        } catch ( err ) {
+            // It couldn't be shown, which doesn't hold up the next.
+            console.error('Failed to show a change to the details:', err);
+        }
+        if ( saves.get(uid) === turn ) saves.delete(uid);
+    });
+    saves.set(uid, turn);
+};
+
 /**
  * The details of a file or folder in the properties dialog: its values by
  * field, edited in place and saved as each one is left, new fields, and a
@@ -50,8 +70,6 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
     let details = { values: {}, embedded: [] };
     /** The last change to a field, by name, while nothing says it was made: it was refused, or got no answer. */
     const unsaved = new Map();
-    /** One save at a time, so an earlier one can't land last. */
-    let saving = Promise.resolve();
 
     /** The fields on screen by name, with how many changes to each the server hasn't answered. */
     const rows = new Map();
@@ -115,8 +133,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         try {
             return await puter.fs.setMetadata(request);
         } catch ( err ) {
-            // Once closed, the field may have been changed again elsewhere.
-            if ( isRefusal(err) || abort.signal.aborted ) throw err;
+            if ( isRefusal(err) ) throw err;
             // It may have been made. Once more does no harm, and what a read
             // finds can be older than this.
             return puter.fs.setMetadata(request);
@@ -126,7 +143,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
     const save = (row, change) => {
         const { name } = row.field;
         row.unanswered++;
-        const send = async () => {
+        saveInTurn(file.uid, async () => {
             let refusal = '';
             row.setBusy(true);
             try {
@@ -148,9 +165,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             saySaved(refusal ? null : row);
             // A failure says nothing about the other fields.
             for ( const other of refusal ? [row] : rows.values() ) showStored(other, other === row);
-        };
-        // One that couldn't be shown doesn't hold up the next.
-        saving = saving.then(send, send);
+        });
     };
 
     /** The row of a field, in place of the one it may have had. */

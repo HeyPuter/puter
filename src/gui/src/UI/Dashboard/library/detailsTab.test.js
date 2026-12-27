@@ -347,24 +347,26 @@ describe('details of a file or folder', () => {
             expect(errorOf('title')).toBe('library_error_access');
         });
 
-        it('doesn’t send it again once the dialog is closed, over what was entered since', async () => {
+        it('stores what was entered last, also after a dialog closed with changes on their way', async () => {
             await open();
             let lose;
-            const store = setMetadata.getMockImplementation();
-            setMetadata.mockImplementationOnce(async (change) => {
-                await store(change);
-                await new Promise((_resolve, reject) => {
-                    lose = () => reject(new Error('Failed to fetch'));
-                });
-            });
+            setMetadata.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+                lose = () => reject(new Error('Failed to fetch'));
+            }));
+            commit('description', 'At dusk');
             commit('title', 'A');
             await settle();
             tab.destroy();
-            await store({ uid: 'u1', changes: { title: 'B' } });
+            await open();
+            commit('title', 'B');
+            await settle();
             lose();
             await settle();
-            expect(details.values.title).toBe('B');
-            expect(onLateError).toHaveBeenCalledWith('library_field_title: Failed to fetch');
+            expect(setMetadata.mock.calls.map(([{ changes }]) => changes)).toEqual([
+                { description: 'At dusk' }, { description: 'At dusk' }, { title: 'A' }, { title: 'B' },
+            ]);
+            expect(details.values).toMatchObject({ title: 'B', description: 'At dusk' });
+            expect(control('title').value).toBe('B');
         });
 
         it('puts the old value back when that is entered again', async () => {
