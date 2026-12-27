@@ -97,7 +97,7 @@ Testing on `puter.com` and `api.puter.com` is authorized only when we can tell i
 
 **Use production to verify, not to explore.** `puter.com` and `api.puter.com` are for confirming a bug you have already found. Do not use them as a sandbox to probe, fuzz, or abuse. We treat that as abusive behaviour: the accounts and addresses involved may be blocked without notice, and findings from it are not eligible for a reward.
 
-Testing your own self-hosted Puter instance needs none of this, and is the best place for anything noisy or destructive.
+On your own self-hosted Puter instance you don't need to declare accounts or send the header, and it is the best place for anything noisy or destructive. To be paid for a finding from a self-hosted instance, you still need a declared `puter.com` account that has completed SMS and card verification.
 
 ## Proof of Reproduction
 
