@@ -757,6 +757,9 @@ describe('links that need no account', () => {
         }
         expect(limited).toBeGreaterThan(0);
         expect(await opens(quiet.token)).toBe(true);
+        // Whoever holds the old address can't use up the new one.
+        const renewed = await makeLink(owner, file.uuid, { rotate: true });
+        expect(await opens(renewed.token)).toBe(true);
     }, 60_000);
 
     // -- Making, changing and taking back -----------------------------

@@ -18,6 +18,7 @@
  */
 
 import type { Request } from 'express';
+import { createHash } from 'node:crypto';
 import type { RouteOptions, RouteRateLimit } from '../../core/http/types';
 import { parsePublicLinkToken } from '../../util/publicLinkToken.js';
 
@@ -53,11 +54,16 @@ export const SHARE_LIST_LIMIT: RouteRateLimit = {
 };
 
 /**
- * Per link, never per visitor: a whole office opens one from one address. The
- * uid half of the token only, so the key can't open anything.
+ * Per link, never per visitor: a whole office opens one from one address. By a
+ * hash of the whole token, so the key can't open anything, and a wrong or
+ * replaced token has no part in the count of the right one.
  */
-const linkKey = (req: Request): string =>
-    parsePublicLinkToken(req.params.token)?.shareUid ?? 'malformed';
+const linkKey = (req: Request): string => {
+    const { token } = req.params;
+    return parsePublicLinkToken(token)
+        ? createHash('sha256').update(String(token)).digest('base64url')
+        : 'malformed';
+};
 
 /** What a link shares, and what its folders hold. */
 export const PUBLIC_LINK_LIMIT: RouteRateLimit = {
