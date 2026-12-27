@@ -4322,6 +4322,79 @@ describe('ShareService', () => {
             expect(await canRead(recipient.actor, file.path)).toBe(true);
         });
 
+        const makeClosedApp = async (ownerUserId) =>
+            server.stores.app.create(
+                {
+                    name: `share-app-${uuidv4()}`,
+                    title: 'Closed app',
+                    index_url: `https://share-${uuidv4()}.test/`,
+                    metadata: JSON.stringify({ share_app_data: false }),
+                },
+                { ownerUserId },
+            );
+
+        /** The app's own folder, made the way its first launch makes it. */
+        const provisionAppData = (owner, app) =>
+            server.services.fs.mkdir(owner.user.id, {
+                path: `/${owner.user.username}/AppData/${app.uid}`,
+                createMissingParents: true,
+                provisionsAppData: true,
+            });
+
+        const appDataOf = (owner) =>
+            server.stores.fsEntry.getEntryByPath(
+                `/${owner.user.username}/AppData`,
+            );
+
+        it("loses an invite to its user's AppData once a closed app has data there", async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            await provisionAppData(owner, app);
+            const appData = await appDataOf(owner);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            const ownEmail = `own-${email}`;
+            await grantAppReach(owner, app, appData);
+            for (const [actor, address] of [
+                [asApp(owner, app), email],
+                [owner.actor, ownEmail],
+            ] as const) {
+                await share(actor, {
+                    uid: appData.uuid,
+                    recipient: { email: address },
+                    mode: 'read',
+                });
+            }
+
+            const closed = await makeClosedApp(owner.user.id);
+            const root = await provisionAppData(owner, closed);
+
+            const claim = async (address: string) => {
+                const claimer = await makeUser();
+                await server.stores.user.update(claimer.user.id, {
+                    email: address,
+                });
+                const claimed = await server.services.share.claimPendingShares(
+                    claimer.user.id,
+                    address,
+                );
+                return { claimer, claimed };
+            };
+
+            const byApp = await claim(email);
+            expect(byApp.claimed).toEqual([]);
+            expect(await canRead(byApp.claimer.actor, root.path)).toBe(false);
+            expect(
+                await server.stores.share.listPendingByEmail(email),
+            ).toEqual([]);
+
+            // The invite the user sent still stands.
+            const byUser = await claim(ownEmail);
+            expect(byUser.claimed).toHaveLength(1);
+            expect(await canRead(byUser.claimer.actor, root.path)).toBe(true);
+        });
+
         it("shares its user's AppData while every app there shares", async () => {
             const owner = await makeUser();
             const recipient = await makeUser();

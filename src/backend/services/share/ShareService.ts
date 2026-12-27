@@ -3200,7 +3200,8 @@ export class ShareService extends PuterService {
 
     /**
      * An invite an app sent holds only while that app, acting for the issuer,
-     * still reaches the item at the invite's mode. True for one no app sent.
+     * could still send it: it reaches the item at the invite's mode, and the
+     * item holds no other app's closed AppData. True for one no app sent.
      */
     async #issuingAppStillReaches(
         row: { data?: unknown; mode?: unknown },
@@ -3216,7 +3217,10 @@ export class ShareService extends PuterService {
             user: issuerActor.user,
             app: { uid: app.uid, id: app.id },
         });
-        return this.#hasOwnReach(appActor, entry, row.mode as AclMode);
+        return (
+            (await this.#hasOwnReach(appActor, entry, row.mode as AclMode)) &&
+            !(await carriesClosedAppData(this.stores, entry, app.uid))
+        );
     }
 
     /**
