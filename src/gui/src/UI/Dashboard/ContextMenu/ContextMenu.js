@@ -400,4 +400,7 @@ export default class ContextMenuModal {
     }
 }
 
+/** Closes the menu on screen, if there is one. */
+export const closeOpenMenu = () => openMenu?.close();
+
 export { isTouchPrimaryDevice };

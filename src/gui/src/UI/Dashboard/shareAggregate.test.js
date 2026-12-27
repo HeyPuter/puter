@@ -312,6 +312,19 @@ describe('link shares in the access list', () => {
 });
 
 describe('linkShareState', () => {
+    it('tells links that need no account apart', () => {
+        const open = (url, expiresAt = null) => ({ anyone: true, mode: 'read', requireAccount: false, url, expiresAt });
+        expect(linkShareState(['/me/a', '/me/b'], new Map([['/me/a', [open('u1')]], ['/me/b', [open('u2')]]])))
+            .toEqual({ access: 'public', mode: 'read', urls: ['u1', 'u2'], expiresAt: null, expiryMixed: false });
+        expect(linkShareState(['/me/a', '/me/b'], new Map([['/me/a', [open('u1', '2027-01-01')]], ['/me/b', [open('u2')]]])).expiryMixed).toBe(true);
+        expect(linkShareState(['/me/a', '/me/b'], new Map([['/me/a', [open('u1')]], ['/me/b', [{ anyone: true, mode: 'read', requireAccount: true }]]])))
+            .toEqual({ access: 'mixed', mode: null, mixedKinds: true });
+        expect(linkShareState(['/me/a', '/me/b'], new Map([['/me/a', [open('u1')]]])))
+            .toEqual({ access: 'mixed', mode: null, mixedKinds: false });
+        // One on the folder above is changed there.
+        expect(linkShareState(['/me/d/a'], new Map([['/me/d/a', [{ ...open('u1'), inheritedFrom: '/me/d' }]]])).access).toBe('restricted');
+    });
+
     it('is restricted when no item is open to the link', () => {
         expect(linkShareState(['/me/a'], new Map([['/me/a', [grant('ann', 'read')]]])))
             .toEqual({ access: 'restricted', mode: null });

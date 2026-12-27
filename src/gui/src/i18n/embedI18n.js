@@ -26,15 +26,18 @@ installI18n({ en });
  * Loads only the preferred language, so embeds don't ship every translation.
  * Unknown or unavailable languages keep English.
  * @param {string} locale
+ * @returns {Promise<string>} The language in use after it
  */
 export async function loadLocale (locale) {
-    if ( typeof locale !== 'string' || locale === 'en' || ! /^[a-z]+$/.test(locale) ) return;
+    if ( typeof locale !== 'string' || locale === 'en' || ! /^[a-z]+$/.test(locale) ) return 'en';
     try {
         const { default: language } = await import(
             /* webpackExclude: /translations\.js$/ */ `./translations/${locale}.js`
         );
         installI18n({ en, [locale]: language });
+        return locale;
     } catch {
         // English is already installed.
+        return 'en';
     }
 }

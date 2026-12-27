@@ -1,0 +1,116 @@
+/*
+ * Copyright (C) 2024-present Puter Technologies Inc.
+ *
+ * This file is part of Puter.
+ *
+ * Puter is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { countMatches, keepsVersions, libraryEnabled, setDetailsOnMany } from './libraryClient.js';
+
+beforeEach(() => {
+    vi.stubGlobal('window', { gui_params: {} });
+    vi.stubGlobal('puter', { fs: { search: vi.fn(), setMetadata: vi.fn() } });
+});
+
+describe('the switches', () => {
+    it('are off until the server says otherwise', () => {
+        expect(libraryEnabled('metadata')).toBe(false);
+        window.gui_params = { file_library: { metadata: false, versions: true } };
+        expect([libraryEnabled('metadata'), libraryEnabled('versions'), libraryEnabled('publicLinks')]).toEqual([false, true, false]);
+    });
+});
+
+describe('counting', () => {
+    it('goes out two at a time, without the ones nobody waits for any more', async () => {
+        const answers = [];
+        puter.fs.searchCounts = vi.fn(() => new Promise((resolve, reject) => answers.push({ resolve, reject })));
+        const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+        let wanted = true;
+        const first = countMatches({ query: 'a' });
+        const second = countMatches({ query: 'b' });
+        const dropped = countMatches({ query: 'c' }, { isWanted: () => wanted });
+        const last = countMatches({ query: 'd' });
+        const asked = () => puter.fs.searchCounts.mock.calls.map(([{ query }]) => query);
+        await settle();
+        expect(asked()).toEqual(['a', 'b']);
+        wanted = false;
+        answers[0].reject({ message: 'timeout' });
+        await expect(first).rejects.toEqual({ message: 'timeout' });
+        expect(await dropped).toBeNull();
+        await settle();
+        expect(asked()).toEqual(['a', 'b', 'd']);
+        answers[1].resolve({ fields: [] });
+        answers[2].resolve({ total: 4, fields: [] });
+        expect(await second).toEqual({ fields: [] });
+        expect(await last).toEqual({ total: 4, fields: [] });
+        countMatches({ query: 'e' });
+        countMatches({ query: 'f' });
+        countMatches({ query: 'g' });
+        await settle();
+        expect(asked().slice(3)).toEqual(['e', 'f']);
+    });
+});
+
+describe('changing many files', () => {
+    const files = count => Array.from({ length: count }, (_, i) => ({ uid: `u${i}`, path: `/a/${i}` }));
+
+    it('goes out 500 at a time, and tells what was refused from what got no answer', async () => {
+        puter.fs.setMetadata
+            .mockImplementationOnce(async ({ uids }) => uids.map((uid, i) => (i === 0
+                ? { uid, error: { code: 'forbidden', message: 'No access' } }
+                : { path: '/elsewhere', uid, values: {} })))
+            .mockRejectedValueOnce({ code: 'request_timeout', message: 'timeout' })
+            .mockRejectedValueOnce({ code: 'too_many_requests', message: 'Slow down' });
+        const progress = [];
+        const result = await setDetailsOnMany(files(1003), { title: 'x' }, { onProgress: done => progress.push(done) });
+        expect(puter.fs.setMetadata.mock.calls.map(([{ uids }]) => uids.length)).toEqual([500, 500, 3]);
+        expect(result.done).toBe(499);
+        expect(result.failed).toEqual([
+            { uid: 'u0', error: { code: 'forbidden', message: 'No access' } },
+            ...['u1000', 'u1001', 'u1002'].map(uid => ({ uid, error: { code: 'too_many_requests', message: 'Slow down' } })),
+        ]);
+        expect(result.unknown).toEqual(files(1000).slice(500).map(({ uid }) => uid));
+        // By uid: another file may be at the path by now.
+        expect(puter.fs.setMetadata.mock.calls[2][0]).toEqual({ uids: ['u1000', 'u1001', 'u1002'], changes: { title: 'x' } });
+        expect(progress).toEqual([500, 1000, 1003]);
+    });
+});
+
+describe('whether a file’s versions are kept', () => {
+    it('is asked once per file, and again after a failure', async () => {
+        puter.fs.listVersions = vi.fn()
+            .mockResolvedValueOnce({ items: [] })
+            .mockRejectedValueOnce({ message: 'offline' })
+            .mockRejectedValueOnce({ code: 'versions_unavailable' });
+        expect(await keepsVersions('kept')).toBe(true);
+        expect(await keepsVersions('kept')).toBe(true);
+        await expect(keepsVersions('lost')).rejects.toEqual({ message: 'offline' });
+        expect(await keepsVersions('lost')).toBe(false);
+        // Someone else's, who doesn't have versions.
+        puter.fs.listVersions.mockRejectedValueOnce({ code: 'not_enabled' });
+        expect(await keepsVersions('theirs')).toBe(false);
+        expect(puter.fs.listVersions.mock.calls).toEqual([[{ uid: 'kept', limit: 1 }], [{ uid: 'lost', limit: 1 }], [{ uid: 'lost', limit: 1 }], [{ uid: 'theirs', limit: 1 }]]);
+    });
+
+    it('is remembered for the last files asked about', async () => {
+        puter.fs.listVersions = vi.fn(async () => ({ items: [] }));
+        for ( let i = 0; i <= 500; i++ ) await keepsVersions(`many-${i}`);
+        await keepsVersions('many-500');
+        expect(puter.fs.listVersions).toHaveBeenCalledTimes(501);
+        await keepsVersions('many-0');
+        expect(puter.fs.listVersions).toHaveBeenCalledTimes(502);
+    });
+});
