@@ -746,27 +746,32 @@ export class FileSearchQueryStore extends PuterStore {
             const sizes = await Promise.all(
                 left.map(async ({ field }) => {
                     const files = joinSql(
-                        plans.map((plan, i) => {
+                        plans.map((plan) => {
                             const rows = this.#termRows(plan, conditions, {
                                 text: 't.field = ?',
                                 params: [field],
                             });
                             return {
-                                text: `SELECT * FROM (SELECT DISTINCT t.fsentry_id AS id ${rows.text} ${limit}) f${i}`,
+                                text: `SELECT COUNT(*) AS n FROM (SELECT DISTINCT t.fsentry_id AS id ${rows.text} ${limit}) f`,
                                 params: rows.params,
                             };
                         }),
                         ' UNION ALL ',
                     );
-                    const [row] = await read({
-                        text: `SELECT COUNT(*) AS n FROM (${files.text}) u`,
-                        params: files.params,
-                    });
-                    return Number(row?.n);
+                    const counts = (await read(files)).map(({ n }) =>
+                        Number(n),
+                    );
+                    return {
+                        n: counts.reduce((sum, n) => sum + n, 0),
+                        // There can be more than were counted.
+                        isCut: limit !== '' && counts.includes(spellingFiles),
+                    };
                 }),
             );
-            const most = Math.max(...sizes);
-            left = left.filter((_, i) => sizes[i] === most);
+            const most = Math.max(...sizes.map(({ n }) => n));
+            left = left.filter(
+                (_, i) => sizes[i]!.isCut || sizes[i]!.n === most,
+            );
         }
         return left[0]!;
     }

@@ -690,12 +690,12 @@ export const describeFileSearchQueries = (
                     await store().fieldsStartingWith(scopes, conditions, start)
                 ).map(({ field }) => field);
             const withFiles = async (
-                values: Array<[string, File['values']]>,
+                values: Array<[string, File['values'], owner?: number]>,
                 run: () => Promise<void>,
             ) => {
                 const added: File[] = [];
-                for (const [folder, value] of values) {
-                    const { id, home } = owners[0]!;
+                for (const [folder, value, owner = 0] of values) {
+                    const { id, home } = owners[owner]!;
                     added.push(
                         await add(id, home + folder, 'lynx', { values: value }),
                     );
@@ -742,6 +742,29 @@ export const describeFileSearchQueries = (
                                 scopeOf(1, ['']),
                             ]),
                         ).toEqual([]);
+                    },
+                );
+            });
+
+            it('goes by the files of all owners for the most common', async () => {
+                const spelled = (name: string, files: number, owner = 0) =>
+                    Array.from(
+                        { length: files },
+                        (): [string, File['values'], number] => [
+                            '',
+                            { [name]: ['x'] },
+                            owner,
+                        ],
+                    );
+                await withFiles(
+                    [
+                        ...spelled('plotNo', 5),
+                        ...spelled('plot_no', 2),
+                        ...spelled('plot_no', 2, 1),
+                    ],
+                    async () => {
+                        limits.spellingFiles = 3;
+                        expect(await fieldsWith('plot')).toEqual(['plotNo']);
                     },
                 );
             });
