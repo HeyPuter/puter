@@ -344,6 +344,32 @@ describe('PuterHomepageService — gui() parameters', () => {
         expect(guiParamsOf(await render(makeService())).teams_ui).toBe(false);
     });
 
+    it('mirrors the file library switches', async () => {
+        const service = makeService({ fileLibrary: { versions: true } });
+        expect(guiParamsOf(await render(service)).file_library).toEqual({
+            metadata: false,
+            versions: true,
+            publicLinks: false,
+        });
+    });
+
+    it('has the file library on only for the accounts listed', async () => {
+        const service = makeService({
+            fileLibrary: { metadata: true, versions: true, userIds: [7] },
+        });
+        const libraryOf = async (actor?: { user: { id: number } }) =>
+            guiParamsOf(await render(service, makeReq(), undefined, actor))
+                .file_library;
+        const off = { metadata: false, versions: false, publicLinks: false };
+        expect(await libraryOf({ user: { id: 7 } })).toEqual({
+            metadata: true,
+            versions: true,
+            publicLinks: false,
+        });
+        expect(await libraryOf({ user: { id: 8 } })).toEqual(off);
+        expect(await libraryOf()).toEqual(off);
+    });
+
     it('shows the teams UI per user on the domain allowlist, switch off', async () => {
         const teamsAvailableTo = vi.fn(async () => true);
         const service = makeService(

@@ -25,9 +25,11 @@ import { bodyRecord } from '../../core/http/requestBody.js';
 import { isQueryKeyRepeated } from '../../core/http/requestQuery.js';
 import type {
     ResolvedShare,
+    ShareInput,
     ShareRecipient,
     ShareTarget,
 } from '../../services/share/ShareService.js';
+import { assertNoLinkOptions } from '../../services/share/noAccountLink.js';
 import { expandTildePath } from '../../services/fs/resolveNode.js';
 import { toClientShare } from './clientShare.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
@@ -102,6 +104,19 @@ export class ShareController extends PuterController {
         const recipients = this.#recipients(body);
         const items = this.#items(body, actor);
         const mode = typeof body.mode === 'string' ? body.mode : 'read';
+        // An item has one link, so the second would undo the first.
+        const links = recipients.filter((recipient) => recipient.anyone);
+        if (new Set(links.map((r) => r.requireAccount !== false)).size > 1) {
+            throw new HttpError(
+                400,
+                'an item has one link: ask for it with or without an account, not both',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
+        const needsNoAccount = ({ anyone, requireAccount }: ShareRecipient) =>
+            Boolean(anyone) && requireAccount === false;
+        if (!recipients.some(needsNoAccount)) assertNoLinkOptions(body);
 
         // Every (recipient, item) pair is a distinct (holder, entry) key, so
         // they can run together. Two writes to the *same* pair could not —
@@ -121,6 +136,14 @@ export class ShareController extends PuterController {
                     ...item,
                     recipient,
                     mode: mode as never,
+                    // Checked by the service.
+                    ...(needsNoAccount(recipient)
+                        ? {
+                              expiresAt:
+                                  body.expiresAt as ShareInput['expiresAt'],
+                              rotate: body.rotate as ShareInput['rotate'],
+                          }
+                        : {}),
                 });
                 return share;
             },
@@ -539,6 +562,7 @@ export class ShareController extends PuterController {
                 pair.recipient.username ?? null,
                 pair.recipient.team ?? null,
                 pair.recipient.teamHandle ?? null,
+                pair.recipient.requireAccount ?? null,
                 pair.item.uid ?? null,
                 pair.item.path ?? null,
             ]);
@@ -643,7 +667,15 @@ export class ShareController extends PuterController {
                 // Object form only, and the literal `true`: nothing typed into
                 // a people field can become "everyone".
                 if (rec.anyone === true) {
-                    out.push({ anyone: true });
+                    out.push({
+                        anyone: true,
+                        // Checked by the service.
+                        ...(rec.requireAccount === undefined
+                            ? {}
+                            : {
+                                  requireAccount: rec.requireAccount as boolean,
+                              }),
+                    });
                     continue;
                 }
                 const email =

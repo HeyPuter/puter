@@ -17,7 +17,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { RouteRateLimit } from '../../core/http/types';
+import type { Request } from 'express';
+import type { RouteOptions, RouteRateLimit } from '../../core/http/types';
+import { parsePublicLinkToken } from '../../util/publicLinkToken.js';
 
 // Shared like `fs/limits.ts` is shared: the scope only ties counters
 // together if every caller passes the same spec.
@@ -48,4 +50,32 @@ export const SHARE_LIST_LIMIT: RouteRateLimit = {
     limit: 600,
     window: 60_000,
     key: 'user',
+};
+
+/**
+ * Per link, never per visitor: a whole office opens one from one address. The
+ * uid half of the token only, so the key can't open anything.
+ */
+const linkKey = (req: Request): string =>
+    parsePublicLinkToken(req.params.token)?.shareUid ?? 'malformed';
+
+/** What a link shares, and what its folders hold. */
+export const PUBLIC_LINK_LIMIT: RouteRateLimit = {
+    scope: 'share:public',
+    limit: 3_000,
+    window: 60_000,
+    key: linkKey,
+};
+
+/** Previews and files. */
+export const PUBLIC_LINK_CONTENT_LIMIT: RouteRateLimit = {
+    scope: 'share:public-content',
+    limit: 6_000,
+    window: 60_000,
+    key: linkKey,
+};
+export const PUBLIC_LINK_CONTENT_CONCURRENT: RouteOptions['concurrent'] = {
+    scope: 'share:public-content',
+    limit: 200,
+    key: linkKey,
 };

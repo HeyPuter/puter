@@ -33,8 +33,10 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
+import { fileLibraryFor } from '../../util/fileLibrary.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { isTrashedPath } from '../../util/hostedAppBacking.js';
+import { newLinkNonce } from '../../util/publicLinkToken.js';
 import {
     abuseKey,
     cleanEmail,
@@ -77,6 +79,14 @@ import { SubscriptionCache } from '../events/subscriptionCache.js';
 import { KV_SHARE_ACCESS_LEVELS, kvShareRoot } from '../kvShare/kvShares.js';
 import { PuterService } from '../types';
 import {
+    isNoAccountLink,
+    linkExpired,
+    noAccountFields,
+    parseNoAccountRequest,
+    requiresAccount,
+    type NoAccountRequest,
+} from './noAccountLink.js';
+import {
     BLOCK_ALL_SHARES_KEY,
     blocksAllShares,
     recipientNotAcceptingShares,
@@ -97,6 +107,11 @@ export interface ShareRecipient {
     teamHandle?: string;
     /** Anyone with the link: every signed-in account that can name the item. */
     anyone?: boolean;
+    /**
+     * With `anyone`: false for a link that opens the item without an account,
+     * and gives signed-in accounts nothing beyond it.
+     */
+    requireAccount?: boolean;
 }
 
 type ResolvedRecipient =
@@ -131,12 +146,23 @@ interface OutboundShareRow extends Omit<ShareIndexRow, 'holder_user_id'> {
     holder_group_id?: number | null;
     /** 1 on a link share, which has no holder of any kind; NULL otherwise. */
     anyone?: number | null;
+    /** Set on a link that needs no account; see `noAccountLink.ts`. */
+    link_nonce?: string | null;
+    /** Epoch ms, only ever beside a nonce. */
+    expires_at?: number | null;
     recipient_email?: string;
 }
 
 export interface ShareInput extends ShareTarget {
     recipient: ShareRecipient;
     mode: AclMode;
+    /**
+     * For a link that needs no account: when it stops working, as an ISO date
+     * or epoch ms. Null for never; left out, an existing link keeps its own.
+     */
+    expiresAt?: string | number | null;
+    /** For the same link: hand out a new address and end the old one. */
+    rotate?: boolean;
 }
 
 /** What still backs one (holder, entry) pair; see `#grantEvidence`. */
@@ -234,6 +260,12 @@ export interface ResolvedShare {
      * item reaches it — while the owner's plan covers link sharing.
      */
     anyone?: true;
+    /** Set beside `anyone` on a link that needs no account, and only there. */
+    requireAccount?: false;
+    /** ISO date, or null for never. Set with `requireAccount`. */
+    expiresAt?: string | null;
+    /** The link's address. Set with `requireAccount`, for the owner alone. */
+    url?: string;
 }
 
 const SHAREABLE_MODES: ReadonlySet<string> = new Set([
@@ -1053,6 +1085,7 @@ export class ShareService extends PuterService {
     async share(actor: Actor, input: ShareInput): Promise<ResolvedShare> {
         const issuerId = this.#requireUserId(actor);
         const mode = this.#requireMode(input.mode);
+        const noAccount = parseNoAccountRequest(this.config, issuerId, input);
 
         // Authorization before recipient resolution: a caller who cannot
         // manage the entry must learn nothing from this endpoint — including
@@ -1073,7 +1106,13 @@ export class ShareService extends PuterService {
         await assertTeamSharing(actor, audienceOf(resolved), this.stores);
 
         if (resolved.kind === 'anyone') {
-            return this.#shareWithAnyone(actor, issuerId, entry, mode);
+            return this.#shareWithAnyone(
+                actor,
+                issuerId,
+                entry,
+                mode,
+                noAccount,
+            );
         }
         if (resolved.kind === 'pending') {
             return this.#invite(actor, issuerId, entry, resolved.email, mode);
@@ -1124,7 +1163,10 @@ export class ShareService extends PuterService {
         // this recipient already had reach here.
         const hadAccess =
             !!indexed || (await this.#hasGrantFrom(entry, holder.id, issuerId));
-        if (hadAccess && this.#appRemode(actor, indexed, mode) === 'unchanged') {
+        if (
+            hadAccess &&
+            this.#appRemode(actor, indexed, mode) === 'unchanged'
+        ) {
             return {
                 ...this.#resolve(indexed!, entry, actor, holder),
                 holderId: holder.id,
@@ -1471,15 +1513,27 @@ export class ShareService extends PuterService {
     ): Promise<{ revoked: number }> {
         const issuerId = this.#requireUserId(actor);
         const actingApp = this.#actingAppUid(actor);
+        const requireAccount = requiresAccount(input.recipient);
         const [entry, resolved] = await Promise.all([
             this.#resolveEntry(input, actor),
             this.#resolveRecipient(input.recipient),
         ]);
 
         if (resolved.kind === 'anyone') {
-            await this.#assertCanManage(actor, entry);
+            // Either kind goes unless one was named; read beside the check so
+            // the event can say which it was.
+            const [link] = await Promise.all([
+                requireAccount === undefined &&
+                this.#hasPublicLinks(entry.userId)
+                    ? this.stores.share.getAnyone(entry.id)
+                    : null,
+                this.#assertCanManage(actor, entry),
+            ]);
             this.#assertOwnsLinkShare(actor, entry, issuerId);
-            return this.#withdrawLink(entry, issuerId);
+            return this.#withdrawLink(entry, issuerId, {
+                requireAccount,
+                noAccount: requireAccount === false || isNoAccountLink(link),
+            });
         }
         // Nothing was granted, so there is only the invitation to take back.
         if (resolved.kind === 'pending') {
@@ -1585,17 +1639,31 @@ export class ShareService extends PuterService {
     async #withdrawLink(
         entry: FSEntry,
         userId: number,
-        mode: string | null = null,
+        {
+            mode = null,
+            requireAccount,
+            noAccount,
+        }: {
+            mode?: string | null;
+            /** Take back only a link of this kind. */
+            requireAccount?: boolean;
+            /** The kind to announce. */
+            noAccount: boolean;
+        },
     ): Promise<{ revoked: number }> {
         const removed = await this.stores.share.deleteAnyone(
             entry.id,
             entry.uuid,
+            { requireAccount },
         );
         if (!removed) return { revoked: 0 };
         this.#announceWithdrawn({
             entry,
             actorUserId: userId,
-            recipient: { kind: 'anyone' },
+            recipient: {
+                kind: 'anyone',
+                ...(noAccount ? { requireAccount: false as const } : {}),
+            },
             mode,
         });
         return { revoked: 1 };
@@ -2385,6 +2453,7 @@ export class ShareService extends PuterService {
             items.push(
                 this.#resolvedShareRow(row, entry, users, {
                     entryMeta: true,
+                    linkUrl: this.#maySeeLinkUrl(actor, entry),
                     ...(team
                         ? {
                               holderTeam: {
@@ -2509,7 +2578,10 @@ export class ShareService extends PuterService {
         if (row.anyone) {
             await this.#assertCanManage(actor, entry);
             this.#assertOwnsLinkShare(actor, entry, userId);
-            return this.#withdrawLink(entry, userId, row.mode as string);
+            return this.#withdrawLink(entry, userId, {
+                mode: row.mode as string,
+                noAccount: isNoAccountLink(row),
+            });
         }
 
         // Not an invite: deleting the row alone leaves every member's access.
@@ -2726,7 +2798,7 @@ export class ShareService extends PuterService {
         const [reaching, groupList, anyoneList] = await Promise.all([
             this.stores.share.listReaching([...viaById.keys()]),
             this.stores.share.listGroupOnFsentries(nodeOrder),
-            this.stores.share.listAnyoneOnFsentries(nodeOrder),
+            this.stores.share.listAnyoneOnFsentries(nodeOrder, entry.userId),
         ]);
 
         const inherited: Array<{ row: ShareIndexRow; via: string }> =
@@ -2846,6 +2918,10 @@ export class ShareService extends PuterService {
         const anyone: ResolvedShare[] = anyoneRows.map((row) =>
             this.#resolvedShareRow(row, entry, users, {
                 path: maskedPath,
+                linkUrl: this.#maySeeLinkUrl(
+                    actor,
+                    nodeById.get(Number(row.fsentry_id)),
+                ),
                 via:
                     Number(row.fsentry_id) === entry.id
                         ? null
@@ -2872,6 +2948,7 @@ export class ShareService extends PuterService {
 
         const shared = await this.stores.share.getSharedFsentryIds(
             own.map((entry) => entry.id),
+            userId,
         );
         // A link share nobody can use must not badge the item as shared, so
         // the plan is asked only when some item's only share is a link.
@@ -3287,12 +3364,16 @@ export class ShareService extends PuterService {
      * lapsed plan silences an existing link, and a free account never gets to
      * mint one. Owner-only, since it opens the node to every account, a say a
      * `manage` delegate — or an app acting for the owner — was never given.
+     *
+     * With `noAccount` the same row holds a link opened by its token instead,
+     * through `PublicLinkService`. A node has one or the other, never both.
      */
     async #shareWithAnyone(
         actor: Actor,
         issuerId: number,
         entry: FSEntry,
         mode: AclMode,
+        noAccount: NoAccountRequest | null = null,
     ): Promise<ResolvedShare> {
         if (!ANYONE_MODES.has(mode)) {
             throw new HttpError(
@@ -3302,6 +3383,15 @@ export class ShareService extends PuterService {
             );
         }
         this.#assertOwnsLinkShare(actor, entry, issuerId);
+        // Such a link would never open: shortcuts aren't followed.
+        if (
+            noAccount &&
+            (entry.isShortcut || entry.isSymlink || isTrashedPath(entry.path))
+        ) {
+            throw new HttpError(400, 'This item cannot be shared by link', {
+                legacyCode: 'cannot_share_item',
+            });
+        }
         await assertActorHasSubscription(
             this.services.metering,
             actor,
@@ -3310,8 +3400,20 @@ export class ShareService extends PuterService {
             { events: this.clients.event, surface: 'share.anyone' },
         );
 
-        // Moving an existing link to another mode is not new reach.
-        const existing = await this.stores.share.getAnyone(entry.id);
+        const prior = await this.stores.share.getAnyone(entry.id, {
+            // Which kind stands decides whether an address handed out has to
+            // die, so a lagging replica can't be asked.
+            primary: this.#hasPublicLinks(entry.userId),
+        });
+        // Moving an existing link to another mode is not new reach. One of the
+        // other kind reaches other people, and an expired one reaches nobody.
+        const existing =
+            prior &&
+            isNoAccountLink(prior) === Boolean(noAccount) &&
+            !linkExpired(prior)
+                ? prior
+                : null;
+        const nonce = newLinkNonce();
         const releaseQuota = existing
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
@@ -3321,29 +3423,70 @@ export class ShareService extends PuterService {
                 fsentryId: entry.id,
                 mode,
                 issuerAppUid: this.#actingAppUid(actor),
+                noAccount: noAccount && {
+                    nonce,
+                    // Left out, the expiry it has by then stays.
+                    expiresAt: noAccount.expiresAt,
+                    replace: noAccount.rotate,
+                },
+                prior,
             });
             // It changed owner since `entry` was read.
             if (!row) throw notOwnersLink();
             this.#ownerShared(entry.userId);
-            this.#announceGranted(
-                {
-                    entry,
-                    issuerUserId: issuerId,
-                    recipient: { kind: 'anyone' },
-                    mode,
-                    isNew: !existing,
-                },
-                existing?.mode,
-            );
+            // Another session's nonce means that session made this link.
+            const isNew = !existing && (!noAccount || row.link_nonce === nonce);
+            const granted = {
+                entry,
+                issuerUserId: issuerId,
+                recipient: { kind: 'anyone' as const },
+                mode,
+                isNew,
+            };
+            if (noAccount) {
+                const expiresAt = row.expires_at ?? null;
+                const rotated = Boolean(existing && noAccount.rotate);
+                const changed =
+                    rotated || expiresAt !== (existing?.expires_at ?? null);
+                this.#announceGranted(
+                    {
+                        ...granted,
+                        recipient: { kind: 'anyone', requireAccount: false },
+                        expiresAt,
+                        ...(rotated ? { rotated: true as const } : {}),
+                    },
+                    changed ? null : existing?.mode,
+                );
+            } else {
+                this.#announceGranted(granted, existing?.mode);
+            }
             return {
                 ...this.#resolve(row, entry, actor, { username: null }),
                 anyone: true,
-                isNew: !existing,
+                ...noAccountFields(
+                    this.config,
+                    row,
+                    this.#maySeeLinkUrl(actor, entry),
+                ),
+                isNew,
             };
         } catch (err) {
             await releaseQuota?.();
             throw err;
         }
+    }
+
+    #hasPublicLinks(ownerId: number): boolean {
+        return fileLibraryFor(this.config, ownerId).publicLinks;
+    }
+
+    /**
+     * Whoever holds the address of a link that needs no account can open it, so
+     * only the owner is shown it: not a `manage` delegate, nor an app or a
+     * scoped token of the owner's.
+     */
+    #maySeeLinkUrl(actor: Actor, entry: FSEntry | undefined): boolean {
+        return isAccountContext(actor) && entry?.userId === actor.user.id;
     }
 
     /**
@@ -3709,6 +3852,8 @@ export class ShareService extends PuterService {
                 name: string | null;
                 handle: string | null;
             };
+            /** Includes a no-account link's address; see `#maySeeLinkUrl`. */
+            linkUrl?: boolean;
             via?: string | null;
             path?: string;
         } = {},
@@ -3720,7 +3865,16 @@ export class ShareService extends PuterService {
             uid: String(row.uid),
             mode: String(row.mode),
             path: opts.path ?? maskEntryPath(entry),
-            ...(anyone ? { anyone: true as const } : {}),
+            ...(anyone
+                ? {
+                      anyone: true as const,
+                      ...noAccountFields(
+                          this.config,
+                          row,
+                          opts.linkUrl === true,
+                      ),
+                  }
+                : {}),
             ...(opts.entryMeta
                 ? {
                       name: entry.name,
@@ -3904,9 +4058,13 @@ export class ShareService extends PuterService {
             return 'write';
         }
         if (row?.mode === mode) return 'unchanged';
-        throw new HttpError(403, "An app can't change a share it didn't create", {
-            legacyCode: 'forbidden',
-        });
+        throw new HttpError(
+            403,
+            "An app can't change a share it didn't create",
+            {
+                legacyCode: 'forbidden',
+            },
+        );
     }
 
     /** A plain user actor, for asking the permission layer about someone else. */
@@ -4133,8 +4291,8 @@ export class ShareService extends PuterService {
 
     /**
      * Whether the acting credential itself reaches `entry` at `mode`. For an
-     * app that is its AppData and what it was granted: a Public folder opens
-     * an item to everyone, and a share resting on that would outlive it.
+     * app that is its AppData and what it was granted: a Public folder opens an
+     * item to everyone, and a share resting on that would outlive it.
      */
     async #hasOwnReach(
         actor: Actor,
