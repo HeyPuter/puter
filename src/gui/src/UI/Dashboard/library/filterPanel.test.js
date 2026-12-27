@@ -284,6 +284,22 @@ describe('filter panel', () => {
             expect(button('collection', 'library_type_value')).toBeUndefined();
         });
 
+        it('takes back what was typed on Escape, before that closes the filters', () => {
+            panel.land([field('creator', 'text', ...many(50))]);
+            button('creator', 'library_type_value').click();
+            const closes = vi.fn();
+            panel.root.addEventListener('keydown', closes);
+            const press = () => typeBox('creator').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            typeBox('creator').value = 'zo';
+            press();
+            typeBox('creator').dispatchEvent(new Event('change'));
+            expect(typeBox('creator').value).toBe('');
+            expect(onChange).not.toHaveBeenCalled();
+            expect(closes).not.toHaveBeenCalled();
+            press();
+            expect(closes).toHaveBeenCalledTimes(1);
+        });
+
         it('says so when nothing could be, with a way to try again', () => {
             panel.setLoading();
             panel.setUncounted(['kind', 'tags'], true);
