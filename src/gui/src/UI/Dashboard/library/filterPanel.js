@@ -18,6 +18,7 @@
  */
 
 import { el, onSettled, t, uniqueId } from './dom.js';
+import { suggestIn, wasPicked } from './fieldControls.js';
 import { formatValue, isStandard, MAX_TEXT_LENGTH, STANDARD_FIELDS } from './fields.js';
 import { filterLabel, kindLabel, KINDS, setRangeEnd, toggleValue } from './searchQuery.js';
 
@@ -43,8 +44,10 @@ const keyOf = (value) => String(value).normalize('NFKD').replace(/\p{M}/gu, '').
  * @param {Object} opts
  * @param {(filters: Object) => void} opts.onChange
  * @param {() => void} opts.onRetry - After counting failed
+ * @param {(key: string, typed: string, isWanted: () => boolean) => Promise<string[]>} opts.suggest - Values of a field that
+ *   start with what was typed, among the files searched
  */
-export const createFilterPanel = ({ onChange, onRetry }) => {
+export const createFilterPanel = ({ onChange, onRetry, suggest }) => {
     let filters = {};
     /** The search the lists are of, and the one being counted. */
     let searched = null;
@@ -76,9 +79,15 @@ export const createFilterPanel = ({ onChange, onRetry }) => {
         let filled = false;
         let uncounted = false;
         let typing = false;
+        let suggested = [];
 
         const options = el('div', { class: 'library-filter-options' });
         const box = el('input', { type: 'text', class: 'library-input', autocomplete: 'off', maxlength: MAX_TEXT_LENGTH, placeholder: t('library_type_value'), 'aria-label': t('library_type_value_for', { field: label }) });
+        const suggestions = suggestIn(box, async (typed, isWanted) => {
+            // The most common are listed above.
+            suggested = typed ? await suggest(key, typed, isWanted) : [];
+            return suggested;
+        });
         const more = el('button', { type: 'button', class: 'library-link-btn', on: { click: () => {
             slots = slots < rows.length ? rows.length : SHORT_LIST;
             render();
@@ -90,16 +99,19 @@ export const createFilterPanel = ({ onChange, onRetry }) => {
         } } });
         // Always there, so that neither button moves what is below.
         const foot = el('div', { class: 'library-filter-foot' }, [more, other]);
-        const node = el('fieldset', { class: 'library-filter-group', 'data-filter': key }, [el('legend', { text: label }), options, box, foot]);
+        const node = el('fieldset', { class: 'library-filter-group', 'data-filter': key }, [el('legend', { text: label }), options, box, suggestions, foot]);
 
         const addTyped = () => {
             const typed = box.value.trim();
             box.value = '';
             if ( ! typed ) return;
-            const value = rows.find(row => keyOf(row.value) === keyOf(typed))?.value ?? typed;
+            const value = [...rows.map(row => row.value), ...suggested].find(one => keyOf(one) === keyOf(typed)) ?? typed;
             if ( ! (filters[key]?.values ?? []).includes(value) ) change(toggleValue(filters, key, value));
         };
         box.addEventListener('change', addTyped);
+        box.addEventListener('input', (e) => {
+            if ( wasPicked(e, suggestions) ) addTyped();
+        });
         box.addEventListener('keydown', (e) => {
             if ( e.isComposing || e.keyCode === 229 ) return;
             if ( e.key === 'Escape' && box.value !== '' ) {

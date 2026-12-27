@@ -25,6 +25,8 @@ import { isRefusal } from './errors.js';
 export const MAX_ITEMS_PER_CHANGE = 500;
 /** Fields one request counts the values of. */
 export const MAX_COUNTED_FIELDS = 10;
+/** The longest start of a name or value one request looks for. */
+export const MAX_PREFIX_LENGTH = 100;
 /** Counts one account gets at a time; the next are refused. */
 const COUNTS_AT_ONCE = 2;
 

@@ -17,7 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { parent_path_for } from '../../../helpers/sharePaths.js';
 import { dialogButton, el, setInert, t, uniqueId } from './dom.js';
 import { errorText, isRefusal } from './errors.js';
 import { createFieldControl, createTagInput } from './fieldControls.js';
@@ -42,7 +41,7 @@ import { changeInTurn, loadPreview, MAX_TURN_MS } from './libraryClient.js';
 export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError }) => {
     const abort = new AbortController();
     const isPicture = ! file.isDir && !! file.type?.startsWith('image/');
-    const suggestions = createFieldSuggestions({ folder: parent_path_for(file.path) });
+    const suggestions = createFieldSuggestions();
     let previewUrl = null;
     let shown = false;
     let writable = false;
@@ -208,7 +207,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
                 ? el('span', { class: 'library-tag-list' }, value.map(tag => el('span', { class: 'library-tag' }, [el('span', { class: 'library-tag-text', text: tag })])))
                 : el('span', { class: 'library-field-text', text: formatValue(value, field.type) });
         } else {
-            const suggest = () => suggestions.values(field.name);
+            const suggest = typed => suggestions.values(field.name, typed);
             const sayWhy = (problem) => {
                 row.problem = problem;
                 showError();
@@ -253,7 +252,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             const add = async () => {
                 if ( draft.isNew() ) {
                     turnOff(true);
-                    await suggestions.waitForNames();
+                    await draft.waitForName();
                     turnOff(false);
                     if ( abort.signal.aborted || ! adder.contains(form) ) return;
                 }

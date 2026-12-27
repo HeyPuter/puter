@@ -294,6 +294,29 @@ describe('search in the Files tab', () => {
             expect(document.querySelector('[data-filter="tags"] input[data-value="sea"]').checked).toBe(true);
         });
 
+        it('suggests values for a filter from the search on screen', async () => {
+            searchCounts.mockImplementation(async ({ fields, valuePrefix }) => {
+                if ( valuePrefix ) return { fields: [{ name: fields[0], type: 'list', values: [{ value: 'Sea', count: 2 }] }] };
+                return { fields: [] };
+            });
+            await type('jpg');
+            await openFilters();
+            const typed = document.querySelector('[data-filter="tags"] .library-input');
+            const enter = async (value) => {
+                typed.value = value;
+                typed.dispatchEvent(new InputEvent('input', { inputType: 'insertText' }));
+                await vi.advanceTimersByTimeAsync(150);
+                await settle();
+            };
+            await enter('se');
+            expect(counted().at(-1)).toEqual({ query: 'jpg', path: FOLDER, fields: ['tags'], valuePrefix: 'se' });
+            const offered = () => [...document.getElementById(typed.getAttribute('list')).children].map(option => option.value);
+            expect(offered()).toEqual(['Sea']);
+            searchCounts.mockRejectedValue({ message: 'down' });
+            await enter('sea');
+            expect(offered()).toEqual([]);
+        });
+
         it('keeps picked filters on screen while counts load', async () => {
             holdCounts();
             await openFilters();

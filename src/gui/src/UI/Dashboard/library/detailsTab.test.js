@@ -28,7 +28,7 @@ const { changeInTurn } = await import('./libraryClient.js');
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('details of a file or folder', () => {
-    let panel, details, setMetadata, onChanged, onLateError, tab;
+    let panel, details, setMetadata, onChanged, onLateError, tab, namesInUse;
     const row = name => panel.querySelector(`[data-field="${name}"]`);
     const control = name => row(name).querySelector('input, select, textarea');
     const commit = (name, value) => {
@@ -68,13 +68,13 @@ describe('details of a file or folder', () => {
         });
         onChanged = vi.fn();
         onLateError = vi.fn();
+        namesInUse = [{ name: 'crew', type: 'list' }, { name: 'department', type: 'text' }, { name: 'received', type: 'date' }];
         vi.stubGlobal('puter', { fs: {
             getMetadata: vi.fn(async () => structuredClone(details)),
             setMetadata,
-            searchCounts: vi.fn(async ({ fields }) => (fields
-                ? { fields: [{ name: fields[0], type: 'text', values: [{ value: `a ${fields[0]}`, count: 1 }] }] }
-                : { fields: [{ name: 'department', type: 'text', values: [{ value: 'Harbour', count: 3 }] }, { name: 'received', type: 'date' }] })),
-            search: vi.fn(async () => ({ items: [{ customMetadata: { crew: ['Ana'] } }] })),
+            searchCounts: vi.fn(async ({ fieldPrefix, fields, valuePrefix }) => (fields
+                ? { fields: [{ name: fields[0], type: 'text', values: [{ value: `${valuePrefix} ${fields[0]}`, count: 1 }] }] }
+                : { fields: namesInUse.filter(({ name }) => name.replace('_', '').toLowerCase().startsWith(fieldPrefix)).slice(0, 50) })),
             scanMetadata: vi.fn(async () => {}),
         } });
         panel = document.createElement('div');
@@ -173,14 +173,26 @@ describe('details of a file or folder', () => {
         }
     });
 
-    it('offers the values a field has elsewhere, once it is in use', async () => {
+    it('offers the values a field has elsewhere, once it is in use and as it is typed in', async () => {
         await open();
         expect(puter.fs.searchCounts).not.toHaveBeenCalled();
         control('assetId').focus();
         await settle();
-        const list = document.getElementById(control('assetId').getAttribute('list'));
-        expect([...list.children].map(option => option.value)).toEqual(['a assetId']);
-        expect(puter.fs.searchCounts).toHaveBeenCalledWith({ query: '', where: {}, fields: ['assetId'] });
+        const offered = () => [...document.getElementById(control('assetId').getAttribute('list')).children].map(option => option.value);
+        expect(offered()).toEqual(['a-1 assetId']);
+        vi.useFakeTimers();
+        try {
+            for ( const typed of ['B', 'B-', 'B-2'] ) {
+                control('assetId').value = typed;
+                control('assetId').dispatchEvent(new InputEvent('input', { inputType: 'insertText' }));
+                await vi.advanceTimersByTimeAsync(100);
+            }
+            await vi.advanceTimersByTimeAsync(100);
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(offered()).toEqual(['b-2 assetId']);
+        expect(puter.fs.searchCounts.mock.calls).toEqual(['a-1', 'b-2'].map(valuePrefix => [{ fields: ['assetId'], valuePrefix }]));
     });
 
     it('says why in the reader’s language when the reason is a known one', async () => {
@@ -569,6 +581,18 @@ describe('details of a file or folder', () => {
             valueBox().value = 'Ana, Ben';
             await add();
             expect(setMetadata).toHaveBeenLastCalledWith({ uid: 'u1', changes: { crew: ['Ana', 'Ben'] } });
+        });
+
+        it('uses a rare field there is too, though it wasn’t suggested yet', async () => {
+            namesInUse = [...Array.from({ length: 60 }, (_, i) => ({ name: `a${i}`, type: 'text' })), { name: 'Shelf_No', type: 'number' }];
+            tab.destroy();
+            await open();
+            button('library_add_field').click();
+            await settle();
+            type('shelf no');
+            valueBox().value = '7';
+            await add();
+            expect(setMetadata.mock.calls).toEqual([[{ uid: 'u1', changes: { Shelf_No: 7 } }]]);
         });
 
         it('suggests the names in use that the file doesn’t have', async () => {

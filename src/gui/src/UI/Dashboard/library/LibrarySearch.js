@@ -93,6 +93,7 @@ export class LibrarySearch {
                 this.run();
             },
             onRetry: () => this.count(),
+            suggest: (key, typed, isWanted) => this.suggestValues(key, typed, isWanted),
         });
         this.counts = createCountsLoader({
             count: countMatches,
@@ -306,6 +307,11 @@ export class LibrarySearch {
         };
     }
 
+    /** What the filters' values are of: the search on screen, or else all that would be searched. */
+    get countedSearch () {
+        return this.applied ?? { ...this.question, query: '', filters: {} };
+    }
+
     // --------------------------------------------------------------- running
 
     runSoon () {
@@ -409,7 +415,7 @@ export class LibrarySearch {
             this.counts.stop();
             return;
         }
-        const asked = applied ?? { ...this.question, query: '', filters: {} };
+        const asked = this.countedSearch;
         this.panel.expect(JSON.stringify([asked.query.trim(), asked.folder]));
         if ( applied?.total === null ) applied.total = undefined;
         if ( this.panelOpen ) this.panel.setLoading();
@@ -418,6 +424,17 @@ export class LibrarySearch {
             total: applied !== null && ! this.isComplete && total,
             fields: this.panelOpen ? this.panel.needed() : null,
         });
+    }
+
+    /** The values of a field that start with what was typed in its filter. */
+    async suggestValues (key, typed, isWanted) {
+        try {
+            const answer = await countMatches({ ...buildCount(this.countedSearch), fields: [key], valuePrefix: typed }, { isWanted });
+            return (answer?.fields[0]?.values ?? []).map(({ value }) => value);
+        } catch {
+            // It can still be typed in full.
+            return [];
+        }
     }
 
     // --------------------------------------------------------------- results

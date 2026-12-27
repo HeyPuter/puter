@@ -78,7 +78,7 @@ export const nameOfLabel = (label) => {
 };
 
 /** The same for names people would take for one: `assetId`, `AssetID` and `asset_id`. */
-const keyOf = (name) => name.replace(/[_-]/g, '').toLowerCase();
+export const keyOfName = (name) => name.replace(/[_-]/g, '').toLowerCase();
 
 /**
  * The field someone means: one of `fields` where the typed name, or what it is
@@ -94,7 +94,7 @@ export const fieldForLabel = (label, fields) => {
     const field = fields.find(other => other.name === typed)
         ?? fields.find(other => other.name === name)
         ?? fields.find(other => other.label.toLowerCase() === typed.toLowerCase())
-        ?? (name && fields.find(other => keyOf(other.name) === keyOf(name)));
+        ?? (name && fields.find(other => keyOfName(other.name) === keyOfName(name)));
     if ( field && ! TAKEN.includes(field.name) ) return { field };
     return problem ? { problem } : { field: { name, type: 'text' } };
 };
