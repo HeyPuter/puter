@@ -255,6 +255,39 @@ describe('a metadata change', () => {
         expect(dispatch).not.toHaveBeenCalled();
     });
 
+    it('is published for what was written before a later batch failed', async () => {
+        const names = Array.from({ length: 101 }, (_, i) => `${i}.txt`);
+        const { path } = await makeFolder(names);
+        const { fileMetadata, fsEntry } = env.server.stores;
+        const entries = [
+            ...(
+                await fsEntry.getEntriesByPaths(
+                    names.map((name) => `${path}/${name}`),
+                )
+            ).values(),
+        ];
+        const sub = await subscribe(owner.actor, `fs:${path}:meta`);
+        const dispatch = vi.spyOn(events(), 'dispatchFs');
+        const writeRows = fileMetadata.writeRows.bind(fileMetadata);
+        vi.spyOn(fileMetadata, 'writeRows')
+            .mockImplementationOnce(writeRows)
+            .mockRejectedValueOnce(new Error('database went away'));
+        const set = () =>
+            env.server.services.fileMetadata.set(
+                entries,
+                new Map([['rating', { value: 4 }]]),
+                owner.id,
+            );
+
+        await expect(set()).rejects.toThrow('database went away');
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(100));
+        await set();
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(101));
+        await quiet();
+
+        expect(new Set(received(sub).map(({ uid }) => uid)).size).toBe(101);
+    });
+
     it('is still made when it can`t be published', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const { path } = await makeFolder(['a.txt']);

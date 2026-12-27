@@ -186,7 +186,6 @@ export class FileMetadataService extends PuterService {
         actorUserId: number | null,
     ): Promise<MetadataSetResult[]> {
         const results = new Map<number, MetadataSetResult>();
-        const written: FSEntry[] = [];
         // By id, so that two calls sharing entries lock their rows in one order.
         let pending = [
             ...new Map(entries.map((entry) => [entry.id, entry])).values(),
@@ -212,20 +211,7 @@ export class FileMetadataService extends PuterService {
                 changes,
                 actorUserId,
                 results,
-                written,
             );
-        }
-        if (written.length > 0) {
-            await this.services.fileSearch.indexNow(written);
-            const handlerDepth = handlerDepthOf(Context.get('actor'));
-            for (const entry of written) {
-                this.#emit('fs.metadata.updated', {
-                    entry,
-                    actorUserId,
-                    handlerDepth,
-                });
-            }
-            this.services.fs.publishMetadataChange(written);
         }
         return entries.map((entry) => results.get(entry.id)!);
     }
@@ -236,7 +222,6 @@ export class FileMetadataService extends PuterService {
         changes: ReadonlyMap<string, MetadataChange>,
         actorUserId: number | null,
         results: Map<number, MetadataSetResult>,
-        written: FSEntry[],
     ): Promise<FSEntry[]> {
         const { fileMetadata } = this.stores;
         const rows = await fileMetadata.getLiveRows(entries);
@@ -251,7 +236,7 @@ export class FileMetadataService extends PuterService {
             (entry) =>
                 this.#plan(entry, rows.get(entry.id), changes, actorUserId),
         );
-        if (written.length === 0) {
+        if (results.size === 0) {
             assertCallFits(
                 plans.flatMap(({ result }) =>
                     'values' in result ? [result.values] : [],
@@ -268,6 +253,7 @@ export class FileMetadataService extends PuterService {
             const took = await fileMetadata.writeRows(
                 batch.map(({ write }) => write),
             );
+            const written: FSEntry[] = [];
             batch.forEach(({ result }, index) => {
                 const { entry } = result;
                 if (!took[index]) {
@@ -277,8 +263,28 @@ export class FileMetadataService extends PuterService {
                 written.push(entry);
                 results.set(entry.id, result);
             });
+            // Now, as a later batch may fail and these stay written.
+            await this.#announce(written, actorUserId);
         }
         return again;
+    }
+
+    /** Index what `set` has written, and tell subscribers. */
+    async #announce(
+        written: FSEntry[],
+        actorUserId: number | null,
+    ): Promise<void> {
+        if (written.length === 0) return;
+        await this.services.fileSearch.indexNow(written);
+        const handlerDepth = handlerDepthOf(Context.get('actor'));
+        for (const entry of written) {
+            this.#emit('fs.metadata.updated', {
+                entry,
+                actorUserId,
+                handlerDepth,
+            });
+        }
+        this.services.fs.publishMetadataChange(written);
     }
 
     /** What `changes` do to `entry`, and the write it takes unless it has them. */
