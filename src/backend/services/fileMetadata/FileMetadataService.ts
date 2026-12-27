@@ -20,6 +20,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { EventKey, EventMap } from '../../clients/event/types.js';
+import { handlerDepthOf } from '../../core/actor.js';
+import { Context } from '../../core/context.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type {
@@ -44,8 +46,8 @@ import {
 } from './metadataRules.js';
 import {
     FILE_METADATA_SCAN_TASK,
-    type FileMetadataScanPayload,
     SCANNED_FILE_NAME,
+    scanPayload,
 } from './scanTask.js';
 
 export type {
@@ -215,8 +217,13 @@ export class FileMetadataService extends PuterService {
         }
         if (written.length > 0) {
             await this.services.fileSearch.indexNow(written);
+            const handlerDepth = handlerDepthOf(Context.get('actor'));
             for (const entry of written) {
-                this.#emit('fs.metadata.updated', { entry, actorUserId });
+                this.#emit('fs.metadata.updated', {
+                    entry,
+                    actorUserId,
+                    handlerDepth,
+                });
             }
             this.services.fs.publishMetadataChange(written);
         }
@@ -319,12 +326,15 @@ export class FileMetadataService extends PuterService {
      * Store what was read from `entry`'s bytes, `fields` being standard ones
      * and any others by the name they get here. `contentKey` is the bytes'
      * ETag, stored even if they said nothing, so they aren't read again; false,
-     * and nothing stored, once the entry holds others.
+     * and nothing stored, once the entry holds others. `handlerDepth` is how
+     * many events handler runs led to those bytes, which the current request
+     * says nothing about.
      */
     async setEmbedded(
         entry: FSEntry,
         embedded: EmbeddedMetadata,
         contentKey: string,
+        handlerDepth = 0,
     ): Promise<boolean> {
         if (!fileLibraryFor(this.config, entry.userId).metadata) return false;
         const { fileMetadata, s3Object } = this.stores;
@@ -368,6 +378,7 @@ export class FileMetadataService extends PuterService {
                 this.#emit('fs.metadata.updated', {
                     entry,
                     actorUserId: null,
+                    handlerDepth,
                 });
             }
             return true;
@@ -439,8 +450,11 @@ export class FileMetadataService extends PuterService {
 
     // -- Scanning files already there -------------------------------------
 
-    /** Queue reading the embedded metadata of the files below `folder`. */
-    async queueScan(folder: FSEntry): Promise<void> {
+    /**
+     * Queue reading the embedded metadata of the files below `folder`.
+     * `handlerDepth` is that of whoever asked.
+     */
+    async queueScan(folder: FSEntry, handlerDepth = 0): Promise<void> {
         const { backgroundTasks, fileSearch } = this.services;
         if (!backgroundTasks.isRegistered(FILE_METADATA_SCAN_TASK)) {
             throw new HttpError(404, 'Not found', {
@@ -448,12 +462,11 @@ export class FileMetadataService extends PuterService {
             });
         }
         await fileSearch.ensureLibrary(folder.userId);
-        const payload: FileMetadataScanPayload = { rootUid: folder.uuid };
         // One that was put off goes on now: its owner is on the list here.
         await backgroundTasks.invoke(
             FILE_METADATA_SCAN_TASK,
             folder.uuid,
-            payload,
+            scanPayload(folder.uuid, handlerDepth),
             { wake: true },
         );
     }
@@ -478,11 +491,10 @@ export class FileMetadataService extends PuterService {
             UNREAD_CONCURRENCY,
             async (file) => {
                 if (!(await this.isUnread(file))) return;
-                const payload: FileMetadataScanPayload = { rootUid: file.uuid };
                 await backgroundTasks.invoke(
                     FILE_METADATA_SCAN_TASK,
                     file.uuid,
-                    payload,
+                    scanPayload(file.uuid),
                 );
             },
         );

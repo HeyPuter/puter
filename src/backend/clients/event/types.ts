@@ -923,7 +923,12 @@ export type EventMap = {
         new_path: string;
     };
     /** A file's metadata values changed. `actorUserId` is null for the server. */
-    'fs.metadata.updated': { entry: FSEntry; actorUserId: number | null };
+    'fs.metadata.updated': {
+        entry: FSEntry;
+        actorUserId: number | null;
+        /** Events handler runs behind the change; see `Actor.handlerDepth`. */
+        handlerDepth: number;
+    };
     'fs.storage.upload-progress': {
         upload_tracker: unknown;
         context: unknown;

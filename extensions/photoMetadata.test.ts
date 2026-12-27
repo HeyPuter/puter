@@ -10,6 +10,8 @@ import {
     vi,
     type MockInstance,
 } from 'vitest';
+import { makeActor } from '../src/backend/core/actor.ts';
+import { runWithContext } from '../src/backend/core/context.ts';
 import type { PuterServer } from '../src/backend/server.ts';
 import {
     databaseNow,
@@ -33,6 +35,7 @@ type SetEmbedded = (
     entry: FSEntry,
     embedded: EmbeddedMetadata,
     contentKey: string,
+    handlerDepth?: number,
 ) => Promise<boolean>;
 
 let server: PuterServer;
@@ -442,6 +445,95 @@ describe('copies', () => {
     );
 });
 
+describe('photos an events handler caused', () => {
+    const photo = fixture('exif-only.jpg');
+    const handlerActor = (handlerDepth: number) => ({
+        ...makeActor({ user: owner as never }),
+        handlerDepth,
+    });
+    const asHandler = <T>(handlerDepth: number, run: () => T): T =>
+        runWithContext({ actor: handlerActor(handlerDepth) }, run);
+    /** How deep in a handler chain each reading of the file was put. */
+    const depthsOf = ({ uuid }: FSEntry) =>
+        storedFor(uuid).map(([, , , handlerDepth]) => handlerDepth);
+    const runTasks = async () => {
+        await passTaskTime(server, { kind: FILE_METADATA_SCAN_TASK });
+        await server.services.backgroundTasks.sweep(FILE_METADATA_SCAN_TASK);
+    };
+
+    it('are each as deep as their own write', async () => {
+        // The first few hold up the rest, which start once those are done.
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (release = resolve));
+        setEmbedded.mockImplementation(async () => {
+            await held;
+            return true;
+        });
+        const depths = [3, 0, 1, 2, 0, 4, 1, 5];
+        const entries: FSEntry[] = [];
+        for (const [i, depth] of depths.entries()) {
+            const path = `/photo_owner/Chain/${i}.jpg`;
+            entries.push(await asHandler(depth, () => write(path, photo)));
+        }
+        release();
+        await settle();
+        expect(entries.map(depthsOf)).toEqual(depths.map((depth) => [depth]));
+    });
+
+    it('stay that deep when they are read later', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const down = vi
+            .spyOn(server.stores.s3Object, 'getObjectStream')
+            .mockRejectedValue(new Error('storage is down'));
+        const entry = await asHandler(3, () =>
+            write('/photo_owner/Chain/later.jpg', photo),
+        );
+        await settle();
+        down.mockRestore();
+        expect(depthsOf(entry)).toEqual([]);
+
+        await runTasks();
+        expect(depthsOf(entry)).toEqual([3]);
+    });
+
+    it('are as deep as the copy that made them', async () => {
+        const source = await write('/photo_owner/Chain/source.jpg', photo);
+        await settle();
+        const folder =
+            await server.stores.fsEntry.getEntryByPath('/photo_owner/Chain');
+        const copy = await asHandler(2, () =>
+            server.services.fs.copy(owner.id, {
+                source,
+                destinationParent: folder!,
+                newName: 'copy.jpg',
+            }),
+        );
+        await settle();
+        expect(depthsOf(copy)).toEqual([2]);
+    });
+
+    it('are as deep as the scan that found them', async () => {
+        const unnoticed = vi
+            .spyOn(server.services.fileSearch, 'hasLibrary')
+            .mockResolvedValue(false);
+        const entry = await write('/photo_owner/Scanned/a.jpg', photo);
+        await settle();
+        unnoticed.mockRestore();
+
+        const answer = vi.fn();
+        await server.controllers.fileMetadata.scan(
+            {
+                actor: handlerActor(2),
+                body: { path: '/photo_owner/Scanned' },
+            } as never,
+            { json: answer } as never,
+        );
+        expect(answer).toHaveBeenCalledWith({ queued: true });
+        await runTasks();
+        expect(depthsOf(entry)).toEqual([2]);
+    });
+});
+
 describe('the scan task', () => {
     it('reads every photo below a folder, however deep, once', async () => {
         const names = ['a.jpg', 'deep/er/b.png', 'c.webp', 'd.tif'];
@@ -698,6 +790,23 @@ describe('a scan that can not go on', () => {
         await runWaiting();
         expect(readUuids()).toEqual(uuids.slice(40).sort());
         expect(await taskOf(folder.uuid)).toBeUndefined();
+    });
+
+    it('leaves out photos added since it began', async () => {
+        const { folder, uuids } = await stoppedScan('Growing');
+        const added = await write(
+            `${folder.path}/99.jpg`,
+            fixture('plain.jpg'),
+        );
+        await settle();
+        expect(readUuids()).toEqual([added.uuid]);
+        setEmbedded.mockClear();
+        await server.clients.db.write(
+            'UPDATE `fsentries` SET `created` = `created` + 60 WHERE `uuid` = ?',
+            [added.uuid],
+        );
+        await runWaiting();
+        expect(readUuids()).toEqual(uuids.slice(40).sort());
     });
 
     it('skips nothing when the photo it got to has a new name', async () => {
