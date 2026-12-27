@@ -854,6 +854,24 @@ export const describeFileSearchQueries = (
                     },
                 );
             });
+
+            it('finds a value by more of it than its term keeps', async () => {
+                // Three characters each once folded.
+                const long = '각'.repeat(50);
+                await withFiles([['', { place: [long, '각'] }]], async () => {
+                    for (const length of [35, 38, 50])
+                        expect(
+                            (
+                                await store().valuesStartingWith(
+                                    everything(),
+                                    [],
+                                    'place',
+                                    termStart(long.slice(0, length)),
+                                )
+                            ).map(({ label }) => label),
+                        ).toEqual([long]);
+                });
+            });
         });
 
         it('takes a folder path literally', async () => {

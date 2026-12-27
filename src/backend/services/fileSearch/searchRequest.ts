@@ -104,7 +104,7 @@ const MAX_ALL_FILTER_VALUES = 200;
 const MAX_VALUE_LENGTH = 2000;
 /** Fields one request counts the values of. */
 export const MAX_COUNTED_FIELDS = 10;
-/** No longer than a term keeps of the text it comes from. */
+/** A term keeps about as much of the text it comes from. */
 const MAX_PREFIX_LENGTH = 100;
 
 /** Of the file itself: filters take them, but no values of theirs are counted. */
