@@ -115,7 +115,8 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         try {
             return await puter.fs.setMetadata(request);
         } catch ( err ) {
-            if ( isRefusal(err) ) throw err;
+            // Once closed, the field may have been changed again elsewhere.
+            if ( isRefusal(err) || abort.signal.aborted ) throw err;
             // It may have been made. Once more does no harm, and what a read
             // finds can be older than this.
             return puter.fs.setMetadata(request);

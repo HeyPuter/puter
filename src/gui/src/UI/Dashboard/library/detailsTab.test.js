@@ -347,6 +347,26 @@ describe('details of a file or folder', () => {
             expect(errorOf('title')).toBe('library_error_access');
         });
 
+        it('doesn’t send it again once the dialog is closed, over what was entered since', async () => {
+            await open();
+            let lose;
+            const store = setMetadata.getMockImplementation();
+            setMetadata.mockImplementationOnce(async (change) => {
+                await store(change);
+                await new Promise((_resolve, reject) => {
+                    lose = () => reject(new Error('Failed to fetch'));
+                });
+            });
+            commit('title', 'A');
+            await settle();
+            tab.destroy();
+            await store({ uid: 'u1', changes: { title: 'B' } });
+            lose();
+            await settle();
+            expect(details.values.title).toBe('B');
+            expect(onLateError).toHaveBeenCalledWith('library_field_title: Failed to fetch');
+        });
+
         it('puts the old value back when that is entered again', async () => {
             await open();
             loseBothAnswers();
