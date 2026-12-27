@@ -115,6 +115,21 @@ export const addSelectionItems = async (items, { tab, rows }) => {
 };
 
 /**
+ * @param {Object} tab
+ * @param {Iterable<HTMLElement>} rows
+ * @returns {() => boolean} Whether these files are the ones selected
+ */
+export const isStillSelected = (tab, rows) => {
+    // By uid: a refresh replaces the rows and keeps the selection.
+    const uidOf = row => row.getAttribute('data-uid');
+    const uids = new Set(Array.from(rows, uidOf));
+    return () => {
+        const selected = Array.from(tab.$el_window[0].querySelectorAll('.files-tab .row.selected'), uidOf);
+        return selected.length === uids.size && selected.every(uid => uids.has(uid));
+    };
+};
+
+/**
  * Keeps the menu of several files to those it is for: its actions do nothing
  * once others are selected, and there is none if that is so by now.
  *
@@ -123,13 +138,7 @@ export const addSelectionItems = async (items, { tab, rows }) => {
  * @returns {Array<Object|'-'>|null}
  */
 export const keepToSelection = (items, { tab, rows }) => {
-    const uidOf = row => row.getAttribute('data-uid');
-    const uids = new Set(Array.from(rows, uidOf));
-    const isSelected = () => {
-        // By uid: a refresh replaces the rows and keeps the selection.
-        const selected = Array.from(tab.$el_window[0].querySelectorAll('.files-tab .row.selected'), uidOf);
-        return selected.length === uids.size && selected.every(uid => uids.has(uid));
-    };
+    const isSelected = isStillSelected(tab, rows);
     if ( ! isSelected() ) return null;
     return items.map(item => (item.onClick ? {
         ...item,

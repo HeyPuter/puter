@@ -33,7 +33,13 @@ const drawMenu = ({ items }) => {
         return button;
     }));
     document.body.append(menu);
-    return { cancel: () => menu.remove() };
+    const drawn = {
+        cancel: () => {
+            menu.remove();
+            drawn.onClose?.();
+        },
+    };
+    return drawn;
 };
 vi.mock('../../UIContextMenu.js', () => ({ default: vi.fn(options => drawMenu(options)) }));
 const listAllShared = vi.fn(async () => []);
@@ -58,6 +64,8 @@ window.SelectionArea = class {
 await import('../../../i18n/i18n.js');
 
 const { default: TabFiles } = await import('../TabFiles.js');
+const { default: UIContextMenu } = await import('../../UIContextMenu.js');
+const { default: generateFileContextMenu } = await import('../../../helpers/generateFileContextMenu.js');
 const { LibrarySearch } = await import('./LibrarySearch.js');
 const { default: ContextMenuModal } = await import('../ContextMenu/ContextMenu.js');
 const { showChangedFile } = await import('./fileChanged.js');
@@ -689,14 +697,51 @@ describe('search in the Files tab', () => {
         it.each(WAYS)('opened by %s, does nothing once others are selected', async (_way, open) => {
             open(rowOf('a'));
             await answerShares();
+            const [edit, download] = [entry('Edit details'), entry('Download')];
             only('a', 'c');
-            entry('Edit details').click();
-            entry('Download').click();
+            edit.click();
+            download.click();
             expect(document.querySelector('.library-bulk-dialog')).toBeNull();
             expect(window.zipItems).not.toHaveBeenCalled();
             only('b', 'a');
-            entry('Download').click();
+            download.click();
             expect(window.zipItems).toHaveBeenCalledTimes(1);
+        });
+
+        it.each(WAYS)('opened by %s, closes once others are selected', async (_way, open) => {
+            open(rowOf('a'));
+            await answerShares();
+            TabFiles.updateFooterStats();
+            expect(entry('Download')).toBeDefined();
+            $('.files .row.item').addClass('selected');
+            TabFiles.updateFooterStats();
+            expect(entry('Download')).toBeUndefined();
+        });
+
+        it('only opens for the row asked for last, and goes with it', async () => {
+            only();
+            $(rowOf('a')).trigger('contextmenu');
+            await vi.advanceTimersByTimeAsync(500);
+            $(rowOf('b')).trigger('contextmenu');
+            await answerShares();
+            expect(document.querySelectorAll('.context-menu')).toHaveLength(1);
+            const [[made]] = vi.mocked(generateFileContextMenu).mock.calls.slice(-1);
+            expect(made.fsentry.name).toBe('b');
+            TabFiles.librarySearch.redraw();
+            await settle();
+            expect(document.querySelector('.context-menu')).toBeNull();
+        });
+
+        it.each([['mouse', false], ['touch', true]])('keeps nothing of one that was closed (%s)', async (_by, byTouch) => {
+            const opening = TabFiles.openRowMenu(rowOf('a'), $(rowOf('a')).data('fsentry'), { byTouch, position: { left: 0, top: 0 } });
+            await answerShares();
+            await opening;
+            const { rowMenu } = TabFiles.librarySearch;
+            expect(rowMenu.open).not.toBeNull();
+            if ( byTouch ) document.querySelector('.context-menu-modal-backdrop').click();
+            else vi.mocked(UIContextMenu).mock.results.at(-1).value.cancel();
+            await vi.advanceTimersByTimeAsync(300);
+            expect(rowMenu.open).toBeNull();
         });
 
         it.each(WAYS)('opened by %s, goes with the rows, and other menus stay', async (_way, open) => {

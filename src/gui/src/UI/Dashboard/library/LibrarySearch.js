@@ -27,6 +27,7 @@ import { createCountsLoader } from './countsLoader.js';
 import { createFilterPanel } from './filterPanel.js';
 import { countMatches } from './libraryClient.js';
 import { createResultsLoader } from './resultsLoader.js';
+import { RowMenu } from './rowMenu.js';
 import { buildCount, buildSearch, filterChips, hasFilters, isHiddenResult, locationOf, removeFilter, toggleValue } from './searchQuery.js';
 
 const TYPING_PAUSE_MS = 250;
@@ -60,6 +61,7 @@ export class LibrarySearch {
         this.tab = tab;
         this.filesTab = tab.$el_window.find('.files-tab')[0];
         this.files = this.filesTab.querySelector('.files');
+        this.rowMenu = new RowMenu();
         this.query = '';
         this.filters = {};
         /** Searches everything instead of the folder on screen. */
@@ -371,7 +373,7 @@ export class LibrarySearch {
 
     /** For another search, whose results take the rows' place. */
     dropSelection () {
-        this.tab.closeRowMenu?.();
+        this.rowMenu.close();
         if ( ! this.active ) return;
         $(this.rows).removeClass('selected');
         this.tab.updateFooterStats();
@@ -517,7 +519,7 @@ export class LibrarySearch {
     }
 
     clearRows () {
-        this.tab.closeRowMenu?.();
+        this.rowMenu.close();
         this.tab.missingThumbnails?.reset();
         this.tab.hideSpinner();
         const focused = [this.notice, this.tail].some(node => node.contains(document.activeElement));

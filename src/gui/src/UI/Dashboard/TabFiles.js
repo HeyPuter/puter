@@ -56,7 +56,7 @@ import parse_item_metadata from '../../helpers/parseItemMetadata.js';
 import { compareSharers, filterBySharer, fitSharedByWidth, sharerFilterHtml, sharerOf, summarizeSharers } from './sharedBy.js';
 import { paintAvatars } from '../../helpers/profilePictures.js';
 import { libraryEnabled } from './library/libraryClient.js';
-import { addFolderItems, addLibraryItems, addSelectionItems, keepToSelection, updateSelectionBar } from './library/libraryMenu.js';
+import { addFolderItems, addLibraryItems, addSelectionItems, isStillSelected, keepToSelection, updateSelectionBar } from './library/libraryMenu.js';
 import { LibrarySearch } from './library/LibrarySearch.js';
 
 const { html_encode, SelectionArea } = window;
@@ -719,8 +719,6 @@ const TabFiles = {
         this.createHeaderEventListeners($el_window);
         this.createSelectionActionListeners($el_window);
         this.librarySearch = libraryEnabled('metadata') ? new LibrarySearch(this) : null;
-        // Closes the menu last opened for rows.
-        this.closeRowMenu = null;
         this.initRubberBandSelection();
         this.initNativeFileDrop();
 
@@ -4643,6 +4641,7 @@ const TabFiles = {
 
         const totalSize = this.calculateTotalSize(allRows);
         const selectedSize = this.calculateTotalSize(selectedRows);
+        this.librarySearch?.rowMenu.selectionChanged();
 
         const countText = count => i18n(count === 1 ? 'items_count_one' : 'items_count_other', { count }, false);
         $footer.find('.files-footer-item-count').text(
@@ -5105,10 +5104,13 @@ const TabFiles = {
     async openRowMenu (row, file, { byTouch, button, position }) {
         const selectedRows = this.$el_window[0].querySelectorAll('.files-tab .row.selected');
         const isMultiSelection = selectedRows.length > 1 && row.classList.contains('selected');
+        const { librarySearch } = this;
+        const isLastAsked = librarySearch?.rowMenu.ask();
+        const isStillFor = isMultiSelection ? isStillSelected(this, selectedRows) : undefined;
         const items = isMultiSelection
             ? await this.generateMultiSelectContextMenu(selectedRows)
             : await this.generateContextMenuItems(row, file);
-        if ( ! items || this.librarySearch?.isPast(row) ) return;
+        if ( ! items || (librarySearch && (! isLastAsked() || librarySearch.isPast(row))) ) return;
 
         // The touch sheet is for touch interactions and touch-first devices; a
         // mouse gets the desktop menu, also on touch-capable laptops.
@@ -5120,8 +5122,10 @@ const TabFiles = {
                     ? i18n('items_count_other', { count: selectedRows.length }, false)
                     : $(row).attr('data-name'),
             });
-            // A long-press can ask twice, and only the first sheet opens.
-            if ( modal.backdrop ) this.closeRowMenu = () => modal.close();
+            // None opens while another is there.
+            if ( librarySearch && modal.backdrop ) {
+                modal.onClose = librarySearch.rowMenu.opened(() => modal.close(), isStillFor);
+            }
             return;
         }
         // Keep the row visually active while its menu is open: the pointer
@@ -5133,10 +5137,11 @@ const TabFiles = {
         // Below the button, right edges aligned, rather than at the pointer.
         const rect = button?.getBoundingClientRect();
         const menu = UIContextMenu({ items, position: rect ? { top: rect.bottom, right: rect.right } : position });
-        this.closeRowMenu = () => menu.cancel({ fade: false });
+        const forget = librarySearch?.rowMenu.opened(() => menu.cancel({ fade: false }), isStillFor);
         menu.onClose = () => {
             button?.classList.remove('has-open-contextmenu');
             releaseCtxState();
+            forget?.();
         };
     },
 
