@@ -16,7 +16,8 @@ import * as utils from '../../../lib/utils.js';
  * One request against the filesystem API. `upgradePrompt` is how the upgrade
  * prompt names the operation when the request is refused for want of
  * storage, credit, or a plan (default: `puter.fs (<endpoint>)`), and why the
- * operation needs a plan if it has such a gate.
+ * operation needs a plan if it has such a gate. `feature` names what a server too
+ * old to have the route lacks: its answer becomes `not_enabled`.
  *
  * @typedef {{
  *   endpoint: string,
@@ -30,6 +31,7 @@ import * as utils from '../../../lib/utils.js';
  *   success?: (value: unknown) => void,
  *   error?: (reason: unknown) => void,
  *   upgradePrompt?: import('../../../lib/types.js').UpgradePromptContext,
+ *   feature?: string,
  * }} FSRequestSpec
  */
 
@@ -139,8 +141,14 @@ export const ensureAuthenticated = async () => {
 export async function fsRequest (spec) {
     const {
         endpoint, body, method = 'post', contentType, responseType,
-        authHeader = true, prepareXhr, transform, success, error, upgradePrompt,
+        authHeader = true, prepareXhr, transform, success, error, upgradePrompt, feature,
     } = spec;
+
+    // The routes that set `feature` answer a missing item with other codes.
+    const explain = (/** @type {unknown} */ e) =>
+        feature && /** @type {{ code?: string } | null} */ (e)?.code === 'not_found'
+            ? { message: `${feature} are not available on this server.`, code: 'not_enabled' }
+            : e;
 
     await ensureAuthenticated();
 
@@ -165,13 +173,14 @@ export async function fsRequest (spec) {
                 method: `puter.fs (${endpoint})`,
                 ...upgradePrompt,
             });
-            reject(e);
+            reject(explain(e));
         };
 
         // `transform` has to run before the callbacks so that they and the
         // promise agree on the value, which rules out `setupXhrEventHandlers`'
         // own success callback.
-        utils.setupXhrEventHandlers(xhr, undefined, error, async (response) => {
+        const onError = typeof error === 'function' ? (/** @type {unknown} */ e) => error(explain(e)) : undefined;
+        utils.setupXhrEventHandlers(xhr, undefined, onError, async (response) => {
             try {
                 const result = transform ? await transform.call(this, response) : response;
                 if ( typeof success === 'function' ) success(result);

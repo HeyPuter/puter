@@ -1,4 +1,4 @@
-import { getAbsolutePathOrUidForApp } from '../utils/getAbsolutePathForApp.js';
+import { getAbsolutePathOrUidForApp, looksLikeUid } from '../utils/getAbsolutePathForApp.js';
 import { defineOperation } from './scaffold.js';
 
 /** @typedef {import('../types.js').ReadOptions} ReadOptions */
@@ -26,13 +26,18 @@ import { defineOperation } from './scaffold.js';
 const read = defineOperation({
     positional: ['path'],
     request (options) {
-        const query = new URLSearchParams({ file: getAbsolutePathOrUidForApp(options.path) });
+        const target = getAbsolutePathOrUidForApp(options.path);
+        const versioned = options.version !== undefined && options.version !== null;
+        const query = new URLSearchParams(versioned
+            ? { [looksLikeUid(target) ? 'uid' : 'path']: target, version: String(options.version) }
+            : { file: target });
         if ( options.offset !== undefined && options.offset !== null ) query.set('offset', String(options.offset));
         if ( options.byte_count !== undefined && options.byte_count !== null ) query.set('byte_count', String(options.byte_count));
 
         return {
-            endpoint: `/read?${ query.toString()}`,
+            endpoint: `${ versioned ? '/fs/versions/read' : '/read' }?${ query.toString()}`,
             method: 'get',
+            feature: versioned ? 'Earlier versions of files' : undefined,
             contentType: 'application/json;charset=UTF-8',
             responseType: 'blob',
             prepareXhr (xhr) {
@@ -43,7 +48,7 @@ const read = defineOperation({
                 // to revalidate with the origin on every read. This still allows a cheap
                 // 304 when the server sends a validator (ETag/Last-Modified), so it is
                 // not a blunt cache-buster. Opt back into caching with { cache: true }.
-                if ( options.cache !== true ) {
+                if ( versioned || options.cache !== true ) {
                     xhr.setRequestHeader('Cache-Control', 'no-cache');
                     xhr.setRequestHeader('Pragma', 'no-cache'); // HTTP/1.0 intermediaries
                 }

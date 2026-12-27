@@ -30,10 +30,23 @@ An object with the following properties:
 | `path` | `String` | Path to the file to read. Required when passing options as the only argument. |
 | `offset` | `Number` | The offset to start reading from. |
 | `byte_count` | `Number` | The number of bytes to read from the offset. When omitted with `offset`, reads through the end of the file. |
+| `version` | `String` | The `id` of a version from [`listVersions()`](/FS/listVersions/), to read that version instead of the current content. Needs write access to the file. |
 
 ## Return value
 
 A `Promise` that will resolve to a `Blob` object containing the contents of the file.
+
+## Errors
+
+With `version`, the promise can reject with these codes:
+
+| `code` | Meaning |
+| --- | --- |
+| `version_not_found` | The file has no version with that `id`. |
+| `version_archived` | The version is in archive storage and can't be read. |
+| `versions_unavailable` | Versions aren't kept for this file. |
+| `forbidden` | You can see the file but can't write to it. |
+| `not_enabled` | The server has versions turned off. |
 
 ## Examples
 
@@ -58,4 +71,17 @@ A `Promise` that will resolve to a `Blob` object containing the contents of the 
     </script>
 </body>
 </html>
+```
+
+### Read an earlier version
+
+```js
+const { items } = await puter.fs.listVersions('draft.txt');
+const older = items.find((version) => !version.isCurrent);
+if (older) {
+    const blob = await puter.fs.read('draft.txt', { version: older.id });
+    puter.print(await blob.text());
+} else {
+    puter.print('No earlier version yet.');
+}
 ```

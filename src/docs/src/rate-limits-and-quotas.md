@@ -387,21 +387,45 @@ Per minute unless stated:
 | Multipart upload calls                    | 2,400 | 1,200 | 600       |
 | Mutations (mkdir/rename/delete/move/copy) | 1,200 | 900   | 600       |
 | Mutations, sustained (per hour)           | 6,000 | 3,000 | 1,800     |
-| Search                                    | 60    | 30    | 10        |
+| Name search by an app without `path`      | 60    | 30    | 10        |
 | `space()`                                 | 60    | 30    | 15        |
 | Sign a URL                                | 300   | 150   | 60        |
 | Set a file's thumbnail                    | 120   | 60    | 30        |
+| [`getMetadata()`](/FS/getMetadata/), shared with `stat` | 1,200 | 600 | 300 |
+| [`setMetadata()`](/FS/setMetadata/), counted as Mutations | 1,200 | 900 | 600 |
+| [`scanMetadata()`](/FS/scanMetadata/), shared with other helper calls | 120 | 60 | 30 |
+| [`search()`](/FS/search/) | 300 | 150 | 60 |
+| [`searchCounts()`](/FS/searchCounts/), shared with [`search()`](/FS/search/) calls that set `includeTotal` | 120 | 60 | 30 |
+| [`listVersions()`](/FS/listVersions/) | 300 | 120 | 60 |
+| [`read()`](/FS/read/) with `version`, counted as `read` | 600 | 300 | 120 |
+| [`restoreVersion()`](/FS/restoreVersion/), counted as `write` | 300 | 120 | 30 |
 
 | Concurrency | Paid | Free | Anonymous |
 | ----------- | ---- | ---- | --------- |
 | `read`      | 10   | 5    | 3         |
 | `write`     | 15   | 6    | 3         |
 | Search      | 5    | 2    | 2         |
+| [`setMetadata()`](/FS/setMetadata/) | 8 | 4 | 2 |
+| [`searchCounts()`](/FS/searchCounts/) | 5 | 2 | 2 |
 
 | Limit | Value | Scope |
 | ----- | ----- | ----- |
 | Uploads in progress | 10,000 | Per user, all apps |
 | Path length | 4,096 characters | Per path |
+| Files in one [`setMetadata()`](/FS/setMetadata/) | 500 | Per request |
+| Metadata on one file | 100 fields, 32 KB, 1,000 values, and 15,000 characters of different words | Per file |
+| Metadata text value | 2,000 characters | Per value |
+| Metadata list value | 200 strings of 128 characters each | Per value |
+| Fields read from a photo's own XMP properties | 30 | Per file |
+| Items in one [`search()`](/FS/search/) page | 200 (50 by default) | Per request |
+| [`searchCounts()`](/FS/searchCounts/) fields | 10, with 50 values each | Per request |
+| Shared items that [`search()`](/FS/search/) without `path` looks in | 100, folders counted with everything inside them as one | Per request |
+| Time spent counting, for [`searchCounts()`](/FS/searchCounts/) or `includeTotal`. What isn't counted by then is left out | 5 s | Per request |
+| Expiry of a [link without an account](/FS/share/#links-that-work-without-an-account) | 366 days | Per link |
+| Opening a link without an account and listing its folders | 3,000/min | Per link, all visitors |
+| Previews and downloads through a link without an account | 6,000/min, 200 at once | Per link, all visitors |
+| Words that count in a [`search()`](/FS/search/) query | 20, in up to 1,000 characters | Per request |
+| [`search()`](/FS/search/) conditions | 20 keys, 100 values each and 200 in all, 2,000 characters per value | Per request |
 | File or folder name length | 767 characters | Per name |
 | Entries in one `readdir` response | 10,000 (1,000 per page by default when paginated or `recursive`) | Per request |
 | Levels a `recursive` `readdir` descends | 10 | Per request |

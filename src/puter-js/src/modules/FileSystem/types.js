@@ -99,6 +99,8 @@
  * @property {number} [offset] The offset to start reading from.
  * @property {number} [byte_count] The number of bytes to read from the offset. Required if `offset` is
  * provided.
+ * @property {string} [version] Version `id` from `listVersions()`, to read that version instead of
+ * the current content. Needs write access.
  */
 
 /**
@@ -127,12 +129,14 @@
  * `false`.
  * @property {number} [depth] How many levels to descend when `recursive` is `true`. Defaults to
  * `10`, which is also the maximum; larger values are clamped to `10`.
+ * @property {boolean} [customMetadata] Add `customMetadata` to each item you can read. Defaults to
+ * `false`.
  */
 
 /**
  * Options for the `readdir` operation.
  *
- * @typedef {ReaddirOptionsOwn & RequestCallbacks<FSItem[]>} ReaddirOptions
+ * @typedef {ReaddirOptionsOwn & RequestCallbacks<FSItemRead[]>} ReaddirOptions
  */
 
 /**
@@ -167,19 +171,62 @@
  * @property {boolean} [returnSize] Whether to return size information. Defaults to `false`.
  * @property {boolean} [returnShares] Whether to return who the item is shared with, as a `shares`
  * array on the result. Empty unless you can manage the item. Defaults to `false`.
+ * @property {boolean} [customMetadata] Add `customMetadata` to the result if you can read the item.
+ * Defaults to `false`.
  */
 
 /**
  * Options for the `stat` operation.
  *
- * @typedef {StatOptionsOwn & RequestCallbacks<FSItem>} StatOptions
+ * @typedef {StatOptionsOwn & RequestCallbacks<FSItemRead>} StatOptions
  */
 
 /**
  * What `stat()` and `readdir()` return: an item plus the sharing state only
  * those two report. `is_shared` is null for items the caller does not own.
  *
- * @typedef {FSItem & { is_shared?: boolean | null }} FSItemRead
+ * @typedef {FSItem & { is_shared?: boolean | null, customMetadata?: Record<string, MetadataValue> }} FSItemRead
+ */
+
+/**
+ * A file or folder as `search()` and `restoreVersion()` return it: a plain
+ * object, without the `FSItem` methods.
+ *
+ * @typedef {Object} FSItemInfo
+ * @property {string} id
+ * @property {string} uid
+ * @property {string} uuid
+ * @property {string} name
+ * @property {string} path
+ * @property {string} dirname
+ * @property {string} dirpath
+ * @property {string | null} parent_id
+ * @property {string | null} parent_uid
+ * @property {boolean} is_dir
+ * @property {number} is_shortcut
+ * @property {string | number | null} shortcut_to
+ * @property {number} is_symlink
+ * @property {string | null} symlink_path
+ * @property {number | null} size In bytes.
+ * @property {number} modified Unix time in seconds.
+ * @property {number | null} created
+ * @property {number | null} accessed
+ * @property {string | null} [type] MIME type.
+ * @property {boolean} [writable]
+ * @property {boolean | null} [is_public]
+ * @property {boolean | null} [is_shared] Null for items the caller does not own.
+ * @property {boolean} [is_empty] Folders only.
+ * @property {boolean} [immutable]
+ * @property {string | null} [thumbnail]
+ * @property {string | null} [metadata]
+ * @property {string | null} [layout]
+ * @property {Record<string, unknown>[]} [subdomains]
+ * @property {Record<string, unknown>[]} [workers]
+ * @property {boolean} [has_website]
+ * @property {Record<string, unknown>[]} [suggested_apps]
+ * @property {Record<string, unknown> | null} [associated_app]
+ * @property {string} [appdata_app]
+ * @property {Record<string, MetadataValue>} [customMetadata] Set when asked for.
  */
 
 /**
@@ -315,9 +362,10 @@
  * string -- that spelling already means an email or a username. `{ anyone:
  * true }` is anyone with the link: every signed-in account that can name the
  * item, at `read` or `write`. Only the item's owner may set it, and only on a
- * paid plan; the link stops working while the owner has none.
+ * paid plan; the link stops working while the owner has none. With
+ * `requireAccount: false` it works without an account and is `read` only.
  *
- * @typedef {string | { email?: string, username?: string, team?: string, teamHandle?: string, anyone?: true }} ShareRecipient
+ * @typedef {string | { email?: string, username?: string, team?: string, teamHandle?: string, anyone?: true, requireAccount?: boolean }} ShareRecipient
  */
 
 /**
@@ -346,6 +394,11 @@
  * @property {boolean} [anyone] True when this is the item's "anyone with the
  * link" share: every signed-in account that names the item gets `mode`, while
  * the owner's plan covers link sharing.
+ * @property {boolean} [requireAccount] `false` on a link that opens without an account. Left out on
+ * other shares.
+ * @property {string | null} [expiresAt] When a no-account link stops working, as an ISO 8601 date, or
+ * `null` for never.
+ * @property {string} [url] The address of a no-account link. Only the item's owner gets it.
  * @property {string | null} [inheritedFrom] Shared ancestor this access comes from, if any.
  * @property {string | null} [issuedByApp] UID of the app that asked for this
  * share, or `null` when a person made it directly.
@@ -370,6 +423,11 @@
  * @property {ShareRecipient | ShareRecipient[]} [recipients] Alias for
  * `recipient`.
  * @property {ShareMode} [mode] Access to grant. Defaults to `'read'`.
+ * @property {Date | string | number | null} [expiresAt] When a no-account link stops working, as a
+ * `Date`, ISO 8601 string, or epoch milliseconds, at most 366 days ahead. Left out, a link keeps the
+ * expiry it has, and `null` removes it. Only for `requireAccount: false`.
+ * @property {boolean} [rotate] Give a no-account link a new address, ending the old one. Only for
+ * `requireAccount: false`.
  */
 
 /**
@@ -478,6 +536,155 @@
 
 /**
  * @typedef {GetShareLinkOptionsOwn & RequestCallbacks<string>} GetShareLinkOptions
+ */
+
+/** @typedef {string | number | boolean | string[]} MetadataValue */
+
+/**
+ * The fields to change, by name. `null` clears a field. An array field also
+ * takes `{ add, remove }`, which edits the current list.
+ *
+ * @typedef {Record<string, MetadataValue | null | { add?: string[], remove?: string[] }>} MetadataChanges
+ */
+
+/**
+ * @typedef {Object} FileMetadata
+ * @property {Record<string, MetadataValue>} values Field values, by name.
+ * @property {string[]} embedded Names of the values that come from the file itself.
+ */
+
+/**
+ * What `setMetadata()` did to one item.
+ *
+ * @typedef {{ path: string, uid: string, values: Record<string, MetadataValue> }} SetMetadataResult
+ */
+
+/**
+ * One item of a `setMetadata()` call on several.
+ *
+ * A failed item that couldn't be found or written to carries only the `path` or
+ * `uid` it was named by. One whose change was refused carries both.
+ *
+ * @typedef {SetMetadataResult | { path?: string, uid?: string, error: { code: string, message: string } }} SetMetadataItem
+ */
+
+/**
+ * @typedef {Object} SetMetadataOptionsOwn
+ * @property {MetadataChanges} changes The fields to change.
+ */
+
+/**
+ * One file, by `path` or `uid`.
+ *
+ * @typedef {SetMetadataOptionsOwn & ({ path: string } | { uid: string })
+ *   & RequestCallbacks<SetMetadataResult>} SetMetadataOneOptions
+ */
+
+/**
+ * Several files. `paths` and `uids` are aliases for an array `path` and `uid`.
+ *
+ * @typedef {SetMetadataOptionsOwn & ({ path: string[] } | { paths: string[] } | { uid: string[] } | { uids: string[] })
+ *   & RequestCallbacks<SetMetadataItem[]>} SetMetadataManyOptions
+ */
+
+/** @typedef {SetMetadataOneOptions | SetMetadataManyOptions} SetMetadataOptions */
+
+/**
+ * @typedef {{ path?: string, uid?: string } & RequestCallbacks<FileMetadata>} GetMetadataOptions
+ */
+
+/**
+ * @typedef {{ path?: string, uid?: string } & RequestCallbacks<{ queued: boolean }>} ScanMetadataOptions
+ */
+
+/** @typedef {string | number | boolean} SearchScalar */
+
+/**
+ * One `where` condition: a value to equal, an array for any of, `{ all }` for
+ * every one of, or `{ from, to }` for an inclusive range of numbers or dates.
+ *
+ * @typedef {SearchScalar | SearchScalar[] | { all: SearchScalar[] } | { from?: number | string, to?: number | string }} SearchCondition
+ */
+
+/**
+ * @typedef {Object} SearchOptionsOwn
+ * @property {string} [query] Words that must all match. A word of three letters or more matches
+ * anywhere inside a word, a shorter one at its start. Only the first 20 count.
+ * @property {string} [path] Folder to search in, including its subfolders. Without it an app only
+ * gets a name search of its own data folder.
+ * @property {Record<string, SearchCondition>} [where] Conditions by metadata field, or `name`,
+ * `kind`, `modified`, `size` or `isDir`.
+ * @property {'modified' | 'name' | 'size'} [sortBy] Defaults to `modified`.
+ * @property {'asc' | 'desc'} [sortOrder] Defaults to `asc` for `name`, else `desc`.
+ * @property {number} [limit] Items per page. Defaults to 50, at most 200.
+ * @property {string | null} [cursor] `cursor` of the previous page.
+ * @property {boolean} [includeTotal] Include a `total` count of all matches.
+ * @property {boolean} [customMetadata] Add `customMetadata` to each item.
+ */
+
+/**
+ * @typedef {SearchOptionsOwn & RequestCallbacks<SearchPage>} SearchOptions
+ */
+
+/**
+ * @typedef {Object} SearchPage
+ * @property {FSItemInfo[]} items
+ * @property {string} [cursor] Present while more pages remain.
+ * @property {number} [total] Present when `includeTotal` was set and counting didn't take too long.
+ * @property {boolean} [indexing] `true` while the index is still being built, so results may be
+ * missing.
+ */
+
+/**
+ * @typedef {Object} SearchCountsOptionsOwn
+ * @property {string} [query] As for `search()`.
+ * @property {string} [path] As for `search()`. An app has to pass it.
+ * @property {Record<string, SearchCondition>} [where] As for `search()`.
+ * @property {string[]} [fields] Up to 10 metadata fields, or `kind`, to count the values of. Left
+ * out, the ones worth filtering the matches by.
+ */
+
+/**
+ * @typedef {SearchCountsOptionsOwn & RequestCallbacks<SearchCounts>} SearchCountsOptions
+ */
+
+/**
+ * @typedef {Object} SearchFieldCounts
+ * @property {string} name
+ * @property {'number' | 'date' | 'boolean' | 'list' | 'text'} type
+ * @property {{ value: string, count: number }[]} [values] The most common first, at most 50. Numbers
+ * and dates come without.
+ */
+
+/**
+ * @typedef {Object} SearchCounts
+ * @property {number} [total] Number of matches. Left out when counting it took too long.
+ * @property {SearchFieldCounts[]} fields A field is left out when counting it took too long.
+ * @property {boolean} [indexing] `true` while the index is still being built, so counts may be low.
+ */
+
+/**
+ * @typedef {Object} FileVersion
+ * @property {string} id Pass to `read()` or `restoreVersion()`.
+ * @property {number} modified When this version was written.
+ * @property {number} size Size in bytes.
+ * @property {boolean} isCurrent Whether this is the file's current content.
+ * @property {{ username: string } | null} user Who wrote it, or `null` when unknown.
+ * @property {boolean} archived Whether it's in archive storage, where it can't be read.
+ */
+
+/**
+ * @typedef {Object} VersionPage
+ * @property {FileVersion[]} items Newest first.
+ * @property {string} [cursor] Present while more pages remain.
+ */
+
+/**
+ * @typedef {{ path?: string, uid?: string, limit?: number, cursor?: string } & RequestCallbacks<VersionPage>} ListVersionsOptions
+ */
+
+/**
+ * @typedef {{ path?: string, uid?: string, version: string } & RequestCallbacks<FSItemInfo>} RestoreVersionOptions
  */
 
 export {};

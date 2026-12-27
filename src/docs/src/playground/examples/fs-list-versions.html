@@ -1,0 +1,17 @@
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <script>
+        (async () => {
+            await puter.fs.write('draft.txt', 'First draft');
+            await puter.fs.write('draft.txt', 'Second draft');
+
+            const { items } = await puter.fs.listVersions('draft.txt');
+            for (const version of items) {
+                const who = version.user?.username ?? 'unknown';
+                puter.print(`${version.size} bytes by ${who}${version.isCurrent ? ' (current)' : ''}<br>`);
+            }
+        })();
+    </script>
+</body>
+</html>

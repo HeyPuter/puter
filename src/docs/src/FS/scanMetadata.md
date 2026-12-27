@@ -1,0 +1,67 @@
+---
+title: puter.fs.scanMetadata()
+description: Read the metadata inside images that are already in a folder.
+platforms: [websites, apps, nodejs, workers]
+---
+
+This method reads the metadata inside the images already in a folder and its subfolders, such as the camera, date and title of a photo.
+
+Call it for images that were in the folder before you started using [metadata](/FS/getMetadata/). You need write access to the folder. The images are read in the background, so values appear some time after the promise resolves.
+
+## Syntax
+
+```js
+puter.fs.scanMetadata(folder)
+puter.fs.scanMetadata(options)
+```
+
+## Parameters
+
+#### `folder` (String) (required)
+
+The folder.
+If `folder` is not absolute, it will be resolved relative to the app's root directory.
+
+#### `options` (Object) (optional)
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `path` | `String` | The folder. |
+| `uid` | `String` | The folder, by UID. |
+
+## Return value
+
+A `Promise` that resolves to `{ queued: true }`.
+
+## Errors
+
+A rejection carries `{ message, code }`.
+
+| `code` | Meaning |
+| --- | --- |
+| `dest_is_not_a_directory` | The path is a file. |
+| `subject_does_not_exist` | No such folder, or you can't see it. |
+| `forbidden` | You can see the folder but can't write to it. |
+| `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
+| `not_enabled` | The server has this feature turned off. |
+
+## Examples
+
+### Scan a folder of photos
+
+```html;fs-scan-metadata
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <script>
+        (async () => {
+            const dir = puter.randName();
+            await puter.fs.mkdir(dir);
+
+            const result = await puter.fs.scanMetadata(dir);
+            puter.print(`Queued: ${result.queued}`);
+        })();
+    </script>
+</body>
+</html>
+```

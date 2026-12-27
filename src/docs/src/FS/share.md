@@ -46,7 +46,7 @@ Pass `{ anyone: true }` to share with **anyone with the link** — see below. On
 How much access to grant. Defaults to `'read'`.
 
 - `'read'` - Read the item.
-- `'write'` - Read and change the item. Does **not** allow re-sharing it, or publishing a directory as a website.
+- `'write'` - Read and change the item, and read the [earlier versions](/FS/listVersions/) of a file. Does **not** allow re-sharing it, or publishing a directory as a website.
 - `'manage'` - Everything `'write'` allows, plus re-sharing the item with other people and publishing a shared directory as a website.
 - `'list'`, `'see'` - Weaker than `read`; useful for making an item discoverable without exposing its contents.
 
@@ -61,6 +61,8 @@ An object with the following properties:
 | `mode` | `String` | Access to grant. Defaults to `'read'`. |
 | `paths` | `Array` | Several items to share in one call. |
 | `uid` | `String` | Item to share, by UID. Can be used instead of `path`. |
+| `expiresAt` | `Date \| String \| Number` | When a [link without an account](#links-that-work-without-an-account) stops working, as a `Date`, ISO 8601 string or epoch milliseconds. It has to be in the future and at most 366 days ahead. Leave it out to keep the link's expiry, or pass `null` to remove it. |
+| `rotate` | `Boolean` | Give a [link without an account](#links-that-work-without-an-account) a new `url` and end the old one. |
 
 ## Return value
 
@@ -75,6 +77,9 @@ A `Promise` that resolves to an array of share objects, one per recipient/item p
 - `issuer` (String) - Username of whoever granted the share.
 - `holder` (String) - Username of whoever received it. `null` for a team share and for a link share.
 - `anyone` (Boolean) - Present and `true` on the item's "anyone with the link" share. See below.
+- `requireAccount` (Boolean) - `false` on a link without an account. Left out on other shares.
+- `expiresAt` (String) - On a link without an account, when it stops working, as an ISO 8601 date. `null` if it never does.
+- `url` (String) - On a link without an account, the address to hand out. Only the item's owner gets it.
 - `inheritedFrom` (String) - Path of the shared ancestor this access comes from, or `null` when the share is on the item itself.
 - `pending` (Boolean) - Present and `true` when the recipient's email has no confirmed Puter account. See below.
 - `recipientEmail` (String) - Address a pending share was sent to. Only set when `pending`.
@@ -103,6 +108,9 @@ One refusal applies to the whole call instead: handing out access requires a ver
 | `cannot_share_with_owner` | The recipient already owns the item. |
 | `invalid_mode` | `mode` is not one of `see`, `list`, `read`, `write`, `manage` — or, for anyone with the link, not `read` or `write`. |
 | `subscription_required` | Sharing with anyone with the link is part of the paid plans, and the caller's account is on a free one. |
+| `bad_request` | `expiresAt` isn't a future date within 366 days, `expiresAt` or `rotate` was passed without `requireAccount: false`, or one call asked for both kinds of link. |
+| `not_enabled` | Links without an account aren't available on this server. No link is made. |
+| `cannot_share_item` | Shortcuts, symbolic links and items in Trash can't have a link without an account. |
 | `share_daily_limit_reached` | You have handed out as many new shares as one account may per day (see [rate limits](/rate-limits-and-quotas/)). |
 | `too_many_recipients`, `too_many_items` | One call's fan-out cap; split the request. |
 
@@ -127,6 +135,33 @@ Three things set it apart from sharing with a person:
 - **Nobody is told.** No notification goes out, and the item does not appear in anyone's [`listShared()`](/FS/listShared/); whoever has the link opens it from the link.
 
 The share shows in [`getShares()`](/FS/getShares/) with `anyone: true` and a `null` `holder`. Sharing again with a different mode replaces it, as it does for a person.
+
+## Links that work without an account
+
+Pass `{ anyone: true, requireAccount: false }` to get a link that opens without signing in.
+
+```js
+const [link] = await puter.fs.share({
+    path: 'report.txt',
+    recipient: { anyone: true, requireAccount: false },
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+});
+puter.print(link.url);
+
+// Stop the link.
+await puter.fs.unshare('report.txt', { anyone: true });
+```
+
+- The link is read only. Asking for `write` rejects with `invalid_mode`.
+- `expiresAt` is optional, at most 366 days ahead, and only allowed with `requireAccount: false`.
+- Sharing again keeps the same `url`. Pass `rotate: true` to get a new one.
+- An expired link counts as gone. Sharing again makes a new `url`.
+- As with other links, only the owner can create it, in person rather than through an app, and it needs a paid plan. It stops opening while the plan has lapsed or the owner's team doesn't allow public links.
+- A link that has expired, was stopped or can't be opened for any other reason answers `link_not_found`.
+- An item has one link, of one kind. Sharing it with the other kind replaces the first.
+- A link without an account only works through its `url`. It does not give signed-in accounts access by path.
+- Anyone who has the `url` can open it. Downloaded files still contain whatever metadata is inside them.
+- A link to a folder covers what is inside it. Stopping the link and sharing again gives a new `url`.
 
 ## Sharing with someone who has no account
 
@@ -179,7 +214,7 @@ app, or when the app can no longer reach the item.
 **A link is a bearer credential, with a sign-in.** An item open to anyone with
 the link is open to any account that can name it, including a temporary one
 created on the spot to look at it. Closing the share is the only way to close
-the door; the link itself cannot be rotated.
+the door; the link itself cannot be rotated. A [link without an account](#links-that-work-without-an-account) needs no sign-in at all.
 
 **Moving an item into someone else's folder hands it over.** The folder's owner
 becomes the item's owner, its bytes start counting against their storage rather

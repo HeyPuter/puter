@@ -252,6 +252,7 @@ export async function performSignedBatchUpload (ctx) {
                 dedupeName: overwriteEnabled? false: options.dedupeName ?? true,
                 createMissingParents: shouldCreateMissingParents,
                 app_uid: options.appUID,
+                ...(options.expectedUid ? { expectedUid: options.expectedUid } : {}),
             };
 
             return {
@@ -629,6 +630,11 @@ export async function performSignedBatchUpload (ctx) {
                         responseItemsByRequestIndex.set(requestIndex, completionResponse?.fsEntry ?? completionResponse);
                     }
                 } catch (completionChunkError) {
+                    // A refused `expectedUid` write has ended its upload, which
+                    // is all that trying it alone would find.
+                    const refusal = options.expectedUid && completionPayloadChunk.length === 1 && completionChunkError?.code
+                        ? completionChunkError
+                        : null;
                     const completionItemSettledResults = await Promise.allSettled(completionPayloadChunk.map(async (completionItem) => {
                         return await postJson(
                             this.APIOrigin,
@@ -658,9 +664,9 @@ export async function performSignedBatchUpload (ctx) {
                         localFailedCompletionItems.push({
                             requestIndex,
                             uploadId: completionPayloadItem.uploadId,
-                            error: completionItemSettledResult?.status === 'rejected'
+                            error: refusal ?? (completionItemSettledResult?.status === 'rejected'
                                 ? completionItemSettledResult.reason
-                                : completionChunkError,
+                                : completionChunkError),
                         });
                     }
                 }
