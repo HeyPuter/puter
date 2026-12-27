@@ -52,7 +52,11 @@ export class RowMenu {
         open?.close();
     }
 
+    /** Looks in a moment: a refresh takes the selection away and puts it back at once. */
     selectionChanged () {
-        if ( this.open && ! this.open.isStillFor() ) this.close();
+        if ( ! this.open ) return;
+        setTimeout(() => {
+            if ( this.open && ! this.open.isStillFor() ) this.close();
+        });
     }
 }

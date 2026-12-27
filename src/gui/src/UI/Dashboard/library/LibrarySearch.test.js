@@ -715,6 +715,7 @@ describe('search in the Files tab', () => {
             expect(entry('Download')).toBeDefined();
             $('.files .row.item').addClass('selected');
             TabFiles.updateFooterStats();
+            await settle();
             expect(entry('Download')).toBeUndefined();
         });
 
@@ -772,6 +773,28 @@ describe('search in the Files tab', () => {
             await vi.advanceTimersByTimeAsync(300);
             expect(document.querySelector('.context-menu-modal-dialog')).toBeNull();
         });
+    });
+
+    it('leaves the menu of a selection open when the folder is listed again, unless a file is gone', async () => {
+        const isMenuOpen = () => document.querySelector('.context-menu') !== null;
+        select('one.txt', 'two.txt');
+        let list;
+        puter.fs.readdir.mockImplementation(() => new Promise(resolve => {
+            list = resolve;
+        }));
+        let refreshing = TabFiles.refreshKeepingSelection();
+        $('.files .row.item').first().trigger('contextmenu');
+        await settle();
+        expect(isMenuOpen()).toBe(true);
+        list(folderRows);
+        await refreshing;
+        await settle();
+        expect([isMenuOpen(), selected()]).toEqual([true, ['one.txt', 'two.txt']]);
+        refreshing = TabFiles.refreshKeepingSelection();
+        list(folderRows.slice(1));
+        await refreshing;
+        await settle();
+        expect([isMenuOpen(), selected()]).toEqual([false, ['two.txt']]);
     });
 
     it('keeps the place and the selection in another order or view', async () => {

@@ -5106,7 +5106,7 @@ const TabFiles = {
         const isMultiSelection = selectedRows.length > 1 && row.classList.contains('selected');
         const { librarySearch } = this;
         const isLastAsked = librarySearch?.rowMenu.ask();
-        const isStillFor = isMultiSelection ? isStillSelected(this, selectedRows) : undefined;
+        const isStillFor = librarySearch && isMultiSelection ? isStillSelected(this, selectedRows) : undefined;
         const items = isMultiSelection
             ? await this.generateMultiSelectContextMenu(selectedRows)
             : await this.generateContextMenuItems(row, file);
