@@ -114,6 +114,29 @@ export const addSelectionItems = async (items, { tab, rows }) => {
     insertAfterDownload(items, [{ html: label('library_edit_details'), onClick: () => editDetails(tab, selection) }]);
 };
 
+/**
+ * Keeps the menu of several files to those it is for: its actions do nothing
+ * once others are selected, and there is none if that is so by now.
+ *
+ * @param {Array<Object|'-'>} items
+ * @param {{ tab: Object, rows: Iterable<HTMLElement> }} target
+ * @returns {Array<Object|'-'>|null}
+ */
+export const keepToSelection = (items, { tab, rows }) => {
+    const uidOf = row => row.getAttribute('data-uid');
+    const uids = new Set(Array.from(rows, uidOf));
+    const isSelected = () => {
+        // By uid: a refresh replaces the rows and keeps the selection.
+        const selected = Array.from(tab.$el_window[0].querySelectorAll('.files-tab .row.selected'), uidOf);
+        return selected.length === uids.size && selected.every(uid => uids.has(uid));
+    };
+    if ( ! isSelected() ) return null;
+    return items.map(item => (item.onClick ? {
+        ...item,
+        onClick: () => (isSelected() ? item.onClick() : undefined),
+    } : item));
+};
+
 const EDIT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="M14 7l3 3"/></svg>';
 
 /**

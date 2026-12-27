@@ -18,7 +18,6 @@
  */
 
 import { parent_path_for } from '../../../helpers/sharePaths.js';
-import { closeOpenMenu } from '../ContextMenu/ContextMenu.js';
 import mountDashboardOverlay from '../dashboardOverlay.js';
 import { showHiddenFiles } from '../hiddenFiles.js';
 import { ICONS } from '../UIDashboardDialog.js';
@@ -372,16 +371,10 @@ export class LibrarySearch {
 
     /** For another search, whose results take the rows' place. */
     dropSelection () {
-        this.closeMenus();
+        this.tab.closeRowMenu?.();
         if ( ! this.active ) return;
         $(this.rows).removeClass('selected');
         this.tab.updateFooterStats();
-    }
-
-    /** A menu acts on the rows it was opened for. */
-    closeMenus () {
-        $('.context-menu').remove();
-        closeOpenMenu();
     }
 
     /** Searches again after a change made here, once that is indexed and nothing is in front. */
@@ -524,7 +517,7 @@ export class LibrarySearch {
     }
 
     clearRows () {
-        this.closeMenus();
+        this.tab.closeRowMenu?.();
         this.tab.missingThumbnails?.reset();
         this.tab.hideSpinner();
         const focused = [this.notice, this.tail].some(node => node.contains(document.activeElement));

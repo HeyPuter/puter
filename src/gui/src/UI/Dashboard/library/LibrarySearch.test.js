@@ -22,7 +22,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jQuery from '../../../lib/jquery-3.6.1/jquery-3.6.1.min.js';
 
 vi.mock('../../UIWindow.js', () => ({ default: vi.fn() }));
-vi.mock('../../UIContextMenu.js', () => ({ default: vi.fn() }));
+/** Draws the menu a mouse gets. */
+const drawMenu = ({ items }) => {
+    const menu = document.createElement('div');
+    menu.className = 'context-menu';
+    menu.append(...items.filter(item => item !== '-').map(({ html, onClick }) => {
+        const button = document.createElement('button');
+        button.textContent = html;
+        button.onclick = onClick;
+        return button;
+    }));
+    document.body.append(menu);
+    return { cancel: () => menu.remove() };
+};
+vi.mock('../../UIContextMenu.js', () => ({ default: vi.fn(options => drawMenu(options)) }));
+const listAllShared = vi.fn(async () => []);
+vi.mock('../../../helpers/listAllShared.js', () => ({ default: () => listAllShared() }));
 vi.mock('../../../helpers/generateFileContextMenu.js', () => ({ default: vi.fn(async () => [{ html: 'Download' }, '-', { html: 'Properties' }]) }));
 vi.mock('../../../helpers/itemIcon.js', () => ({ default: vi.fn(async () => ({ image: 'icon.svg', type: 'icon' })) }));
 
@@ -44,7 +59,9 @@ await import('../../../i18n/i18n.js');
 
 const { default: TabFiles } = await import('../TabFiles.js');
 const { LibrarySearch } = await import('./LibrarySearch.js');
+const { default: ContextMenuModal } = await import('../ContextMenu/ContextMenu.js');
 const { showChangedFile } = await import('./fileChanged.js');
+const { invalidate_shared_roots } = await import('../../../helpers/sharedAccess.js');
 
 const FOLDER = '/alice/Photos';
 const file = (name, extra = {}) => ({ uid: `u-${name}`, name, path: `${FOLDER}/${name}`, is_dir: false, size: 10, modified: 1, ...extra });
@@ -555,7 +572,7 @@ describe('search in the Files tab', () => {
         }));
         const openMenu = async (name) => {
             const row = $(`.files .row.item[data-name="${name}"]`)[0];
-            await TabFiles.handleMoreClick(row, $(row).data('fsentry'), row, true);
+            await TabFiles.openRowMenu(row, $(row).data('fsentry'), { byTouch: true });
         };
         const menuItem = text => $('.context-menu-modal-dialog button').filter((_, node) => node.textContent.trim() === text)[0];
         const bulkDialog = () => document.querySelector('.library-bulk-dialog');
@@ -570,14 +587,13 @@ describe('search in the Files tab', () => {
         it('lets go of the selection, and closes the menu open for it', async () => {
             await openMenu('boat.jpg');
             const edit = menuItem('Edit details');
-            document.body.append($('<div class="context-menu"></div>')[0]);
             await type('pier');
             expect(names()).toEqual(['boat.jpg', 'deep.jpg']);
             expect(selected()).toEqual([]);
             expect($('.files-footer-selected-items').css('display')).toBe('none');
             edit.click();
             expect(bulkDialog()).toBeNull();
-            expect(document.querySelector('.context-menu, .context-menu-modal-backdrop')).toBeNull();
+            expect(document.querySelector('.context-menu-modal-backdrop')).toBeNull();
             await answer();
             expect([names(), selected()]).toEqual([['x.jpg', 'y.jpg'], []]);
         });
@@ -619,12 +635,98 @@ describe('search in the Files tab', () => {
         });
     });
 
-    it('closes a menu when the rows it was opened for are listed again', async () => {
-        await type('boat');
-        TabFiles.librarySearch.redraw();
-        document.body.append($('<div class="context-menu"></div>')[0]);
-        await settle();
-        expect(document.querySelector('.context-menu')).toBeNull();
+    describe('the menu of rows', () => {
+        /** The ways to open it, as a mouse has them. */
+        const WAYS = [
+            ['a right-click', row => $(row).trigger('contextmenu')],
+            ['the ⋯ button', row => row.querySelector('.item-more').click()],
+        ];
+        const SHARED = '/bob/Team';
+        const shared = name => file(name, { path: `${SHARED}/${name}` });
+        const rowOf = name => $(`.files .row.item[data-name="${name}"]`)[0];
+        const only = (...wanted) => {
+            $('.files .row.selected').removeClass('selected');
+            select(...wanted);
+        };
+        const entry = text => [...document.querySelectorAll('.context-menu button')].find(node => node.textContent === text);
+        let answerShares;
+
+        beforeEach(async () => {
+            window.zipItems = vi.fn();
+            listAllShared.mockImplementation(() => new Promise(resolve => {
+                answerShares = async () => {
+                    resolve([{ path: SHARED, mode: 'write', name: 'Team' }]);
+                    await settle();
+                };
+            }));
+            invalidate_shared_roots();
+            search.mockResolvedValue({ items: ['a', 'b', 'c'].map(shared) });
+            await type('x');
+            only('a', 'b');
+        });
+        afterEach(() => {
+            listAllShared.mockResolvedValue([]);
+            invalidate_shared_roots();
+        });
+
+        it.each(WAYS)('doesn’t open by %s once others are selected', async (_way, open) => {
+            open(rowOf('a'));
+            await settle();
+            only('a', 'c');
+            await answerShares();
+            expect(document.querySelector('.context-menu')).toBeNull();
+            // Two right-clicks at once count as one.
+            await vi.advanceTimersByTimeAsync(500);
+            open(rowOf('a'));
+            await settle();
+            entry('Edit details').click();
+            document.querySelector('.library-bulk-tags input').value = 'pier';
+            $('.library-bulk-dialog .dashboard-dialog-btn-primary')[0].click();
+            await settle();
+            expect(puter.fs.setMetadata.mock.calls.map(([{ uids }]) => uids)).toEqual([['u-a', 'u-c']]);
+        });
+
+        it.each(WAYS)('opened by %s, does nothing once others are selected', async (_way, open) => {
+            open(rowOf('a'));
+            await answerShares();
+            only('a', 'c');
+            entry('Edit details').click();
+            entry('Download').click();
+            expect(document.querySelector('.library-bulk-dialog')).toBeNull();
+            expect(window.zipItems).not.toHaveBeenCalled();
+            only('b', 'a');
+            entry('Download').click();
+            expect(window.zipItems).toHaveBeenCalledTimes(1);
+        });
+
+        it.each(WAYS)('opened by %s, goes with the rows, and other menus stay', async (_way, open) => {
+            const elsewhere = drawMenu({ items: [{ html: 'Other' }] });
+            const sheet = new ContextMenuModal();
+            open(rowOf('a'));
+            await answerShares();
+            sheet.show([{ html: 'Sidebar' }], document.body.getBoundingClientRect());
+            expect(entry('Edit details')).toBeDefined();
+            TabFiles.librarySearch.redraw();
+            await vi.advanceTimersByTimeAsync(300);
+            expect(entry('Edit details')).toBeUndefined();
+            expect(entry('Other')).toBeDefined();
+            expect(document.querySelector('.context-menu-modal-dialog').textContent).toContain('Sidebar');
+            sheet.close();
+            elsewhere.cancel();
+            await vi.advanceTimersByTimeAsync(300);
+        });
+
+        it('goes with the rows on a touch screen, however often it was asked for', async () => {
+            const row = rowOf('a');
+            // One long-press can be two events.
+            const asked = [1, 2].map(() => TabFiles.openRowMenu(row, $(row).data('fsentry'), { byTouch: true }));
+            await answerShares();
+            await Promise.all(asked);
+            expect(document.querySelectorAll('.context-menu-modal-dialog')).toHaveLength(1);
+            TabFiles.librarySearch.redraw();
+            await vi.advanceTimersByTimeAsync(300);
+            expect(document.querySelector('.context-menu-modal-dialog')).toBeNull();
+        });
     });
 
     it('keeps the place and the selection in another order or view', async () => {
@@ -831,7 +933,7 @@ describe('the Files tab as the page starts it', () => {
         window.dashboard_initial_file_path = FOLDER;
         await TabFiles.init($('.window'));
         await vi.waitFor(() => expect($('.files .row.item')).toHaveLength(2));
-        const rows = $('.files .row.item').get();
+        const rows = $('.files .row.item').addClass('selected').get();
         const menus = [await TabFiles.generateMultiSelectContextMenu(rows), await TabFiles.generateFolderContextMenu()];
         return {
             nodes: document.querySelectorAll('[class*="library"]').length,

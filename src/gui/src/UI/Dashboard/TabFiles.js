@@ -56,7 +56,7 @@ import parse_item_metadata from '../../helpers/parseItemMetadata.js';
 import { compareSharers, filterBySharer, fitSharedByWidth, sharerFilterHtml, sharerOf, summarizeSharers } from './sharedBy.js';
 import { paintAvatars } from '../../helpers/profilePictures.js';
 import { libraryEnabled } from './library/libraryClient.js';
-import { addFolderItems, addLibraryItems, addSelectionItems, updateSelectionBar } from './library/libraryMenu.js';
+import { addFolderItems, addLibraryItems, addSelectionItems, keepToSelection, updateSelectionBar } from './library/libraryMenu.js';
 import { LibrarySearch } from './library/LibrarySearch.js';
 
 const { html_encode, SelectionArea } = window;
@@ -719,6 +719,8 @@ const TabFiles = {
         this.createHeaderEventListeners($el_window);
         this.createSelectionActionListeners($el_window);
         this.librarySearch = libraryEnabled('metadata') ? new LibrarySearch(this) : null;
+        // Closes the menu last opened for rows.
+        this.closeRowMenu = null;
         this.initRubberBandSelection();
         this.initNativeFileDrop();
 
@@ -3745,7 +3747,7 @@ const TabFiles = {
             if ( e.target.classList.contains('item-name-editor') ) return;
             if ( e.target.classList.contains('item-more') ) {
                 if ( isPending() ) return;
-                this.handleMoreClick(el_item, file, e.target, lastPointerType === 'touch');
+                this.openRowMenu(el_item, file, { byTouch: lastPointerType === 'touch', button: e.target });
                 return;
             }
 
@@ -3943,7 +3945,7 @@ const TabFiles = {
         });
 
         // Right-click context menu handler (desktop) and taphold (touch devices)
-        $(el_item).on('contextmenu taphold', async (e) => {
+        $(el_item).on('contextmenu taphold', (e) => {
             // The name field keeps the browser's own menu and long-press
             // text selection; the listing's menu mustn't take it either.
             if ( e.target.classList.contains('item-name-editor') ) {
@@ -3970,36 +3972,10 @@ const TabFiles = {
             e.preventDefault();
             e.stopPropagation();
 
-            const selectedRows = _this.$el_window[0].querySelectorAll('.files-tab .row.selected');
-            const isMultiSelection = selectedRows.length > 1 && el_item.classList.contains('selected');
-            const items = isMultiSelection
-                ? await _this.generateMultiSelectContextMenu(selectedRows)
-                : await _this.generateContextMenuItems(el_item, file);
-            if ( _this.librarySearch?.isPast(el_item) ) return;
-            // The sheet's title names what the menu acts on — the whole
-            // selection, not just the row the long-press landed on.
-            const menuTitle = isMultiSelection
-                ? i18n('items_count_other', { count: selectedRows.length }, false)
-                : $(el_item).attr('data-name');
-
-            // The touch sheet is for touch interactions and touch-first
-            // devices. A mouse right-click gets the desktop menu at the
-            // cursor — including on touch-capable laptops, whose right-clicks
-            // used to land in the sheet (centered over the row, nowhere near
-            // the pointer) via a maxTouchPoints check.
-            const touchInvoked = e.type === 'taphold' || lastPointerType === 'touch';
-            if ( window.isMobile.phone || window.isMobile.tablet || isTouchPrimaryDevice() || touchInvoked ) {
-                const modal = new ContextMenuModal();
-                modal.show(items, el_item.getBoundingClientRect(), { title: menuTitle });
-            } else {
-                // Keep the row visually active while its menu is open — the
-                // pointer moves onto the menu, so :hover alone would drop it.
-                // Class managed manually rather than via parent_element, whose
-                // inline overflow side effects would break the row's layout.
-                const releaseCtxState = _this.markRowContextMenuOpen(el_item);
-                const menu = UIContextMenu({ items: items, position: { left: e.pageX, top: e.pageY } });
-                menu.onClose = releaseCtxState;
-            }
+            _this.openRowMenu(el_item, file, {
+                byTouch: e.type === 'taphold' || lastPointerType === 'touch',
+                position: { left: e.pageX, top: e.pageY },
+            });
         });
 
         // Skip header row for drag-and-drop
@@ -5094,15 +5070,6 @@ const TabFiles = {
     },
 
     /**
-     * Handles click on the "more" button (three dots) for a file row.
-     *
-     * Shows appropriate context menu for single or multi-selection.
-     *
-     * @param {HTMLElement} rowElement - The row element that was clicked
-     * @param {Object} file - The file/folder object data
-     * @returns {Promise<void>}
-     */
-    /**
      * Marks a row as visually active for an open context menu and returns
      * the release function for that menu's onClose. Menus can overlap on the
      * same row (e.g. right-click while the '⋯' menu is still open): the newer
@@ -5123,44 +5090,54 @@ const TabFiles = {
         };
     },
 
-    async handleMoreClick (rowElement, file, targetElement, fromTouch) {
+    /**
+     * Opens the menu of a row, or of everything selected when the row is part
+     * of the selection.
+     *
+     * @param {HTMLElement} row
+     * @param {Object} file - The file/folder object data
+     * @param {Object} opts
+     * @param {boolean} opts.byTouch - Whether it was asked for by touch
+     * @param {HTMLElement} [opts.button] - The row's '⋯' button, when it was that
+     * @param {Object} [opts.position] - Where the pointer was, otherwise
+     * @returns {Promise<void>}
+     */
+    async openRowMenu (row, file, { byTouch, button, position }) {
         const selectedRows = this.$el_window[0].querySelectorAll('.files-tab .row.selected');
-        const isMultiSelection = selectedRows.length > 1 && rowElement.classList.contains('selected');
+        const isMultiSelection = selectedRows.length > 1 && row.classList.contains('selected');
         const items = isMultiSelection
             ? await this.generateMultiSelectContextMenu(selectedRows)
-            : await this.generateContextMenuItems(rowElement, file);
-        if ( this.librarySearch?.isPast(rowElement) ) return;
+            : await this.generateContextMenuItems(row, file);
+        if ( ! items || this.librarySearch?.isPast(row) ) return;
 
-        // The touch sheet for touch taps and touch-first devices; a mouse
-        // click gets the desktop menu anchored to the button, also on
-        // touch-capable laptops.
-        if ( window.isMobile.phone || window.isMobile.tablet || isTouchPrimaryDevice() || fromTouch ) {
-            const targetRect = targetElement.getBoundingClientRect();
+        // The touch sheet is for touch interactions and touch-first devices; a
+        // mouse gets the desktop menu, also on touch-capable laptops.
+        if ( window.isMobile.phone || window.isMobile.tablet || isTouchPrimaryDevice() || byTouch ) {
             const modal = new ContextMenuModal();
-            modal.show(items, targetRect, {
+            modal.show(items, (button ?? row).getBoundingClientRect(), {
+                // What the menu acts on: the whole selection, not just this row.
                 title: isMultiSelection
                     ? i18n('items_count_other', { count: selectedRows.length }, false)
-                    : $(rowElement).attr('data-name'),
+                    : $(row).attr('data-name'),
             });
-        } else {
-            // The '⋯' click doesn't select the row, so without this class the
-            // row would lose all visual state the moment the pointer moves
-            // onto the menu (same treatment as the right-click handler).
-            const releaseCtxState = this.markRowContextMenuOpen(rowElement);
-            // Anchor the menu to the button — below it, right edges aligned —
-            // rather than at the pointer, and keep the button in its active
-            // state until the menu closes.
-            const btnRect = targetElement.getBoundingClientRect();
-            targetElement.classList.add('has-open-contextmenu');
-            const menu = UIContextMenu({
-                items: items,
-                position: { top: btnRect.bottom, right: btnRect.right },
-            });
-            menu.onClose = () => {
-                targetElement.classList.remove('has-open-contextmenu');
-                releaseCtxState();
-            };
+            // A long-press can ask twice, and only the first sheet opens.
+            if ( modal.backdrop ) this.closeRowMenu = () => modal.close();
+            return;
         }
+        // Keep the row visually active while its menu is open: the pointer
+        // moves onto the menu, and '⋯' doesn't select the row. Class managed
+        // manually rather than via parent_element, whose inline overflow side
+        // effects would break the row's layout.
+        const releaseCtxState = this.markRowContextMenuOpen(row);
+        button?.classList.add('has-open-contextmenu');
+        // Below the button, right edges aligned, rather than at the pointer.
+        const rect = button?.getBoundingClientRect();
+        const menu = UIContextMenu({ items, position: rect ? { top: rect.bottom, right: rect.right } : position });
+        this.closeRowMenu = () => menu.cancel({ fade: false });
+        menu.onClose = () => {
+            button?.classList.remove('has-open-contextmenu');
+            releaseCtxState();
+        };
     },
 
     /**
@@ -5237,7 +5214,7 @@ const TabFiles = {
      * Provides bulk operations like download, cut, copy, and delete.
      *
      * @param {NodeList|Array<HTMLElement>} selectedRows - The selected row elements
-     * @returns {Promise<Array>} Array of menu item objects
+     * @returns {Promise<Array|null>} Menu item objects; null with the file library, once others are selected
      */
     async generateMultiSelectContextMenu (selectedRows) {
         const _this = this;
@@ -5335,7 +5312,7 @@ const TabFiles = {
             });
         }
 
-        return items;
+        return this.librarySearch ? keepToSelection(items, { tab: this, rows: selectedRows }) : items;
     },
 
     /**
