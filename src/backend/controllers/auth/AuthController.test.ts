@@ -4254,6 +4254,36 @@ describe('AuthController.handleGetUserAppToken + handleCheckApp', () => {
         });
     });
 
+    it('check-app resolves an origin by uid, not by an app named after that uid', async () => {
+        const origin = `https://${uuidv4()}.example.test`;
+        const originUid = await server.services.auth.appUidFromOrigin(origin);
+        const namesake = await (
+            server.stores.app.create as unknown as (
+                fields: Record<string, unknown>,
+                opts: { ownerUserId: number },
+            ) => Promise<{ uid: string }>
+        )(
+            {
+                name: originUid,
+                title: 'Named after an origin uid',
+                index_url: `https://${uuidv4()}.example.test/index.html`,
+            },
+            { ownerUserId: user.id },
+        );
+        await inCtx(actor, () =>
+            controller.handleGetUserAppToken(
+                makeReq({ app_uid: namesake.uid }, { actor }),
+                makeRes(),
+            ),
+        );
+
+        const res = makeRes();
+        await inCtx(actor, () =>
+            controller.handleCheckApp(makeReq({ origin }, { actor }), res),
+        );
+        expect(res.body).toEqual({ app_uid: originUid, authenticated: false });
+    });
+
     it('check-app returns the {app_uid, authenticated} envelope shape', async () => {
         // Create a brand-new actor with no app-related history so the
         // permission scan can't cache-hit anything from prior tests, AND

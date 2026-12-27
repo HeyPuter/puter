@@ -4729,7 +4729,8 @@ if (window.opener) {
     async handleCheckApp(req: Request, res: Response): Promise<void> {
         let { app_uid } = req.body ?? {};
         const { origin } = req.body ?? {};
-        if (!app_uid && origin) {
+        const resolvedFromOrigin = !app_uid && !!origin;
+        if (resolvedFromOrigin) {
             app_uid = await this.services.auth.appUidFromOrigin(origin);
         }
         if (!app_uid)
@@ -4737,8 +4738,12 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
 
+        // An origin's uid may have no row yet, and another app can be named
+        // after it, so only a caller's own identifier falls back to the name.
+        const app = resolvedFromOrigin
+            ? await this.stores.app.getByUid(app_uid)
+            : await this.stores.app.resolveApp(app_uid);
         // The exact row, not a scan: a `service:`-shaped check falls open on the `service` root.
-        const app = await this.stores.app.resolveApp(app_uid);
         const userId = req.actor!.user?.id;
         const authenticated =
             !!app?.id &&
