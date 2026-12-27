@@ -80,6 +80,7 @@ import { createNotFoundHandler } from './core/http/middleware/notFoundHandler';
 import { cardFallbackDepsFrom } from './util/cardFallback';
 import { normalizeHost } from './util/hosts';
 import { installProcessGuards } from './util/processGuards';
+import { redactLinkTokens } from './util/publicLinkToken';
 import { activeSubdomain, subdomainOffsetForDomain } from './util/subdomains';
 import {
     requireAntiCsrf,
@@ -1039,12 +1040,14 @@ export class PuterServer {
                           : err.legacyCode || err.code || err.message;
                     const routePath =
                         (req as unknown as { route?: { path?: string } }).route
-                            ?.path ?? req.path;
+                            ?.path ?? redactLinkTokens(req.path);
                     const alarmId = `http_${status}:${req.method}:${routePath}:${signature}`;
                     // Alarms leave the process, so carry identifiers only:
                     // bodies and query strings hold passwords, codes and
                     // tokens, and the actor carries the whole user row.
-                    const urlPath = req.originalUrl.split('?')[0];
+                    const urlPath = redactLinkTokens(
+                        req.originalUrl.split('?')[0],
+                    );
                     const body = req.body as unknown;
                     const alarmActor = req.actor ?? req.alarmActor;
                     this.clients.alarm.create(
@@ -1193,6 +1196,13 @@ export class PuterServer {
                 }
                 next();
             });
+        }
+
+        if (opts.matches && !isUse) {
+            const { matches } = opts;
+            mwChain.push((req, _res, next) =>
+                matches(req) ? next() : next('route'),
+            );
         }
 
         // A route that wants its errors in a vendor-compatible envelope

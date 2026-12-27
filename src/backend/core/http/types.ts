@@ -120,7 +120,7 @@ export interface RouteRateLimit {
  * Per-route options. The materializer (`v2/server.ts`) turns them into a
  * middleware chain in this order:
  *
- *     subdomain → requireAuth → emailConfirmed → requireUserActor → adminOnly →
+ *     subdomain → matches → requireAuth → emailConfirmed → requireUserActor → adminOnly →
  *     allowedAppIds → phoneVerified → cardVerified → anyVerified →
  *     requireReputation → requireSubscription → rateLimit → requireCredits →
  *     concurrent → internalAuth → userProtected → `middleware` → handler
@@ -137,6 +137,12 @@ export interface RouteOptions {
      * not gated by default.
      */
     subdomain?: string | string[];
+
+    /**
+     * Only take requests this accepts, before any gate; the rest go on to the
+     * next route of the same path. Verb routes only.
+     */
+    matches?: (req: Request) => boolean;
 
     /** 401 for anonymous requests, 403 for suspended accounts. */
     requireAuth?: boolean;

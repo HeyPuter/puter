@@ -19,6 +19,7 @@
 
 import type { Request, RequestHandler } from 'express';
 import type { EventClient } from '../../../clients/event/EventClient.js';
+import { redactLinkTokens } from '../../../util/publicLinkToken.js';
 import { requestIp } from '../../../util/requestIp.js';
 import { secretsEqual } from '../../../util/secureCompare.js';
 import { onResponseClose } from '../onResponseClose.js';
@@ -106,7 +107,7 @@ function emitFlaggedOnClose(
     res: Parameters<typeof onResponseClose>[0],
     events: EventClient,
 ): void {
-    const path = req.path;
+    const path = redactLinkTokens(req.path);
     onResponseClose(res, () => {
         const actor = req.actor;
         if (!actor?.user) return;

@@ -49,6 +49,10 @@ const TASK_SWEEP_BUDGET_MS = 45_000;
 const TASK_DEFAULT_RUN_BUDGET_MS = 10 * 60_000;
 /** Failed attempts that raise `background_task_failing`. */
 const TASK_FAILING_ALARM_AT = 5;
+/** Pauses of `postponeRun`, and for how long it puts a task off in all. */
+const TASK_POSTPONE_MIN_MS = 60_000;
+const TASK_POSTPONE_MAX_MS = 60 * 60_000;
+const TASK_POSTPONE_FOR_MS = 7 * 24 * 60 * 60_000;
 const TASK_SHUTDOWN_WAIT_MS = 10_000;
 const TASK_STATE_MAX_BYTES = 1024 * 1024;
 /** Short enough that the kind's sweep job name fits a job name. */
@@ -57,6 +61,46 @@ const TASK_SUBJECT_PATTERN = /^[A-Za-z0-9._-]{1,191}$/;
 
 /** A run stopped on purpose; its task is queued again, not failed. */
 class TaskRunStopped extends Error {}
+
+/**
+ * Thrown by a run that can't do its work yet, or not on this node: the task
+ * waits `delayMs` and runs again with what it saved. Doesn't count as failed.
+ */
+export class PostponeTask extends Error {
+    constructor(readonly delayMs: number) {
+        super(`postponed for ${delayMs} ms`);
+    }
+}
+
+export interface PostponedState {
+    /** When the task was first put off, until a run gets on with it. */
+    putOffSince?: number;
+}
+
+/**
+ * Has a run that can't go on here go on later with `state`, wherever it is
+ * taken up then: after a minute, then twice as long each time in a row, up to
+ * an hour. Returns a week after the first of them, for the task to end.
+ */
+export const postponeRun = async (
+    ctx: JobRunContext,
+    state: PostponedState,
+    task: string,
+    reason: unknown,
+): Promise<void> => {
+    const now = Date.now();
+    const { putOffSince = now } = state;
+    const waited = Math.max(0, now - putOffSince);
+    if (waited >= TASK_POSTPONE_FOR_MS) {
+        console.warn(`${task} given up`, reason);
+        return;
+    }
+    console.warn(`${task} put off`, reason);
+    await ctx.saveState({ ...state, putOffSince });
+    throw new PostponeTask(
+        Math.min(TASK_POSTPONE_MAX_MS, waited + TASK_POSTPONE_MIN_MS),
+    );
+};
 
 export interface BackgroundTaskDefinition {
     /** How long a run holds the task between renewals. Default 5 min. */
@@ -138,6 +182,11 @@ export class BackgroundTaskService extends PuterService {
         });
     }
 
+    /** Whether this process can queue `kind`. */
+    isRegistered(kind: string): boolean {
+        return this.#kinds.has(kind);
+    }
+
     /** Start nothing new while draining; running tasks carry on until prepare. */
     override onServerDrainStart(): void {
         this.#draining = true;
@@ -174,13 +223,17 @@ export class BackgroundTaskService extends PuterService {
      * Queue `kind` for `subject` and return once it is stored. Queuing the same
      * pair again while it waits or runs keeps the first payload. With `delayMs`
      * the task waits that long before it may start; queuing a task that is
-     * still waiting for its first run moves it up to the new time.
+     * still waiting for its first run moves it up to the new time. One put off
+     * by its run waits as planned, unless `wake` says that it can go on now.
      */
     async invoke(
         kind: string,
         subject: string,
         payload: unknown,
-        { delayMs = 0 }: { delayMs?: number } = {},
+        {
+            delayMs = 0,
+            wake = false,
+        }: { delayMs?: number; wake?: boolean } = {},
     ): Promise<void> {
         if (!this.#kinds.has(kind)) {
             throw new Error(`background task not registered: ${kind}`);
@@ -193,12 +246,17 @@ export class BackgroundTaskService extends PuterService {
             kind,
             subject,
             JSON.stringify(payload ?? null),
-            delayMs,
+            { delayMs, wake },
         );
         if (delayMs > 0) return;
         // A node that polls for no jobs starts no tasks either.
         if (this.config.jobs?.enabled === false) return;
         this.dispatch(kind, subject);
+    }
+
+    /** Drop a queued task whose work is done. One being run carries on. */
+    async cancel(kind: string, subject: string): Promise<void> {
+        await this.stores.backgroundTask.cancel(this.namespace, kind, subject);
     }
 
     /**
@@ -441,6 +499,13 @@ export class BackgroundTaskService extends PuterService {
             await store.complete(...at, token);
         } else if (outcome === 'interrupted') {
             await store.release(...at, token, { delayMs: 0, error: null });
+        } else if (error instanceof PostponeTask) {
+            const { delayMs } = error;
+            await store.release(...at, token, {
+                delayMs,
+                error: null,
+                postponed: true,
+            });
         } else {
             attempts += 1;
             await store.release(...at, token, {

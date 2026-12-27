@@ -666,6 +666,23 @@ export interface IGuiParams {
     [key: string]: unknown;
 }
 
+/** Parts of the file library, each off unless set to true. */
+export interface IFileLibraryConfig {
+    /** Metadata on files, and filtered search over it. */
+    metadata?: boolean;
+    /** Listing, reading and restoring earlier versions of a file. */
+    versions?: boolean;
+    /** Links that open a file without an account. */
+    publicLinks?: boolean;
+    /**
+     * Ids of the accounts the parts above are on for; unset means every
+     * account, and an empty list none. For someone else's file its owner has to
+     * be listed too. Taking an account off stops its links and its index, and
+     * deletes nothing.
+     */
+    userIds?: number[];
+}
+
 export interface IDevWatcherConfig {
     /** Force-enable/disable the dev watcher. Defaults to enabled in dev. */
     enabled?: boolean;
@@ -774,6 +791,11 @@ interface IConfigOptional {
      */
     teams_allowed_email_domains?: string[];
     /**
+     * File library switches. A part that is off has no routes and does no
+     * indexing or extra writes. Default: all off.
+     */
+    fileLibrary?: IFileLibraryConfig;
+    /**
      * Fully-qualified externally-visible URL (protocol + domain + port).
      * Computed from `protocol`/`domain`/`pub_port` if unset. `loadConfig`
      * refuses to boot without a valid one and reduces it to a bare origin, so
@@ -808,6 +830,14 @@ interface IConfigOptional {
      * introducing a policy.
      */
     hosting_csp_report_only?: boolean;
+    /**
+     * Have browsers check a hosted file with the server before reusing their
+     * copy, so a replaced file shows at once everywhere it is linked. Unset,
+     * browsers decide for themselves, which for an old file can be weeks. It
+     * costs a request (answered 304) per file on repeat visits. `true` for
+     * every site, or the ids of the accounts whose sites do it.
+     */
+    hostingRevalidate?: boolean | number[];
     /**
      * Groups of equivalent app index_url hosts. Each group lists hosts that
      * should resolve to the same canonical app: `appUidFromOrigin` looks up any
@@ -1217,8 +1247,8 @@ interface IConfigOptional {
     use_bundled_gui: boolean;
     /**
      * Override the GUI bundle JS path. Default: `/dist/bundle.min.js`. The
-     * `/embed/*` pages load `apps-embed.min.js` and `feedback-embed.min.js`
-     * from the same directory.
+     * `/embed/*` pages load `apps-embed.min.js` and `feedback-embed.min.js`,
+     * and shared links `public-link.min.js`, from the same directory.
      */
     gui_bundle: string;
     /** Override the GUI CSS path when bundled. Default: `/dist/bundle.min.css`. */

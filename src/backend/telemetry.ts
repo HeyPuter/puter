@@ -35,6 +35,7 @@ import {
     ATTR_SERVICE_NAME,
     ATTR_SERVICE_VERSION,
 } from '@opentelemetry/semantic-conventions';
+import { redactRequestSpan } from './util/spanRedaction.js';
 import { registerTelemetryShutdown } from './util/telemetryShutdown.js';
 
 const endpoint =
@@ -91,6 +92,9 @@ const sdk = new NodeSDK({
             '@opentelemetry/instrumentation-fs': { enabled: false },
             '@opentelemetry/instrumentation-dns': { enabled: false },
             '@opentelemetry/instrumentation-net': { enabled: false },
+            '@opentelemetry/instrumentation-http': {
+                requestHook: redactRequestSpan,
+            },
         }),
     ],
 });

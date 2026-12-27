@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     awaitLater,
     chunk,
+    ConcurrencyLimiter,
     settleWithin,
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
@@ -174,6 +175,65 @@ describe('runWithConcurrencyLimitSettled', () => {
                 async (value) => value,
             ),
         ).rejects.toThrow('Missing value at index 0');
+    });
+});
+
+describe('ConcurrencyLimiter', () => {
+    const makeError = () => new Error('no room');
+    /** A task that runs until told to end, noting when it starts. */
+    const taskIn = (started: string[], name: string) => {
+        const { promise, resolve, reject } = Promise.withResolvers<string>();
+        const task = () => {
+            started.push(name);
+            return promise;
+        };
+        return { task, end: () => resolve(name), fail: reject };
+    };
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('runs up to max tasks, and the rest in the order they came', async () => {
+        const limiter = new ConcurrencyLimiter(2);
+        const started: string[] = [];
+        const tasks = ['a', 'b', 'c', 'd'].map((name) => taskIn(started, name));
+        const runs = tasks.map(({ task }) => limiter.run(task));
+        await tick();
+        expect(started).toEqual(['a', 'b']);
+        tasks[1]!.end();
+        await tick();
+        expect(started).toEqual(['a', 'b', 'c']);
+        for (const { end } of tasks) end();
+        expect(await Promise.all(runs)).toEqual(['a', 'b', 'c', 'd']);
+        expect(started).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it('makes room when a task fails', async () => {
+        const limiter = new ConcurrencyLimiter(1);
+        const started: string[] = [];
+        const [first, second] = [taskIn(started, 'a'), taskIn(started, 'b')];
+        const failing = expect(limiter.run(first!.task)).rejects.toThrow('x');
+        const waiting = limiter.run(second!.task);
+        first!.fail(new Error('x'));
+        second!.end();
+        await failing;
+        expect(await waiting).toBe('b');
+        expect(await limiter.run(async () => 'c')).toBe('c');
+    });
+
+    it('stops waiting after a while, and skips that task later', async () => {
+        const limiter = new ConcurrencyLimiter(1);
+        const started: string[] = [];
+        const [first, late, next] = ['a', 'b', 'c'].map((name) =>
+            taskIn(started, name),
+        );
+        const running = limiter.run(first!.task);
+        await expect(
+            limiter.run(late!.task, { ms: 5, makeError }),
+        ).rejects.toThrow('no room');
+        const waiting = limiter.run(next!.task, { ms: 10_000, makeError });
+        first!.end();
+        next!.end();
+        expect(await Promise.all([running, waiting])).toEqual(['a', 'c']);
+        expect(started).toEqual(['a', 'c']);
     });
 });
 

@@ -30,7 +30,7 @@ import {
     isTeamRefusal,
     readTeamLimits,
     readTeamStanding,
-    teamAllowsPublicFolder,
+    teamAllowsPublicAccess,
 } from './teamPolicy.js';
 import type { OrgSeatRow, TeamPolicy } from './teams.js';
 
@@ -128,7 +128,7 @@ describe('team features', () => {
         off.teamPolicies.enabled = false;
         await assertTeamFeature(as(SEAT_ID), 'ai', off);
         await assertTeamSharing(as(SEAT_ID), { kind: 'link' }, off);
-        expect(await teamAllowsPublicFolder(SEAT_ID, off)).toBe(true);
+        expect(await teamAllowsPublicAccess(SEAT_ID, off)).toBe(true);
         expect(off.team.standingOf).not.toHaveBeenCalled();
         expect(off.teamPolicies.effectiveFor).not.toHaveBeenCalled();
     });
@@ -169,9 +169,9 @@ describe('reads within one request', () => {
             expect(
                 (await readTeamStanding(SEAT_ID, all.team)).seat,
             ).toBeTruthy();
-            await teamAllowsPublicFolder(8, all);
+            await teamAllowsPublicAccess(8, all);
             await assertTeamFeature(as(SEAT_ID), 'ai', all);
-            await teamAllowsPublicFolder(SEAT_ID, all);
+            await teamAllowsPublicAccess(SEAT_ID, all);
             await readTeamStanding(8, all.team);
         });
         expect(all.team.standingOf.mock.calls).toEqual([[SEAT_ID], [8]]);
