@@ -29,6 +29,7 @@ import {
     type SearchFieldValue,
     type SearchPosition,
     type SearchScope,
+    type SearchValueStart,
 } from '../../stores/fileSearch/FileSearchQueryStore.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type { puterStores } from '../../stores/index.js';
@@ -41,7 +42,7 @@ import { openCursor, sealCursor } from '../../util/pagination.js';
 import { learnShareRoots } from '../fs/sharePathMask.js';
 import type { puterServices } from '../index.js';
 import { PuterService } from '../types.js';
-import { matchesInside } from './normalise.js';
+import { fieldKeyStart, matchesInside, termStart } from './normalise.js';
 import {
     fieldsToOffer,
     fieldType,
@@ -91,7 +92,7 @@ export interface FileSearchField {
 }
 
 export interface FileSearchCounts {
-    /** Missing when counting took too long. */
+    /** Missing when counting took too long, or a prefix was asked for. */
     total?: number;
     /** Less any that took too long to count. */
     fields: FileSearchField[];
@@ -220,6 +221,8 @@ export class FileSearchQueryService extends PuterService {
         );
         const { fileSearchQuery } = this.stores;
         const deadline = fileSearchQuery.countDeadline();
+        const starting = await this.#countStarting(searched, request, deadline);
+        if (starting) return { fields: starting, indexing, sharesOmitted };
         const counting = unlessTooSlow(
             fileSearchQuery.count(
                 searched,
@@ -384,6 +387,83 @@ export class FileSearchQueryService extends PuterService {
                 ),
         );
         return new Map(counted.flatMap((group) => [...(group ?? [])]));
+    }
+
+    // -- Fields and values by how they start ------------------------------
+
+    /** What a prefix asks for, or undefined when there is none. */
+    async #countStarting(
+        scopes: SearchScope[],
+        request: FileSearchCountsRequest,
+        deadline: number,
+    ): Promise<FileSearchField[] | undefined> {
+        const { fields = [], fieldPrefix, valuePrefix } = request;
+        if (fieldPrefix !== undefined) {
+            const start = fieldKeyStart(fieldPrefix);
+            // Text without a letter or a digit is no part of a name.
+            if (start === '' && fieldPrefix.trim() !== '') return [];
+            const uses = await unlessTooSlow(
+                this.stores.fileSearchQuery.fieldsStartingWith(
+                    scopes,
+                    this.#conditions(request),
+                    start,
+                    deadline,
+                ),
+            );
+            return (uses ?? []).map((use) => ({
+                name: use.field,
+                type: fieldType(use.field, use),
+            }));
+        }
+        if (valuePrefix === undefined) return undefined;
+        const start = termStart(valuePrefix);
+        const counted = await runWithConcurrencyLimit(
+            fields,
+            VALUES_CONCURRENCY,
+            (name) =>
+                unlessTooSlow(
+                    this.#valuesStartingWith(
+                        scopes,
+                        this.#conditions(request, name),
+                        name,
+                        start,
+                        deadline,
+                    ),
+                ),
+        );
+        return counted.filter((field) => field !== undefined);
+    }
+
+    async #valuesStartingWith(
+        scopes: SearchScope[],
+        conditions: SearchCondition[],
+        name: string,
+        start: SearchValueStart,
+        deadline: number,
+    ): Promise<FileSearchField> {
+        const { fileSearchQuery } = this.stores;
+        const isKnown = isFixedType(name);
+        if (isKnown && !hasValues(fieldType(name)))
+            return { name, type: fieldType(name) };
+        const [uses, values] = await Promise.all([
+            isKnown
+                ? undefined
+                : fileSearchQuery.usesOf(scopes, conditions, [name], deadline),
+            fileSearchQuery.valuesStartingWith(
+                scopes,
+                conditions,
+                name,
+                start,
+                deadline,
+            ),
+        ]);
+        const type = fieldType(name, uses?.get(name));
+        if (!hasValues(type)) return { name, type };
+        return {
+            name,
+            type,
+            values: values.map(({ label, count }) => ({ value: label, count })),
+        };
     }
 
     // -- What is asked ----------------------------------------------------

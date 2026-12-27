@@ -19,10 +19,12 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+    fieldKeyStart,
     nameKey,
     nameWords,
     splitWords,
     termLabel,
+    termStart,
     termType,
     termValue,
 } from './normalise.js';
@@ -185,6 +187,43 @@ describe('termValue', () => {
         expect(termLabel('Plain')).toBe('Plain');
         expect(termLabel('É'.repeat(2000))).toBe('É'.repeat(2000));
     });
+});
+
+describe('termStart', () => {
+    const starts = (text: string, value: string | number) => {
+        const { from, to, byLabel } = termStart(text);
+        const term = termValue(value);
+        if (term >= from && term <= to) return true;
+        return (
+            byLabel !== undefined &&
+            term >= byLabel.from &&
+            term <= byLabel.to &&
+            termLabel(value)!.startsWith(byLabel.label)
+        );
+    };
+
+    it('takes text that starts the same, case and accents aside', () => {
+        expect(starts('CAFÉ', 'Cafe Uno')).toBe(true);
+        expect(starts('cafe  u', 'Café Uno')).toBe(true);
+        expect(starts('cafe', 'Café')).toBe(true);
+        expect(starts('uno', 'Café Uno')).toBe(false);
+        expect(starts('d', '2017-01-01')).toBe(false);
+        expect(starts('n', 5)).toBe(false);
+    });
+
+    it('takes numbers and dates by how they print', () => {
+        for (const value of [20, 2017, 20.5, '2017', '2019-04-01', '20th'])
+            expect(starts('20', value), String(value)).toBe(true);
+        expect(starts('-2', -20)).toBe(true);
+        for (const value of [120, -20, '1920-01-01', '3 of 20'])
+            expect(starts('20', value), String(value)).toBe(false);
+    });
+});
+
+it('fieldKeyStart reads a name as people write it', () => {
+    for (const text of ['Asset I', 'asset_i', 'ÁSSET-I', ' assetI '])
+        expect(fieldKeyStart(text)).toBe('asseti');
+    expect(fieldKeyStart(' _%')).toBe('');
 });
 
 it('nameKey sorts without case and accents', () => {

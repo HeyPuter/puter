@@ -72,6 +72,10 @@ export interface FileSearchRequest extends FileSearchQuery {
 export interface FileSearchCountsRequest extends FileSearchQuery {
     /** Whose values to count; undefined for those most in use. */
     fields?: string[];
+    /** Asks for the fields in use whose names start with this, any if empty. */
+    fieldPrefix?: string;
+    /** Asks only for the values of `fields` that start with this. */
+    valuePrefix?: string;
 }
 
 /** Any of these in a request asks for the search described in this file. */
@@ -100,6 +104,8 @@ const MAX_ALL_FILTER_VALUES = 200;
 const MAX_VALUE_LENGTH = 2000;
 /** Fields one request counts the values of. */
 export const MAX_COUNTED_FIELDS = 10;
+/** No longer than a term keeps of the text it comes from. */
+const MAX_PREFIX_LENGTH = 100;
 
 /** Of the file itself: filters take them, but no values of theirs are counted. */
 const FILE_PROPERTIES = ['name', 'modified', 'size', 'isDir'];
@@ -392,6 +398,15 @@ const readFields = (value: unknown): string[] | undefined => {
     });
 };
 
+const readPrefix = (name: string, value: unknown): string | undefined => {
+    if (!given(value)) return undefined;
+    if (typeof value === 'string' && value.length <= MAX_PREFIX_LENGTH)
+        return value;
+    throw badRequest(
+        `\`${name}\` must be text of up to ${MAX_PREFIX_LENGTH} characters`,
+    );
+};
+
 const readLimit = (value: unknown): number => {
     if (!given(value)) return DEFAULT_LIMIT;
     const limit = typeof value === 'number' ? Math.floor(value) : Number.NaN;
@@ -400,10 +415,13 @@ const readLimit = (value: unknown): number => {
 };
 
 /** What searches and counts are asked alike. */
-const readSearch = (body: Record<string, unknown>): FileSearchQuery => {
+const readSearch = (
+    body: Record<string, unknown>,
+    { needsQuery = true } = {},
+): FileSearchQuery => {
     const query = readQuery(body);
     const path = readPath(body.path);
-    if (query === '' && path === undefined && !given(body.where))
+    if (needsQuery && query === '' && path === undefined && !given(body.where))
         throw badRequest('Missing `query`');
     const words = readWords(query);
     return {
@@ -445,5 +463,19 @@ export const parseFileSearchCountsRequest = (
     body: Record<string, unknown>,
 ): FileSearchCountsRequest => {
     const fields = readFields(body.fields);
-    return { ...readSearch(body), ...(fields ? { fields } : {}) };
+    const fieldPrefix = readPrefix('fieldPrefix', body.fieldPrefix);
+    const valuePrefix = readPrefix('valuePrefix', body.valuePrefix);
+    if (fieldPrefix !== undefined && (fields || valuePrefix !== undefined))
+        throw badRequest(
+            '`fieldPrefix` goes without `fields` and `valuePrefix`',
+        );
+    if (valuePrefix !== undefined && !fields?.length)
+        throw badRequest('`valuePrefix` needs `fields`');
+    const hasPrefix = (fieldPrefix ?? valuePrefix) !== undefined;
+    return {
+        ...readSearch(body, { needsQuery: !hasPrefix }),
+        ...(fields ? { fields } : {}),
+        ...(fieldPrefix !== undefined ? { fieldPrefix } : {}),
+        ...(valuePrefix !== undefined ? { valuePrefix } : {}),
+    };
 };

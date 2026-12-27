@@ -18,6 +18,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { SearchValueStart } from '../../stores/fileSearch/FileSearchQueryStore.js';
 import { isCalendarDate } from '../fileMetadata/standardFields.js';
 
 /** Width of `fsentry_search_terms.value`. */
@@ -184,6 +185,25 @@ export const termRange = (
         end === undefined ? '' : String(end).trim();
     return { from: DATE + text(from), to: DATE + text(to) + AFTER_ANY };
 };
+
+/**
+ * What the terms of values that start with `text` have, case and accents aside.
+ * Numbers and dates sort by what they are, so those go by their labels.
+ */
+export const termStart = (text: string): SearchValueStart => {
+    const from = fold(text).replace(/\s+/gu, ' ').trim();
+    return {
+        from,
+        to: from + AFTER_ANY,
+        ...(/^[-\d]/u.test(from)
+            ? { byLabel: { from: DATE, to: NUMBER + AFTER_ANY, label: from } }
+            : {}),
+    };
+};
+
+/** The start of a `fieldKey`, from a name as people write it: `Asset I`. */
+export const fieldKeyStart = (text: string): string =>
+    fold(text).replace(/[^\p{L}\p{N}]+/gu, '');
 
 /**
  * What a term of `value` shows, or null when that is the term itself. Either

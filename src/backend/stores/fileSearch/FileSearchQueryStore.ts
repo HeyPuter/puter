@@ -97,8 +97,25 @@ export interface SearchFieldUse {
     last: string;
 }
 
+/** What values that start with something have for terms. */
+export interface SearchValueStart {
+    from: string;
+    to: string;
+    /** Terms in between these count by how their label starts instead. */
+    byLabel?: { from: string; to: string; label: string };
+}
+
 const VALUES_PER_FIELD = 50;
 const FIELDS_IN_USE = 100;
+const FIELDS_STARTING_WITH = 50;
+/** Field names that start alike looked at, in either case. */
+const MAX_NAMES = 1_000;
+const NAMES_PER_STATEMENT = 50;
+/** Term rows at either end of a field's values that say what it holds. */
+const FIELD_ENDS = 50;
+/** Spellings of one name told apart. */
+const MAX_SPELLINGS = 10;
+const MAX_LABELS = 1_000;
 const OWNER_CONCURRENCY = 4;
 /** Counts asked for in one statement. */
 const COUNTS_PER_STATEMENT = 40;
@@ -141,6 +158,36 @@ interface OwnerPlan {
     scope: SearchScope;
     driver: Driver;
 }
+
+/** Of terms `t`, for `toFieldUse`. */
+const FIELD_USE =
+    't.field, COUNT(DISTINCT t.fsentry_id) AS files, COUNT(*) AS n, ' +
+    'COUNT(DISTINCT t.value) AS different, ' +
+    'MIN(t.value) AS lowest, MAX(t.value) AS highest';
+
+const toFieldUse = (row: Record<string, unknown>): SearchFieldUse => ({
+    field: String(row.field),
+    files: Number(row.files),
+    values: Number(row.n),
+    different: Number(row.different),
+    first: String(row.lowest),
+    last: String(row.highest),
+});
+
+/** The use of one field by the files of two owners. */
+const bothUses = (a: SearchFieldUse, b: SearchFieldUse): SearchFieldUse => ({
+    field: a.field,
+    files: a.files + b.files,
+    values: a.values + b.values,
+    different: Math.max(a.different, b.different),
+    first: a.first < b.first ? a.first : b.first,
+    last: a.last > b.last ? a.last : b.last,
+});
+
+/** The same for the spellings of one field name: `assetId` and `Asset_ID`. */
+export const fieldKey = (name: string): string =>
+    name.replace(/[_-]/gu, '').toLowerCase();
+const FIELD_KEY = "REPLACE(REPLACE(LOWER(t.field), '_', ''), '-', '')";
 
 const marks = (values: readonly unknown[]): string =>
     values.map(() => '?').join(', ');
@@ -190,6 +237,10 @@ export class FileSearchQueryStore extends PuterStore {
         countMs: 5_000,
         /** Matches looked at to find the fields in use. */
         fieldSample: 2_000,
+        /** Looked at first for the fields they have, before all matches are. */
+        firstMatches: 500,
+        /** Files of each spelling of a name counted before all of them are. */
+        spellingFiles: 1_000,
         /** From here on it is worth counting what doesn't match instead. */
         manyMatches: 10_000,
     };
@@ -305,9 +356,7 @@ export class FileSearchQueryStore extends PuterStore {
         // Multiplying by 2^32 over the golden ratio scatters ids evenly.
         const rows = await read({
             text:
-                'SELECT t.field, COUNT(DISTINCT t.fsentry_id) AS files, ' +
-                'COUNT(*) AS n, COUNT(DISTINCT t.value) AS different, ' +
-                'MIN(t.value) AS lowest, MAX(t.value) AS highest FROM (' +
+                `SELECT ${FIELD_USE} FROM (` +
                 `SELECT m.id FROM (${matches.text}) m ` +
                 'ORDER BY (m.id * 2654435761) % 4294967296 ' +
                 `LIMIT ${FileSearchQueryStore.limits.fieldSample}` +
@@ -316,14 +365,7 @@ export class FileSearchQueryStore extends PuterStore {
                 `GROUP BY t.field ORDER BY files DESC, t.field LIMIT ${FIELDS_IN_USE}`,
             params: [...matches.params, ...(field ? [field] : [])],
         });
-        return rows.map((row) => ({
-            field: String(row.field),
-            files: Number(row.files),
-            values: Number(row.n),
-            different: Number(row.different),
-            first: String(row.lowest),
-            last: String(row.highest),
-        }));
+        return rows.map(toFieldUse);
     }
 
     /**
@@ -372,6 +414,433 @@ export class FileSearchQueryStore extends PuterStore {
         }
         return found;
     }
+
+    // -- By how names and values start ------------------------------------
+
+    /**
+     * The fields of the matches whose `fieldKey` starts with `start`, by name.
+     * One with several spellings comes in the most common. How each is used is
+     * as some of the files say. Throws a `ReadUnansweredError` past
+     * `deadline`.
+     */
+    async fieldsStartingWith(
+        scopes: SearchScope[],
+        conditions: SearchCondition[],
+        start: string,
+        deadline = this.countDeadline(),
+    ): Promise<SearchFieldUse[]> {
+        if (scopes.length === 0) return [];
+        const read = this.#countingReader(deadline);
+        const [plans, names] = await Promise.all([
+            this.#plan(scopes, conditions, 'page', read),
+            this.#namesStartingWith(scopes, start, read),
+        ]);
+        const byKey = new Map<string, SearchFieldUse[]>();
+        for (
+            let i = 0;
+            // The spellings of one name follow each other.
+            i < names.length && byKey.size <= FIELDS_STARTING_WITH;
+            i += NAMES_PER_STATEMENT
+        ) {
+            const some = names.slice(i, i + NAMES_PER_STATEMENT);
+            const uses = await this.#usesOf(plans, conditions, some, read);
+            for (const name of some) {
+                const use = uses.get(name);
+                if (!use) continue;
+                const spellings = byKey.get(fieldKey(name));
+                if (spellings) spellings.push(use);
+                else byKey.set(fieldKey(name), [use]);
+            }
+        }
+        return runWithConcurrencyLimit(
+            [...byKey.values()].slice(0, FIELDS_STARTING_WITH),
+            OWNER_CONCURRENCY,
+            (spellings) => this.#mostCommon(plans, conditions, spellings, read),
+        );
+    }
+
+    /**
+     * How the matches use each of `fields`, as some of the files say, less
+     * those they don't. Throws a `ReadUnansweredError` past `deadline`.
+     */
+    async usesOf(
+        scopes: SearchScope[],
+        conditions: SearchCondition[],
+        fields: string[],
+        deadline = this.countDeadline(),
+    ): Promise<Map<string, SearchFieldUse>> {
+        if (scopes.length === 0 || fields.length === 0) return new Map();
+        const read = this.#countingReader(deadline);
+        const plans = await this.#plan(scopes, conditions, 'page', read);
+        return this.#usesOf(plans, conditions, fields, read);
+    }
+
+    /**
+     * The most common values of a field that start with something, each in its
+     * most common spelling, with counts. Throws a `ReadUnansweredError` past
+     * `deadline`.
+     */
+    async valuesStartingWith(
+        scopes: SearchScope[],
+        conditions: SearchCondition[],
+        field: string,
+        { from, to, byLabel }: SearchValueStart,
+        deadline = this.countDeadline(),
+    ): Promise<SearchFieldValue[]> {
+        if (scopes.length === 0) return [];
+        const read = this.#countingReader(deadline);
+        const range: SearchCondition = { type: 'range', field, from, to };
+        const plans = await this.#plan(
+            scopes,
+            [...conditions, range],
+            'page',
+            read,
+        );
+        /** The terms that pass `test` by `columns`, the most common first. */
+        const count = (columns: string[], test: Sql, limit: number): Sql => {
+            const by = columns.map((column) => `t.${column}`).join(', ');
+            const parts = plans.flatMap((plan) => {
+                const isRarest =
+                    plan.driver.from === 'condition' &&
+                    plan.driver.condition === range;
+                const ofField = {
+                    text: `t.field = ? AND ${test.text}`,
+                    params: [field, ...test.params],
+                };
+                const all = isRarest
+                    ? [
+                          this.#termRows(
+                              { ...plan, driver: { from: 'docs' } },
+                              conditions,
+                              ofField,
+                          ),
+                      ]
+                    : this.#manyTermRows(plan, conditions, ofField);
+                return all.map((rows, i) => {
+                    const sign = i === 0 ? '' : '-';
+                    return {
+                        text:
+                            `SELECT ${by}, ${sign}COUNT(*) AS n, ${sign}COUNT(t.label) AS labels, ` +
+                            'MIN(t.label) AS lowest, MAX(t.label) AS highest ' +
+                            `${rows.text} GROUP BY ${by}`,
+                        params: rows.params,
+                    };
+                });
+            });
+            const order = `ORDER BY n DESC, ${by} LIMIT ${limit}`;
+            if (parts.length === 1)
+                return { ...parts[0]!, text: `${parts[0]!.text} ${order}` };
+            const { text, params } = joinSql(parts, ' UNION ALL ');
+            return {
+                text:
+                    `SELECT ${by}, SUM(t.n) AS n, SUM(t.labels) AS labels, ` +
+                    'MIN(t.lowest) AS lowest, MAX(t.highest) AS highest ' +
+                    `FROM (${text}) t GROUP BY ${by} HAVING SUM(t.n) > 0 ${order}`,
+                params,
+            };
+        };
+
+        const starting: Sql = {
+            text:
+                '((t.value >= ? AND t.value <= ?)' +
+                (byLabel
+                    ? " OR (t.value >= ? AND t.value <= ? AND t.label LIKE ? ESCAPE '!')"
+                    : '') +
+                ')',
+            params: [
+                from,
+                to,
+                ...(byLabel
+                    ? [
+                          byLabel.from,
+                          byLabel.to,
+                          `${escapeLike(byLabel.label)}%`,
+                      ]
+                    : []),
+            ],
+        };
+        const rows = await read(count(['value'], starting, VALUES_PER_FIELD));
+
+        // A term without a label is spelled as it is.
+        const mixed = rows
+            .filter(
+                (row) =>
+                    Number(row.labels) > 0 &&
+                    (Number(row.labels) < Number(row.n) ||
+                        row.lowest !== row.highest),
+            )
+            .map((row) => String(row.value));
+        const spelled = new Map<string, string>();
+        if (mixed.length > 0) {
+            const labels = await read(
+                count(
+                    ['value', 'label'],
+                    { text: `t.value IN (${marks(mixed)})`, params: mixed },
+                    MAX_LABELS,
+                ),
+            );
+            for (const { value, label } of labels) {
+                const term = String(value);
+                if (!spelled.has(term))
+                    spelled.set(term, String(label ?? term));
+            }
+        }
+        return rows.map((row) => {
+            const term = String(row.value);
+            const label = Number(row.labels) > 0 ? String(row.lowest) : term;
+            return {
+                term,
+                label: spelled.get(term) ?? label,
+                count: Number(row.n),
+            };
+        });
+    }
+
+    /**
+     * Names in the index that start with `start`, in the order of their keys.
+     * Whether the matches have any is still to be seen.
+     */
+    async #namesStartingWith(
+        scopes: SearchScope[],
+        start: string,
+        read: Reader,
+    ): Promise<string[]> {
+        const owners = [...new Set(scopes.map((scope) => scope.ownerId))];
+        // Grouped by the owner as well, MySQL goes from name to name instead
+        // of reading every term.
+        const rows = await read({
+            text:
+                'SELECT DISTINCT n.field, n.name_key FROM (' +
+                `SELECT t.field, ${FIELD_KEY} AS name_key FROM fsentry_search_terms t ` +
+                `WHERE t.user_id IN (${marks(owners)}) AND ${FIELD_KEY} LIKE ? ESCAPE '!' ` +
+                'GROUP BY t.user_id, t.field' +
+                `) n ORDER BY n.name_key, n.field LIMIT ${MAX_NAMES}`,
+            params: [...owners, `${escapeLike(start)}%`],
+        });
+        return rows.map((row) => String(row.field));
+    }
+
+    async #usesOf(
+        plans: OwnerPlan[],
+        conditions: SearchCondition[],
+        fields: string[],
+        read: Reader,
+    ): Promise<Map<string, SearchFieldUse>> {
+        const few = plans.filter((plan) => plan.driver.from !== 'docs');
+        const many = plans.filter((plan) => plan.driver.from === 'docs');
+        const found = await runWithConcurrencyLimit(
+            [...(few.length > 0 ? [few] : []), ...many.map((plan) => [plan])],
+            OWNER_CONCURRENCY,
+            (group) => this.#usesIn(group, conditions, fields, read),
+        );
+        const uses = new Map<string, SearchFieldUse>();
+        for (const use of found.flat()) {
+            const other = uses.get(use.field);
+            uses.set(use.field, other ? bothUses(other, use) : use);
+        }
+        return uses;
+    }
+
+    /**
+     * The same for owners that all have few matches, or for one with many. The
+     * first matches have most fields; only the others are looked for in all.
+     */
+    async #usesIn(
+        plans: OwnerPlan[],
+        conditions: SearchCondition[],
+        fields: string[],
+        read: Reader,
+    ): Promise<SearchFieldUse[]> {
+        const useIn = async ({ text, params }: Sql) =>
+            (
+                await read({
+                    text: `SELECT ${FIELD_USE} FROM ${text} GROUP BY t.field`,
+                    params,
+                })
+            ).map(toFieldUse);
+        const { firstMatches } = FileSearchQueryStore.limits;
+        const isMany = plans[0]!.driver.from === 'docs';
+        const seen: SearchFieldUse[] = [];
+        let unseen = fields;
+        // The ends of a field say more, and all of an owner's files have them.
+        if (!isMany || conditions.length > 0) {
+            const matches = this.#allMatches(plans, conditions);
+            const first = await read({
+                ...matches,
+                text: `${matches.text} LIMIT ${firstMatches}`,
+            });
+            if (first.length === 0) return [];
+            seen.push(
+                ...(await useIn({
+                    text:
+                        'fsentry_search_terms t ' +
+                        `WHERE t.fsentry_id IN (${marks(first)}) AND t.field IN (${marks(fields)})`,
+                    params: [...first.map((row) => Number(row.id)), ...fields],
+                })),
+            );
+            if (first.length < firstMatches) return seen;
+            const names = seen.map((use) => use.field);
+            unseen = fields.filter((field) => !names.includes(field));
+            if (unseen.length === 0) return seen;
+        }
+        if (isMany) {
+            const ends = this.#endsOf(plans[0]!, conditions, unseen);
+            return [
+                ...seen,
+                ...(await useIn({
+                    text:
+                        `(${ends.text}) s ${this.#orderedJoin} fsentry_search_terms t ` +
+                        'ON t.fsentry_id = s.id AND t.field = s.field',
+                    params: ends.params,
+                })),
+            ];
+        }
+        const matches = this.#allMatches(plans, conditions);
+        return [
+            ...seen,
+            ...(await useIn({
+                text: `(${matches.text}) m ${this.#termsOf(unseen)}`,
+                params: [...matches.params, ...unseen],
+            })),
+        ];
+    }
+
+    /** Files with the first and the last values of each field, by `id`. */
+    #endsOf(
+        plan: OwnerPlan,
+        conditions: SearchCondition[],
+        fields: string[],
+    ): Sql {
+        const ends = fields.flatMap((field, i) =>
+            ['ASC', 'DESC'].map((order) => {
+                const rows = this.#termRows(plan, conditions, {
+                    text: 't.field = ?',
+                    params: [field],
+                });
+                return {
+                    text:
+                        `SELECT * FROM (SELECT t.fsentry_id AS id, t.field ${rows.text} ` +
+                        `ORDER BY t.value ${order}, t.fsentry_id ${order} ` +
+                        `LIMIT ${FIELD_ENDS}) ${order.toLowerCase()}${i}`,
+                    params: rows.params,
+                };
+            }),
+        );
+        return joinSql(ends, ' UNION ');
+    }
+
+    /** Of the spellings of one field name, that of the most files. */
+    async #mostCommon(
+        plans: OwnerPlan[],
+        conditions: SearchCondition[],
+        spellings: SearchFieldUse[],
+        read: Reader,
+    ): Promise<SearchFieldUse> {
+        const { spellingFiles } = FileSearchQueryStore.limits;
+        let left = [...spellings]
+            .sort((a, b) => b.files - a.files)
+            .slice(0, MAX_SPELLINGS);
+        // Few have more than one that is on many files.
+        for (const limit of [`LIMIT ${spellingFiles}`, '']) {
+            if (left.length === 1) break;
+            const sizes = await Promise.all(
+                left.map(async ({ field }) => {
+                    const files = joinSql(
+                        plans.map((plan, i) => {
+                            const rows = this.#termRows(plan, conditions, {
+                                text: 't.field = ?',
+                                params: [field],
+                            });
+                            return {
+                                text: `SELECT * FROM (SELECT DISTINCT t.fsentry_id AS id ${rows.text} ${limit}) f${i}`,
+                                params: rows.params,
+                            };
+                        }),
+                        ' UNION ALL ',
+                    );
+                    const [row] = await read({
+                        text: `SELECT COUNT(*) AS n FROM (${files.text}) u`,
+                        params: files.params,
+                    });
+                    return Number(row?.n);
+                }),
+            );
+            const most = Math.max(...sizes);
+            left = left.filter((_, i) => sizes[i] === most);
+        }
+        return left[0]!;
+    }
+
+    /**
+     * As `#termRows`, for when many terms pass `test`, and perhaps in two
+     * parts: the second is to be taken off the first. Looking up what is hidden
+     * of a whole home is less work than checking where every file is.
+     */
+    #manyTermRows(
+        plan: OwnerPlan,
+        conditions: SearchCondition[],
+        test: Sql,
+    ): Sql[] {
+        const { scope, driver } = plan;
+        const isAllBut =
+            driver.from === 'docs' &&
+            conditions.length === 0 &&
+            scope.wholeHome &&
+            !scope.checkLive;
+        if (!isAllBut) return [this.#termRows(plan, conditions, test)];
+        const all: Sql = {
+            text: `FROM fsentry_search_terms t WHERE t.user_id = ? AND ${test.text}`,
+            params: [scope.ownerId, ...test.params],
+        };
+        if (scope.excluded.length === 0) return [all];
+        const hidden = this.#scopeRows({
+            ...scope,
+            folders: scope.excluded.map(({ path }) => path),
+            entryIds: scope.excluded.flatMap(({ id }) => (id ? [id] : [])),
+        });
+        return [
+            all,
+            {
+                text:
+                    `FROM (SELECT ${hidden.text}) k ${this.#orderedJoin} fsentry_search_terms t ` +
+                    `ON t.fsentry_id = k.id WHERE t.user_id = ? AND ${test.text}`,
+                params: [...hidden.params, ...all.params],
+            },
+        ];
+    }
+
+    /**
+     * The terms `t` of the matches that pass `test`, which names their field.
+     * Comes without its `SELECT`. Read from the terms themselves unless `plan`
+     * has something with fewer files to start from.
+     */
+    #termRows(
+        { scope, driver }: OwnerPlan,
+        conditions: SearchCondition[],
+        test: Sql,
+    ): Sql {
+        if (driver.from !== 'docs') {
+            const matches = this.#matches(
+                { scope, driver },
+                conditions,
+                'd.fsentry_id AS id',
+            );
+            return {
+                text: `FROM (${matches.text}) m ${this.#orderedJoin} fsentry_search_terms t ON t.fsentry_id = m.id WHERE ${test.text}`,
+                params: [...matches.params, ...test.params],
+            };
+        }
+        const { joins, where } = this.#tests(scope, conditions);
+        return {
+            text:
+                `FROM fsentry_search_terms t ${this.#orderedJoin} fsentry_search_docs d ` +
+                `ON d.user_id = t.user_id AND d.fsentry_id = t.fsentry_id ${joins} ` +
+                `WHERE t.user_id = ? AND ${test.text} AND ${where.text}`,
+            params: [scope.ownerId, ...test.params, ...where.params],
+        };
+    }
+
+    // -- Counts of every value --------------------------------------------
 
     /** Whether these are most of an owner's files, where the rest count faster. */
     async #isMost(

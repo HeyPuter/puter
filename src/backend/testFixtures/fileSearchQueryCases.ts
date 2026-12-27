@@ -34,6 +34,7 @@ import {
     nameKey,
     splitWords,
     termLabel,
+    termStart,
     termValue,
 } from '../services/fileSearch/normalise.js';
 import {
@@ -326,6 +327,24 @@ export const describeFileSearchQueries = (
             values: values.map((value) => termValue(value)),
         });
 
+        /** The values of `field` that start with `start`, spelled one way. */
+        const valuesIn = (matches: File[], field: string, start: string) => {
+            const counts = new Map<string, { label: string; count: number }>();
+            for (const file of matches)
+                for (const value of file.values[field] ?? []) {
+                    const label = String(value);
+                    if (!label.toLowerCase().startsWith(start)) continue;
+                    const term = termValue(value);
+                    const count = counts.get(term)?.count ?? 0;
+                    counts.set(term, { label, count: count + 1 });
+                }
+            return [...counts]
+                .map(([term, found]) => ({ term, ...found }))
+                .sort(
+                    (a, b) => b.count - a.count || (a.term < b.term ? -1 : 1),
+                );
+        };
+
         beforeAll(async () => {
             server = await boot();
             const random = randomFrom(7);
@@ -438,7 +457,10 @@ export const describeFileSearchQueries = (
         // Each start of a query, and walks of a few files at a time.
         const plans: Array<[string, Partial<typeof LIMITS>]> = [
             ['the rarest condition', {}],
-            ['a small scope', { pageMatches: 0, totalMatches: 0 }],
+            [
+                'a small scope',
+                { pageMatches: 0, totalMatches: 0, firstMatches: 1 },
+            ],
             [
                 'a walk',
                 {
@@ -447,13 +469,14 @@ export const describeFileSearchQueries = (
                     totalScope: 0,
                     walk: 30,
                     firstWalk: 5,
+                    firstMatches: 1,
                 },
             ],
         ];
 
         describe.each(plans)('starting from %s', (_plan, lowered) => {
             it.each(searches)(
-                'pages, counts and orders: %s',
+                'pages, counts, orders and starts: %s',
                 async (_name, conditions) => {
                     Object.assign(limits, lowered);
                     // Each scope in another order: engines emulated in tests
@@ -486,6 +509,30 @@ export const describeFileSearchQueries = (
                                 conditions,
                             ),
                         ).toBe(matches.length);
+
+                        const store = server.stores.fileSearchQuery;
+                        const uses = await store.fieldsStartingWith(
+                            [...scopes],
+                            conditions,
+                            '',
+                        );
+                        expect(uses.map(({ field }) => field)).toEqual(
+                            ['dept', 'tags', 'year'].filter((field) =>
+                                matches.some((file) => file.values[field]),
+                            ),
+                        );
+                        for (const [field, start] of [
+                            ['dept', 'a'],
+                            ['tags', ''],
+                        ] as const)
+                            expect(
+                                await store.valuesStartingWith(
+                                    [...scopes],
+                                    conditions,
+                                    field,
+                                    termStart(start),
+                                ),
+                            ).toEqual(valuesIn(matches, field, start));
                     }
                 },
                 60_000,
@@ -630,6 +677,160 @@ export const describeFileSearchQueries = (
             );
             limits.fieldSample = 10;
             for (const { files } of await use()) expect(files).toBe(10);
+        });
+
+        describe('by how they start', () => {
+            const store = () => server.stores.fileSearchQuery;
+            const fieldsWith = async (
+                start: string,
+                scopes = everything(),
+                conditions: SearchCondition[] = [],
+            ) =>
+                (
+                    await store().fieldsStartingWith(scopes, conditions, start)
+                ).map(({ field }) => field);
+            const withFiles = async (
+                values: Array<[string, File['values']]>,
+                run: () => Promise<void>,
+            ) => {
+                const added: File[] = [];
+                for (const [folder, value] of values) {
+                    const { id, home } = owners[0]!;
+                    added.push(
+                        await add(id, home + folder, 'lynx', { values: value }),
+                    );
+                }
+                try {
+                    for (const [, lowered] of plans) {
+                        Object.assign(limits, LIMITS, lowered);
+                        await run();
+                    }
+                } finally {
+                    for (const file of added) await remove(file);
+                }
+            };
+
+            it('takes the spellings of a name for one, the most common', async () => {
+                await withFiles(
+                    [
+                        ['/Lib', { Shelf_No: [1], room: ['A'] }],
+                        ['/Lib', { Shelf_No: [2] }],
+                        ['/Library', { shelfNo: [1], shelfNote: ['x'] }],
+                        ['/Library', { SHELFNO: [1] }],
+                    ],
+                    async () => {
+                        expect(await fieldsWith('shelf')).toEqual([
+                            'Shelf_No',
+                            'shelfNote',
+                        ]);
+                        limits.spellingFiles = 1;
+                        expect(await fieldsWith('shelfno')).toEqual([
+                            'Shelf_No',
+                            'shelfNote',
+                        ]);
+                        // As spelled where it is looked for.
+                        expect(
+                            await fieldsWith(
+                                'shelfn',
+                                [scopeOf(0, ['/Library'])],
+                                [word('lynx')],
+                            ),
+                        ).toEqual(['SHELFNO', 'shelfNote']);
+                        expect(
+                            await fieldsWith('room', [
+                                scopeOf(0, ['/Library']),
+                                scopeOf(1, ['']),
+                            ]),
+                        ).toEqual([]);
+                    },
+                );
+            });
+
+            it('says what each field holds', async () => {
+                await withFiles(
+                    [
+                        ['', { crew: ['Ana', 'Bo'], mixed: [5], seen: [1] }],
+                        ['', { crew: ['Ana'], mixed: ['five'] }],
+                    ],
+                    async () => {
+                        const uses = await store().usesOf(
+                            everything(),
+                            [],
+                            ['crew', 'mixed', 'seen', 'none'],
+                        );
+                        expect(Object.fromEntries(uses)).toEqual({
+                            crew: {
+                                field: 'crew',
+                                files: 2,
+                                values: 3,
+                                different: 2,
+                                first: 'ana',
+                                last: 'bo',
+                            },
+                            mixed: {
+                                field: 'mixed',
+                                files: 2,
+                                values: 2,
+                                different: 2,
+                                first: termValue(5),
+                                last: 'five',
+                            },
+                            seen: {
+                                field: 'seen',
+                                files: 1,
+                                values: 1,
+                                different: 1,
+                                first: termValue(1),
+                                last: termValue(1),
+                            },
+                        });
+                    },
+                );
+            });
+
+            it('spells a value as most files do', async () => {
+                await withFiles(
+                    [
+                        [
+                            '/Lib',
+                            { place: ['SÃO Paulo', '2017', '2018-04-01'] },
+                        ],
+                        ['/Lib', { place: ['São Paulo', 'sao tome', '20%'] }],
+                        ['/Lib', { place: ['São Paulo', '2017', '1920'] }],
+                        ['/Library', { place: ['sao paulo', '20th'] }],
+                    ],
+                    async () => {
+                        const found = async (start: string, path = '') =>
+                            (
+                                await store().valuesStartingWith(
+                                    [scopeOf(0, [path])],
+                                    [],
+                                    'place',
+                                    termStart(start),
+                                )
+                            ).map(({ label, count }) => [label, count]);
+                        expect(await found('Sâo')).toEqual([
+                            ['São Paulo', 4],
+                            ['sao tome', 1],
+                        ]);
+                        expect(await found('sao p', '/Library')).toEqual([
+                            ['sao paulo', 1],
+                        ]);
+                        // Text, numbers and dates alike.
+                        expect(await found('20')).toEqual(
+                            expect.arrayContaining([
+                                ['2017', 2],
+                                ['2018-04-01', 1],
+                                ['20%', 1],
+                                ['20th', 1],
+                            ]),
+                        );
+                        expect(await found('20')).toHaveLength(4);
+                        expect(await found('20%')).toEqual([['20%', 1]]);
+                        expect(await found('paulo')).toEqual([]);
+                    },
+                );
+            });
         });
 
         it('takes a folder path literally', async () => {
@@ -790,6 +991,21 @@ export const describeFileSearchQueries = (
                             fields.slice(0, 10),
                         );
                         expect(counted.get('field9')).toHaveLength(10);
+                        expect(
+                            await store.fieldsStartingWith(
+                                scopes,
+                                conditions,
+                                'field',
+                            ),
+                        ).toHaveLength(fields.length);
+                        expect(
+                            await store.valuesStartingWith(
+                                scopes,
+                                conditions,
+                                'field9',
+                                termStart('FIELD9 7'),
+                            ),
+                        ).toHaveLength(1);
                     }
                 }
             } finally {

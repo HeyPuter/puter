@@ -87,4 +87,15 @@ describe('file search', () => {
             where: { department: 'Library' },
         });
     });
+
+    env.scenario('suggest field names while typing', async () => {
+        await ask('/fs/search/counts', { fieldPrefix: 'dep' });
+    });
+
+    env.scenario('suggest values while typing', async () => {
+        await ask('/fs/search/counts', {
+            fields: ['department'],
+            valuePrefix: 'l',
+        });
+    });
 });
