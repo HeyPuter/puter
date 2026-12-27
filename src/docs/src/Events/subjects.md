@@ -67,6 +67,8 @@ await puter.events.onLocal('fs:~/Pictures:meta', async ({ event }) => {
 
 A [`setMetadata()`](/FS/setMetadata/) call on several files sends one event for each file it changed, and none for a file that already had those values. A copy sends an `add`, which covers the metadata it was given.
 
+The details inside a photo, such as its size and the date it was taken, are read shortly after it's uploaded or overwritten. If they changed, that sends a `meta` event too, after the `add` or `write`, with `self` set to `false`. A handler that writes a photo for each `meta` event causes another one, so check `event.path` first or write to a folder you don't watch.
+
 ## Key-value data
 
 A `kv:` subject watches your app's key-value store:
@@ -171,7 +173,7 @@ The handler is called with `{ event }`. A file change carries:
 | `uid` | `String` | The uid of the node that changed. |
 | `path` | `String` | The path of the node that changed. In another user's files, it's a [masked path](/FS/listShared/), `/<owner>/<uid>/<name>/…`, where `<uid>` and `<name>` are those of the node the subscription is attached to. |
 | `from` | `String` | On a `move`, the path the node left, masked the same way. Only present when the subscription was watching that location. |
-| `self` | `Boolean` | `true` when the account holding the subscription made the change. Mail filed into the account's `~/.mail` folder is always `false`, including mail the account sent to itself. |
+| `self` | `Boolean` | `true` when the account holding the subscription made the change. Mail filed into the account's `~/.mail` folder is always `false`, including mail the account sent to itself, and so are details read from a photo. |
 | `viaWorker` | `Boolean` | `true` when the change came from server-side code running as an account, such as a worker using `me.puter` or an [events handler](/Events/handlers/) running in the events worker. A worker using `user.puter` acts as the user who called it, so its changes are that user's own, with `viaWorker` set to `false`. A handler running in a client writes as that client, also with `viaWorker` set to `false`. To skip your own changes, check `self && !viaWorker`, which still lets through the ones a worker made as your account. |
 | `ts` | `Number` | When it happened, in milliseconds since the epoch. |
 | `seq` | `Number` | Position within one dispatch, when a change goes to several subscriptions. |

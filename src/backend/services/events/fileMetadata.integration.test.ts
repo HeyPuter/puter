@@ -28,6 +28,7 @@ import {
     vi,
 } from 'vitest';
 import type { Actor } from '../../core/actor.js';
+import { runWithContext } from '../../core/context.js';
 import { setupPuterTestEnv, type PuterTestEnv } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import type { DeliveryEnvelope } from './EventsService.js';
@@ -75,6 +76,24 @@ const makeFolder = async (files: string[] = []) => {
         await fs.touch(owner.id, { path: `${path}/${name}` });
     }
     return { path, uid: folder.uuid };
+};
+
+/** A file with contents, and a way to store what was read from them. */
+const writeFile = async (path: string) => {
+    const { s3Object } = env.server.stores;
+    const { fs, fileMetadata } = env.server.services;
+    const { fsEntry: entry } = await fs.write(owner.id, {
+        fileMetadata: { path, size: 1, contentType: 'text/plain' },
+        fileContent: 'x',
+    });
+    const etag = await s3Object.headObjectETag(
+        s3Object.resolveBucket(entry.bucket),
+        entry.uuid,
+        s3Object.resolveRegion(entry.bucketRegion),
+    );
+    const store = (title: string) =>
+        fileMetadata.setEmbedded(entry, { fields: { title } }, etag!);
+    return { entry, store };
 };
 
 const subscribe = async (actor: Actor, subject: string) =>
@@ -188,6 +207,52 @@ describe('a metadata change', () => {
         await quiet();
 
         expect(received(sub)).toMatchObject([{ self: true, viaWorker: true }]);
+    });
+
+    it('names a file by where it is, wherever it was read', async () => {
+        const { path } = await makeFolder();
+        const { entry, store } = await writeFile(`${path}/b.txt`);
+        const sub = await subscribe(owner.actor, `fs:${path}:meta`);
+        await env.server.services.fs.rename(owner.id, entry, 'c.txt');
+
+        // Whoever's request it is read in has nothing to do with it.
+        await runWithContext({ actor: owner.actor }, () => store('T'));
+        await runWithContext({ actor: owner.actor }, () => store('T'));
+        await quiet();
+
+        expect(received(sub)).toMatchObject([
+            { path: `${path}/c.txt`, self: false, viaWorker: false },
+        ]);
+    });
+
+    it('is refused and unheard of while the owner isn`t on the list', async () => {
+        const { path } = await makeFolder();
+        const { entry, store } = await writeFile(`${path}/a.txt`);
+        await subscribe(owner.actor, `fs:${path}`);
+        const { config } = events() as unknown as { config: IConfig };
+        const dispatch = vi.spyOn(events(), 'dispatchFs');
+        config.fileLibrary!.userIds = [guest.id];
+        try {
+            const response = await fetch(
+                new URL('/fs/metadata/set', env.apiOrigin),
+                {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        authorization: `Bearer ${owner.token}`,
+                    },
+                    body: JSON.stringify({
+                        paths: [entry.path],
+                        changes: { rating: 1 },
+                    }),
+                },
+            );
+            expect(response.status).toBe(404);
+            await store('T');
+        } finally {
+            config.fileLibrary!.userIds = undefined;
+        }
+        expect(dispatch).not.toHaveBeenCalled();
     });
 
     it('is still made when it can`t be published', async () => {

@@ -380,10 +380,28 @@ export class FileMetadataService extends PuterService {
                     actorUserId: null,
                     handlerDepth,
                 });
+                await this.#publishRead(entry, handlerDepth);
             }
             return true;
         }
         return false;
+    }
+
+    /** Tell subscribers that what was read from `entry` changed. */
+    async #publishRead(entry: FSEntry, handlerDepth: number): Promise<void> {
+        if (!this.services.events.enabled) return;
+        try {
+            // It may have moved while it waited to be read.
+            const current = await this.stores.fsEntry.getEntryByUuid(
+                entry.uuid,
+            );
+            if (!current) return;
+            this.services.fs.publishMetadataChange([current], {
+                byServer: { handlerDepth },
+            });
+        } catch (err) {
+            console.warn(`[file-metadata] ${entry.uuid} not published`, err);
+        }
     }
 
     // -- Copies -----------------------------------------------------------
