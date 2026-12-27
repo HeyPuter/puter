@@ -136,10 +136,6 @@ const patiently = async (call) => {
 };
 
 const renameTag = async (path, from, to) => {
-    // A search for `boats` finds `Boats` too, but `remove` goes by the exact tag.
-    const isSame = (tag) =>
-        tag.localeCompare(from, undefined, { sensitivity: 'base' }) === 0;
-    const remove = new Set([from]);
     const uids = [];
     let page;
     do {
@@ -155,10 +151,8 @@ const renameTag = async (path, from, to) => {
             cursor,
         }));
         for (const { uid, customMetadata } of page.items) {
-            uids.push(uid);
-            for (const tag of customMetadata?.tags ?? []) {
-                if (isSame(tag)) remove.add(tag);
-            }
+            // The search finds `Boats` for `boats` as well.
+            if (customMetadata?.tags?.includes(from)) uids.push(uid);
         }
     } while (page.cursor);
 
@@ -166,7 +160,7 @@ const renameTag = async (path, from, to) => {
     for (let i = 0; i < uids.length; i += 500) {
         const items = await patiently(() => puter.fs.setMetadata({
             uid: uids.slice(i, i + 500),
-            changes: { tags: { add: [to], remove: [...remove] } },
+            changes: { tags: { add: [to], remove: [from] } },
         }));
         failed.push(...items.filter((item) => item.error));
     }
@@ -177,7 +171,7 @@ const result = await renameTag('photos', 'boats', 'ships');
 puter.print(`Renamed on ${result.found - result.failed.length} files`);
 ```
 
-If it stops halfway, or `indexing` is `true` because some files may not have been found yet, run it again. It only changes what still has the old tag. For any other field, search for the old value and set the new one, such as `where: { city: 'Valencia' }` and `{ city: 'Porto' }`.
+If it stops halfway, or `indexing` is `true` because some files may not have been found yet, run it again. It only changes what still has the old tag. Another spelling of the tag, such as `Boats`, is a change of its own. For any other field, search for the old value and set the new one, such as `where: { city: 'Valencia' }` and `{ city: 'Porto' }`.
 
 Each user can make this many calls a minute in your app:
 

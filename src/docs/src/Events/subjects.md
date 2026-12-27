@@ -63,11 +63,13 @@ await puter.events.onLocal('fs:~/Pictures:meta', async ({ event }) => {
     const { values } = await puter.fs.getMetadata({ uid: event.uid });
     showTitle(event.uid, values.title);
 });
+// Needed once per account, to have the details inside photos read.
+await puter.fs.scanMetadata('~/Pictures');
 ```
 
 A [`setMetadata()`](/FS/setMetadata/) call on several files sends one event for each file it changed, and none for a file that already had those values. A copy sends an `add`, which covers the metadata it was given.
 
-The details inside a photo, such as its size and the date it was taken, are read shortly after it's uploaded or overwritten. If they changed, that sends a `meta` event too, after the `add` or `write`, with `self` set to `false`. A handler that writes a photo for each `meta` event causes another one, so check `event.path` first or write to a folder you don't watch.
+The details inside a photo, such as its size and the date it was taken, are read shortly after it's uploaded or overwritten. An account's photos are read only after the first [`scanMetadata()`](/FS/scanMetadata/), [`setMetadata()`](/FS/setMetadata/) or [`search()`](/FS/search/) on its files, so call one of them before you wait for these events. If the details changed, that sends a `meta` event too, after the `add` or `write`, with `self` set to `false`. A handler that writes a photo for each `meta` event causes another one, so check `event.path` first or write to a folder you don't watch.
 
 ## Key-value data
 
@@ -177,6 +179,8 @@ The handler is called with `{ event }`. A file change carries:
 | `viaWorker` | `Boolean` | `true` when the change came from server-side code running as an account, such as a worker using `me.puter` or an [events handler](/Events/handlers/) running in the events worker. A worker using `user.puter` acts as the user who called it, so its changes are that user's own, with `viaWorker` set to `false`. A handler running in a client writes as that client, also with `viaWorker` set to `false`. To skip your own changes, check `self && !viaWorker`, which still lets through the ones a worker made as your account. |
 | `ts` | `Number` | When it happened, in milliseconds since the epoch. |
 | `seq` | `Number` | Position within one dispatch, when a change goes to several subscriptions. |
+
+A file event is sent right after the change is saved, and can arrive before the change can be read everywhere. For a few seconds, a call such as [`stat()`](/FS/stat/) or [`getMetadata()`](/FS/getMetadata/) may still return the old state, or not find a new item. If the server stops between saving a change and sending its event, the event is lost.
 
 A key-value change carries `key` instead of `uid` and `path`, and different ops:
 
