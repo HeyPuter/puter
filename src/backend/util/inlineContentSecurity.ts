@@ -19,18 +19,28 @@
 
 import type { Response } from 'express';
 
-// Content types a browser will execute as a *document* (running embedded
-// scripts) when loaded top-level — even when the type is declared honestly.
-// An uploaded SVG with a `<script>` runs when navigated to directly; HTML
-// obviously does. Served inline on an api/file origin, that's stored XSS.
-const ACTIVE_DOCUMENT_CONTENT_TYPE =
-    /^(text\/html|image\/svg\+xml|application\/xhtml\+xml|application\/xml|text\/xml)\b/i;
+// Content types a browser opens as a document, running the scripts in it, even
+// when declared honestly: HTML, and XML of any kind, SVG included.
+const ACTIVE_DOCUMENT_TYPE =
+    /^(?:text\/(?:html|xml|xsl)|application\/xml|multipart\/.*|.*\+xml)$/i;
+// One `type/subtype` with parameters. Given anything else, a browser may settle
+// on a type other than the one read here.
+const SINGLE_CONTENT_TYPE = /^([\w.+-]+\/[\w.+-]+)\s*(?:;[^,]*)?$/;
+
+/** Whether a browser could run what a response of this type holds. */
+const isActiveDocument = (contentType: string): boolean => {
+    const type = SINGLE_CONTENT_TYPE.exec(contentType.trim())?.[1];
+    return !type || ACTIVE_DOCUMENT_TYPE.test(type);
+};
+
+/** Keeps a document from running anything with the serving origin. */
+export const INLINE_SANDBOX_CSP = "default-src 'none'; sandbox;";
 
 /**
  * For file-serving endpoints that echo an uploader-controlled content type
- * inline: when the type is one a browser executes as a document, apply the same
- * sandbox CSP used for app icons so embedded scripts can't run with the serving
- * origin. No-op for inert types (images, audio, octet-stream), so
+ * inline: when a browser could execute the response as a document, apply the
+ * same sandbox CSP used for app icons so embedded scripts can't run with the
+ * serving origin. No-op for inert types (images, audio, octet-stream), so
  * `<img>`/download/range consumers are unaffected.
  *
  * Returns true if the sandbox header was applied (useful for tests/logging).
@@ -39,11 +49,8 @@ export function applyInlineContentSecurity(
     res: Response,
     contentType: string | null | undefined,
 ): boolean {
-    if (contentType && ACTIVE_DOCUMENT_CONTENT_TYPE.test(contentType)) {
-        res.setHeader(
-            'Content-Security-Policy',
-            "default-src 'none'; sandbox;",
-        );
+    if (contentType && isActiveDocument(contentType)) {
+        res.setHeader('Content-Security-Policy', INLINE_SANDBOX_CSP);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         return true;
     }
