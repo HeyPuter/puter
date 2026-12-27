@@ -69,7 +69,7 @@ await puter.fs.scanMetadata('~/Pictures');
 
 A [`setMetadata()`](/FS/setMetadata/) call on several files sends one event for each file it changed, and none for a file that already had those values. A copy sends an `add`, which covers the metadata it was given.
 
-The details inside a photo, such as its size and the date it was taken, are read shortly after it's uploaded or overwritten. An account's photos are read only after the first [`scanMetadata()`](/FS/scanMetadata/), [`setMetadata()`](/FS/setMetadata/) or [`search()`](/FS/search/) on its files, so call one of them before you wait for these events. If the details changed, that sends a `meta` event too, after the `add` or `write`, with `self` set to `false`. A handler that writes a photo for each `meta` event causes another one, so check `event.path` first or write to a folder you don't watch.
+The details inside a photo, such as its size and the date it was taken, are read shortly after it's uploaded or overwritten. An account's photos are read only once its files have been scanned, so call [`scanMetadata()`](/FS/scanMetadata/) before you wait for these events. If the details changed, that sends a `meta` event too, with `self` set to `false`. It can arrive before the `add` or `write` of the same photo. A handler that writes a photo for each `meta` event causes another one, so check `event.path` first or write to a folder you don't watch.
 
 ## Key-value data
 
