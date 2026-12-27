@@ -114,6 +114,13 @@ export class FileMetadataService extends PuterService {
     declare protected stores: LayerInstances<typeof puterStores>;
     declare protected services: LayerInstances<typeof puterServices>;
 
+    override onServerStart(): void {
+        this.services.events.limitHolders(
+            'fs.metadata.updated',
+            (userId) => fileLibraryFor(this.config, userId).metadata,
+        );
+    }
+
     // -- Reading ----------------------------------------------------------
 
     /**

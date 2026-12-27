@@ -1649,6 +1649,10 @@ export class EventsService extends PuterService {
     /** Paces settles started by deliveries that found consent withdrawn. */
     readonly #consentSettles = new ConsentSettles();
     #pendingSweep: ReturnType<typeof setInterval> | null = null;
+    readonly #holderLimits = new Map<
+        EventKey,
+        (holderUserId: number) => boolean
+    >();
 
     /**
      * What runs an app's handler. Replaced at start-up by the invoker that
@@ -1845,6 +1849,18 @@ export class EventsService extends PuterService {
     override onServerShutdown(): void {
         for (const timer of this.#refreshTimers.values()) clearInterval(timer);
         this.#refreshTimers.clear();
+    }
+
+    /**
+     * Deliver `key` only to subscriptions of the accounts `mayReceive` lets
+     * through. It is asked about every subscription a change could reach, so it
+     * has to answer from memory.
+     */
+    limitHolders(
+        key: EventKey,
+        mayReceive: (holderUserId: number) => boolean,
+    ): void {
+        this.#holderLimits.set(key, mayReceive);
     }
 
     /**
@@ -5131,9 +5147,15 @@ export class EventsService extends PuterService {
             filterEvaluations: FILTER_EVALUATIONS_PER_EVENT,
         },
     ): Promise<void> {
+        const mayReceive = this.#holderLimits.get(context.key);
         // Every cap below counts in this order, so one holder's rows can't
         // crowd out the owner's or another holder's.
-        const rows = holdersTakeTurns(candidates.filter(unexpired));
+        const rows = holdersTakeTurns(
+            candidates.filter(
+                (row) =>
+                    unexpired(row) && (mayReceive?.(row.holderUserId) ?? true),
+            ),
+        );
         if (rows.length === 0) return;
 
         // One throwaway projection reads the op off the registry entry rather

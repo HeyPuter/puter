@@ -342,6 +342,28 @@ describe('who hears of it', () => {
         expect(received(sub)).toEqual([]);
     });
 
+    it('is nobody metadata is off for', async () => {
+        const { path, uid } = await makeFolder(['a.txt']);
+        await share(uid, 'list');
+        const theirs = await subscribe(guest.actor, `fs:${uid}`);
+        const own = await subscribe(owner.actor, `fs:${uid}`);
+        const { config } = events() as unknown as { config: IConfig };
+        config.fileLibrary!.userIds = [owner.id];
+        try {
+            await setMetadata([`${path}/a.txt`], { rating: 1 });
+            await env.server.services.fs.touch(owner.id, {
+                path: `${path}/b.txt`,
+            });
+            await quiet();
+        } finally {
+            config.fileLibrary!.userIds = undefined;
+        }
+
+        const ops = (subId: string) => received(subId).map(({ op }) => op);
+        expect(ops(own).sort()).toEqual(['add', 'meta']);
+        expect(ops(theirs)).toEqual(['add']);
+    });
+
     it('is nobody without access', async () => {
         const { uid } = await makeFolder();
 
