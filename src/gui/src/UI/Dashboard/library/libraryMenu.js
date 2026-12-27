@@ -120,12 +120,13 @@ export const addSelectionItems = async (items, { tab, rows }) => {
  * @returns {() => boolean} Whether these files are the ones selected
  */
 export const isStillSelected = (tab, rows) => {
-    // By uid: a refresh replaces the rows and keeps the selection.
-    const uidOf = row => row.getAttribute('data-uid');
-    const uids = new Set(Array.from(rows, uidOf));
+    // A refresh replaces the rows and keeps the selection by uid, and what the
+    // menu does goes by path.
+    const keyOf = row => `${row.getAttribute('data-uid')} ${row.getAttribute('data-path')}`;
+    const keys = new Set(Array.from(rows, keyOf));
     return () => {
-        const selected = Array.from(tab.$el_window[0].querySelectorAll('.files-tab .row.selected'), uidOf);
-        return selected.length === uids.size && selected.every(uid => uids.has(uid));
+        const selected = Array.from(tab.$el_window[0].querySelectorAll('.files-tab .row.selected'), keyOf);
+        return selected.length === keys.size && selected.every(key => keys.has(key));
     };
 };
 

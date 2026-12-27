@@ -775,7 +775,7 @@ describe('search in the Files tab', () => {
         });
     });
 
-    it('leaves the menu of a selection open when the folder is listed again, unless a file is gone', async () => {
+    it('leaves the menu of a selection open when the folder is listed again, unless a file is gone or moved', async () => {
         const isMenuOpen = () => document.querySelector('.context-menu') !== null;
         select('one.txt', 'two.txt');
         let list;
@@ -790,11 +790,24 @@ describe('search in the Files tab', () => {
         await refreshing;
         await settle();
         expect([isMenuOpen(), selected()]).toEqual([true, ['one.txt', 'two.txt']]);
-        refreshing = TabFiles.refreshKeepingSelection();
-        list(folderRows.slice(1));
-        await refreshing;
-        await settle();
-        expect([isMenuOpen(), selected()]).toEqual([false, ['two.txt']]);
+        const [one, two] = folderRows;
+        const other = file('one.txt', { uid: 'u-other' });
+        for ( const [next, stillSelected] of [
+            [[{ ...one, name: 'was-one.txt', path: `${FOLDER}/was-one.txt` }, two, other], ['two.txt', 'was-one.txt']],
+            [[two, other], ['two.txt']],
+        ] ) {
+            if ( ! isMenuOpen() ) {
+                $('.files .row.item.selected').first().trigger('contextmenu');
+                await settle();
+            }
+            expect(isMenuOpen()).toBe(true);
+            refreshing = TabFiles.refreshKeepingSelection();
+            list(next);
+            await refreshing;
+            await settle();
+            expect([isMenuOpen(), selected()]).toEqual([false, stillSelected]);
+            await vi.advanceTimersByTimeAsync(500);
+        }
     });
 
     it('keeps the place and the selection in another order or view', async () => {
