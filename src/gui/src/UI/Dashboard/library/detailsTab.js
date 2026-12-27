@@ -207,7 +207,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
                 ? el('span', { class: 'library-tag-list' }, value.map(tag => el('span', { class: 'library-tag' }, [el('span', { class: 'library-tag-text', text: tag })])))
                 : el('span', { class: 'library-field-text', text: formatValue(value, field.type) });
         } else {
-            const suggest = typed => suggestions.values(field.name, typed);
+            const suggest = (typed, isWanted) => suggestions.values(field.name, typed, isWanted);
             const sayWhy = (problem) => {
                 row.problem = problem;
                 showError();

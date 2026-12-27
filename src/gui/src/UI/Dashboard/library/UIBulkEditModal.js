@@ -54,7 +54,7 @@ export default function UIBulkEditModal ({ items, $container, onChanged }) {
         const error = el('p', { class: 'library-field-error', role: 'alert', id: `${id}-error` });
         const { node, control, value } = createTagInput({
             id,
-            suggest: typed => suggestions.values('tags', typed),
+            suggest: (typed, isWanted) => suggestions.values('tags', typed, isWanted),
             onProblem: (text) => {
                 error.textContent = text;
             },

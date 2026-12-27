@@ -50,8 +50,8 @@ export const createFieldDraft = ({ suggestions, refuse, action }) => {
     const valuePart = part('library_value');
 
     const nameBox = el('input', { id: namePart.id, type: 'text', class: 'library-input', autocomplete: 'off', maxlength: 100, 'aria-describedby': namePart.error.id });
-    namePart.slot.append(nameBox, suggestIn(nameBox, async (typed) => {
-        await suggestions.findNames(typed);
+    namePart.slot.append(nameBox, suggestIn(nameBox, async (typed, isWanted) => {
+        await suggestions.findNames(typed, isWanted);
         update();
         return suggestions.known()
             .filter(({ name }) => refuse(name) === null)
@@ -71,7 +71,7 @@ export const createFieldDraft = ({ suggestions, refuse, action }) => {
         field = next;
         if ( same ) return;
         const before = editor;
-        const opts = { id: valuePart.id, suggest: async typed => (field.name ? await suggestions.values(field.name, typed) : []) };
+        const opts = { id: valuePart.id, suggest: async (typed, isWanted) => (field.name ? await suggestions.values(field.name, typed, isWanted) : []) };
         const sayWhy = (text) => {
             valuePart.error.textContent = text;
         };

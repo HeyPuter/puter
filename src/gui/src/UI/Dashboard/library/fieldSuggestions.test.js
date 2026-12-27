@@ -56,7 +56,7 @@ describe('names and values in use', () => {
     });
 
     it('aren’t asked for again once all of them are known', async () => {
-        await Promise.all([suggestions.findNames(''), suggestions.findNames('as')]);
+        await Promise.all([suggestions.findNames(''), suggestions.findNames('')]);
         await suggestions.findNames('Shelf no');
         expect(asked()).toEqual([{ fieldPrefix: '' }]);
         expect(await suggestions.values('tags', 's')).toEqual(['Sea']);
@@ -99,6 +99,57 @@ describe('names and values in use', () => {
         searchCounts.mockResolvedValueOnce({ fields: [] });
         expect(await suggestions.values('creator', '')).toEqual([]);
         expect(await suggestions.values('creator', 'p')).toEqual(['pier']);
+    });
+
+    describe('while answers are slow', () => {
+        let held;
+        /** Answers the oldest question there is. */
+        const answer = async () => {
+            held.shift()();
+            await new Promise(resolve => setTimeout(resolve, 0));
+        };
+        beforeEach(() => {
+            held = [];
+            const inTime = searchCounts.getMockImplementation();
+            searchCounts.mockImplementation(async (params) => {
+                await new Promise(resolve => held.push(resolve));
+                return await inTime(params);
+            });
+        });
+
+        it('don’t hold up the word for its first letter, and leave out what nobody waits for', async () => {
+            let typed = 'p';
+            const type = (text) => {
+                typed = text;
+                return suggestions.values('tags', text, () => typed === text);
+            };
+            type('p');
+            type('pi');
+            type('pie');
+            const last = type('pier');
+            expect(asked().map(({ valuePrefix }) => valuePrefix)).toEqual(['p', 'pi']);
+            // Two go out at a time.
+            await answer();
+            expect(asked().map(({ valuePrefix }) => valuePrefix)).toEqual(['p', 'pi', 'pier']);
+            await answer();
+            await answer();
+            expect(await last).toEqual(['pier']);
+        });
+
+        it('are still asked for when someone else waits for the same', async () => {
+            suggestions.values('tags', '');
+            suggestions.values('crew', '');
+            let isTyping = true;
+            suggestions.findNames('shelf', () => isTyping);
+            const waiting = suggestions.waitForName('Shelf');
+            isTyping = false;
+            await answer();
+            await answer();
+            await answer();
+            await waiting;
+            expect(names()).toContain('shelf_no');
+            expect(asked()).toHaveLength(3);
+        });
     });
 
     it('are waited for, but not for long', async () => {
