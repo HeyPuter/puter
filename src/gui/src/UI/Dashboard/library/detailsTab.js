@@ -106,16 +106,16 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         }
     };
 
-    /** Makes a change, and answers with all the file has. */
-    const store = async (changes) => {
+    /** Makes a change that was entered at `enteredAt`, and answers with all the file has. */
+    const store = async (changes, enteredAt) => {
         // By uid: another file may be at the path by now.
         const request = { uid: file.uid, changes };
-        const sentAt = Date.now();
         try {
             return await puter.fs.setMetadata(request);
         } catch ( err ) {
-            // Later changes may have gone ahead of one that took too long.
-            if ( isRefusal(err) || Date.now() - sentAt >= MAX_TURN_MS ) throw err;
+            // Later changes wait that long at most, so from then on one of
+            // them may have gone ahead.
+            if ( isRefusal(err) || Date.now() - enteredAt >= MAX_TURN_MS ) throw err;
             // It may have been made. Once more does no harm, and what a read
             // finds can be older than this.
             return puter.fs.setMetadata(request);
@@ -124,12 +124,13 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
 
     const save = async (row, change) => {
         const { name } = row.field;
+        const enteredAt = Date.now();
         row.unanswered++;
         row.setBusy(true);
         const send = async () => {
             let refusal = '';
             try {
-                const { values } = await store({ [name]: change });
+                const { values } = await store({ [name]: change }, enteredAt);
                 takeOver(name, values);
             } catch ( err ) {
                 refusal = errorText(err);

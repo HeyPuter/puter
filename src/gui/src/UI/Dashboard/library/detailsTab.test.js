@@ -353,6 +353,23 @@ describe('details of a file or folder', () => {
             expect(errorOf('title')).toBe('Failed to fetch');
         });
 
+        it('doesn’t send one again that waited long for its turn', async () => {
+            await open();
+            vi.useFakeTimers();
+            try {
+                setMetadata
+                    .mockImplementationOnce(() => new Promise(() => {}))
+                    .mockRejectedValueOnce(new Error('Failed to fetch'));
+                commit('description', 'At dusk');
+                commit('title', 'A');
+                await vi.advanceTimersByTimeAsync(10_000);
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(setMetadata.mock.calls.map(([{ changes }]) => changes)).toEqual([{ description: 'At dusk' }, { title: 'A' }]);
+            expect(errorOf('title')).toBe('Failed to fetch');
+        });
+
         it('doesn’t send a refused change again', async () => {
             await open();
             setMetadata.mockRejectedValueOnce({ code: 'forbidden' });
