@@ -190,10 +190,12 @@ export const assertChangesFitCall = (
     changes: ReadonlyMap<string, MetadataChange>,
     items: number,
 ): void => {
-    const added = [...changes].map(([field, change]) => [
-        field,
-        'value' in change ? change.value : change.add,
-    ]);
+    const added = [...changes]
+        .map(([field, change]) => [
+            field,
+            'value' in change ? change.value : change.add,
+        ])
+        .filter(([, value]) => value !== null);
     assertCallFits([Object.fromEntries(added)], items);
 };
 

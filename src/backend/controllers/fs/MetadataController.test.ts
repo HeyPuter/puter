@@ -405,6 +405,9 @@ describe('values', () => {
         );
         expect(await setAll(text)).toBe('400 metadata_too_large');
         expect(await setAll({ tags: list(50) })).toBe('allowed');
+        // Clearing leaves an item with less.
+        const cleared = list(51).map((field) => [field, null]);
+        expect(await setAll(Object.fromEntries(cleared))).toBe('allowed');
     });
 
     it('count what the items hold already as part of one call', async () => {
