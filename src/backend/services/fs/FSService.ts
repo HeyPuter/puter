@@ -3756,10 +3756,32 @@ export class FSService extends PuterService {
             ) {
                 return [];
             }
-            const move = Object.assign(upload, { liveKey: winner.uuid });
-            return [{ move, index, winner }];
+            return [{ upload, index, winner }];
         });
         if (raced.length === 0) return entries;
+        const written = uploads.flatMap(({ liveKey, versionId }, i) =>
+            liveKey ? [{ entry: entries[i]!, versionId, replaces: true }] : [],
+        );
+        try {
+            await this.#copyOntoWinners(raced, entries);
+        } catch (error) {
+            // These overwrites are done all the same.
+            await this.services.fileVersion.noteWritten(written);
+            throw error;
+        }
+        return entries;
+    }
+
+    /** Puts each upload in the place of the entry that took its path first. */
+    async #copyOntoWinners(
+        lost: { upload: UploadedEntry; index: number; winner: FSEntry }[],
+        entries: FSEntry[],
+    ): Promise<void> {
+        const raced = lost.map(({ upload, index, winner }) => ({
+            move: Object.assign(upload, { liveKey: winner.uuid }),
+            index,
+            winner,
+        }));
         // The copy lands in this upload's bucket, and the row follows it there;
         // a winner's bytes in another bucket would be left behind uncounted.
         const s3 = this.stores.s3Object;
@@ -3788,10 +3810,9 @@ export class FSService extends PuterService {
                     true,
                 ),
         );
-        raced.forEach(({ index }, i) => {
+        for (const [i, { index }] of raced.entries()) {
             entries[index] = adopted[i]!;
-        });
-        return entries;
+        }
     }
 
     /**

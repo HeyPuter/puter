@@ -2136,6 +2136,59 @@ describe('FileVersionService', () => {
             );
         });
 
+        it('counts what a batch wrote over before another part of it failed', async () => {
+            const { fs } = server.services;
+            const { fsEntry } = server.stores;
+            const taken = `${owner.home}/Documents/taken.dat`;
+            await write(owner, path, of(100));
+            const create = fsEntry.batchCreateEntries.bind(fsEntry);
+            const spy = vi.spyOn(fsEntry, 'batchCreateEntries');
+            spy.mockImplementationOnce(async (...args) => {
+                await write(owner, taken, of(5));
+                spy.mockRejectedValueOnce(new Error('gone'));
+                return create(...args);
+            });
+            await expect(
+                as(owner, () =>
+                    fs.batchWrites(
+                        owner.id,
+                        [path, taken].map((each) => ({
+                            fileMetadata: {
+                                path: each,
+                                size: 1,
+                                overwrite: true,
+                            },
+                            fileContent: 'x',
+                        })),
+                    ),
+                ),
+            ).rejects.toThrow('gone');
+            expect(await usageOf(owner)).toEqual({ used: 107, versions: 105 });
+        });
+
+        it('locks versions in one order, whichever way they come', async () => {
+            const entry = await write(owner, path, of(1));
+            const { db } = server.clients;
+            const batch = vi.spyOn(db, 'batchWrite');
+            const versions = ['b', 'a'].map((versionId) => ({
+                entryId: entry.id,
+                entryUuid: entry.uuid,
+                versionId,
+                size: 1,
+                userId: null,
+                isEarlier: true,
+            }));
+            await server.stores.fileVersion.record(versions);
+            await server.stores.fileVersion.record(versions.toReversed());
+            const orders = batch.mock.calls.map(([statements]) =>
+                statements.map(({ values }) => values![0]),
+            );
+            expect(orders).toEqual([
+                ['a', 'b'],
+                ['a', 'b'],
+            ]);
+        });
+
         /** Holds back the second try at a record; the result runs it. */
         const holdRetries = () => {
             vi.spyOn(console, 'warn').mockReturnValue();

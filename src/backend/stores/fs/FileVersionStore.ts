@@ -41,8 +41,8 @@ export interface StoredVersion {
 export class FileVersionStore extends PuterStore {
     /**
      * Adds what is known to what is recorded, so neither the order nor a second
-     * time matters. The owner is the file's at that moment; a file that is gone
-     * records nothing.
+     * time matters. The owner is the file's, held until this is done so that a
+     * move goes before or after; a file that is gone records nothing.
      */
     async record(versions: StoredVersion[]): Promise<void> {
         const { db } = this.clients;
@@ -56,6 +56,12 @@ export class FileVersionStore extends PuterStore {
             '`owner_id`, `size`, `is_earlier`, `created_at`) ' +
             'SELECT `id`, ?, ?, `user_id`, ?, ?, ? FROM `fsentries` ' +
             'WHERE `id` = ? AND `uuid` = ? ' +
+            // SQLite has one writer at a time.
+            db.case({
+                mysql: 'LOCK IN SHARE MODE ',
+                postgres: 'FOR SHARE ',
+                otherwise: '',
+            }) +
             db.case({
                 mysql: 'ON DUPLICATE KEY UPDATE ',
                 otherwise:
@@ -67,7 +73,14 @@ export class FileVersionStore extends PuterStore {
             `\`size\` = CASE WHEN ${given('is_earlier')} THEN ${given('size')} ELSE \`file_versions\`.\`size\` END, ` +
             `\`is_earlier\` = (\`file_versions\`.\`is_earlier\` OR ${given('is_earlier')})`;
         const now = Date.now();
-        for (const rows of chunk(versions, CHUNK_ROWS)) {
+        // Always in one order, so that two calls can't lock each other out.
+        const ordered = [...versions].sort(
+            (a, b) =>
+                a.entryId - b.entryId ||
+                Number(a.versionId > b.versionId) -
+                    Number(a.versionId < b.versionId),
+        );
+        for (const rows of chunk(ordered, CHUNK_ROWS)) {
             await db.batchWrite(
                 rows.map((row) => ({
                     statement,
