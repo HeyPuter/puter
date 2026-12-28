@@ -25,12 +25,7 @@ const list = (prefix: string, items: number) =>
 
 describe('buildSearchDoc', () => {
     it('drops only what the file itself says when there is too much', () => {
-        const set = Object.fromEntries(
-            Array.from({ length: 5 }, (_, i) => [
-                `zone${i}`,
-                list(`s${i}x`, 200),
-            ]),
-        );
+        const set = { zone0: list('s0x', 200), zone1: list('s1x', 100) };
         expect(fitsSearchDoc(set)).toBe(true);
         const found = Object.fromEntries(
             Array.from({ length: 30 }, (_, i) => [
@@ -64,7 +59,7 @@ describe('buildSearchDoc', () => {
             }
         }
         expect(words).toContain('own');
-        expect(values.size).toBeLessThanOrEqual(1200);
+        expect(values.size).toBeLessThanOrEqual(500);
         expect(doc.words.length).toBeLessThanOrEqual(18_000);
     });
 });

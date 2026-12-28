@@ -38,6 +38,12 @@ import {
 
 export const MAX_FIELDS = 100;
 const MAX_CUSTOM_BYTES = 32 * 1024;
+/**
+ * What the items of one call may hold after it, all together: their index rows
+ * are written anew, however little of an item changes.
+ */
+const MAX_CALL_VALUES = 25_000;
+const MAX_CALL_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 2000;
 const MAX_LIST_ITEMS = 200;
 const MAX_LIST_ITEM_LENGTH = 128;
@@ -152,6 +158,43 @@ export const parseMetadataChanges = (
         });
     }
     return changes;
+};
+
+/**
+ * Refuses a call after which its items hold too much in all, `held` being what
+ * each has then, or what every one of `items` has.
+ */
+export const assertCallFits = (
+    held: Iterable<Record<string, MetadataValue | null>>,
+    items = 1,
+): void => {
+    let count = 0;
+    let bytes = 0;
+    for (const values of held) {
+        for (const value of Object.values(values)) {
+            count += Array.isArray(value) ? value.length : 1;
+        }
+        bytes += bytesOf(values);
+        if (count * items > MAX_CALL_VALUES || bytes * items > MAX_CALL_BYTES) {
+            throw new HttpError(
+                400,
+                `The items of one call can hold at most ${MAX_CALL_VALUES} values and ${MAX_CALL_BYTES / 1024 / 1024} MB together; name fewer items`,
+                { legacyCode: 'metadata_too_large' },
+            );
+        }
+    }
+};
+
+/** The same before any item is read: each will hold at least what is set. */
+export const assertChangesFitCall = (
+    changes: ReadonlyMap<string, MetadataChange>,
+    items: number,
+): void => {
+    const added = [...changes].map(([field, change]) => [
+        field,
+        'value' in change ? change.value : change.add,
+    ]);
+    assertCallFits([Object.fromEntries(added)], items);
 };
 
 /** Holds a standard field to its type. */

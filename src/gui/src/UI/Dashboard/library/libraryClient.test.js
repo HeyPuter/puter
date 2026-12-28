@@ -88,6 +88,19 @@ describe('changing many files', () => {
         expect(progress).toEqual([500, 1000, 1003]);
     });
 
+    it('goes out in smaller parts when it’s too much for one request', async () => {
+        const tooLarge = { code: 'metadata_too_large', message: 'Too much' };
+        puter.fs.setMetadata.mockImplementation(async ({ uids }) => {
+            if ( uids.length > 200 || uids.includes('u7') ) throw tooLarge;
+            return uids.map(uid => ({ uid, values: {} }));
+        });
+        const progress = [];
+        const result = await setDetailsOnMany(files(500), { title: 'x' }, { onProgress: done => progress.push(done) });
+        expect(result).toEqual({ done: 499, failed: [{ uid: 'u7', error: tooLarge }], unknown: [] });
+        expect(progress).toEqual([...progress].sort((a, b) => a - b));
+        expect(progress.at(-1)).toBe(500);
+    });
+
     it('waits for earlier changes to any of the files, and later ones wait for it', async () => {
         const answers = {};
         const send = name => () => new Promise((resolve, reject) => {

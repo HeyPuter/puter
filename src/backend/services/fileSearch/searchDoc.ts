@@ -36,14 +36,14 @@ import {
 const DOC_VERSION = 4;
 /** Fits the `words` column at the most bytes a character takes, 3. */
 const MAX_WORDS_LENGTH = 18_000;
-const MAX_VALUE_TERMS = 1200;
+const MAX_VALUE_TERMS = 500;
 
 /**
  * What the values people set may take up of the above. The rest is kept for the
  * name; what the file itself says comes last, and is dropped past the caps.
  */
 export const MAX_SET_WORDS_LENGTH = 15_000;
-export const MAX_SET_VALUES = 1000;
+export const MAX_SET_VALUES = 300;
 
 const addTerm = (
     field: string,

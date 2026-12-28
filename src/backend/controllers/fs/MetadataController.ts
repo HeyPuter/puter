@@ -26,7 +26,10 @@ import {
     type AclMode,
     FS_ROUTE_REFUSAL,
 } from '../../services/acl/ACLService.js';
-import { parseMetadataChanges } from '../../services/fileMetadata/metadataRules.js';
+import {
+    assertChangesFitCall,
+    parseMetadataChanges,
+} from '../../services/fileMetadata/metadataRules.js';
 import type { MetadataSetResult } from '../../services/fileMetadata/FileMetadataService.js';
 import { maskEntryPath } from '../../services/fs/sharePathMask.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
@@ -71,6 +74,7 @@ export class MetadataController extends PuterController {
         const body = bodyRecord(req);
         const changes = parseMetadataChanges(body.changes);
         const refs = itemRefs(body);
+        assertChangesFitCall(changes, refs.length);
 
         const resolved = await runWithConcurrencyLimit(
             refs,

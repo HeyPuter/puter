@@ -36,7 +36,9 @@ The fields to change, by name. Fields you don't name keep their values. Every ke
 - `null` clears the field. For a value that comes from inside the file, clearing hides it.
 - An array replaces the current list. To edit the list instead, pass `{ add, remove }`, such as `{ tags: { add: ['boats'] } }`.
 
-A file holds at most 100 fields and 32 KB of metadata. All its fields together can have at most 1,000 values, where each string in an array is one value, and 15,000 characters of different words.
+A file holds at most 100 fields and 32 KB of metadata. All its fields together can have at most 300 values, where each string in an array is one value, and 15,000 characters of different words.
+
+The files of one call can hold at most 25,000 values and 4 MB of metadata together, counted after the change and including what they had before. That is 50 values each for 500 files. A call over that rejects with `metadata_too_large` and changes nothing, so name fewer files per call.
 
 #### `options` (Object) (optional)
 
@@ -65,7 +67,7 @@ The promise rejects with `{ message, code }` when the one file you named couldn'
 | `code` | Meaning |
 | --- | --- |
 | `invalid_metadata` | A field name or value isn't allowed, or doesn't match a standard field's type. The message names the field. |
-| `metadata_too_large` | The file would go over one of the limits described under `changes`. |
+| `metadata_too_large` | The file, or the files of the call together, would go over one of the limits described under `changes`. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |
 | `conflict` | The file's metadata kept changing while this call was saving. Try again. |

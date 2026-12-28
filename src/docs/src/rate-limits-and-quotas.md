@@ -413,7 +413,8 @@ Per minute unless stated:
 | Uploads in progress | 10,000 | Per user, all apps |
 | Path length | 4,096 characters | Per path |
 | Files in one [`setMetadata()`](/FS/setMetadata/) | 500 | Per request |
-| Metadata on one file | 100 fields, 32 KB, 1,000 values, and 15,000 characters of different words | Per file |
+| Metadata on the files of one [`setMetadata()`](/FS/setMetadata/) together, after the change | 25,000 values and 4 MB | Per request |
+| Metadata on one file | 100 fields, 32 KB, 300 values, and 15,000 characters of different words | Per file |
 | Metadata text value | 2,000 characters | Per value |
 | Metadata list value | 200 strings of 128 characters each | Per value |
 | Fields read from a photo's own XMP properties | 30 | Per file |
@@ -449,7 +450,7 @@ Per minute unless stated:
 
 Non-write operations (mkdir/shortcut/move/delete) inside a legacy `/batch` request also count against the Mutations limits above.
 
-A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`). `puter.fs.upload()` already splits larger uploads into requests of 500. A signed-URL write body over its cap fails with `413` and leaves the file as it was.
+A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`, `400 metadata_too_large` for what the files of one `setMetadata()` hold). `puter.fs.upload()` already splits larger uploads into requests of 500. A signed-URL write body over its cap fails with `413` and leaves the file as it was.
 
 An upload is in progress from `startWrite`/`startBatchWrite` (which `puter.fs.upload()` and `puter.fs.write()` use) until it completes, is cancelled, or expires. The count includes uploads by collaborators into the account's folders. Over the limit, new uploads fail with `429 too_many_requests` until some finish.
 

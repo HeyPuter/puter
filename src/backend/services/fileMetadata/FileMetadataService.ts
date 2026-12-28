@@ -37,6 +37,7 @@ import { PuterService } from '../types.js';
 import { effectiveMetadata } from './effectiveMetadata.js';
 import {
     applyMetadataChanges,
+    assertCallFits,
     boundEmbedded,
     type MetadataChange,
     withoutIdleNulls,
@@ -130,7 +131,8 @@ export class FileMetadataService extends PuterService {
 
     /**
      * Apply `changes` to each entry; results are in the order given. One that
-     * can't take them doesn't keep the others from changing. The caller has
+     * can't take them doesn't keep the others from changing, but nothing is
+     * written if all of them would hold too much together. The caller has
      * checked write access.
      */
     async set(
@@ -198,6 +200,13 @@ export class FileMetadataService extends PuterService {
             (entry) =>
                 this.#plan(entry, rows.get(entry.id), changes, actorUserId),
         );
+        if (written.length === 0) {
+            assertCallFits(
+                plans.flatMap(({ result }) =>
+                    'values' in result ? [result.values] : [],
+                ),
+            );
+        }
         for (const { result, write } of plans) {
             if (write) planned.push({ result, write });
             else results.set(result.entry.id, result);

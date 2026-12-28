@@ -188,15 +188,11 @@ describe('applyMetadataChanges', () => {
     it('refuses what a search could not find in full', () => {
         const list = (field: number, items: number) =>
             Array.from({ length: items }, (_, i) => `${field}x${i}`);
-        const lists = (fields: number) =>
-            Object.fromEntries(
-                Array.from({ length: fields }, (_, i) => [
-                    `f${i}`,
-                    list(i, 200),
-                ]),
-            );
-        expect(codeOf(() => apply(lists(5)))).toBeUndefined();
-        expect(codeOf(() => apply(lists(6)))).toBe('metadata_too_large');
+        const full = { tags: list(0, 200), people: list(1, 100) };
+        expect(codeOf(() => apply(full))).toBeUndefined();
+        expect(codeOf(() => apply({ one: 'more' }, full))).toBe(
+            'metadata_too_large',
+        );
         const texts = (fields: number) =>
             Object.fromEntries(
                 Array.from({ length: fields }, (_, i) => [

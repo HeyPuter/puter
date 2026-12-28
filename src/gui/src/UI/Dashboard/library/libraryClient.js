@@ -104,19 +104,29 @@ export const setDetailsOnMany = async (items, changes, { onProgress } = {}) => {
     const failed = [];
     const unknown = [];
     let done = 0;
-    for ( let at = 0; at < items.length; at += MAX_ITEMS_PER_CHANGE ) {
-        const uids = items.slice(at, at + MAX_ITEMS_PER_CHANGE).map(({ uid }) => uid);
+    const send = async (uids) => {
         try {
-            const results = await changeInTurn(uids, () => puter.fs.setMetadata({ uids, changes }));
+            const results = await puter.fs.setMetadata({ uids, changes });
             for ( const result of results ) {
                 if ( result.error ) failed.push({ uid: result.uid, error: result.error });
                 else done++;
             }
         } catch ( err ) {
+            // Of files with a lot of details, one request takes fewer.
+            if ( err?.code === 'metadata_too_large' && uids.length > 1 ) {
+                const half = Math.ceil(uids.length / 2);
+                await send(uids.slice(0, half));
+                await send(uids.slice(half));
+                return;
+            }
             if ( isRefusal(err) ) failed.push(...uids.map(uid => ({ uid, error: err })));
             else unknown.push(...uids);
         }
-        onProgress?.(at + uids.length);
+        onProgress?.(done + failed.length + unknown.length);
+    };
+    for ( let at = 0; at < items.length; at += MAX_ITEMS_PER_CHANGE ) {
+        const uids = items.slice(at, at + MAX_ITEMS_PER_CHANGE).map(({ uid }) => uid);
+        await changeInTurn(uids, () => send(uids));
     }
     return { done, failed, unknown };
 };

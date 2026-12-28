@@ -385,6 +385,63 @@ describe('values', () => {
         expect(items[3]).toEqual({ uid: missing, error: expect.anything() });
     });
 
+    it('are refused as a whole when they are too much for one call', async () => {
+        const user = await makeUser();
+        const list = (items: number) =>
+            Array.from({ length: items }, (_, i) => `v${i}`);
+        // Before any item is looked for: none of these exists.
+        const paths = Array.from(
+            { length: 500 },
+            (_, i) => `${user.home}/Documents/none-${i}`,
+        );
+        const setAll = (changes: Body) =>
+            refusal(call(user.actor, 'setMetadata', { paths, changes }));
+        expect(await setAll({ tags: list(51) })).toBe('400 metadata_too_large');
+        expect(await setAll({ tags: { add: list(51) } })).toBe(
+            '400 metadata_too_large',
+        );
+        const text = Object.fromEntries(
+            list(5).map((field) => [field, 'x'.repeat(2000)]),
+        );
+        expect(await setAll(text)).toBe('400 metadata_too_large');
+        expect(await setAll({ tags: list(50) })).toBe('allowed');
+    });
+
+    it('count what the items hold already as part of one call', async () => {
+        const user = await makeUser();
+        const files = await Promise.all(
+            Array.from({ length: 86 }, (_, i) =>
+                write(user, `${user.home}/held-${i}.txt`),
+            ),
+        );
+        const held = {
+            tags: Array.from({ length: 200 }, (_, i) => `t${i}`),
+            people: Array.from({ length: 90 }, (_, i) => `p${i}`),
+        };
+        const { fileMetadata } = server.stores;
+        await fileMetadata.writeRows(
+            files.map((file) => ({
+                entryId: file.id,
+                entryUuid: file.uuid,
+                revision: null,
+                custom: held,
+                embedded: null,
+                contentKey: null,
+            })),
+        );
+        const setNote = (uids: string[]) =>
+            call(user.actor, 'setMetadata', { uids, changes: { note: 'n' } });
+        const uids = files.map((file) => file.uuid);
+        expect(await refusal(setNote(uids))).toBe('400 metadata_too_large');
+        const rows = await fileMetadata.getRows(files.map((file) => file.id));
+        expect([...rows.values()].some((row) => row.custom.note)).toBe(false);
+
+        const { items } = await setNote(uids.slice(0, 80));
+        expect(items.every((item: Body) => item.values.note === 'n')).toBe(
+            true,
+        );
+    });
+
     it('keep every one of many concurrent edits', async () => {
         const user = await makeUser();
         const path = `${user.home}/Documents/e.jpg`;
