@@ -19,6 +19,8 @@
 
 import { loadLocale } from './i18n/embedI18n.js';
 import { intlLocale } from './i18n/intlLocale.js';
+import { api, button, deadLink, element, formatSize, main, text, until } from './publicLinkCommon.js';
+import { showUploadPage } from './publicLinkUploadPage.js';
 
 const PAGE_SIZE = 60;
 /** Originals a browser can draw, opened when an image has no preview. */
@@ -36,27 +38,10 @@ const ICONS = [
     [/^text\//, 'file-text'],
 ];
 
-const config = JSON.parse(document.querySelector('#public-link-config').textContent);
-const main = document.querySelector('#public-link');
-// Whoever has the address has access: it goes to the API and nowhere else.
-const api = `${config.apiOrigin}/share/public/${encodeURIComponent(location.pathname.split('/')[2] ?? '')}`;
-
 window.locale = 'en';
 try {
     window.locale = JSON.parse(localStorage.getItem('user_preferences') || '{}')?.language || 'en';
 } catch { /* Corrupt or blocked preferences keep English. */ }
-
-/** Text for `textContent`, so not encoded. */
-const text = (key, values = []) => window.i18n(key, values, false);
-
-const element = (tag, props = {}, ...children) => {
-    const node = Object.assign(document.createElement(tag), props);
-    node.append(...children);
-    return node;
-};
-
-const button = (className, label, onclick) =>
-    element('button', { type: 'button', className, textContent: label, onclick });
 
 const fileUrl = item => `${api}/file/${item.uid}`;
 const isImage = item => /^image\//.test(item.type ?? '');
@@ -66,14 +51,6 @@ async function read (path = '', query = {}) {
     const res = await fetch(`${api}${path}?${new URLSearchParams(query)}`, { credentials: 'omit' });
     if ( res.ok ) return await res.json();
     throw Object.assign(new Error(`HTTP ${res.status}`), { gone: res.status === 404 });
-}
-
-function formatSize (bytes) {
-    const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
-    const step = bytes > 0 ? Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1) : 0;
-    return new Intl.NumberFormat(undefined, {
-        style: 'unit', unit: units[step], unitDisplay: step ? 'short' : 'long', maximumFractionDigits: 1,
-    }).format(bytes / 1024 ** step);
 }
 
 const icon = item => element('img', {
@@ -137,12 +114,8 @@ const more = button('public-link-button public-link-more', '', () => showMore({ 
 
 const details = item => [
     ...(item.size === null || item.size === undefined ? [] : [formatSize(item.size)]),
-    ...(item.uid === root.uid && root.expiresAt ? [until()] : []),
+    ...(item.uid === root.uid && root.expiresAt ? [until(root.expiresAt)] : []),
 ].join(' · ');
-
-const until = () => text('public_link_until', {
-    date: new Date(root.expiresAt).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' }),
-});
 
 /** The image as large as fits, or an icon where there is none to show. */
 function stage (item) {
@@ -366,7 +339,7 @@ async function openFolder (folders, { push = false, moveFocus = true } = {}) {
                         ...(trail.length > 1 ? [folderPath()] : []),
                         heading,
                         ...(root.expiresAt
-                            ? [element('p', { className: 'public-link-details', textContent: until() })]
+                            ? [element('p', { className: 'public-link-details', textContent: until(root.expiresAt) })]
                             : [])),
         items.length || cursor
             ? grid
@@ -383,10 +356,7 @@ async function openFolder (folders, { push = false, moveFocus = true } = {}) {
 function showFailure (error, retry) {
     setLoading(false);
     const message = error.gone
-        ? [
-            element('h1', { textContent: text('public_link_dead_title') }),
-            element('p', { textContent: text('public_link_dead_note') }),
-        ]
+        ? deadLink('h1')
         : [
             element('h1', { textContent: text('something_went_wrong') }),
             button('public-link-button', text('retry'), retry),
@@ -407,6 +377,7 @@ async function start () {
         return;
     }
     if ( current !== visit ) return;
+    if ( found.mode === 'upload' ) return showUploadPage(found);
     root = found;
     document.title = root.name;
     if ( ! root.isDir ) return showFile();
