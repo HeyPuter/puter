@@ -52,8 +52,8 @@ const MAX_VERSION_ID_LENGTH = 1024;
 
 /** Files whose replaced version is looked up at a time. */
 const LOOKUP_CONCURRENCY = 8;
-/** A write's own version is among the newest, unless others land meanwhile. */
-const LOOKUP_PAGE_SIZE = 10;
+/** A write's own version is among the newest, so one page nearly always does. */
+const LOOKUP_PAGE_SIZE = 100;
 /** When a version that could not be recorded is tried once more. */
 export const RECORD_RETRY_MS = 10_000;
 
@@ -136,39 +136,33 @@ export class FileVersionService extends PuterService {
         if (written.length === 0) return [];
         const left: KeptVersion[] = [];
         try {
-            const replaced: StoredVersion[] = [];
-            const [created] = await Promise.all([
-                this.#createdToRecord(written, userId),
-                runWithConcurrencyLimit(
-                    written.filter(({ replaces }) => replaces),
-                    LOOKUP_CONCURRENCY,
-                    async (write) => {
-                        try {
-                            const version = await this.#replacedBy(write);
-                            if (version) replaced.push(version);
-                        } catch (err) {
-                            console.warn('[fs] replaced version not read', err);
-                            left.push(write);
-                        }
-                    },
-                ),
-            ]);
-            const own = written.flatMap(
-                ({ entry, versionId, replaces, size }) =>
-                    replaces || created.has(entry.userId)
-                        ? [
-                              {
-                                  entryId: entry.id,
-                                  entryUuid: entry.uuid,
-                                  versionId,
-                                  size: size ?? entry.size ?? 0,
-                                  userId: userId ?? null,
-                                  isEarlier: false,
-                              },
-                          ]
-                        : [],
+            const recorded: StoredVersion[] = [];
+            const created = await this.#createdToRecord(written, userId);
+            await runWithConcurrencyLimit(
+                written,
+                LOOKUP_CONCURRENCY,
+                async (write) => {
+                    const { entry, versionId, replaces, size } = write;
+                    if (!replaces && !created.has(entry.userId)) return;
+                    const own = {
+                        entryId: entry.id,
+                        entryUuid: entry.uuid,
+                        versionId,
+                        size: size ?? entry.size ?? 0,
+                        userId: userId ?? null,
+                        isEarlier: false,
+                    };
+                    recorded.push(own);
+                    if (!replaces) return;
+                    try {
+                        recorded.push(...(await this.#replacedAround(write)));
+                    } catch (err) {
+                        console.warn('[fs] replaced version not read', err);
+                        left.push(write);
+                    }
+                },
             );
-            await this.stores.fileVersion.record([...own, ...replaced]);
+            await this.stores.fileVersion.record(recorded);
             return left;
         } catch (err) {
             console.warn('[fs] failed to record a version', err);
@@ -203,17 +197,27 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * What a write went over: the version stored right before its own. Only the
-     * object store knows, as writes to one file can land in another order than
-     * they are recorded in.
+     * What a write shows to be replaced: the version right below its own, and
+     * its own if one is above. The object store orders simultaneous writes by
+     * when they began, so one can land below another that has looked already.
+     * Throws when its own isn't there.
      */
-    async #replacedBy({
+    async #replacedAround({
         entry,
         versionId,
-    }: KeptVersion): Promise<StoredVersion | undefined> {
+    }: KeptVersion): Promise<StoredVersion[]> {
         const s3 = this.stores.s3Object;
+        const replaced = (version: ObjectVersion): StoredVersion => ({
+            entryId: entry.id,
+            entryUuid: entry.uuid,
+            versionId: version.versionId,
+            size: version.size,
+            userId: null,
+            isEarlier: true,
+        });
         let after: string | undefined;
-        let found = false;
+        let above: ObjectVersion | undefined;
+        const found: StoredVersion[] = [];
         do {
             const page = await s3.listObjectVersions(
                 {
@@ -225,21 +229,20 @@ export class FileVersionService extends PuterService {
                 s3.resolveRegion(entry.bucketRegion),
             );
             for (const version of page.versions) {
-                if (found) {
-                    return {
-                        entryId: entry.id,
-                        entryUuid: entry.uuid,
-                        versionId: version.versionId,
-                        size: version.size,
-                        userId: null,
-                        isEarlier: true,
-                    };
+                if (above?.versionId === versionId) {
+                    return [...found, replaced(version)];
                 }
-                found = version.versionId === versionId;
+                if (version.versionId === versionId && above) {
+                    found.push(replaced(version));
+                }
+                above = version;
             }
             after = page.next;
         } while (after !== undefined);
-        return undefined;
+        if (above?.versionId !== versionId) {
+            throw new Error(`version ${versionId} is not listed`);
+        }
+        return found;
     }
 
     /**

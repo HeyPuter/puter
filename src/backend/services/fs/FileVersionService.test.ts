@@ -2065,6 +2065,7 @@ describe('FileVersionService', () => {
         it('counts every version but the current one after a race', async () => {
             const entry = await write(owner, path, of(1));
             // More at once than one page of the lookup.
+            bucket.maxKeys = 4;
             const sizes = Array.from({ length: 15 }, (_, i) => i + 2);
             await Promise.all(
                 sizes.map((size) => write(owner, path, of(size))),
@@ -2083,6 +2084,23 @@ describe('FileVersionService', () => {
                 used: total,
                 versions: total - items[0]!.size,
             });
+        });
+
+        it('counts a version that lands below one written meanwhile', async () => {
+            await write(owner, path, of(1));
+            const entry = await write(owner, path, of(2));
+            // As the store places a write that began before the last one.
+            const versions = bucket.objects.get(entry.uuid)!;
+            const [live] = bucket.versionsOf(entry.uuid);
+            const late = { ...live!, id: 'late', body: Buffer.from(of(4)) };
+            versions.splice(-1, 0, late);
+            expect(
+                bucket.versionsOf(entry.uuid).map(({ body }) => body?.length),
+            ).toEqual([2, 4, 1]);
+            await server.services.fileVersion.noteWritten([
+                { entry, versionId: late.id, replaces: true },
+            ]);
+            expect(await usageOf(owner)).toEqual({ used: 7, versions: 5 });
         });
 
         it('counts what is replaced once versions are on again', async () => {
@@ -2168,6 +2186,21 @@ describe('FileVersionService', () => {
                     used: 33,
                     versions: 30,
                 }),
+            );
+        });
+
+        it('looks again for a version that is not listed yet', async () => {
+            await write(owner, path, of(1));
+            const retry = holdRetries();
+            vi.spyOn(
+                server.stores.s3Object,
+                'listObjectVersions',
+            ).mockResolvedValueOnce({ versions: [] });
+            await write(owner, path, of(2));
+            expect(await usageOf(owner)).toEqual({ used: 2, versions: 0 });
+            retry();
+            await vi.waitFor(async () =>
+                expect(await usageOf(owner)).toEqual({ used: 3, versions: 1 }),
             );
         });
 
