@@ -462,6 +462,7 @@ export class FileSearchQueryService extends PuterService {
 
     async #folderScope(actor: Actor, folder: FSEntry): Promise<SearchScope[]> {
         if (isTrashedPath(folder.path)) return [];
+        if (!(await this.#isIndexedFor(actor, folder))) return [];
         const home = `/${folder.path.split('/')[1]}`;
         const app = actor.effectiveApp;
         let path = folder.path;
@@ -481,6 +482,29 @@ export class FileSearchQueryService extends PuterService {
                     !isAccountContext(actor) || actor.user.id !== folder.userId,
             },
         ];
+    }
+
+    /**
+     * Whether `folder` is indexed or may be now: for its owner, and for whoever
+     * they shared it with by name. Opening it to everyone has nobody's files
+     * indexed.
+     */
+    async #isIndexedFor(actor: Actor, folder: FSEntry): Promise<boolean> {
+        return (
+            folder.userId === actor.user.id ||
+            (await this.services.fileSearch.hasLibrary(folder.userId)) ||
+            (await this.#isSharedByName(actor, folder))
+        );
+    }
+
+    /** Whether the account can read `entry` other than as anyone could. */
+    async #isSharedByName(actor: Actor, entry: FSEntry): Promise<boolean> {
+        return this.services.acl.check(
+            { user: actor.user, effectiveApp: null },
+            this.services.acl.fsDescriptor(entry.path),
+            'read',
+            { publicFolders: false, anyoneLinks: false },
+        );
     }
 
     /** The account's own files, and what others have shared with it. */
@@ -560,7 +584,6 @@ export class FileSearchQueryService extends PuterService {
      * have metadata off are left out.
      */
     async #sharedRoots(actor: Actor): Promise<FSEntry[]> {
-        const account: Actor = { user: actor.user, effectiveApp: null };
         const holderId = actor.user.id as number;
         const groupIds =
             (await this.stores.team?.listGroupIdsForUser(holderId)) ?? [];
@@ -588,13 +611,7 @@ export class FileSearchQueryService extends PuterService {
             const allowed = await runWithConcurrencyLimit(
                 others,
                 ACCESS_CONCURRENCY,
-                (entry) =>
-                    this.services.acl.check(
-                        account,
-                        this.services.acl.fsDescriptor(entry.path),
-                        'read',
-                        { publicFolders: false, anyoneLinks: false },
-                    ),
+                (entry) => this.#isSharedByName(actor, entry),
             );
             for (const [index, entry] of others.entries())
                 if (allowed[index]) readable.set(entry.id, entry);

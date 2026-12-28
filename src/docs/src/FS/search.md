@@ -41,7 +41,7 @@ Words to look for. A file search looks in names and text values, where every wor
 | Option | Type | Description |
 |--------|------|-------------|
 | `query` | `String` | Same as the `query` argument. |
-| `path` | `String` | Folder to search, including its subfolders. You need read access to it. |
+| `path` | `String` | Folder to search, including its subfolders. You need read access to it. One that is only open to everyone, not shared with you, has no results until its owner uses file search or metadata. |
 | `where` | `Object` | Conditions that all have to match, on up to 20 keys. See [Filtering](#filtering). |
 | `limit` | `Number` | Items per page. Defaults to 50, at most 200. A name search defaults to 200. |
 | `cursor` | `String` | The `cursor` of the previous page. |

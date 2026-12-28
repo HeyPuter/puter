@@ -101,8 +101,9 @@ interface LibraryTaskState extends PostponedState {
 
 /**
  * Keeps the search index of each owner with a library in step with their files.
- * A library is created the first time its owner uses metadata or filtered
- * search; everyone else's writes cost nothing here.
+ * A library is created once its owner uses metadata or filtered search, or when
+ * someone they shared a file or folder with by name does with it. Everyone
+ * else's writes cost nothing here.
  */
 export class FileSearchService extends PuterService {
     /** Overridable so tests can cross a page boundary. */

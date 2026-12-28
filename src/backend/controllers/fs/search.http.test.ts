@@ -82,6 +82,7 @@ describe('POST /fs/search', () => {
     beforeAll(async () => {
         env = await setupPuterTestEnv({
             fileLibrary: { metadata: true },
+            enable_public_folders: true,
         } as IConfig);
     }, 180_000);
 
@@ -1248,6 +1249,56 @@ describe('POST /fs/search', () => {
             } finally {
                 plan.mockRestore();
             }
+        });
+
+        it('has an owner indexed for those they shared with by name only', async () => {
+            const [owner, reader] = [await makeUser(), await makeUser()];
+            // Only then is their Public folder open.
+            await env.server.stores.user.update(owner.id, {
+                email_confirmed: 1,
+            });
+            const write = (path: string) =>
+                env.server.services.fs.write(owner.id, {
+                    fileMetadata: { path, size: 1, createMissingParents: true },
+                    fileContent: 'x',
+                });
+            await write(`${owner.home}/Public/In/gnu public.txt`);
+            await write(`${owner.home}/Documents/Press/gnu a.txt`);
+            const hasLibrary = async () =>
+                (
+                    await env.server.stores.fileSearch.getLibraries(
+                        [owner.id],
+                        { primary: true },
+                    )
+                ).has(owner.id);
+            const open = `${owner.home}/Public`;
+
+            // The first one finds nothing, and isn't told to wait for it.
+            const body = { query: 'gnu', path: open, includeTotal: true };
+            expect(await search(reader.token, body)).toEqual({
+                items: [],
+                total: 0,
+            });
+            expect(await counts(reader.token, body)).toEqual({
+                total: 0,
+                fields: [],
+            });
+            expect(await hasLibrary()).toBe(false);
+
+            const press = await entryAt(`${owner.home}/Documents/Press`);
+            await share(owner, press, reader.username);
+            const shared = {
+                query: 'gnu',
+                path: `${owner.home}/${press.uuid}/Press`,
+            };
+            expect((await search(reader.token, shared)).indexing).toBe(true);
+            expect(await hasLibrary()).toBe(true);
+            await settle();
+            expect(await names(reader.token, shared)).toEqual(['gnu a.txt']);
+            // Indexed by now, for someone else.
+            expect(
+                await names(reader.token, { query: 'gnu', path: open }),
+            ).toEqual(['gnu public.txt']);
         });
 
         it('forgets what its owner trashed', async () => {
