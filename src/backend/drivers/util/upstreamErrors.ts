@@ -83,6 +83,28 @@ const upstreamStatus = (e: ErrorShape): number | undefined => {
     return typeof s === 'number' ? s : undefined;
 };
 
+/**
+ * What fetching a URL the caller sent throws, as the caller's to fix: a host
+ * that can't be resolved or reached is a bad input, not a fault of ours. A
+ * request the caller gave up on keeps its own reason.
+ */
+export const inputFetchError = (
+    err: unknown,
+    what: string,
+    timeoutMs: number,
+    callerSignal?: AbortSignal,
+): unknown => {
+    if (callerSignal?.aborted) return callerSignal.reason;
+    if (err instanceof HttpError) return err;
+    return new HttpError(
+        400,
+        isUpstreamTimeoutError(err)
+            ? `Timed out fetching ${what} after ${timeoutMs} ms`
+            : `Failed to fetch ${what}`,
+        { legacyCode: 'bad_request' },
+    );
+};
+
 /** A request to an upstream provider ran out of time before it answered. */
 export const isUpstreamTimeoutError = (err: unknown): boolean => {
     const e = asShape(err);

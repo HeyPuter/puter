@@ -641,6 +641,26 @@ describe('loadFileInput web URL', () => {
         });
     });
 
+    it('answers 400 when the host cannot be reached', async () => {
+        const { actor } = await makeUser();
+        for (const code of ['ENOTFOUND', 'ECONNREFUSED', 'ERR_SSRF_BLOCKED']) {
+            secureFetchMock.mockRejectedValueOnce(
+                new TypeError('fetch failed', {
+                    cause: Object.assign(new Error('internal-host'), { code }),
+                }),
+            );
+            await expect(
+                callLoadFileInput(actor, 'https://nowhere.example/a.mp3', {
+                    acceptWebInput: true,
+                }),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+                message: 'Failed to fetch URL',
+            });
+        }
+    });
+
     it('stops the download when the caller hangs up', async () => {
         const { actor } = await makeUser();
         const hangUp = new AbortController();

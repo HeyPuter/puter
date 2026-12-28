@@ -5,6 +5,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 ## December 28, 2026
 
 - Changed [`puter.hosting.create()`](/Hosting/create/) so the directory is optional. Without one it reserves the subdomain, and the [`Subdomain`](/Objects/subdomain/) it resolves to has a `root_dir` of `null` until you connect a directory with [`puter.hosting.update()`](/Hosting/update/).
+- Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/) and [`puter.ai.txt2img()`](/AI/txt2img/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
 
 ## December 24, 2026
 
