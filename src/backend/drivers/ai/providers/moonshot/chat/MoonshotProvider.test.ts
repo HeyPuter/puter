@@ -850,6 +850,28 @@ describe('Kimi K3.1 Pro', () => {
         },
     );
 
+    it.each([
+        { model: 'kimi', options: { reasoning_effort: 'medium' } },
+        { model: 'KIMI', options: { reasoning: { effort: 'none' } } },
+        { model: undefined, options: { reasoning_effort: 'medium' } },
+    ])(
+        'ignores unsupported effort on the Moonshot default or alias: $model',
+        async ({ model, options }) => {
+            createMock.mockResolvedValueOnce(response());
+            await withTestActor(() =>
+                driver.complete({
+                    model,
+                    provider: 'moonshotai',
+                    messages: user('hi'),
+                    ...options,
+                } as never),
+            );
+            const sent = createMock.mock.calls[0]![0];
+            expect(sent.model).toBe('kimi-k3.1-pro');
+            expect(sent).not.toHaveProperty('reasoning_effort');
+        },
+    );
+
     it.each(['medium', 'none'])(
         'rejects the nested reasoning form %s through the driver',
         async (effort) => {

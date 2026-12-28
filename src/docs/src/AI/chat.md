@@ -598,7 +598,7 @@ Kimi K2.7 Code selects its Highspeed variant for fast service. Other Kimi models
 
 #### `reasoning_effort`
 
-Kimi K3.1 Pro accepts `low`, `high` and `max`, uses `max` when you leave it unset, and fails with `400 bad_request` on any other value. The other Kimi models ignore `reasoning_effort`.
+Kimi K3.1 Pro accepts `low`, `high` and `max` and defaults to `max`. If you use `kimi` or omit the model with `provider: 'moonshotai'`, other values are ignored. If you name Kimi K3.1 Pro directly, other values fail with `400 bad_request`. The other Kimi models ignore `reasoning_effort`.
 
 #### Prompt Caching
 

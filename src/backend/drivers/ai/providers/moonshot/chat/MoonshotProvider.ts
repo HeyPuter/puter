@@ -26,6 +26,7 @@ import type {
     PuterMessage,
 } from '../../../interfaces/chat/types.js';
 import { openAICompatParams } from '../../../protocols/openaiCompatible/openaiParams.js';
+import { normalizeModelKey } from '../../../interfaces/chat/utils/modelRouting.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import { estimateTextTokens } from '../../../interfaces/chat/utils/usageEstimate.js';
 import {
@@ -135,13 +136,20 @@ export class MoonshotProvider extends OpenAICompatProvider {
         model: IChatModel,
     ) {
         if (!isK31(model)) return params;
-        const effort = args.reasoning_effort ?? args.reasoning?.effort;
+        let effort = args.reasoning_effort ?? args.reasoning?.effort;
         if (effort !== undefined && !K31_REASONING_EFFORTS.includes(effort)) {
-            throw new HttpError(
-                400,
-                `reasoning_effort must be one of ${K31_REASONING_EFFORTS.join(', ')} for ${model.id}`,
-                { legacyCode: 'bad_request' },
+            // K2.6 ignored effort on the unversioned alias and provider default.
+            const requested = normalizeModelKey(
+                args.requestedModel ?? args.model,
             );
+            if (requested && requested !== 'kimi') {
+                throw new HttpError(
+                    400,
+                    `reasoning_effort must be one of ${K31_REASONING_EFFORTS.join(', ')} for ${model.id}`,
+                    { legacyCode: 'bad_request' },
+                );
+            }
+            effort = undefined;
         }
         // The K3 series deprecates `max_tokens` in favour of `max_completion_tokens`.
         const { max_tokens, ...rest } = params;

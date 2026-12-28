@@ -924,6 +924,7 @@ export class ChatCompletionDriver extends PuterDriver {
         // AI charges recorded in this request before the current attempt.
         let priorCharges = requestAiCosts().length;
 
+        const requestedModel = args.model || '';
         const requested = await this.#resolveRequestedModel(args);
         let intendedProvider = requested.intendedProvider;
         const initialModel = requested.model;
@@ -1162,6 +1163,7 @@ export class ChatCompletionDriver extends PuterDriver {
                 const attemptModel = selection.model;
                 const requestArgs = {
                     ...selection.args,
+                    requestedModel,
                     model: attemptModel.id,
                     provider: attemptModel.provider,
                 };
@@ -2384,7 +2386,7 @@ export class ChatCompletionDriver extends PuterDriver {
         const readHeadroom = () =>
             metering.getUsageHeadroom(actor, { versioned: true });
         let headroom = await readHeadroom();
-        for (let relieved = false; ; ) {
+        for (let relieved = false; ;) {
             const available = Math.max(
                 0,
                 headroom.balance + (headroom.overdraft ?? 0) - headroom.held,
