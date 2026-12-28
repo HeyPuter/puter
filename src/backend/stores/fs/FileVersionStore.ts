@@ -16,190 +16,76 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
 import { chunk } from '../../util/concurrency.js';
 import { PuterStore } from '../types.js';
 import { NOT_PURGED_PARAM, NOT_PURGED_SQL } from './FSEntryStore.js';
 
-/** Rows one statement covers. */
+/** Accounts, or rows, one call to the database covers. */
 const CHUNK_ROWS = 500;
 
 export interface StoredVersion {
     entryId: number;
+    entryUuid: string;
     versionId: string;
-    /** Whose storage it takes up once another version has replaced it. */
-    ownerId: number;
     size: number;
     /** Who wrote it, null when that isn't known. */
     userId: number | null;
-    /** Went over another one, which counts from then on. */
-    isOverwrite: boolean;
+    /** Another version has replaced it. */
+    isEarlier: boolean;
 }
-
-export type RecordedVersion = Omit<StoredVersion, 'userId'> & {
-    isCurrent: boolean;
-};
 
 /**
  * Persistence for `file_versions`: who wrote each stored version of a file, and
- * what the ones that aren't current take up.
+ * what the replaced ones take up.
  */
 export class FileVersionStore extends PuterStore {
-    /** A version already recorded stays as it is, but for a missing author. */
-    async record(
-        versions: StoredVersion[],
-        { isCurrent }: { isCurrent: boolean },
-    ): Promise<void> {
-        for (const rows of chunk(versions, CHUNK_ROWS)) {
-            const { statement, values } = this.#insert(rows, isCurrent);
-            const { affectedRows } = await this.clients.db.write(
-                statement,
-                values,
-            );
-            if (affectedRows < rows.length) await this.#addAuthors(rows);
-        }
-    }
-
     /**
-     * Records versions that went over what their files held, at most one per
-     * file, and makes the files' others earlier ones. Whether each file had one
-     * recorded as current, which it then replaced.
+     * Adds what is known to what is recorded, so neither the order nor a second
+     * time matters. The owner is the file's at that moment; a file that is gone
+     * records nothing.
      */
-    async replace(versions: StoredVersion[]): Promise<boolean> {
+    async record(versions: StoredVersion[]): Promise<void> {
         const { db } = this.clients;
-        let known = true;
+        const given = (column: string) =>
+            db.case({
+                mysql: `VALUES(\`${column}\`)`,
+                otherwise: `excluded.\`${column}\``,
+            });
+        const statement =
+            'INSERT INTO `file_versions` (`fsentry_id`, `version_id`, `user_id`, ' +
+            '`owner_id`, `size`, `is_earlier`, `created_at`) ' +
+            'SELECT `id`, ?, ?, `user_id`, ?, ?, ? FROM `fsentries` ' +
+            'WHERE `id` = ? AND `uuid` = ? ' +
+            db.case({
+                mysql: 'ON DUPLICATE KEY UPDATE ',
+                otherwise:
+                    'ON CONFLICT(`fsentry_id`, `version_id`) DO UPDATE SET ',
+            }) +
+            `\`user_id\` = COALESCE(\`file_versions\`.\`user_id\`, ${given('user_id')}), ` +
+            `\`owner_id\` = ${given('owner_id')}, ` +
+            // The object store's word on a replaced one, over the writer's.
+            `\`size\` = CASE WHEN ${given('is_earlier')} THEN ${given('size')} ELSE \`file_versions\`.\`size\` END, ` +
+            `\`is_earlier\` = (\`file_versions\`.\`is_earlier\` OR ${given('is_earlier')})`;
+        const now = Date.now();
         for (const rows of chunk(versions, CHUNK_ROWS)) {
-            const marks = rows.map(() => '?').join(', ');
-            const [replaced, inserted] = await db.batchWrite(
-                [
-                    {
-                        statement:
-                            `UPDATE \`file_versions\` SET \`is_current\` = ${db.booleanLiteral(false)} ` +
-                            `WHERE \`fsentry_id\` IN (${marks}) AND \`version_id\` NOT IN (${marks}) ` +
-                            `AND \`is_current\` = ${db.booleanLiteral(true)}`,
-                        values: [
-                            ...rows.map(({ entryId }) => entryId),
-                            ...rows.map(({ versionId }) => versionId),
-                        ],
-                    },
-                    this.#insert(rows, true),
-                ],
+            await db.batchWrite(
+                rows.map((row) => ({
+                    statement,
+                    values: [
+                        row.versionId,
+                        row.userId,
+                        row.size,
+                        db.booleanValue(row.isEarlier),
+                        now,
+                        row.entryId,
+                        row.entryUuid,
+                    ],
+                })),
                 {
                     singleRoundTrip: true,
                     retryLockConflicts: true,
                     readCommitted: true,
                 },
-            );
-            if (inserted!.affectedRows < rows.length) {
-                await this.#addAuthors(rows);
-            }
-            if (replaced!.affectedRows < rows.length) known = false;
-        }
-        return known;
-    }
-
-    /** Those of a file's `versionIds` that are recorded. */
-    async getRecorded(
-        entryId: number,
-        versionIds: string[],
-    ): Promise<RecordedVersion[]> {
-        if (versionIds.length === 0) return [];
-        const rows = await this.clients.db.pread(
-            'SELECT `version_id`, `owner_id`, `size`, `is_current`, `is_overwrite` ' +
-                'FROM `file_versions` WHERE `fsentry_id` = ? ' +
-                `AND \`version_id\` IN (${versionIds.map(() => '?').join(', ')})`,
-            [entryId, ...versionIds],
-        );
-        return rows.map((row) => ({
-            entryId,
-            versionId: String(row.version_id),
-            ownerId: Number(row.owner_id),
-            size: Number(row.size),
-            isCurrent: Boolean(row.is_current),
-            isOverwrite: Boolean(row.is_overwrite),
-        }));
-    }
-
-    /** Sets the owner, the size and whether it is current. */
-    async correct({
-        entryId,
-        versionId,
-        ownerId,
-        size,
-        isCurrent,
-    }: Omit<RecordedVersion, 'isOverwrite'>): Promise<void> {
-        const { db } = this.clients;
-        await db.write(
-            'UPDATE `file_versions` SET `owner_id` = ?, `size` = ?, ' +
-                `\`is_current\` = ${db.booleanLiteral(isCurrent)} ` +
-                'WHERE `fsentry_id` = ? AND `version_id` = ?',
-            [ownerId, size, entryId, versionId],
-        );
-    }
-
-    /**
-     * Makes `versionId` the current one, unless one that isn't among `listed`
-     * is: that was written after they were listed.
-     */
-    async makeCurrent(
-        entryId: number,
-        versionId: string,
-        listed: string[],
-    ): Promise<void> {
-        const { db } = this.clients;
-        const current = db.booleanLiteral(true);
-        await db.write(
-            `UPDATE \`file_versions\` SET \`is_current\` = ${current} ` +
-                'WHERE `fsentry_id` = ? AND `version_id` = ? AND 0 = (' +
-                // MySQL reads the updated table only through a derived one.
-                'SELECT `newer`.`n` FROM (SELECT COUNT(*) AS `n` FROM `file_versions` ' +
-                `WHERE \`fsentry_id\` = ? AND \`is_current\` = ${current} ` +
-                `AND \`version_id\` NOT IN (${listed.map(() => '?').join(', ')})) AS \`newer\`)`,
-            [entryId, versionId, entryId, ...listed],
-        );
-    }
-
-    #insert(rows: StoredVersion[], isCurrent: boolean): BatchEntry {
-        const { db } = this.clients;
-        const now = Date.now();
-        return {
-            statement:
-                `${db.insertIgnoreInto('file_versions')} ` +
-                '(`fsentry_id`, `version_id`, `user_id`, `created_at`, `owner_id`, `size`, `is_current`, `is_overwrite`) ' +
-                `VALUES ${rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}` +
-                db.insertIgnoreSuffix(),
-            values: rows.flatMap((row) => [
-                row.entryId,
-                row.versionId,
-                row.userId,
-                now,
-                row.ownerId,
-                row.size,
-                db.booleanValue(isCurrent),
-                db.booleanValue(row.isOverwrite),
-            ]),
-        };
-    }
-
-    /** For versions someone who replaced them recorded first. */
-    async #addAuthors(rows: StoredVersion[]): Promise<void> {
-        const byAuthor = new Map<number, StoredVersion[]>();
-        for (const row of rows) {
-            if (row.userId === null) continue;
-            const written = byAuthor.get(row.userId) ?? [];
-            written.push(row);
-            byAuthor.set(row.userId, written);
-        }
-        for (const [userId, written] of byAuthor) {
-            const marks = written.map(() => '?').join(', ');
-            await this.clients.db.write(
-                'UPDATE `file_versions` SET `user_id` = ? WHERE `user_id` IS NULL ' +
-                    `AND \`fsentry_id\` IN (${marks}) AND \`version_id\` IN (${marks})`,
-                [
-                    userId,
-                    ...written.map(({ entryId }) => entryId),
-                    ...written.map(({ versionId }) => versionId),
-                ],
             );
         }
     }
@@ -216,7 +102,7 @@ export class FileVersionStore extends PuterStore {
             const query =
                 'SELECT `held`.`owner_id`, SUM(`held`.`bytes`) AS `bytes` FROM (' +
                 'SELECT `owner_id`, `fsentry_id`, SUM(`size`) AS `bytes` FROM `file_versions` ' +
-                `WHERE \`owner_id\` IN (${batch.map(() => '?').join(', ')}) AND \`is_current\` = ${db.booleanLiteral(false)} ` +
+                `WHERE \`owner_id\` IN (${batch.map(() => '?').join(', ')}) AND \`is_earlier\` = ${db.booleanLiteral(true)} ` +
                 'GROUP BY `owner_id`, `fsentry_id`) AS `held` ' +
                 'JOIN `fsentries` ON `fsentries`.`id` = `held`.`fsentry_id` ' +
                 'AND `fsentries`.`user_id` = `held`.`owner_id` ' +

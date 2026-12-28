@@ -3657,7 +3657,7 @@ export class FSService extends PuterService {
             { partsAtOnce },
         );
         setTimeout(
-            () => this.#checkSize(toKey, at, versionId),
+            () => this.#checkSize(toKey, at),
             SIZE_CHECK_DELAY_MS,
         ).unref();
         return versionId;
@@ -3666,13 +3666,11 @@ export class FSService extends PuterService {
     /**
      * Two writes to one file can copy in one order and write its row in the
      * other. Each checks once they have settled, so the row ends up with the
-     * size of the bytes it serves, and only what they replaced counts as
-     * earlier versions.
+     * size of the bytes it serves.
      */
     async #checkSize(
         key: string,
         at: { bucket: string; region: string },
-        versionId: string | undefined,
     ): Promise<void> {
         try {
             const [row, stored] = await Promise.all([
@@ -3684,19 +3682,17 @@ export class FSService extends PuterService {
                 !row ||
                 stored === 'missing' ||
                 stored.size === null ||
+                row.size === stored.size ||
                 s3.resolveBucket(row.bucket) !== at.bucket ||
                 s3.resolveRegion(row.bucketRegion) !== at.region
             ) {
                 return;
             }
-            if (row.size !== stored.size) {
-                await this.stores.fsEntry.setSizeIfUnchanged(
-                    key,
-                    row.size,
-                    stored.size,
-                );
-            }
-            await this.services.fileVersion.settle(row, versionId);
+            await this.stores.fsEntry.setSizeIfUnchanged(
+                key,
+                row.size,
+                stored.size,
+            );
         } catch (error) {
             console.warn('[fs] size check failed', error);
         }

@@ -26,16 +26,13 @@ CREATE TABLE IF NOT EXISTS file_versions (
     user_id INTEGER DEFAULT NULL REFERENCES "user" (id) ON DELETE SET NULL ON UPDATE CASCADE,
     owner_id INTEGER NOT NULL,
     size BIGINT NOT NULL,
-    is_current BOOLEAN NOT NULL,
-    is_overwrite BOOLEAN NOT NULL,
+    is_earlier BOOLEAN NOT NULL,
     created_at BIGINT NOT NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_file_versions_entry_version
     ON file_versions (fsentry_id, version_id);
-CREATE INDEX IF NOT EXISTS idx_file_versions_current
-    ON file_versions (fsentry_id, is_current);
 CREATE INDEX IF NOT EXISTS idx_file_versions_owner
-    ON file_versions (owner_id, is_current, fsentry_id, size);
+    ON file_versions (owner_id, is_earlier, fsentry_id, size);
 CREATE INDEX IF NOT EXISTS idx_file_versions_user
     ON file_versions (user_id);

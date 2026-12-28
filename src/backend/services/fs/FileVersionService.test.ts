@@ -44,6 +44,7 @@ import { lagReadReplica, setupTestServer } from '../../testUtil.js';
 import type { IConfig, IFileLibraryConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FileVersion } from './FileVersionService.js';
+import { RECORD_RETRY_MS } from './FileVersionService.js';
 import { RESTORE_TASK, SIZE_CHECK_DELAY_MS } from './FSService.js';
 
 /**
@@ -1694,10 +1695,7 @@ describe('FileVersionService', () => {
             };
         };
 
-        /**
-         * Each way of storing a file: creating one, replacing it, and replacing
-         * it again.
-         */
+        /** Each way of storing a file, creating one and replacing it. */
         const measure = async (writer: TestUser, home: string) => {
             const fs = server.services.fs;
             const dir = `${home}/Documents/${uuidv4()}`;
@@ -1747,9 +1745,6 @@ describe('FileVersionService', () => {
             > = {};
             for (const [name, way] of Object.entries(ways)) {
                 calls[`${name}: new`] = await callsOf(() => as(writer, way));
-                calls[`${name}: first overwrite`] = await callsOf(() =>
-                    as(writer, way),
-                );
                 calls[`${name}: overwrite`] = await callsOf(() =>
                     as(writer, way),
                 );
@@ -1770,20 +1765,16 @@ describe('FileVersionService', () => {
             'DeleteObjectCommand',
         ];
         const LOOKUP = ['ListObjectVersionsCommand'];
-        /** `first` is what a file's first overwrite takes on top. */
-        const s3Calls = (first: string[] = []) => ({
+        /** `lookup` is what an overwrite takes on top. */
+        const s3Calls = (lookup: string[] = []) => ({
             'write: new': UPLOAD,
-            'write: first overwrite': [...REPLACE, ...first],
-            'write: overwrite': REPLACE,
+            'write: overwrite': [...REPLACE, ...lookup],
             'batch: new': UPLOAD,
-            'batch: first overwrite': [...REPLACE, ...first],
-            'batch: overwrite': REPLACE,
+            'batch: overwrite': [...REPLACE, ...lookup],
             'signed: new': COMPLETE,
-            'signed: first overwrite': [...PROMOTE, ...first],
-            'signed: overwrite': PROMOTE,
+            'signed: overwrite': [...PROMOTE, ...lookup],
             'signedBatch: new': COMPLETE,
-            'signedBatch: first overwrite': [...PROMOTE, ...first],
-            'signedBatch: overwrite': PROMOTE,
+            'signedBatch: overwrite': [...PROMOTE, ...lookup],
         });
         const s3Of = (calls: Awaited<ReturnType<typeof measure>>) =>
             Object.fromEntries(
@@ -1818,44 +1809,49 @@ describe('FileVersionService', () => {
             Object.entries(calls)
                 .filter(([name]) => name.endsWith(`: ${kind}`))
                 .map(([, { extra }]) => extra);
-        const ONE_BATCH = [
-            expect.stringMatching(
-                /UPDATE .*file_versions.*INSERT .*file_versions/,
-            ),
-        ];
+        const inserts = (sql: string) =>
+            sql.match(/INSERT INTO `file_versions`/g)?.length;
+        /** The rows recorded, by the calls that did: one each way of storing. */
+        const recordedBy = (
+            calls: Awaited<ReturnType<typeof measure>>,
+            kind: string,
+        ) => extraOf(calls, kind).map((extra) => extra.map(inserts));
 
         // The in-memory Postgres is slow enough for caches to expire meanwhile.
         it.skipIf(
             process.env.PUTER_TEST_DB_ENGINE?.toLowerCase() === 'postgres',
-        )('is one batch for an overwrite, nothing for a new file', async () => {
-            const owner = await makeUser();
-            Object.assign(switches, { metadata: false, versions: false });
-            await measure(owner, owner.home); // fills the entry caches
-            const off = dbOf(await measure(owner, owner.home));
+        )(
+            'is a lookup and a batch for an overwrite, nothing for a new file',
+            async () => {
+                const owner = await makeUser();
+                Object.assign(switches, { metadata: false, versions: false });
+                await measure(owner, owner.home); // fills the entry caches
+                const off = dbOf(await measure(owner, owner.home));
 
-            for (const metadata of [false, true]) {
-                Object.assign(switches, { metadata, versions: true });
-                // One lookup says there is no library, for a while.
-                await server.services.fileSearch.hasLibrary(owner.id);
-                await measure(owner, owner.home); // and the bucket's versioning
-                const on = await measure(owner, owner.home);
-                expect(s3Of(on)).toEqual(s3Calls(LOOKUP));
-                expect(extraOf(on, 'new')).toEqual([[], [], [], []]);
-                expect(extraOf(on, 'overwrite')).toEqual([
-                    ONE_BATCH,
-                    ONE_BATCH,
-                    ONE_BATCH,
-                    ONE_BATCH,
-                ]);
-                for (const [name, db] of Object.entries(dbOf(on))) {
-                    if (name.endsWith(': new')) {
-                        expect(db).toBe(off[name]);
-                    } else if (name.endsWith(': overwrite')) {
-                        expect(db).toBe(off[name]! + 1);
+                for (const metadata of [false, true]) {
+                    Object.assign(switches, { metadata, versions: true });
+                    // One lookup says there is no library, for a while.
+                    await server.services.fileSearch.hasLibrary(owner.id);
+                    await measure(owner, owner.home); // and the bucket's versioning
+                    const on = await measure(owner, owner.home);
+                    expect(s3Of(on)).toEqual(s3Calls(LOOKUP));
+                    expect(extraOf(on, 'new')).toEqual([[], [], [], []]);
+                    expect(recordedBy(on, 'overwrite')).toEqual([
+                        [2],
+                        [2],
+                        [2],
+                        [2],
+                    ]);
+                    for (const [name, db] of Object.entries(dbOf(on))) {
+                        if (name.endsWith(': new')) {
+                            expect(db).toBe(off[name]);
+                        } else if (name.endsWith(': overwrite')) {
+                            expect(db).toBe(off[name]! + 1);
+                        }
                     }
                 }
-            }
-        });
+            },
+        );
 
         it('is one insert for a new file of someone else', async () => {
             const owner = await makeUser();
@@ -1863,16 +1859,8 @@ describe('FileVersionService', () => {
             Object.assign(switches, { metadata: false, versions: true });
             await measure(other, owner.home);
             const shared = await measure(other, owner.home);
-            // Who wrote what is replaced is known already, so not looked up.
-            expect(s3Of(shared)).toEqual(s3Calls());
-            for (const extra of extraOf(shared, 'new')) {
-                expect(extra).toEqual([
-                    expect.stringMatching(/^"INSERT .*file_versions/),
-                ]);
-            }
-            for (const extra of extraOf(shared, 'overwrite')) {
-                expect(extra).toEqual(ONE_BATCH);
-            }
+            expect(s3Of(shared)).toEqual(s3Calls(LOOKUP));
+            expect(recordedBy(shared, 'new')).toEqual([[1], [1], [1], [1]]);
         });
     });
 
@@ -1898,27 +1886,6 @@ describe('FileVersionService', () => {
         };
         const of = (size: number) => 'x'.repeat(size);
         const isFull = { legacyCode: 'storage_limit_reached' };
-
-        /** Holds the checks made once writes settle; the result runs them. */
-        const holdChecks = () => {
-            const schedule = globalThis.setTimeout;
-            const held: Array<() => Promise<void>> = [];
-            const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-                callback: () => Promise<void>,
-                ms?: number,
-                ...args: unknown[]
-            ) => {
-                if (ms !== SIZE_CHECK_DELAY_MS) {
-                    return schedule(callback, ms, ...args);
-                }
-                held.push(callback);
-                return { unref: () => undefined };
-            }) as unknown as typeof setTimeout);
-            return async () => {
-                spy.mockRestore();
-                await Promise.all(held.map((check) => check()));
-            };
-        };
 
         const signedUpload = async (size: number) => {
             const { fs } = server.services;
@@ -2095,37 +2062,43 @@ describe('FileVersionService', () => {
             expect(await usageOf(other)).toEqual({ used: 500, versions: 400 });
         });
 
-        it('settles on every version but the current one after a race', async () => {
+        it('counts every version but the current one after a race', async () => {
             const entry = await write(owner, path, of(1));
-            const settle = holdChecks();
+            // More at once than one page of the lookup.
+            const sizes = Array.from({ length: 15 }, (_, i) => i + 2);
             await Promise.all(
-                [2, 4, 8, 16].map((size) => write(owner, path, of(size))),
+                sizes.map((size) => write(owner, path, of(size))),
             );
-            await settle();
             const { items } = await server.services.fileVersion.list(entry);
-            expect(items).toHaveLength(5);
+            expect(items).toHaveLength(16);
+            const total = 1 + sizes.reduce((sum, size) => sum + size, 0);
+            await server.stores.fsEntry.setSizeIfUnchanged(
+                entry.uuid,
+                (await server.stores.fsEntry.getEntryByUuidFromPrimary(
+                    entry.uuid,
+                ))!.size!,
+                items[0]!.size,
+            );
             expect(await usageOf(owner)).toEqual({
-                used: 31,
-                versions: 31 - items[0]!.size,
+                used: total,
+                versions: total - items[0]!.size,
             });
         });
 
-        it('counts what was replaced once versions are on again', async () => {
+        it('counts what is replaced once versions are on again', async () => {
             await write(owner, path, of(1));
             await write(owner, path, of(2));
             switches.versions = false;
             await write(owner, path, of(4));
             switches.versions = true;
-            const settle = holdChecks();
             await write(owner, path, of(8));
-            await settle();
-            expect(await usageOf(owner)).toEqual({ used: 15, versions: 7 });
+            // Not the 2, which went while versions were off.
+            expect(await usageOf(owner)).toEqual({ used: 13, versions: 5 });
         });
 
         it('counts all of a batch that is refused after its bytes landed', async () => {
             const { fs } = server.services;
-            await write(owner, path, of(100));
-            const settle = holdChecks();
+            const { uuid } = await write(owner, path, of(100));
             const uploads: Array<{ uploadId: string }> = [];
             for (const size of [2, 4]) {
                 const session = await as(owner, () =>
@@ -2139,17 +2112,42 @@ describe('FileVersionService', () => {
             await expect(
                 as(owner, () => fs.batchCompleteUrlWrite(owner.id, uploads)),
             ).rejects.toThrow();
-            await settle();
-            expect((await usageOf(owner)).used).toBe(106);
+            const [live] = bucket.versionsOf(uuid);
+            expect((await usageOf(owner)).versions).toBe(
+                106 - live!.body!.length,
+            );
         });
 
-        it('loses only what it could not look up, until that settles', async () => {
+        /** Holds back the second try at a record; the result runs it. */
+        const holdRetries = () => {
+            vi.spyOn(console, 'warn').mockReturnValue();
+            const schedule = globalThis.setTimeout;
+            const held: Array<() => void> = [];
+            const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+                callback: () => void,
+                ms?: number,
+                ...args: unknown[]
+            ) => {
+                // Shared with the size check, which has nothing to do here.
+                if (ms !== RECORD_RETRY_MS) {
+                    return schedule(callback, ms, ...args);
+                }
+                held.push(callback);
+                return { unref: () => undefined };
+            }) as unknown as typeof setTimeout);
+            return () => {
+                spy.mockRestore();
+                for (const retry of held) retry();
+            };
+        };
+
+        it('looks up again what it could not, and loses nothing else', async () => {
             const { fs } = server.services;
             const paths = ['a', 'b', 'c'].map(
                 (name) => `${owner.home}/Documents/${name}`,
             );
             for (const each of paths) await write(owner, each, of(10));
-            const settle = holdChecks();
+            const retry = holdRetries();
             const { s3Object } = server.stores;
             vi.spyOn(s3Object, 'listObjectVersions').mockRejectedValueOnce(
                 new Error('slow down'),
@@ -2164,39 +2162,63 @@ describe('FileVersionService', () => {
                 ),
             );
             expect(await usageOf(owner)).toEqual({ used: 23, versions: 20 });
-            await settle();
-            expect(await usageOf(owner)).toEqual({ used: 33, versions: 30 });
+            retry();
+            await vi.waitFor(async () =>
+                expect(await usageOf(owner)).toEqual({
+                    used: 33,
+                    versions: 30,
+                }),
+            );
         });
 
-        it('is not undone by the check of an earlier write', async () => {
-            const { fileVersion } = server.services;
+        it('makes up for versions that could not be recorded', async () => {
             await write(owner, path, of(1));
-            const entry = await write(owner, path, of(500));
-            const before = await server.stores.s3Object.listObjectVersions(
-                { bucket: entry.bucket!, objectKey: entry.uuid },
-                entry.bucketRegion!,
-            );
             await write(owner, path, of(2));
-            vi.spyOn(
-                server.stores.s3Object,
-                'listObjectVersions',
-            ).mockResolvedValueOnce(before);
-            await fileVersion.settle(entry, before.versions[0]!.versionId);
-            expect(await usageOf(owner)).toEqual({ used: 503, versions: 501 });
+            const retry = holdRetries();
+            vi.spyOn(server.stores.fileVersion, 'record').mockRejectedValueOnce(
+                new Error('lock wait timeout'),
+            );
+            await write(owner, path, of(4));
+            expect(await usageOf(owner)).toEqual({ used: 5, versions: 1 });
+            // Written over before it is tried again.
+            await write(owner, path, of(8));
+            retry();
+            await vi.waitFor(async () =>
+                expect(await usageOf(owner)).toEqual({
+                    used: 15,
+                    versions: 7,
+                }),
+            );
         });
 
-        it('corrects a size or an owner recorded wrong', async () => {
-            await write(owner, path, of(10));
-            await write(owner, path, of(20));
-            const settle = holdChecks();
-            const entry = await write(owner, path, of(40));
+        it('takes the owner and the size as they are, not as noted', async () => {
             const other = await makeUser();
-            await server.clients.db.write(
-                'UPDATE `file_versions` SET `size` = 1, `owner_id` = ? WHERE `fsentry_id` = ?',
-                [other.id, entry.id],
-            );
-            await settle();
+            await write(owner, path, of(10));
+            const entry = await write(owner, path, of(20));
+            const [live] = bucket.versionsOf(entry.uuid);
+            const { fileVersion } = server.services;
+            const noted = { ...entry, userId: other.id, size: 999 };
+            await fileVersion.noteWritten([
+                { entry: noted, versionId: live!.id, replaces: true },
+            ]);
+            await write(owner, path, of(40));
             expect(await usageOf(owner)).toEqual({ used: 70, versions: 30 });
+            expect(await usageOf(other)).toEqual({ used: 0, versions: 0 });
+        });
+
+        it('records nothing for a file that is gone', async () => {
+            const entry = await write(owner, path, of(10));
+            await server.stores.fileVersion.record([
+                {
+                    entryId: entry.id,
+                    entryUuid: uuidv4(),
+                    versionId: 'v',
+                    size: 5,
+                    userId: null,
+                    isEarlier: true,
+                },
+            ]);
+            expect(await usageOf(owner)).toEqual({ used: 10, versions: 0 });
         });
 
         it('asks nothing of a move between accounts it is off for', async () => {
@@ -2218,22 +2240,6 @@ describe('FileVersionService', () => {
                 }),
             );
             expect(reassign).not.toHaveBeenCalled();
-        });
-
-        it('makes up for versions that could not be recorded', async () => {
-            await write(owner, path, of(1));
-            await write(owner, path, of(2));
-            vi.spyOn(console, 'warn').mockReturnValue();
-            const settle = holdChecks();
-            vi.spyOn(
-                server.stores.fileVersion,
-                'replace',
-            ).mockRejectedValueOnce(new Error('lock wait timeout'));
-            await write(owner, path, of(4));
-            await settle();
-            expect(await usageOf(owner)).toEqual({ used: 7, versions: 3 });
-            await write(owner, path, of(8));
-            expect(await usageOf(owner)).toEqual({ used: 15, versions: 7 });
         });
     });
 });

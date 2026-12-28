@@ -832,7 +832,7 @@ describe(
             const record = (versionId: string) =>
                 client.write(
                     'INSERT INTO `file_versions` (`fsentry_id`, `version_id`, `user_id`, ' +
-                        '`owner_id`, `size`, `is_current`, `is_overwrite`, `created_at`) VALUES (?, ?, ?, ?, 0, 1, 0, 0)',
+                        '`owner_id`, `size`, `is_earlier`, `created_at`) VALUES (?, ?, ?, ?, 0, 0, 0)',
                     [entry!.id, versionId, author!.id, author!.id],
                 );
             const recorded = () =>

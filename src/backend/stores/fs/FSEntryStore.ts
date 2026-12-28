@@ -3775,7 +3775,7 @@ export class FSEntryStore extends PuterStore {
         const rows = (await this.clients.db.read(
             `SELECT COALESCE(SUM(v.size), 0) AS total FROM fsentries
              JOIN file_versions v ON v.fsentry_id = fsentries.id
-             WHERE fsentries.user_id = ? AND v.is_current = ${this.clients.db.booleanLiteral(false)}
+             WHERE fsentries.user_id = ? AND v.is_earlier = ${this.clients.db.booleanLiteral(true)}
                AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
             [userId, prefix, ...patterns],
         )) as unknown as { total: number | string }[];

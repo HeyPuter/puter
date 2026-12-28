@@ -32,7 +32,7 @@ import type {
     ObjectVersion,
 } from '../../stores/fs/s3Types.js';
 import type { LayerInstances } from '../../types.js';
-import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
+import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
 import {
     decodeCursor,
@@ -50,11 +50,12 @@ const MAX_PAGE_SIZE = 200;
 const REPLICA_LAG_MS = 60_000;
 const MAX_VERSION_ID_LENGTH = 1024;
 
-/** Files whose earlier version is looked up at a time. */
+/** Files whose replaced version is looked up at a time. */
 const LOOKUP_CONCURRENCY = 8;
-
-/** How far back a file's records are checked after a write. */
-const SETTLED_VERSIONS = 100;
+/** A write's own version is among the newest, unless others land meanwhile. */
+const LOOKUP_PAGE_SIZE = 10;
+/** When a version that could not be recorded is tried once more. */
+export const RECORD_RETRY_MS = 10_000;
 
 /** A file just written, and what the bucket called the version it stored. */
 export interface WrittenVersion {
@@ -65,6 +66,8 @@ export interface WrittenVersion {
     /** Unless it is what `entry` says. */
     size?: number;
 }
+
+type KeptVersion = WrittenVersion & { versionId: string };
 
 export interface FileVersion {
     id: string;
@@ -103,149 +106,140 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * Records versions just written, where the owner has versions on. One that
-     * replaced another always is: what it replaced counts towards the owner's
-     * storage from then on. A new file is recorded for its author's sake alone,
-     * so not when its owner wrote it outside a library. Never throws: the write
-     * is done.
+     * Records versions just written, where the owner has versions on. With one
+     * that replaced another, that other: it counts towards the owner's storage
+     * from then on. Never throws: the write is done.
      */
     async noteWritten(
         written: WrittenVersion[],
         userId = actingUserId(),
     ): Promise<void> {
-        const created: StoredVersion[] = [];
-        const replacing = new Map<number, StoredVersion>();
-        const outdone: StoredVersion[] = [];
-        for (const { entry, versionId, replaces, size } of written) {
-            if (
-                !isKeptVersion(versionId) ||
-                !fileLibraryFor(this.config, entry.userId).versions
-            ) {
-                continue;
-            }
-            const version = {
-                entryId: entry.id,
-                versionId,
-                ownerId: entry.userId,
-                size: size ?? entry.size ?? 0,
-                userId: userId ?? null,
-                isOverwrite: replaces,
-            };
-            if (!replaces) {
-                if (userId !== undefined) created.push(version);
-                continue;
-            }
-            const before = replacing.get(entry.id);
-            if (before) outdone.push(before);
-            replacing.set(entry.id, version);
-        }
+        const kept = written.flatMap(({ versionId, ...write }) =>
+            isKeptVersion(versionId) &&
+            fileLibraryFor(this.config, write.entry.userId).versions
+                ? [{ ...write, versionId }]
+                : [],
+        );
+        const left = await this.#record(kept, userId);
+        if (left.length === 0) return;
+        setTimeout(
+            () => void this.#record(left, userId),
+            RECORD_RETRY_MS,
+        ).unref();
+    }
+
+    /** Returns those that something is missing of. Never throws. */
+    async #record(
+        written: KeptVersion[],
+        userId: number | undefined,
+    ): Promise<KeptVersion[]> {
+        if (written.length === 0) return [];
+        const left: KeptVersion[] = [];
         try {
-            const store = this.stores.fileVersion;
-            const [known] = await Promise.all([
-                store.replace([...replacing.values()]),
-                store.record(outdone, { isCurrent: false }),
-                this.#recordCreated(created),
+            const replaced: StoredVersion[] = [];
+            const [created] = await Promise.all([
+                this.#createdToRecord(written, userId),
+                runWithConcurrencyLimit(
+                    written.filter(({ replaces }) => replaces),
+                    LOOKUP_CONCURRENCY,
+                    async (write) => {
+                        try {
+                            const version = await this.#replacedBy(write);
+                            if (version) replaced.push(version);
+                        } catch (err) {
+                            console.warn('[fs] replaced version not read', err);
+                            left.push(write);
+                        }
+                    },
+                ),
             ]);
-            if (known) return;
-            // One that fails is made up for once the write has settled.
-            await runWithConcurrencyLimitSettled(
-                [...replacing.values()],
-                LOOKUP_CONCURRENCY,
-                ({ entryId, versionId }) =>
-                    this.settle(
-                        written.find(({ entry }) => entry.id === entryId)!
-                            .entry,
-                        versionId,
-                    ),
+            const own = written.flatMap(
+                ({ entry, versionId, replaces, size }) =>
+                    replaces || created.has(entry.userId)
+                        ? [
+                              {
+                                  entryId: entry.id,
+                                  entryUuid: entry.uuid,
+                                  versionId,
+                                  size: size ?? entry.size ?? 0,
+                                  userId: userId ?? null,
+                                  isEarlier: false,
+                              },
+                          ]
+                        : [],
             );
+            await this.stores.fileVersion.record([...own, ...replaced]);
+            return left;
         } catch (err) {
             console.warn('[fs] failed to record a version', err);
+            return written;
         }
     }
 
-    async #recordCreated(versions: StoredVersion[]): Promise<void> {
-        const recorded = new Set<number>();
+    /**
+     * The owners whose new files are recorded. That is for the author's sake
+     * alone, so not when the owner wrote them outside a library.
+     */
+    async #createdToRecord(
+        written: KeptVersion[],
+        userId: number | undefined,
+    ): Promise<Set<number>> {
+        const owners = new Set<number>();
+        if (userId === undefined) return owners;
+        const created = written.filter(({ replaces }) => !replaces);
         await Promise.all(
-            [...new Set(versions.map(({ ownerId }) => ownerId))].map(
+            [...new Set(created.map(({ entry }) => entry.userId))].map(
                 async (ownerId) => {
                     if (
-                        versions[0]!.userId !== ownerId ||
+                        userId !== ownerId ||
                         (await this.services.fileSearch.hasLibrary(ownerId))
                     ) {
-                        recorded.add(ownerId);
+                        owners.add(ownerId);
                     }
                 },
             ),
         );
-        await this.stores.fileVersion.record(
-            versions.filter(({ ownerId }) => recorded.has(ownerId)),
-            { isCurrent: true },
-        );
+        return owners;
     }
 
     /**
-     * Brings a file's records in line with the object store, which alone knows
-     * the order its versions landed in: whichever an overwrite went over counts
-     * as an earlier one. `written` is an overwrite's own version, in case it
-     * could not be recorded. Anything from before versions were on for the
-     * owner went over nothing recorded, so it stays left out.
+     * What a write went over: the version stored right before its own. Only the
+     * object store knows, as writes to one file can land in another order than
+     * they are recorded in.
      */
-    async settle(entry: FSEntry, written?: string): Promise<void> {
-        if (
-            !isKeptVersion(written) ||
-            !fileLibraryFor(this.config, entry.userId).versions
-        ) {
-            return;
-        }
-        const { fileVersion: store, s3Object: s3 } = this.stores;
-        const { versions: listed } = await s3.listObjectVersions(
-            {
-                bucket: s3.resolveBucket(entry.bucket),
-                objectKey: entry.uuid,
-                limit: SETTLED_VERSIONS,
-            },
-            s3.resolveRegion(entry.bucketRegion),
-        );
-        const live = listed[0];
-        if (!live?.isCurrent) return;
-        const versionIds = listed.map(({ versionId }) => versionId);
-        const recorded = new Map(
-            (await store.getRecorded(entry.id, versionIds)).map((version) => [
-                version.versionId,
-                version,
-            ]),
-        );
-        const missing: StoredVersion[] = [];
-        let countsNext = false;
-        for (const { versionId, size } of listed) {
-            const known = recorded.get(versionId);
-            const isOverwrite = versionId === written || !!known?.isOverwrite;
-            const version = {
-                entryId: entry.id,
-                versionId,
-                ownerId: entry.userId,
-                size,
-                isOverwrite,
-            };
-            const isCurrent =
-                versionId === live.versionId && !!known?.isCurrent;
-            if (!known) {
-                if (isOverwrite || countsNext) {
-                    missing.push({ ...version, userId: null });
+    async #replacedBy({
+        entry,
+        versionId,
+    }: KeptVersion): Promise<StoredVersion | undefined> {
+        const s3 = this.stores.s3Object;
+        let after: string | undefined;
+        let found = false;
+        do {
+            const page = await s3.listObjectVersions(
+                {
+                    bucket: s3.resolveBucket(entry.bucket),
+                    objectKey: entry.uuid,
+                    limit: LOOKUP_PAGE_SIZE,
+                    ...(after !== undefined ? { after } : {}),
+                },
+                s3.resolveRegion(entry.bucketRegion),
+            );
+            for (const version of page.versions) {
+                if (found) {
+                    return {
+                        entryId: entry.id,
+                        entryUuid: entry.uuid,
+                        versionId: version.versionId,
+                        size: version.size,
+                        userId: null,
+                        isEarlier: true,
+                    };
                 }
-            } else if (
-                known.ownerId !== entry.userId ||
-                known.size !== size ||
-                known.isCurrent !== isCurrent
-            ) {
-                await store.correct({ ...version, isCurrent });
+                found = version.versionId === versionId;
             }
-            countsNext = isOverwrite;
-        }
-        await store.record(missing, { isCurrent: false });
-        if (!recorded.get(live.versionId)?.isCurrent) {
-            await store.makeCurrent(entry.id, live.versionId, versionIds);
-        }
+            after = page.next;
+        } while (after !== undefined);
+        return undefined;
     }
 
     /**
