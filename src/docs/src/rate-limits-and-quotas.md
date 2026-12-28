@@ -624,6 +624,8 @@ Only wrong passwords and wrong codes count toward the per-account limits; a righ
 
 | Limit                               | Paid | Free | Anonymous |
 | ----------------------------------- | ---- | ---- | --------- |
+| Sites per account                   | 500  | 50   | 5         |
+| Sites without a directory           | 50   | 5    | 1         |
 | Subdomain reads per 10 s            | 200  | 200  | 100       |
 | Subdomain `create` per minute       | 120  | 60   | 30        |
 | Concurrent subdomain calls          | 20   | 10   | 5         |
@@ -632,6 +634,8 @@ Only wrong passwords and wrong codes count toward the per-account limits; a righ
 | Worker `destroy` per minute         | 30   | 20   | 10        |
 | Concurrent worker calls             | 10   | 5    | 3         |
 | Concurrent deploys                  | 5    | 2    | 2         |
+
+Over either site limit, [`puter.hosting.create()`](/Hosting/create/) fails with `subdomain_limit_reached`. Sites without a directory count toward both limits, including the ones whose directory was deleted. Workers don't count as sites. An account that's already over a limit keeps its sites and can still update them.
 
 A worker's name may be up to 50 characters. A [`puter.workers.create()`](/Workers/create/) call with a longer name is rejected with `400 bad_request`.
 

@@ -47,6 +47,8 @@ A `Promise` that will resolve to a [`Subdomain`](/Objects/subdomain/) object whe
 
 If a subdomain with the given name already exists, the promise will be rejected with an error. If the path does not exist, the promise will be rejected with an error. If your app publishes a folder that holds the AppData of another app that sets [`share_app_data`](/Perms/appData/#keeping-your-own-data-private) to `false`, the promise is rejected with a `forbidden` error.
 
+If the account has reached its [site limit](/rate-limits-and-quotas/#sites-and-workers), the promise is rejected with a `subdomain_limit_reached` error. A lower limit applies to sites without a directory.
+
 ## Cached and uncached URLs
 
 Each site you create is available at two URLs, `<subdomain>.puter.site` and `<subdomain>.puter.host`.

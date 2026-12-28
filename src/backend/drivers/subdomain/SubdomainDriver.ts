@@ -27,6 +27,8 @@ import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
 } from '../../services/metering/consts.js';
+import { actorPlanId } from '../../services/metering/enforcement.js';
+import { limitFor, tiered } from '../../services/events/limits.js';
 import { PuterDriver } from '../types.js';
 import {
     actorOwnsRow,
@@ -59,7 +61,12 @@ import {
 
 const SUBDOMAIN_MAX_LEN = 64;
 const SUBDOMAIN_REGEX = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-const DEFAULT_MAX_SUBDOMAINS = 500;
+
+// Published in `rate-limits-and-quotas.md`. Only creating a site is refused;
+// an account already over a cap keeps what it has. Workers have their own cap.
+const SITES_PER_USER = tiered(500, 50, 5);
+/** The part of that an account may hold as names with nothing to serve. */
+const FOLDERLESS_SITES_PER_USER = tiered(50, 5, 1);
 
 // Reserved words. Extend via config if needed.
 const RESERVED_SUBDOMAINS = new Set([
@@ -154,8 +161,11 @@ export class SubdomainDriver extends PuterDriver {
 
         // Independent reads, started together and checked in order so the
         // errors keep their precedence.
-        const pendingCount = awaitLater(
-            this.stores.subdomain.count({ userId: actor.user.id }),
+        const pendingQuota = awaitLater(
+            Promise.all([
+                this.stores.subdomain.countSitesByUserId(actor.user.id),
+                this.#siteLimits(actor),
+            ]),
         );
         // Without a folder the name is only reserved: the site 404s until
         // `update` gives it one.
@@ -174,15 +184,26 @@ export class SubdomainDriver extends PuterDriver {
         }
 
         // Quota
-        const maxSubdomains =
-            ((actor.user as unknown as Record<string, unknown>)
-                .max_subdomains as number | undefined) ??
-            this.#configMaxSubdomains();
-        const currentCount = (await pendingCount) as number;
-        if (currentCount >= maxSubdomains) {
-            throw new HttpError(403, 'Subdomain limit reached', {
-                legacyCode: 'subdomain_limit_reached',
-            });
+        const [held, limits] = await pendingQuota;
+        if (held.total >= limits.total) {
+            throw new HttpError(
+                403,
+                `This account has reached its limit of ${limits.total} sites`,
+                {
+                    legacyCode: 'subdomain_limit_reached',
+                    fields: { limit: limits.total },
+                },
+            );
+        }
+        if (!pendingEntry && held.folderless >= limits.folderless) {
+            throw new HttpError(
+                403,
+                `This account has reached its limit of sites without a folder (${limits.folderless}). Pass \`root_dir\` to create this one with a folder`,
+                {
+                    legacyCode: 'subdomain_limit_reached',
+                    fields: { limit: limits.folderless },
+                },
+            );
         }
 
         const entry = await pendingEntry;
@@ -670,11 +691,20 @@ export class SubdomainDriver extends PuterDriver {
 
     // -- Config ------------------------------------------------------
 
-    #configMaxSubdomains(): number {
-        const n = Number(
-            this.config.max_subdomains_per_user ?? DEFAULT_MAX_SUBDOMAINS,
-        );
-        return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_SUBDOMAINS;
+    /** The account's own cap, else the deployment's, else its plan's. */
+    async #siteLimits(
+        actor: Actor,
+    ): Promise<{ total: number; folderless: number }> {
+        const plan = await actorPlanId(this.services.metering, actor);
+        const own = (actor.user as { max_subdomains?: number | null })
+            .max_subdomains;
+        const configured = Number(this.config.max_subdomains_per_user);
+        return {
+            total:
+                own ??
+                (configured > 0 ? configured : limitFor(SITES_PER_USER, plan)),
+            folderless: limitFor(FOLDERLESS_SITES_PER_USER, plan),
+        };
     }
 
     // -- Serialization -----------------------------------------------
