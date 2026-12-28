@@ -72,6 +72,19 @@ function signupOptionsFromState(
     };
 }
 
+// Width of `user_oidc_providers.provider_sub`; OpenID Connect allows 255 too.
+const SUB_MAX_LENGTH = 255;
+
+/** Some providers send a numeric `sub`; any other shape names nobody. */
+function isUsableSub(sub: unknown): boolean {
+    if (typeof sub === 'number') return true;
+    return (
+        typeof sub === 'string' &&
+        sub.length > 0 &&
+        sub.length <= SUB_MAX_LENGTH
+    );
+}
+
 /**
  * True iff `target` parses as a URL whose origin equals `origin`. Used to clamp
  * OIDC redirect targets — `startsWith` would accept
@@ -565,7 +578,7 @@ export class OIDCController extends PuterController {
                     ? tokens.id_token
                     : undefined,
             );
-            if (!userinfo || !userinfo.sub)
+            if (!userinfo || !isUsableSub(userinfo.sub))
                 return { error: 'Could not get user info.' };
 
             return { provider, userinfo, stateDecoded };
