@@ -119,6 +119,10 @@ export type SetupTestServerOptions = {
 // `listen(0)` draw from, so neither can take a port between probe and boot.
 const TEST_PORT_MIN = 20_000;
 const TEST_PORT_COUNT = 10_000;
+// Start workers 100 ports apart. Advance before probing so parallel callers
+// and listeners still booting don't pick the same candidate.
+const worker = Number(process.env.VITEST_POOL_ID ?? process.pid);
+let nextPortOffset = (process.ppid + worker * 100) % TEST_PORT_COUNT;
 
 const isPortFree = (port: number): Promise<boolean> =>
     new Promise((resolve, reject) => {
@@ -137,11 +141,12 @@ const isPortFree = (port: number): Promise<boolean> =>
  * time.
  */
 export const allocateTestPort = async (): Promise<number> => {
-    for (;;) {
-        const port =
-            TEST_PORT_MIN + Math.floor(Math.random() * TEST_PORT_COUNT);
+    for (let attempt = 0; attempt < TEST_PORT_COUNT; attempt++) {
+        const port = TEST_PORT_MIN + nextPortOffset;
+        nextPortOffset = (nextPortOffset + 1) % TEST_PORT_COUNT;
         if (await isPortFree(port)) return port;
     }
+    throw new Error('No free test port in the range 20000–29999');
 };
 
 // The JSON module's payload lives on `.default` — merging the namespace
