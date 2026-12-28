@@ -8,8 +8,8 @@ const home = (t: TestContext) => `/${t.env.users.user.username}`;
  * default test config that's `<subdomain>.site.puter.localhost`, which
  * resolves to loopback like every other *.localhost name.
  *
- * The subdomain driver requires `root_dir` to be an existing directory,
- * so every test creates one first.
+ * A `root_dir` has to be an existing directory, so a test that serves one
+ * creates it first.
  */
 const siteUrl = (t: TestContext, subdomain: string) => {
     const port = new URL(t.env.apiOrigin).port;
@@ -40,6 +40,26 @@ export default suite('hosting', {
                     `${home(t)}/hosting-suite-does-not-exist`,
                 ),
             'create pointing at a missing directory should reject',
+        );
+    },
+
+    'create without a root dir reserves the name until update connects one': async (t) => {
+        const reserved = await t.puter.hosting.create('hosting-suite-reserved');
+        t.assert.equal(reserved.subdomain, 'hosting-suite-reserved');
+        t.assert.equal(reserved.root_dir, null);
+        await t.assert.rejects(
+            () => t.puter.hosting.create('hosting-suite-reserved'),
+            'a reserved name should count as taken',
+        );
+        const empty = await fetch(siteUrl(t, 'hosting-suite-reserved'));
+        t.assert.equal(empty.status, 404);
+
+        const dir = await makeSiteDir(t, 'reserved', 'reserved site');
+        await t.puter.hosting.update('hosting-suite-reserved', dir);
+        const res = await fetch(siteUrl(t, 'hosting-suite-reserved'));
+        t.assert.ok(
+            (await res.text()).includes('reserved site'),
+            'the site should serve the directory update connected',
         );
     },
 

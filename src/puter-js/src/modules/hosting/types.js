@@ -7,8 +7,8 @@
  * @property {string} uid Unique identifier of the subdomain.
  * @property {string} subdomain Name of the subdomain, i.e. the part before the main domain
  * (e.g. `example` in `example.puter.site`).
- * @property {import('../FSItem.js').FSItem} root_dir The root directory of the subdomain, where its
- * files are stored.
+ * @property {import('../FSItem.js').FSItem | null} root_dir The root directory of the subdomain, where
+ * its files are stored. `null` when it has no directory: none was given, or it was deleted.
  * @property {SiteCustomDomain[]} [custom_domains] The custom domains attached to the site, pending or
  * active. Missing when Puter couldn't look them up.
  */

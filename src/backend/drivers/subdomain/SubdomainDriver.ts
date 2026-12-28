@@ -151,19 +151,18 @@ export class SubdomainDriver extends PuterDriver {
         assertActorEmailVerified(actor, this.config);
 
         const subdomain = this.#validateSubdomain(object.subdomain);
-        const rootDirPath = expandTildePath(
-            String(object.root_dir ?? ''),
-            actor.user.username,
-        );
 
         // Independent reads, started together and checked in order so the
         // errors keep their precedence.
         const pendingCount = awaitLater(
             this.stores.subdomain.count({ userId: actor.user.id }),
         );
-        const pendingEntry = awaitLater(
-            this.stores.fsEntry.getEntryByPath(rootDirPath),
-        );
+        // Without a folder the name is only reserved: the site 404s until
+        // `update` gives it one.
+        const pendingEntry =
+            object.root_dir === undefined || object.root_dir === null
+                ? null
+                : awaitLater(this.#rootDirEntry(object.root_dir, actor));
 
         // Uniqueness
         if (await this.stores.subdomain.existsBySubdomain(subdomain)) {
@@ -187,13 +186,7 @@ export class SubdomainDriver extends PuterDriver {
         }
 
         const entry = await pendingEntry;
-        const rootDirId = entry?.id;
-        if (!rootDirId) {
-            throw new HttpError(400, 'root_dir_id does not exist', {
-                legacyCode: 'bad_request',
-            });
-        }
-        await this.#checkPublishAccess(entry, actor);
+        if (entry) await this.#checkPublishAccess(entry, actor);
 
         // A name an app still points at is not free either. Deleting a hosted
         // subdomain leaves the app row's `index_url` intact, and the GUI
@@ -239,7 +232,7 @@ export class SubdomainDriver extends PuterDriver {
             created = await this.stores.subdomain.create({
                 userId: actor.user.id,
                 subdomain,
-                rootDirId,
+                rootDirId: entry?.id ?? null,
                 associatedAppId: null,
                 appOwner: actor.effectiveApp?.id ?? null,
             });
@@ -382,21 +375,11 @@ export class SubdomainDriver extends PuterDriver {
         if (object.root_dir === null) {
             patch.root_dir_id = null;
         } else if (object.root_dir !== undefined) {
-            const rootDirPath = expandTildePath(
-                String(object.root_dir),
-                actor.user.username,
-            );
-            const entry = await this.stores.fsEntry.getEntryByPath(rootDirPath);
-            const rootDirId = entry?.id;
-            if (!rootDirId) {
-                throw new HttpError(400, 'root_dir_id does not exist', {
-                    legacyCode: 'bad_request',
-                });
-            }
-            if (rootDirId !== (row.root_dir_id ?? null)) {
+            const entry = await this.#rootDirEntry(object.root_dir, actor);
+            if (entry.id !== (row.root_dir_id ?? null)) {
                 await this.#checkPublishAccess(entry, actor);
             }
-            patch.root_dir_id = rootDirId;
+            patch.root_dir_id = entry.id;
         }
         // `associated_app_uid` is silently ignored on update — the field is
         // derived at read time (see `#hydrateRows`). Same rationale as
@@ -546,6 +529,23 @@ export class SubdomainDriver extends PuterDriver {
             });
         }
         return s;
+    }
+
+    /** The entry a client's `root_dir` names. Access is checked separately. */
+    async #rootDirEntry(raw: unknown, actor: Actor): Promise<FSEntry> {
+        const path = expandTildePath(String(raw), actor.user?.username);
+        if (path.trim().length === 0) {
+            throw new HttpError(400, 'The `root_dir` folder path is empty', {
+                legacyCode: 'bad_request',
+            });
+        }
+        const entry = await this.stores.fsEntry.getEntryByPath(path);
+        if (!entry?.id) {
+            throw new HttpError(400, 'The `root_dir` folder does not exist', {
+                legacyCode: 'bad_request',
+            });
+        }
+        return entry;
     }
 
     // -- Permissions -------------------------------------------------

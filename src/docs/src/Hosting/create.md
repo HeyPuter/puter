@@ -6,11 +6,12 @@ platforms: [websites, apps, nodejs, workers]
 
 Creates a new subdomain that will be served by the hosting service.
 
-You must specify a path to a directory that will be served by the subdomain.
+Pass the path of the directory to serve. Without one, the call reserves the subdomain for you, and visitors get a 404 page until you connect a directory with [`puter.hosting.update()`](/Hosting/update/).
 
 ## Syntax
 
 ```js
+puter.hosting.create(subdomain)
 puter.hosting.create(subdomain, dirPath)
 puter.hosting.create(options)
 ```
@@ -23,9 +24,9 @@ A string containing the name of the subdomain you want to create.
 
 Both forms also accept the site's full host, such as `example.puter.site` or `example.puter.com`, and use only the subdomain part.
 
-#### `dirPath` (String) (required)
+#### `dirPath` (String) (optional)
 
-A string containing the path to the directory you want to serve.
+A string containing the path to the directory you want to serve. Leave it out to reserve the subdomain without serving anything yet.
 
 The directory must be one you own. Hosting serves everything under it publicly, including files added later, so a directory someone shared with you can only be published if they gave you `manage` access — [`share()`](/FS/share/) calls that level "Can edit & share". That access is also what keeps the site up: if the owner withdraws it, or moves the directory to their trash, the site stops being served.
 
@@ -36,11 +37,11 @@ Alternative way to create hosting via options.
 | Option | Type | Description |
 |--------|------|-------------|
 | `subdomain` | `String` | Name of the subdomain you want to create. |
-| `root_dir` | `String` | Required. Absolute path to the directory you want to serve. Unlike `dirPath`, this value is not resolved against the app's root directory, so it must be an absolute path. |
+| `root_dir` | `String` | Optional. Absolute path to the directory you want to serve. Unlike `dirPath`, this value is not resolved against the app's root directory, so it must be an absolute path. |
 
 ## Return value
 
-A `Promise` that will resolve to a [`Subdomain`](/Objects/subdomain/) object when the subdomain has been created.
+A `Promise` that will resolve to a [`Subdomain`](/Objects/subdomain/) object when the subdomain has been created. Its `root_dir` is `null` when you didn't pass a directory.
 
 ## Errors
 
