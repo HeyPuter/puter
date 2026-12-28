@@ -38,6 +38,7 @@ import { OIDCStore } from './oidc/OIDCStore.js';
 import { PermissionStore } from './permission/PermissionStore.js';
 import { S3ObjectStore } from './fs/S3ObjectStore.js';
 import { SessionStore } from './session/SessionStore.js';
+import { LinkUploadStore } from './share/LinkUploadStore.js';
 import { ShareStore } from './share/ShareStore.js';
 import { SubdomainStore } from './subdomain/SubdomainStore.js';
 import { PresenceStore } from './events/PresenceStore.js';
@@ -68,6 +69,7 @@ declare module './types.js' {
         subdomain: SubdomainStore;
         notification: NotificationStore;
         share: ShareStore;
+        linkUpload: LinkUploadStore;
         group: GroupStore;
         permission: PermissionStore;
         session: SessionStore;
@@ -112,6 +114,7 @@ export const puterStores = {
     subdomain: SubdomainStore,
     notification: NotificationStore,
     share: ShareStore,
+    linkUpload: LinkUploadStore,
     group: GroupStore,
     permission: PermissionStore,
     session: SessionStore,
