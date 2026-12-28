@@ -864,7 +864,7 @@ export const createPuterSiteMiddleware = (
                 'Cache-Control',
                 scope ? `${scope}, no-cache` : 'no-cache',
             );
-            if (!range && req.fresh) {
+            if (!download.contentRange && req.fresh) {
                 download.body.destroy();
                 res.removeHeader('Content-Length');
                 res.status(304).end();

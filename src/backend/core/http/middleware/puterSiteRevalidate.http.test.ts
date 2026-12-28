@@ -102,9 +102,14 @@ describe.each([true, false])('hostingRevalidate: %s', (hostingRevalidate) => {
     });
 
     it('answers a range it cannot make out with the whole file', async () => {
-        const res = await visit({ range: 'bytes=1-0' });
+        const range = 'bytes=1-0';
+        const res = await visit({ range });
         expect(res.statusCode).toBe(200);
         expect(res.headers).not.toHaveProperty('content-range');
         expect(res.body).toHaveLength(3);
+
+        const etag = res.headers['etag']!;
+        const again = await visit({ range, 'if-none-match': etag });
+        expect(again.statusCode).toBe(hostingRevalidate ? 304 : 200);
     });
 });
