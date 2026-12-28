@@ -694,7 +694,7 @@ export class FileSearchQueryService extends PuterService {
         }
         const inTurn = [...bySender.values()].flatMap((own) =>
             own
-                .sort((a, b) => a.path.length - b.path.length)
+                .sort((a, b) => a.path.length - b.path.length || a.id - b.id)
                 .map((entry, turn) => ({ entry, turn })),
         );
         return {

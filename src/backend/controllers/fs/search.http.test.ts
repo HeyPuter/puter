@@ -1312,7 +1312,7 @@ describe('POST /fs/search', () => {
             );
             for (const path of paths)
                 await env.server.services.fs.mkdir(busy.id, { path });
-            await add(busy, `${busy.home}/0/gnu busy.txt`);
+            await add(busy, `${busy.home}/10/gnu busy.txt`);
             const folders =
                 await env.server.stores.fsEntry.getEntriesByPaths(paths);
             const uids = [...folders.values()].map(({ uuid }) => uuid);
@@ -1326,6 +1326,10 @@ describe('POST /fs/search', () => {
             }
             await share(owner, folder, reader.username);
 
+            // Which ones it looks in doesn't go by what is cached.
+            await env.server.stores.fsEntry.invalidateEntryCacheByUuid(
+                folders.get(`${busy.home}/10`)!.uuid,
+            );
             const all = ['gnu a.txt', 'gnu b.txt', 'gnu busy.txt'];
             expect(await names(reader.token, everywhere)).toEqual([
                 ...all,
