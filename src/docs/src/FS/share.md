@@ -49,6 +49,7 @@ How much access to grant. Defaults to `'read'`.
 - `'write'` - Read and change the item, and read the [earlier versions](/FS/listVersions/) of a file. Does **not** allow re-sharing it, or publishing a directory as a website.
 - `'manage'` - Everything `'write'` allows, plus re-sharing the item with other people and publishing a shared directory as a website.
 - `'list'`, `'see'` - Weaker than `read`; useful for making an item discoverable without exposing its contents.
+- `'upload'` - Only for a [link that takes files](#links-that-take-files). People add files to a directory and see nothing in it.
 
 #### `options` (Object) (optional)
 
@@ -61,8 +62,12 @@ An object with the following properties:
 | `mode` | `String` | Access to grant. Defaults to `'read'`. |
 | `paths` | `Array` | Several items to share in one call. |
 | `uid` | `String` | Item to share, by UID. Can be used instead of `path`. |
-| `expiresAt` | `Date \| String \| Number` | When a [link without an account](#links-that-work-without-an-account) stops working, as a `Date`, ISO 8601 string or epoch milliseconds. It has to be in the future and at most 366 days ahead. Leave it out to keep the link's expiry, or pass `null` to remove it. |
+| `expiresAt` | `Date \| String \| Number` | When a [link without an account](#links-that-work-without-an-account) stops working, as a `Date`, ISO 8601 string or epoch milliseconds. It has to be in the future and at most 366 days ahead. Leave it out to keep the link's expiry, or pass `null` to remove it. A [link that takes files](#links-that-take-files) always has one, at most 90 days ahead. |
 | `rotate` | `Boolean` | Give a [link without an account](#links-that-work-without-an-account) a new `url` and end the old one. |
+| `title` | `String` | What a [link that takes files](#links-that-take-files) shows as its title, up to 100 characters. |
+| `maxFileSize` | `Number` | The largest file a link that takes files accepts, in bytes. |
+| `maxFiles` | `Number` | How many files a link that takes files accepts. |
+| `maxTotalSize` | `Number` | How much a link that takes files accepts in all, in bytes. |
 
 ## Return value
 
@@ -80,6 +85,9 @@ A `Promise` that resolves to an array of share objects, one per recipient/item p
 - `requireAccount` (Boolean) - `false` on a link without an account. Left out on other shares.
 - `expiresAt` (String) - On a link without an account, when it stops working, as an ISO 8601 date. `null` if it never does.
 - `url` (String) - On a link without an account, the address to hand out. Only the item's owner gets it.
+- `title`, `maxFileSize`, `maxFiles`, `maxTotalSize` - On a [link that takes files](#links-that-take-files), what it is set to.
+- `received` (Object) - On a link that takes files, how much arrived through it, as `{ files, bytes }`.
+- `pausedBecause` (String) - On a link that takes files, present while it [takes nothing](#links-that-take-files). It is `'publishedSite'`, `'publicFolder'` or `'sharedWithAnyone'`.
 - `inheritedFrom` (String) - Path of the shared ancestor this access comes from, or `null` when the share is on the item itself.
 - `pending` (Boolean) - Present and `true` when the recipient's email has no confirmed Puter account. See below.
 - `recipientEmail` (String) - Address a pending share was sent to. Only set when `pending`.
@@ -106,11 +114,13 @@ One refusal applies to the whole call instead: handing out access requires a ver
 | `email_not_allowed` | The address can't receive an invite — malformed, or refused by the deployment's policy. |
 | `cannot_share_with_self` | You are the recipient. |
 | `cannot_share_with_owner` | The recipient already owns the item. |
-| `invalid_mode` | `mode` is not one of `see`, `list`, `read`, `write`, `manage` — or, for anyone with the link, not `read` or `write`. |
+| `invalid_mode` | `mode` is not one of `see`, `list`, `read`, `write`, `manage` — or, for anyone with the link, not `read` or `write`. A link without an account takes `read` or `upload`, and `upload` works for no other recipient. |
 | `subscription_required` | Sharing with anyone with the link is part of the paid plans, and the caller's account is on a free one. |
-| `bad_request` | `expiresAt` isn't a future date within 366 days, `expiresAt` or `rotate` was passed without `requireAccount: false`, or one call asked for both kinds of link. |
+| `bad_request` | `expiresAt` isn't a future date within 366 days, `expiresAt` or `rotate` was passed without `requireAccount: false`, or one call asked for both kinds of link. Also an option of a link that takes files that is out of range or was passed without `mode: 'upload'`. |
 | `not_enabled` | Links without an account aren't available on this server. No link is made. |
-| `cannot_share_item` | Shortcuts, symbolic links and items in Trash can't have a link without an account. |
+| `cannot_share_item` | Shortcuts, symbolic links and items in Trash can't have a link without an account. A link that takes files also needs a directory, and not a home directory or one in `AppData`. |
+| `folder_is_public` | People you didn't name can see this directory, so no link can take files for it. |
+| `too_many_upload_links` | You have as many links that take files as one account may have at a time (see [rate limits](/rate-limits-and-quotas/)). |
 | `share_daily_limit_reached` | You have handed out as many new shares as one account may per day (see [rate limits](/rate-limits-and-quotas/)). |
 | `too_many_recipients`, `too_many_items` | One call's fan-out cap; split the request. |
 
@@ -158,10 +168,50 @@ await puter.fs.unshare('report.txt', { anyone: true });
 - An expired link counts as gone. Sharing again makes a new `url`.
 - As with other links, only the owner can create it, in person rather than through an app, and it needs a paid plan. It stops opening while the plan has lapsed or the owner's team doesn't allow public links.
 - A link that has expired, was stopped or can't be opened for any other reason answers `link_not_found`.
-- An item has one link, of one kind. Sharing it with the other kind replaces the first.
+- An item has one link that opens it, of one kind. Sharing it with the other kind replaces the first.
 - A link without an account only works through its `url`. It does not give signed-in accounts access by path.
 - Anyone who has the `url` can open it. Downloaded files still contain whatever metadata is inside them.
 - A link to a folder covers what is inside it. Stopping the link and sharing again gives a new `url`.
+
+## Links that take files
+
+Pass `mode: 'upload'` with `requireAccount: false` to get a link through which anyone can add files to a directory. They don't sign in, and they see nothing that is in it.
+
+```js
+const [link] = await puter.fs.share({
+    path: 'Photos',
+    recipient: { anyone: true, requireAccount: false },
+    mode: 'upload',
+    title: 'Photos from Saturday',
+    maxFiles: 500,
+});
+puter.print(link.url);
+
+// Stop taking files. A link that opens the directory stays.
+await puter.fs.unshare({
+    path: 'Photos',
+    recipient: { anyone: true },
+    mode: 'upload',
+});
+```
+
+| Option | Default | Most |
+|--------|---------|------|
+| `expiresAt` | 14 days ahead | 90 days ahead |
+| `maxFileSize` | 1 GiB | 5 GiB |
+| `maxFiles` | 100 | 10,000 |
+| `maxTotalSize` | 10 GiB | 100 GiB |
+
+- **The page shows your username** next to the title, so people know who they send files to. It can't be hidden. The directory's name is not shown.
+- Received files belong to you, and count against your storage. You pay for storing a file once it has arrived, and nothing for visits or files that were never finished.
+- A received file never replaces one that is there. If its name is taken it gets a number, such as `photo (1).jpg`. Characters that hide or disguise a name are removed, and a name that ends in `.app` or `.weblink` gets `.txt` behind it, because opening such a file starts an app or opens an address.
+- HTML, SVG and XML files are stored as plain downloads, so they don't open as a page. Files aren't scanned for malware.
+- It isn't known who sent a file.
+- A directory has one such link, next to the one that opens it. Sharing again changes the options you pass and keeps the rest, along with the `url` and what it has `received`. A link that has expired starts over with a new `url`.
+- When a link is full, or you are out of storage, people are told that it can't take more files.
+- The owner has to be in person, on a paid plan and allowed by their team, as for any link without an account.
+
+People you didn't name can't see what strangers send you. No link that takes files can be made for a directory that is, or is inside, a [published website](/Hosting/), your `Public` directory, or a directory shared with `{ anyone: true }`. If a directory becomes one of these later, its link takes nothing until that ends, and [`getShares()`](/FS/getShares/) shows why in `pausedBecause`. To collect files and also show them, use two directories.
 
 ## Sharing with someone who has no account
 

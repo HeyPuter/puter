@@ -33,7 +33,7 @@ The path to the file or directory. If `path` is not absolute, it will be resolve
 
 Whose access to withdraw. A string containing `@` is treated as an email address, and any other string as a username.
 
-Pass **yourself** to leave a share someone else gave you, which an app can't do for you. Pass `{ team: uid }` to withdraw a team's access, or `{ anyone: true }` to stop sharing with anyone with the link — the latter is the owner's call, in person, as opening it was.
+Pass **yourself** to leave a share someone else gave you, which an app can't do for you. Pass `{ team: uid }` to withdraw a team's access, or `{ anyone: true }` to stop sharing with anyone with the link — the latter is the owner's call, in person, as opening it was. It also ends a [link that takes files](/FS/share/#links-that-take-files), unless `mode` names one of the two.
 
 #### `options` (Object) (optional)
 
@@ -46,6 +46,7 @@ An object with the following properties:
 | `uid` | `String` | The item, by UID. Can be used instead of `path`. |
 | `recipient` | `String \| Object \| Array` | Whose access to withdraw. An array withdraws several recipients in one call. |
 | `recipients` | `String \| Object \| Array` | Alias for `recipient`. |
+| `mode` | `String` | Which link to end, with `{ anyone: true }`. Use `'upload'` for the one that takes files and `'read'` for the one that opens the item. Left out, both end. |
 
 ## Return value
 
@@ -85,6 +86,8 @@ The codes a refused pair carries, in `failed` or on a rejection:
 | `subject_does_not_exist` | No such item, or you cannot see it. It is listed in `failed` and never causes a rejection on its own. |
 | `user_does_not_exist` | The username has no account. It is listed in `failed` and never causes a rejection on its own. |
 | `team_not_found` | No team has that uid. |
+| `invalid_mode` | With `{ anyone: true }`, `mode` is not `read`, `write` or `upload`. |
+| `not_enabled` | With `mode: 'upload'`, links that take files aren't available on this server. Neither link is ended. |
 | `cannot_revoke_owner` | The recipient owns the item. |
 | `unshare_failed` | No refused pair named a code, as when the server could not complete the request. |
 

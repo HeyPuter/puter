@@ -87,6 +87,62 @@ export default suite('sharing', {
         t.assert.equal(closed.status, 404);
     },
 
+    'an upload link adds files to a directory without an account': async (t) => {
+        const path = scratch(t, 'inbox').replace('.txt', '');
+        await t.puter.fs.mkdir(path);
+        const recipient = { anyone: true, requireAccount: false };
+        await t.assert.rejects(
+            () => t.puter.fs.share({ path, recipient, maxFiles: 5 }),
+            'upload options need the upload mode',
+        );
+
+        const [link] = await t.puter.fs.share({
+            path,
+            recipient,
+            mode: 'upload',
+            title: 'Photos',
+            maxFiles: 5,
+        });
+        t.assert.equal(link?.mode, 'upload');
+        t.assert.equal(link?.title, 'Photos');
+        t.assert.equal(link?.maxFiles, 5);
+        t.assert.equal(link?.received?.files, 0);
+
+        const visit = async (method: string, route: string, body?: unknown) => {
+            const res = await fetch(
+                `${t.env.apiOrigin}/share/public/${link!.url!.split('/s/')[1]}${route}`,
+                {
+                    method,
+                    headers: {
+                        Origin: t.env.apiOrigin,
+                        'Content-Type': 'application/json',
+                    },
+                    ...(body ? { body: JSON.stringify(body) } : {}),
+                },
+            );
+            return { status: res.status, body: await res.json() };
+        };
+        const about = await visit('GET', '');
+        t.assert.equal(about.body.title, 'Photos');
+        const { body: upload } = await visit('POST', '/uploads', {
+            name: 'a.txt',
+            size: 5,
+        });
+        t.assert.equal(upload.parts.length, 1);
+        const gone = await visit('DELETE', `/uploads/${upload.uploadId}`);
+        t.assert.equal(gone.status, 200);
+
+        const [shown] = await t.puter.fs.getShares(path);
+        t.assert.equal(shown?.uid, link?.uid);
+        const { revoked } = await t.puter.fs.unshare({
+            path,
+            recipient: { anyone: true },
+            mode: 'upload',
+        });
+        t.assert.equal(revoked, 1);
+        t.assert.equal((await visit('GET', '')).status, 404);
+    },
+
     'anyone with the link opens an item to another signed-in account': async (t) => {
         const path = scratch(t, 'anyone');
         await t.puter.fs.write(path, 'for anyone');
