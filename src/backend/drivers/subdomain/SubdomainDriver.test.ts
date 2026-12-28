@@ -259,18 +259,69 @@ describe('SubdomainDriver.create', () => {
         }
     });
 
-    it('rejects when root_dir does not exist', async () => {
-        const { actor } = await makeUser();
+    it('reserves the name when no root_dir is given', async () => {
+        const { actor, userId } = await makeUser();
+        for (const object of [
+            { subdomain: uniqueSubdomain('reserved') },
+            { subdomain: uniqueSubdomain('reserved'), root_dir: null },
+        ]) {
+            const created = (await withActor(actor, () =>
+                driver.create({ object }),
+            )) as Record<string, unknown>;
+            expect(created).toMatchObject({
+                subdomain: object.subdomain,
+                root_dir: null,
+            });
+            const row = await server.stores.subdomain.getBySubdomain(
+                object.subdomain,
+            );
+            expect(row).toMatchObject({ user_id: userId, root_dir_id: null });
+        }
+    });
+
+    it('refuses a reserved name to another user, and serves a folder the owner connects', async () => {
+        const owner = await makeUser();
+        const other = await makeUser();
+        const subdomain = uniqueSubdomain('held');
+        await withActor(owner.actor, () =>
+            driver.create({ object: { subdomain } }),
+        );
+
         await expect(
-            withActor(actor, () =>
-                driver.create({
-                    object: {
-                        subdomain: uniqueSubdomain('missing'),
-                        root_dir: `/${actor.user!.username}/does-not-exist`,
-                    },
-                }),
+            withActor(other.actor, () =>
+                driver.create({ object: { subdomain } }),
             ),
-        ).rejects.toMatchObject({ statusCode: 400 });
+        ).rejects.toMatchObject({ statusCode: 409, legacyCode: 'conflict' });
+
+        const updated = (await withActor(owner.actor, () =>
+            driver.update({
+                id: { subdomain },
+                object: { root_dir: '~/Public' },
+            }),
+        )) as { root_dir: { path: string } };
+        expect(updated.root_dir.path).toBe(
+            `/${owner.actor.user!.username}/Public`,
+        );
+    });
+
+    it('names root_dir when the folder is missing or its path is blank', async () => {
+        const { actor } = await makeUser();
+        for (const root_dir of ['~/does-not-exist', '', '  ']) {
+            await expect(
+                withActor(actor, () =>
+                    driver.create({
+                        object: {
+                            subdomain: uniqueSubdomain('missing'),
+                            root_dir,
+                        },
+                    }),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+                message: expect.stringContaining('`root_dir`'),
+            });
+        }
     });
 
     it("rejects pointing root_dir at another user's tree", async () => {
