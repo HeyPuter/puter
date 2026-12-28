@@ -158,7 +158,7 @@ async function inlineOne(
             return;
         }
         // fetchImageBytes' own errors are safe to show, but they name an
-        // image; anything else (DNS, socket, SSRF guard) stays generic.
+        // image; anything else, such as an abort, stays generic.
         const message =
             isHttpError(err) && kind === IMAGE
                 ? err.message
