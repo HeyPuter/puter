@@ -362,6 +362,130 @@ describe('SubdomainDriver.create', () => {
     });
 });
 
+// ── plan caps ───────────────────────────────────────────────────────
+
+describe('SubdomainDriver site caps by plan', () => {
+    const PAID_PLAN = 'site-caps-paid';
+    const paidUuids = new Set<string>();
+
+    beforeAll(() => {
+        const { metering } = server.services;
+        metering.registerPolicy({
+            id: PAID_PLAN,
+            monthUsageAllowance: 1,
+            monthlyStorageAllowance: 1,
+        });
+        metering.registerSubscriptionResolver((actor) =>
+            paidUuids.has(actor.user?.uuid ?? '') ? PAID_PLAN : '',
+        );
+    });
+
+    const onPlan = async (plan: 'temp' | 'free' | 'paid') => {
+        const { actor, userId } = await makeUser();
+        if (plan === 'temp') actor.user.email = null;
+        if (plan === 'paid') paidUuids.add(actor.user.uuid!);
+        return { actor, userId };
+    };
+
+    /** Rows straight into the store, for getting an account near its cap. */
+    const hold = async (
+        userId: number,
+        count: number,
+        {
+            rootDirId = null,
+            prefix = '',
+        }: { rootDirId?: number | null; prefix?: string } = {},
+    ) => {
+        for (let i = 0; i < count; i++) {
+            await server.stores.subdomain.create({
+                userId,
+                subdomain: `${prefix}${uniqueSubdomain('cap')}`,
+                rootDirId,
+            });
+        }
+    };
+
+    const publicDirId = async (actor: Actor) =>
+        (await server.stores.fsEntry.getEntryByPath(
+            `/${actor.user.username}/Public`,
+        ))!.id;
+
+    const createSite = (actor: Actor, root_dir?: string) =>
+        withActor(actor, () =>
+            driver.create({
+                object: { subdomain: uniqueSubdomain('cap'), root_dir },
+            }),
+        );
+
+    const limitReached = (limit: number) => ({
+        statusCode: 403,
+        legacyCode: 'subdomain_limit_reached',
+        fields: { limit },
+    });
+
+    it.each([
+        ['temp', 5],
+        ['free', 50],
+        ['paid', 500],
+    ] as const)('holds a %s account to %i sites', async (plan, cap) => {
+        const { actor, userId } = await onPlan(plan);
+        await hold(userId, cap - 1, { rootDirId: await publicDirId(actor) });
+        await createSite(actor, '~/Public');
+        await expect(createSite(actor, '~/Public')).rejects.toMatchObject(
+            limitReached(cap),
+        );
+    });
+
+    it.each([
+        ['temp', 1],
+        ['free', 5],
+        ['paid', 50],
+    ] as const)(
+        'holds a %s account to %i sites without a folder',
+        async (plan, cap) => {
+            const { actor, userId } = await onPlan(plan);
+            await hold(userId, cap - 1);
+            await createSite(actor);
+            await expect(createSite(actor)).rejects.toMatchObject(
+                limitReached(cap),
+            );
+            // The rest of the account's sites can still have one.
+            await expect(createSite(actor, '~/Public')).resolves.toBeTruthy();
+        },
+    );
+
+    it('does not count workers as sites', async () => {
+        const { actor, userId } = await onPlan('temp');
+        await hold(userId, 5, { prefix: 'workers.puter.' });
+        await expect(createSite(actor)).resolves.toBeTruthy();
+    });
+
+    it("lets an account's own max_subdomains replace its plan's cap", async () => {
+        const { actor, userId } = await onPlan('temp');
+        (actor.user as { max_subdomains?: number }).max_subdomains = 7;
+        await hold(userId, 6, { rootDirId: await publicDirId(actor) });
+        await createSite(actor, '~/Public');
+        await expect(createSite(actor, '~/Public')).rejects.toMatchObject(
+            limitReached(7),
+        );
+    });
+
+    it('lets an account over its cap repoint the sites it has', async () => {
+        const { actor, userId } = await onPlan('temp');
+        await hold(userId, 6);
+        const { subdomain } = (
+            await server.stores.subdomain.listByUserId(userId)
+        )[0]!;
+        const updated = (await withActor(actor, () =>
+            driver.update({
+                id: { subdomain },
+                object: { root_dir: '~/Public' },
+            }),
+        )) as { root_dir: { path: string } };
+        expect(updated.root_dir.path).toBe(`/${actor.user.username}/Public`);
+    });
+});
+
 // ── read / select ───────────────────────────────────────────────────
 
 describe('SubdomainDriver.read / select', () => {

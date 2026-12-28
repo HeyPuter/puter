@@ -1265,7 +1265,7 @@ interface IConfigOptional {
     support_email: string;
     /** Worker / subdomain names that cannot be allocated by users. */
     reserved_words: string[];
-    /** Max subdomains a single user may own. Default 10. */
+    /** Sites a single user may own on any plan. Unset, the plan decides. */
     max_subdomains_per_user: number;
     /** Health-check tuning. */
     server_health: IServerHealthConfig;
