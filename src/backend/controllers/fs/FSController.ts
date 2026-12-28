@@ -63,6 +63,7 @@ import type {
     FSEntryWriteInput,
     PendingUploadSession,
 } from '../../stores/fs/FSEntry.js';
+import type { FSEntryPage } from '../../stores/fs/FSEntryStore.js';
 import {
     awaitLater,
     runWithConcurrencyLimit,
@@ -163,6 +164,8 @@ class UploadProgressTracker implements UploadProgressTrackerLike {
 const MAX_READDIR_DEPTH = 10;
 const DEFAULT_BATCH_ACL_CHECK_CONCURRENCY = 32;
 const METADATA_CHECK_CONCURRENCY = 8;
+/** Entries on one page of a listing with metadata. */
+const MAX_METADATA_PAGE = 1000;
 const DEFAULT_BATCH_WRITE_SIDE_EFFECT_CONCURRENCY = 8;
 
 /** An app that names no folder only gets the name search. */
@@ -1320,6 +1323,13 @@ export class FSController extends PuterController {
         const recursive = this.#toBoolean(body.recursive) === true;
 
         const customMetadata = this.#wantsCustomMetadata(actor, body);
+        if (customMetadata && !paginated && !recursive) {
+            throw new HttpError(
+                400,
+                '`customMetadata` needs a paged listing: pass `cursor`, null for the first page',
+                { legacyCode: 'bad_request' },
+            );
+        }
 
         if (this.#isRootPathRef(body)) {
             if (recursive) {
@@ -1337,19 +1347,18 @@ export class FSController extends PuterController {
                 this.services.acl,
                 this.stores.permission,
             );
-            const rootItems = await this.#toReaddirEntries(
-                actor,
-                rootChildren,
-                customMetadata,
-            );
             if (paginated) {
                 res.json({
-                    items: rootItems,
-                    ...(includeTotal ? { total: rootItems.length } : {}),
+                    ...(await this.#toReaddirPage(
+                        actor,
+                        { entries: rootChildren },
+                        customMetadata,
+                    )),
+                    ...(includeTotal ? { total: rootChildren.length } : {}),
                 });
                 return;
             }
-            res.json(rootItems);
+            res.json(await this.#toReaddirEntries(actor, rootChildren));
             return;
         }
 
@@ -1364,7 +1373,11 @@ export class FSController extends PuterController {
         // codes and the same app-actor 404 masking on denial.
         await assertLegacyAccess(this.services.acl, actor, parent.path, 'list');
 
-        const limit = this.#toNumberOrUndefined(body.limit);
+        const asked = this.#toNumberOrUndefined(body.limit);
+        const limit =
+            customMetadata && asked !== undefined
+                ? Math.min(asked, MAX_METADATA_PAGE)
+                : asked;
         const offset = this.#toNumberOrUndefined(body.offset);
         const sortByRaw =
             typeof (body.sortBy ?? body.sort_by) === 'string'
@@ -1412,13 +1425,12 @@ export class FSController extends PuterController {
                     : undefined,
             ]);
             res.json({
-                items: await this.#toReaddirEntries(
+                ...(await this.#toReaddirPage(
                     actor,
-                    page.entries,
+                    page,
                     customMetadata,
                     parent,
-                ),
-                ...(page.cursor ? { cursor: page.cursor } : {}),
+                )),
                 ...(total !== undefined ? { total } : {}),
             });
             return;
@@ -1440,13 +1452,12 @@ export class FSController extends PuterController {
                     : undefined,
             ]);
             res.json({
-                items: await this.#toReaddirEntries(
+                ...(await this.#toReaddirPage(
                     actor,
-                    page.entries,
+                    page,
                     customMetadata,
                     parent,
-                ),
-                ...(page.cursor ? { cursor: page.cursor } : {}),
+                )),
                 ...(total !== undefined ? { total } : {}),
             });
             return;
@@ -1458,14 +1469,38 @@ export class FSController extends PuterController {
             sortBy,
             sortOrder,
         });
-        res.json(
-            await this.#toReaddirEntries(
-                actor,
-                children,
-                customMetadata,
-                parent,
-            ),
-        );
+        res.json(await this.#toReaddirEntries(actor, children));
+    }
+
+    /**
+     * What a paged listing answers. With metadata it ends early where that gets
+     * too much for one page; the root's, which has no cursor, goes on without.
+     */
+    async #toReaddirPage(
+        actor: Actor,
+        page: Pick<FSEntryPage, 'entries' | 'cursor'> & Partial<FSEntryPage>,
+        customMetadata: boolean,
+        parent?: FSEntry,
+    ): Promise<{ items: ClientReaddirEntry[]; cursor?: string }> {
+        const [items, metadata] = await Promise.all([
+            this.#toReaddirEntries(actor, page.entries),
+            customMetadata
+                ? this.#readableMetadata(actor, page.entries, parent)
+                : undefined,
+        ]);
+        const { entries, cursorAfter } = page;
+        const end = (cursorAfter && metadata?.end) ?? entries.length;
+        const cursor =
+            end < entries.length
+                ? cursorAfter!(entries[end - 1]!)
+                : page.cursor;
+        return {
+            items: items.slice(0, end).map((item) => {
+                const values = metadata?.values.get(item.uuid);
+                return values ? { ...item, customMetadata: values } : item;
+            }),
+            ...(cursor ? { cursor } : {}),
+        };
     }
 
     /**
@@ -1477,16 +1512,11 @@ export class FSController extends PuterController {
     async #toReaddirEntries(
         actor: Actor,
         entries: FSEntry[],
-        customMetadata = false,
-        parent?: FSEntry,
     ): Promise<ClientReaddirEntry[]> {
-        const [, appsById, shareFlags, metadata] = await Promise.all([
+        const [, appsById, shareFlags] = await Promise.all([
             this.#attachSuggestedApps(entries),
             loadLegacyAssociatedApps(this.stores.app, entries),
             this.services.share.shareFlags(actor, entries),
-            customMetadata
-                ? this.#readableMetadata(actor, entries, parent)
-                : undefined,
         ]);
         return Promise.all(
             entries.map(async (entry) => ({
@@ -1511,9 +1541,6 @@ export class FSController extends PuterController {
                     entry.associatedAppId !== null
                         ? (appsById.get(entry.associatedAppId) ?? null)
                         : null,
-                ...(metadata?.has(entry.uuid)
-                    ? { customMetadata: metadata.get(entry.uuid) }
-                    : {}),
             })),
         );
     }
@@ -1532,19 +1559,23 @@ export class FSController extends PuterController {
 
     /**
      * The metadata of those of `listed` the actor can read, by uuid; a listing
-     * can hold more than that. Read on `parent` covers all it lists.
+     * can hold more than that. Read on `parent` covers all it lists. Only up to
+     * `end`, where a page has to stop.
      */
     async #readableMetadata(
         actor: Actor,
         listed: FSEntry[],
         parent?: FSEntry,
-    ): Promise<Map<string, Record<string, MetadataValue>>> {
+    ): Promise<{
+        values: Map<string, Record<string, MetadataValue>>;
+        end: number;
+    }> {
         const entries = listed.filter((entry) =>
             this.#hasCustomMetadata(entry),
         );
-        if (entries.length === 0) return new Map();
         const readsAll =
             parent !== undefined &&
+            entries.length > 0 &&
             (await this.#canAccess(actor, parent.path, 'read'));
         const allowed = readsAll
             ? entries.map(() => true)
@@ -1554,10 +1585,17 @@ export class FSController extends PuterController {
                   (entry) => this.#canAccess(actor, entry.path, 'read'),
               );
         const readable = entries.filter((_, index) => allowed[index]);
-        const values = await this.services.fileMetadata.getValuesFor(readable);
-        return new Map(
-            readable.map((entry) => [entry.uuid, values.get(entry.uuid) ?? {}]),
-        );
+        const { values, count } =
+            await this.services.fileMetadata.getValuesForPage(readable);
+        const beyond = readable[count];
+        return {
+            values: new Map(
+                readable
+                    .slice(0, count)
+                    .map((entry) => [entry.uuid, values.get(entry.uuid) ?? {}]),
+            ),
+            end: beyond ? listed.indexOf(beyond) : listed.length,
+        };
     }
 
     async #attachSuggestedApps(entries: FSEntry[]): Promise<void> {

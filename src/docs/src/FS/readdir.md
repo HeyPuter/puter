@@ -40,7 +40,7 @@ An object with the following properties:
 | `includeTotal` | `Boolean` | If `true`, the paginated result includes a `total` count of all entries in the directory. |
 | `stream` | `Boolean` | If `true`, the method returns an async iterator of page objects instead of a promise, for use with `for await ... of`. Combine with `limit` to control the page size, or `cursor` to resume from a previous page. Cannot be combined with `offset`. With `includeTotal`, only the first page carries `total`. |
 | `uid` | `String` | The UID of the directory to read. |
-| `customMetadata` | `Boolean` | If `true`, each item you can read has `customMetadata`, its [metadata](/FS/setMetadata/) values by field name. It's left out of an item you can't read, and of every item if the server has metadata turned off. Defaults to `false`. |
+| `customMetadata` | `Boolean` | If `true`, each item you can read has `customMetadata`, its [metadata](/FS/setMetadata/) values by field name. It's left out of an item you can't read, and of every item if the server has metadata turned off. With `limit` or `offset`, pass `cursor` as well, `null` for the first page, or the call is rejected with `bad_request`. Defaults to `false`. |
 
 ## Return value
 
@@ -53,6 +53,8 @@ When the request includes `cursor` (even `null`) or `includeTotal`, or is `recur
 - `items` (Array): The [`FSItem`](/Objects/fsitem/) objects on this page.
 - `cursor` (String) (optional): Present while more pages exist; pass it to the next call.
 - `total` (Number) (optional): Total entry count, present when `includeTotal` was set.
+
+With `customMetadata`, a page has at most 1,000 items and ends early once they carry 4 MB of metadata. `cursor` is there while more items follow, so don't take a short page for the last one.
 
 Without pagination params, the full listing is returned as a plain array.
 

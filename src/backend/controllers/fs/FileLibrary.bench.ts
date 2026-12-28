@@ -76,7 +76,7 @@ describe('file library', () => {
 
     env.scenario('list 100 files with their metadata', async () => {
         await env.request('/fs/readdir', {
-            json: { path: library(), customMetadata: true },
+            json: { path: library(), customMetadata: true, cursor: null },
         });
     });
 

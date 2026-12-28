@@ -309,10 +309,9 @@ describe('a file library for chosen accounts', () => {
         const list = await ok('/fs/readdir', viewer, {
             path: folder,
             customMetadata: true,
+            cursor: null,
         });
-        expect((list as unknown as Json[])[0]).not.toHaveProperty(
-            'customMetadata',
-        );
+        expect((list.items as Json[])[0]).not.toHaveProperty('customMetadata');
 
         expect(await found(viewer, everything)).toEqual(['in.txt', 'own.txt']);
         expect(await ok('/fs/search', viewer, everything)).toMatchObject({

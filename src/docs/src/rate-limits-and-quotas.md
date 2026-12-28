@@ -429,6 +429,8 @@ Per minute unless stated:
 | [`search()`](/FS/search/) conditions | 20 keys, 100 values each and 200 in all, 2,000 characters per value | Per request |
 | File or folder name length | 767 characters | Per name |
 | Entries in one `readdir` response | 10,000 (1,000 per page by default when paginated or `recursive`) | Per request |
+| Entries in one `readdir` page with `customMetadata` | 1,000 | Per request |
+| Metadata in one `readdir` or [`search()`](/FS/search/) page. The page ends early and `cursor` goes on from there | 4 MB | Per request |
 | Levels a `recursive` `readdir` descends | 10 | Per request |
 | Files and folders in one `startBatchWrite`, `completeBatchWrite` or `batchWrite` | 500 | Per request |
 | Paths in one `delete()` | 500 | Per request |

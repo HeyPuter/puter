@@ -48,7 +48,7 @@ Words to look for. A file search looks in names and text values, where every wor
 | `sortBy` | `String` | `modified`, `name` or `size`. Defaults to `modified`. |
 | `sortOrder` | `String` | `asc` or `desc`. Defaults to `asc` for `name` and `desc` for the others. |
 | `includeTotal` | `Boolean` | Include `total`. Defaults to `false`. |
-| `customMetadata` | `Boolean` | Add `customMetadata` to each item. Defaults to `false`. |
+| `customMetadata` | `Boolean` | Add `customMetadata` to each item. A page then ends early once its items carry 4 MB of metadata. Defaults to `false`. |
 
 ## Return value
 

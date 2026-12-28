@@ -49,6 +49,7 @@ import {
     keysetPage,
     normalizeLimit,
     openCursor,
+    sealCursor,
 } from '../../util/pagination.js';
 import {
     copyMetadataStatements,
@@ -153,6 +154,14 @@ const sortValue = (
             return row[names];
     }
 };
+
+/** A page of a listing, `cursor` being set while there is more. */
+export interface FSEntryPage {
+    entries: FSEntry[];
+    cursor?: string;
+    /** The cursor had the page ended with this one of its entries. */
+    cursorAfter: (entry: FSEntry) => string | undefined;
+}
 
 const thumbnailEntryNotFound = () =>
     new HttpError(404, 'File entry was not found for thumbnail update', {
@@ -3292,7 +3301,7 @@ export class FSEntryStore extends PuterStore {
             sortBy?: 'name' | 'modified' | 'type' | 'size' | null;
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const payload = openCursor(
             options.cursor,
             this.config.jwt_secret_v2,
@@ -3336,19 +3345,12 @@ export class FSEntryStore extends PuterStore {
             params,
         )) as unknown as FSEntryRow[];
 
-        const page = keysetPage(
-            rows,
-            limit,
-            this.config.jwt_secret_v2,
-            (last) => ({
-                v: sortValue(last, sortBy, 'name'),
-                id: Number(last.id),
-                s: sortBy,
-                o: sortOrder,
-            }),
-        );
-        const entries = await this.#finalizeChildEntries(page.rows);
-        return { entries, ...(page.cursor ? { cursor: page.cursor } : {}) };
+        return this.#entryPage(rows, limit, (last) => ({
+            v: sortValue(last, sortBy, 'name'),
+            id: Number(last.id),
+            s: sortBy,
+            o: sortOrder,
+        }));
     }
 
     async countChildren(parentUid: string): Promise<number> {
@@ -3369,6 +3371,25 @@ export class FSEntryStore extends PuterStore {
             [parentUid],
         );
         return rows.length > 0;
+    }
+
+    /** `rows` are one more than `limit` while there is a next page. */
+    async #entryPage(
+        rows: FSEntryRow[],
+        limit: number,
+        position: (last: FSEntryRow) => Record<string, unknown>,
+    ): Promise<FSEntryPage> {
+        const secret = this.config.jwt_secret_v2;
+        const page = keysetPage(rows, limit, secret, position);
+        const entries = await this.#finalizeChildEntries(page.rows);
+        return {
+            entries,
+            ...(page.cursor ? { cursor: page.cursor } : {}),
+            cursorAfter: ({ id }) => {
+                const last = page.rows.find((row) => Number(row.id) === id);
+                return last && sealCursor(position(last), secret);
+            },
+        };
     }
 
     async #finalizeChildEntries(rows: FSEntryRow[]): Promise<FSEntry[]> {
@@ -3597,7 +3618,7 @@ export class FSEntryStore extends PuterStore {
             sortBy?: DescendantSortField | null;
             sortOrder?: 'asc' | 'desc' | null;
         },
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const normalizedPrefix = this.#normalizePath(pathPrefix);
         if (normalizedPrefix === '/') {
             throw new HttpError(400, 'Refusing to list descendants of root', {
@@ -3689,19 +3710,12 @@ export class FSEntryStore extends PuterStore {
             params,
         )) as unknown as FSEntryRow[];
 
-        const page = keysetPage(
-            rows,
-            limit,
-            this.config.jwt_secret_v2,
-            (last) => ({
-                v: sortValue(last, sortBy, 'path'),
-                ...(tiebreak ? { id: Number(last.id) } : {}),
-                s: sortBy,
-                o: sortOrder,
-            }),
-        );
-        const entries = await this.#finalizeChildEntries(page.rows);
-        return { entries, ...(page.cursor ? { cursor: page.cursor } : {}) };
+        return this.#entryPage(rows, limit, (last) => ({
+            v: sortValue(last, sortBy, 'path'),
+            ...(tiebreak ? { id: Number(last.id) } : {}),
+            s: sortBy,
+            o: sortOrder,
+        }));
     }
 
     async countDescendantsToDepth(

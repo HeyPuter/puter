@@ -713,8 +713,11 @@ describe('customMetadata on listings', () => {
         expect(
             (await list({})).some((item: Body) => 'customMetadata' in item),
         ).toBe(false);
-        expect(values(await list({ customMetadata: true }))).toEqual(expected);
-        for (const extra of [{ cursor: null }, { recursive: true }]) {
+        for (const extra of [
+            { cursor: null },
+            { includeTotal: true },
+            { recursive: true },
+        ]) {
             const page = await list({ customMetadata: true, ...extra });
             expect(values(page.items)).toEqual(expected);
         }
@@ -736,10 +739,10 @@ describe('customMetadata on listings', () => {
         }
         await share(owner, guest, folder, 'list');
         await share(owner, guest, `${folder}/open.jpg`, 'read');
-        const items: Body[] = await call(
+        const { items }: { items: Body[] } = await call(
             guest.actor,
             'readdirEntries',
-            { path: folder, customMetadata: true },
+            { path: folder, customMetadata: true, cursor: null },
             'fs',
         );
         const byName = new Map(items.map((item) => [item.name, item]));
@@ -754,6 +757,92 @@ describe('customMetadata on listings', () => {
             'fs',
         );
         expect(stat).not.toHaveProperty('customMetadata');
+    });
+});
+
+describe('a page of files with a lot of metadata', () => {
+    const FILES = 110;
+    let user: TestUser;
+    let folder: string;
+    let names: string[];
+
+    beforeAll(async () => {
+        user = await makeUser();
+        folder = `${user.home}/Documents/heavy`;
+        const [first, ...rest] = Array.from(
+            { length: FILES },
+            (_, i) => `${folder}/${String(i).padStart(3, '0')}.txt`,
+        );
+        const files = [
+            await write(user, first!),
+            ...(await Promise.all(rest.map((path) => write(user, path)))),
+        ];
+        names = files.map((file) => file.name);
+        await server.stores.fileMetadata.writeRows(
+            files.map((file) => ({
+                entryId: file.id,
+                entryUuid: file.uuid,
+                revision: null,
+                custom: { note: 'x'.repeat(60_000) },
+                embedded: null,
+                contentKey: null,
+            })),
+        );
+        await server.services.fileSearch.indexNow(files);
+    });
+
+    /** Every page of `handler`, by the names on it. */
+    const pagesOf = async (handler: string, body: Body) => {
+        const pages: string[][] = [];
+        let cursor: string | null = null;
+        do {
+            const page: Body = await call(
+                user.actor,
+                handler,
+                { path: folder, customMetadata: true, ...body, cursor },
+                'fs',
+            );
+            for (const item of page.items) {
+                expect(item.customMetadata.note).toHaveLength(60_000);
+            }
+            pages.push(page.items.map((item: Body) => item.name));
+            cursor = page.cursor ?? null;
+        } while (cursor);
+        return pages;
+    };
+
+    it.each([
+        { handler: 'readdirEntries' },
+        { handler: 'readdirEntries', limit: 100 },
+        { handler: 'readdirEntries', sortBy: 'modified', sortOrder: 'desc' },
+        { handler: 'readdirEntries', recursive: true },
+        { handler: 'readdirEntries', recursive: true, sortBy: 'size' },
+        { handler: 'searchFiles', limit: 200 },
+        { handler: 'searchFiles', limit: 100, sortBy: 'name' },
+    ])('ends early, and the next goes on from there: %j', async (request) => {
+        const { handler, ...body } = request;
+        const pages = await pagesOf(handler, body);
+        expect(pages.flat().sort()).toEqual(names);
+        // 4 MB, at 60 KB each.
+        expect(pages[0]).toHaveLength(69);
+        expect(pages).toHaveLength(2);
+    });
+
+    it('is the only way to list with metadata', async () => {
+        const list = (body: Body) =>
+            refusal(
+                call(
+                    user.actor,
+                    'readdirEntries',
+                    { path: folder, customMetadata: true, ...body },
+                    'fs',
+                ),
+            );
+        for (const body of [{}, { limit: 10 }, { path: '/' }]) {
+            expect(await list(body)).toBe('400 bad_request');
+        }
+        expect(await list({ path: '/', cursor: null })).toBe('allowed');
+        expect(await list({ customMetadata: false })).toBe('allowed');
     });
 });
 

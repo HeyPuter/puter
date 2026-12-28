@@ -66,6 +66,21 @@ const WRITE_BATCH = 100;
 /** Files looked at together to see whether they were read. */
 const UNREAD_CONCURRENCY = 16;
 
+/** The metadata one page of a listing carries. */
+const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+/** Entries whose metadata is read without asking how much it is. */
+const UNMEASURED_ENTRIES = 100;
+
+/** How many of `sizes`, from the first, fit a page: one at the least. */
+const fitOnePage = (sizes: number[]): number => {
+    let bytes = 0;
+    const end = sizes.findIndex((size, index) => {
+        bytes += size;
+        return bytes > MAX_PAGE_BYTES && index > 0;
+    });
+    return end === -1 ? sizes.length : end;
+};
+
 /** What `set` did for one entry. */
 export type MetadataSetResult =
     | { entry: FSEntry; values: Record<string, MetadataValue> }
@@ -116,6 +131,34 @@ export class FileMetadataService extends PuterService {
             if (Object.keys(values).length > 0) found.set(entry.uuid, values);
         }
         return found;
+    }
+
+    /**
+     * `getValuesFor`, for the first `count` of `entries` only: as many as one
+     * page has room for.
+     */
+    async getValuesForPage(entries: FSEntry[]): Promise<{
+        values: Map<string, Record<string, MetadataValue>>;
+        count: number;
+    }> {
+        let within = entries;
+        if (entries.length > UNMEASURED_ENTRIES) {
+            const lengths = await this.stores.fileMetadata.getLengths(
+                entries.map((entry) => entry.id),
+            );
+            within = entries.slice(
+                0,
+                fitOnePage(entries.map(({ id }) => lengths.get(id) ?? 0)),
+            );
+        }
+        const values = await this.getValuesFor(within);
+        const count = fitOnePage(
+            within.map(({ uuid }) => {
+                const own = values.get(uuid);
+                return own ? Buffer.byteLength(JSON.stringify(own)) : 0;
+            }),
+        );
+        return { values, count };
     }
 
     /** An entry's values, and the names of those the file itself supplied. */

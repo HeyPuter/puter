@@ -69,6 +69,20 @@ export class FileMetadataStore extends PuterStore {
         return new Map(rows.map((row) => [Number(row.fsentry_id), toRow(row)]));
     }
 
+    /** How long the stored metadata is of those of `entryIds` that have any. */
+    async getLengths(entryIds: number[]): Promise<Map<number, number>> {
+        const rows = await this.#readChunked(
+            entryIds,
+            (ids) =>
+                'SELECT `fsentry_id`, COALESCE(LENGTH(`custom`), 0) + COALESCE(LENGTH(`embedded`), 0) AS len ' +
+                `FROM \`fsentry_metadata\` WHERE \`fsentry_id\` IN (${placeholders(ids)})`,
+            false,
+        );
+        return new Map(
+            rows.map((row) => [Number(row.fsentry_id), Number(row.len)]),
+        );
+    }
+
     /**
      * What the primary holds for those of `entries` that still exist, by id;
      * null for one without metadata. The uuid tells a deleted entry from one

@@ -154,13 +154,22 @@ export class FileSearchQueryService extends PuterService {
                 : undefined,
         ]);
 
-        const entries = await this.#hydrate(
+        const found = await this.#hydrate(
             page.rows.map((row) => row.id),
             scopes,
         );
-        const cursor = page.next
+        const metadata = request.customMetadata
+            ? await this.services.fileMetadata.getValuesForPage(found)
+            : undefined;
+        const entries = found.slice(0, metadata?.count);
+        // A page that ends early goes on after the last file it has.
+        const next =
+            entries.length < found.length
+                ? page.rows.find((row) => row.id === entries.at(-1)!.id)
+                : page.next;
+        const cursor = next
             ? sealCursor(
-                  { value: page.next.value, id: page.next.id, pin },
+                  { value: next.value, id: next.id, pin },
                   this.config.jwt_secret_v2,
               )
             : undefined;
@@ -169,14 +178,7 @@ export class FileSearchQueryService extends PuterService {
             indexing,
             ...(cursor ? { cursor } : {}),
             ...(total !== undefined ? { total } : {}),
-            ...(request.customMetadata
-                ? {
-                      metadata:
-                          await this.services.fileMetadata.getValuesFor(
-                              entries,
-                          ),
-                  }
-                : {}),
+            ...(metadata ? { metadata: metadata.values } : {}),
         };
     }
 

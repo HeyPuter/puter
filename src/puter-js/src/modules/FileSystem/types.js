@@ -129,8 +129,8 @@
  * `false`.
  * @property {number} [depth] How many levels to descend when `recursive` is `true`. Defaults to
  * `10`, which is also the maximum; larger values are clamped to `10`.
- * @property {boolean} [customMetadata] Add `customMetadata` to each item you can read. Defaults to
- * `false`.
+ * @property {boolean} [customMetadata] Add `customMetadata` to each item you can read. With `limit`
+ * or `offset`, pass `cursor` too, `null` for the first page. Defaults to `false`.
  */
 
 /**

@@ -50,6 +50,7 @@ import {
     PendingUploadCreateInput,
     PendingUploadSession,
 } from '../../stores/fs/FSEntry.js';
+import type { FSEntryPage } from '../../stores/fs/FSEntryStore.js';
 import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
@@ -5094,7 +5095,7 @@ export class FSService extends PuterService {
             sortBy?: 'name' | 'modified' | 'type' | 'size' | null;
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const page = await this.stores.fsEntry.listChildrenPage(
             parentUid,
             options,
@@ -5138,7 +5139,7 @@ export class FSService extends PuterService {
             sortBy?: 'name' | 'modified' | 'type' | 'size' | null;
             sortOrder?: 'asc' | 'desc' | null;
         },
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const page = await this.stores.fsEntry.listDescendantsPage(
             userId,
             path,
