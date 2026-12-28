@@ -609,6 +609,46 @@ describe('setEmbedded', () => {
         ).toBe(false);
         expect((await get(user, path)).values).toEqual({});
     });
+
+    it('remembers that a file said nothing, which shows nowhere', async () => {
+        const user = await makeUser();
+        const folder = `${user.home}/Documents/plain`;
+        const path = `${folder}/i.jpg`;
+        const entry = await write(user, path, 'not a picture');
+        const { fileMetadata } = server.services;
+        const isUnread = async () => {
+            const rows = await server.stores.fileMetadata.getRows([entry.id]);
+            const contentKey = rows.get(entry.id)?.contentKey ?? null;
+            return fileMetadata.isUnread({ ...entry, contentKey });
+        };
+        expect(await isUnread()).toBe(true);
+        const emit = vi.spyOn(server.clients.event, 'emit');
+        expect(await embed(entry, { fields: {} })).toBe(true);
+        expect(emit.mock.calls.map(([name]) => name)).not.toContain(
+            'fs.metadata.updated',
+        );
+        emit.mockRestore();
+        expect(await isUnread()).toBe(false);
+
+        expect(await get(user, path)).toEqual({
+            values: {},
+            embedded: [],
+        });
+        const listed = await call(
+            user.actor,
+            'readdirEntries',
+            { path: folder, customMetadata: true, cursor: null },
+            'fs',
+        );
+        expect(listed.items[0].customMetadata).toEqual({});
+        await server.services.fileSearch.indexNow([entry]);
+        expect(
+            await call(user.actor, 'countSearch', { path: folder }, 'fs'),
+        ).toMatchObject({ total: 1, fields: [{ name: 'kind' }] });
+
+        await write(user, path, 'something else');
+        expect(await isUnread()).toBe(true);
+    });
 });
 
 it("a folder's values are its own", async () => {

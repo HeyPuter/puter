@@ -704,6 +704,34 @@ describe('changes', () => {
         });
         await finds(user, 'ann lee', ['One.jpg', 'One.jpg'], 'creator');
     });
+
+    it('by a copy make its owner a library if there is metadata', async () => {
+        const [user, other] = [await makeLibrary(), await makeUser()];
+        const source = await write(user, `${user.home}/Documents/plain.jpg`);
+        // Read, and nothing found.
+        await embed(source, { fields: {} });
+        const copy = async (newName: string) =>
+            server.services.fs.copy(other.id, {
+                source,
+                destinationParent: await entryAt(`${other.home}/Pictures`),
+                newName,
+            });
+        const isLibrary = async () =>
+            (
+                await server.stores.fileSearch.getLibraries([other.id], {
+                    primary: true,
+                })
+            ).has(other.id);
+        const looked = vi.spyOn(server.stores.fileMetadata, 'holdsAny');
+        await copy('one.jpg');
+        await eventually(async () => expect(looked).toHaveBeenCalled());
+        expect(await looked.mock.results[0]!.value).toBe(false);
+        expect(await isLibrary()).toBe(false);
+
+        await set(source, { creator: 'Ann Lee' });
+        await copy('two.jpg');
+        await eventually(async () => expect(await isLibrary()).toBe(true));
+    });
 });
 
 describe('a search', () => {

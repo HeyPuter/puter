@@ -55,6 +55,12 @@ const SCAN_DEPTH = 2048;
 /** Files in a row that couldn't be read before a scan takes storage as down. */
 const SCAN_MAX_FAILURES = 20;
 
+interface FileToRead {
+    entry: FSEntry;
+    /** ETag of the bytes its stored metadata was read from. */
+    contentKey: string | null;
+}
+
 interface ScanState extends PostponedState {
     path?: string;
     cursor?: string;
@@ -141,21 +147,24 @@ export class PhotoMetadataService extends PuterService {
 
     /**
      * Those of `entries` that are photos by name, or were when they were last
-     * read: what they said then has to go once they hold something else.
+     * read: what they said then has to go once they hold something else. With
+     * the ETag of the bytes each was read from.
      */
-    async #toRead(entries: FSEntry[]): Promise<FSEntry[]> {
-        const others = entries.filter(
-            (entry) =>
-                hasOwnBytes(entry) && !isFileNamed(entry, SCANNED_FILE_NAME),
-        );
+    async #toRead(entries: FSEntry[]): Promise<FileToRead[]> {
+        const files = entries.filter(hasOwnBytes);
         const rows = await this.stores.fileMetadata.getRows(
-            others.map((entry) => entry.id),
+            files.map((entry) => entry.id),
         );
-        return entries.filter(
-            (entry) =>
-                isFileNamed(entry, SCANNED_FILE_NAME) ||
-                rows.get(entry.id)?.embedded,
-        );
+        return files
+            .filter(
+                (entry) =>
+                    isFileNamed(entry, SCANNED_FILE_NAME) ||
+                    rows.get(entry.id)?.embedded,
+            )
+            .map((entry) => ({
+                entry,
+                contentKey: rows.get(entry.id)?.contentKey ?? null,
+            }));
     }
 
     /**
@@ -190,7 +199,7 @@ export class PhotoMetadataService extends PuterService {
                 { primary: true },
             );
             for (const { copy, sourceIsBusy } of copies) {
-                if (rows.get(copy.id)?.embedded && !sourceIsBusy) continue;
+                if (rows.get(copy.id)?.contentKey && !sourceIsBusy) continue;
                 await this.#enqueue(copy);
             }
         } catch (err) {
@@ -249,9 +258,21 @@ export class PhotoMetadataService extends PuterService {
         );
     }
 
+    /** `#extract`, unless the file still has the bytes it was read from. */
+    async #extractUnread({ entry, contentKey }: FileToRead): Promise<void> {
+        const { fileMetadata } = this.services;
+        if (
+            contentKey === null ||
+            (await fileMetadata.isUnread({ ...entry, contentKey }))
+        ) {
+            await this.#extract(entry);
+        }
+    }
+
     /**
-     * Read `entry`'s metadata and store it. An image with none stores nothing
-     * but its size, so what an overwritten file said is gone.
+     * Read `entry`'s metadata and store it. An image with none stores its size,
+     * and what isn't one only that it was read, so what an overwritten file
+     * said is gone.
      */
     async #extract(entry: FSEntry): Promise<void> {
         const found = await this.#readEmbedded(entry);
@@ -380,9 +401,10 @@ export class PhotoMetadataService extends PuterService {
         state: ScanState,
         ctx: JobRunContext,
     ): Promise<void> {
-        if ((await this.#toRead([entry])).length === 0) return;
+        const [file] = await this.#toRead([entry]);
+        if (!file) return;
         try {
-            await this.#extract(entry);
+            await this.#extractUnread(file);
         } catch (err) {
             await this.#putOff(entry, state, ctx, err);
         }
@@ -404,16 +426,16 @@ export class PhotoMetadataService extends PuterService {
         };
         let failures = 0;
         let isStorageDown = false;
-        const read = async (entry: FSEntry) => {
+        const read = async (file: FileToRead) => {
             ctx.signal.throwIfAborted();
             try {
-                await this.#extract(entry);
+                await this.#extractUnread(file);
                 failures = 0;
             } catch (err) {
                 failures += 1;
                 isStorageDown ||= failures >= SCAN_MAX_FAILURES;
                 if (isStorageDown) throw err;
-                await this.#defer(entry, RETRY_DELAY_MS);
+                await this.#defer(file.entry, RETRY_DELAY_MS);
             }
         };
         do {
@@ -436,7 +458,7 @@ export class PhotoMetadataService extends PuterService {
                     await this.#putOff(root, at, ctx, err);
                     return;
                 }
-                await reached(at.cursor, batch.at(-1)!.path);
+                await reached(at.cursor, batch.at(-1)!.entry.path);
             }
             await reached(page.cursor);
         } while (at.cursor);

@@ -453,6 +453,42 @@ describe('the scan task', () => {
         ).toEqual(entries.map(({ uuid }) => uuid).sort());
     });
 
+    it('reads a file again only once its contents changed', async () => {
+        setEmbedded.mockRestore();
+        const at = (name: string) => `/photo_owner/Read/${name}`;
+        const text = Buffer.from('not a picture');
+        const photo = await write(at('a.jpg'), fixture('all-blocks.jpg'));
+        const plain = await write(at('b.jpg'), text);
+        await write(at('c.jpg'), text);
+        await settle();
+        const reads = vi.spyOn(server.stores.s3Object, 'getObjectStream');
+        const root =
+            await server.stores.fsEntry.getEntryByPath('/photo_owner/Read');
+        for (const { uuid } of [root!, photo, plain]) await run(uuid);
+        const copy = await server.services.fs.copy(owner.id, {
+            source: plain,
+            destinationParent: root!,
+            newName: 'd.jpg',
+        });
+        await settle();
+        await run(copy.uuid);
+        expect(reads).not.toHaveBeenCalled();
+
+        const unnoticed = vi
+            .spyOn(server.services.fileSearch, 'hasLibrary')
+            .mockResolvedValue(false);
+        await write(at('c.jpg'), fixture('all-blocks.jpg'), true);
+        await settle();
+        unnoticed.mockRestore();
+        await run(root!.uuid);
+        expect(reads).toHaveBeenCalledTimes(1);
+        const changed = await server.stores.fsEntry.getEntryByPath(at('c.jpg'));
+        const values = await server.services.fileMetadata.getValuesFor([
+            changed!,
+        ]);
+        expect(values.get(changed!.uuid)!.title).toBeTruthy();
+    });
+
     it('takes a single file as its root', async () => {
         const entry = await write(
             '/photo_owner/Pictures/single.jpg',

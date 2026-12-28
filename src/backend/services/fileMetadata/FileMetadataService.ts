@@ -289,7 +289,7 @@ export class FileMetadataService extends PuterService {
             // A field cleared before the file was read stays cleared after.
             if (
                 !isDeepStrictEqual(custom, all) &&
-                (await this.#isUnread({ ...entry, contentKey }))
+                (await this.isUnread({ ...entry, contentKey }))
             ) {
                 custom = withoutIdleNulls(all, embedded, { isUnread: true });
             }
@@ -317,7 +317,8 @@ export class FileMetadataService extends PuterService {
     /**
      * Store what was read from `entry`'s bytes, `fields` being standard ones
      * and any others by the name they get here. `contentKey` is the bytes'
-     * ETag; false, and nothing stored, once the entry holds others.
+     * ETag, stored even if they said nothing, so they aren't read again; false,
+     * and nothing stored, once the entry holds others.
      */
     async setEmbedded(
         entry: FSEntry,
@@ -344,11 +345,9 @@ export class FileMetadataService extends PuterService {
             if (live === null || bareETag(live) !== key) return false;
             const custom = withoutIdleNulls(row?.custom ?? {}, stored);
             if (
-                row
-                    ? row.contentKey === key &&
-                      isDeepStrictEqual(row.embedded, stored) &&
-                      isDeepStrictEqual(row.custom, custom)
-                    : stored === null
+                row?.contentKey === key &&
+                isDeepStrictEqual(row.embedded, stored) &&
+                isDeepStrictEqual(row.custom, custom)
             ) {
                 return true;
             }
@@ -477,7 +476,7 @@ export class FileMetadataService extends PuterService {
             files,
             UNREAD_CONCURRENCY,
             async (file) => {
-                if (!(await this.#isUnread(file))) return;
+                if (!(await this.isUnread(file))) return;
                 const payload: FileMetadataScanPayload = { rootUid: file.uuid };
                 await backgroundTasks.invoke(
                     FILE_METADATA_SCAN_TASK,
@@ -492,7 +491,7 @@ export class FileMetadataService extends PuterService {
      * Whether the file is still to be read for what it says now. Not once its
      * object is gone, as there is nothing left to read.
      */
-    async #isUnread(file: ScannableFile): Promise<boolean> {
+    async isUnread(file: ScannableFile): Promise<boolean> {
         const { uuid, name, bucket, bucketRegion, contentKey } = file;
         if (!bucket) return false;
         if (contentKey === null) return SCANNED_FILE_NAME.test(name);

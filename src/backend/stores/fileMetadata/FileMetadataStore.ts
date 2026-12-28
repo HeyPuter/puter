@@ -205,7 +205,7 @@ export class FileMetadataStore extends PuterStore {
         );
     }
 
-    /** Whether any of the entries has metadata. */
+    /** Whether any of the entries has metadata; having been read is none. */
     async holdsAny(entryIds: number[]): Promise<boolean> {
         const held = await runWithConcurrencyLimit(
             this.#chunks(entryIds),
@@ -213,7 +213,8 @@ export class FileMetadataStore extends PuterStore {
             (ids) =>
                 this.clients.db.pread(
                     'SELECT `fsentry_id` FROM `fsentry_metadata` ' +
-                        `WHERE \`fsentry_id\` IN (${placeholders(ids)}) LIMIT 1`,
+                        `WHERE \`fsentry_id\` IN (${placeholders(ids)}) ` +
+                        "AND (`custom` <> '{}' OR `embedded` IS NOT NULL) LIMIT 1",
                     ids,
                 ),
         );
