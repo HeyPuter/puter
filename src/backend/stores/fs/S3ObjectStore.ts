@@ -217,6 +217,13 @@ export function isRejectedPartsError(err: unknown): boolean {
     return REJECTED_PARTS_CODES.has(e.name) || REJECTED_PARTS_CODES.has(e.Code);
 }
 
+/** True when the store has no such multipart upload, or no longer. */
+export function isUnknownUploadError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: unknown; Code?: unknown };
+    return e.name === 'NoSuchUpload' || e.Code === 'NoSuchUpload';
+}
+
 /**
  * Store that owns S3 object I/O for fsentries: signed-URL minting, multipart
  * lifecycle, server-driven uploads, and object reads/copies/deletes. Wraps the
@@ -336,9 +343,12 @@ export class S3ObjectStore extends PuterStore {
                     };
                 }
 
-                const multipartPartSize = this.#resolveMultipartPartSize(
-                    fileMetadata.multipartPartSize,
-                );
+                const multipartPartSize =
+                    (fileMetadata.exactPartSize &&
+                        fileMetadata.multipartPartSize) ||
+                    this.#resolveMultipartPartSize(
+                        fileMetadata.multipartPartSize,
+                    );
                 const multipartPartCount = Math.max(
                     1,
                     Math.ceil(fileMetadata.size / multipartPartSize),
@@ -446,6 +456,19 @@ export class S3ObjectStore extends PuterStore {
             }
             return result.value;
         });
+    }
+
+    /**
+     * What a content policy has to list for a page to upload to `bucket`: the
+     * host, and the bucket's path on a host that serves others too.
+     */
+    async getUploadSource(bucket: string, region: string): Promise<string> {
+        // Only the client knows how it addresses a bucket, so this signs a key.
+        const url = await getSignedUrl(
+            this.#getPresignClientForRegion(region),
+            new PutObjectCommand({ Bucket: bucket, Key: 'k' }),
+        );
+        return new URL('.', url).href;
     }
 
     @Span('s3.createSignedMultipartPartUrls')

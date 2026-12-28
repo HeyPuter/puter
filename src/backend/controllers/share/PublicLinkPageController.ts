@@ -31,13 +31,21 @@ import { PuterController } from '../types.js';
 @Controller('/s')
 export class PublicLinkPageController extends PuterController {
     @Get('/:token')
-    getPage(_req: Request, res: Response, next: NextFunction): void {
+    async getPage(
+        _req: Request,
+        res: Response,
+        next: NextFunction,
+    ): Promise<void> {
         // As if there were no such route.
-        if (!fileLibrarySwitches(this.config).publicLinks) return next();
+        const { publicLinks, uploadLinks } = fileLibrarySwitches(this.config);
+        if (!publicLinks && !uploadLinks) return next();
         const { html, csp } = renderPublicLinkPage({
             title: String(this.config.gui_params?.title ?? 'Puter'),
             apiOrigin: this.config.api_base_url,
             script: this.services.homepage.embedScript('public-link.min.js'),
+            uploadSources: uploadLinks
+                ? await this.services.fs.getUploadSources()
+                : [],
         });
         res.setHeader('Content-Security-Policy', csp);
         res.setHeader('X-Frame-Options', 'DENY');

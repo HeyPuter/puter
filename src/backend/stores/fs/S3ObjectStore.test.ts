@@ -18,6 +18,7 @@
  * [https://www.gnu.org/licenses/](https://www.gnu.org/licenses/).
  */
 
+import { S3Client, type S3ClientConfig } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
 import type { Request } from 'express';
 import { v4 as uuidv4 } from 'uuid';
@@ -317,6 +318,35 @@ describe('S3ObjectStore region and bucket fallbacks', () => {
 
         const { store: bare } = makeFakeStore({});
         expect(bare.resolveBucket(undefined)).toBe('puter-local');
+    });
+});
+
+describe('S3ObjectStore.getUploadSource', () => {
+    const sourceOf = (bucket: string, options: S3ClientConfig) => {
+        const client = new S3Client({
+            credentials: { accessKeyId: 'id', secretAccessKey: 'secret' },
+            ...options,
+        });
+        const { store: signing, clients } = makeFakeStore({});
+        clients.s3.getForPresign.mockReturnValue(client as never);
+        return signing.getUploadSource(bucket, client.config.region as never);
+    };
+
+    it('is the whole host where the bucket has its own', async () => {
+        expect(await sourceOf('photos', { region: 'eu-central-1' })).toBe(
+            'https://photos.s3.eu-central-1.amazonaws.com/',
+        );
+    });
+
+    it('is only the path of the bucket on a host that has others', async () => {
+        const endpoint = 'https://storage.example.test';
+        expect(
+            await sourceOf('photos', {
+                region: 'us-west-2',
+                endpoint,
+                forcePathStyle: true,
+            }),
+        ).toBe(`${endpoint}/photos/`);
     });
 });
 

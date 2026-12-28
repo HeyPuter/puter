@@ -20,7 +20,11 @@
 import { HttpError } from '../core/http/HttpError.js';
 import type { IConfig } from '../types.js';
 
-export type FileLibraryPart = 'metadata' | 'versions' | 'publicLinks';
+export type FileLibraryPart =
+    | 'metadata'
+    | 'versions'
+    | 'publicLinks'
+    | 'uploadLinks';
 export type FileLibrarySwitches = Record<FileLibraryPart, boolean>;
 
 /**
@@ -31,6 +35,7 @@ export const fileLibrarySwitches = (config: IConfig): FileLibrarySwitches => ({
     metadata: config.fileLibrary?.metadata === true,
     versions: config.fileLibrary?.versions === true,
     publicLinks: config.fileLibrary?.publicLinks === true,
+    uploadLinks: config.fileLibrary?.uploadLinks === true,
 });
 
 /**
@@ -45,7 +50,12 @@ export const fileLibraryFor = (
     if (!userIds || (userId != null && userIds.includes(userId))) {
         return fileLibrarySwitches(config);
     }
-    return { metadata: false, versions: false, publicLinks: false };
+    return {
+        metadata: false,
+        versions: false,
+        publicLinks: false,
+        uploadLinks: false,
+    };
 };
 
 /** Refuses as if the route did not exist while `part` is off for `userId`. */

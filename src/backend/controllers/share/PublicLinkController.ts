@@ -19,10 +19,14 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { contentType as contentTypeFromMime } from 'mime-types';
-import { HttpError } from '../../core/http/HttpError.js';
 import { Controller, Get } from '../../core/http/decorators.js';
 import type { RouteOptions } from '../../core/http/types.js';
-import type { OpenLink } from '../../services/share/PublicLinkService.js';
+import {
+    isLinkNotFound,
+    isLinkUnchecked,
+    type OpenLink,
+} from '../../services/share/PublicLinkService.js';
+import type { OpenUploadLink } from '../../services/share/UploadLinkService.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import {
     applyInlineContentSecurity,
@@ -46,7 +50,7 @@ const INERT_CONTENT_TYPE =
     /^(image\/(?!svg)|video\/|audio\/|text\/plain\b|application\/pdf\b)/i;
 
 /** On every answer, refusals included. The address itself is the access. */
-const publicLinkHeaders = (
+export const publicLinkHeaders = (
     _req: Request,
     res: Response,
     next: NextFunction,
@@ -80,15 +84,42 @@ const publicItem = (entry: FSEntry) => ({
 });
 
 /**
+ * All a visitor is told about a link that takes files. The username is there so
+ * that nobody sends anything believing it goes to someone else. `full` goes by
+ * the link's own limits: an account out of room is not a visitor's to know.
+ */
+const publicUploadLink = (link: OpenUploadLink) => ({
+    mode: 'upload',
+    title: link.title,
+    username: link.owner.user.username,
+    maxFileSize: link.maxFileSize,
+    full: link.files >= link.maxFiles || link.bytes >= link.maxTotalSize,
+    expiresAt: new Date(link.expiresAt).toISOString(),
+});
+
+/**
  * What a link that needs no account shows. No route here is gated on an actor:
  * `PublicLinkService` decides from the token, and answers every refusal alike.
  */
 @Controller('/share/public')
 export class PublicLinkController extends PuterController {
-    /** GET /share/public/:token -- the shared item. */
+    /** GET /share/public/:token -- the shared item, or what a link takes. */
     @Get('/:token', JSON_ROUTE)
     async getLink(req: Request, res: Response): Promise<void> {
-        const link = await this.#open(req);
+        let link: OpenLink;
+        try {
+            link = await this.#open(req);
+        } catch (err) {
+            if (!isLinkNotFound(err)) throw err;
+            // Only the link's row says which kind it is. The owner of one that
+            // takes files pays for those that arrive, not for this.
+            res.json(
+                publicUploadLink(
+                    await this.services.uploadLink.open(req.params.token),
+                ),
+            );
+            return;
+        }
         res.json({
             ...publicItem(link.root),
             expiresAt:
@@ -137,12 +168,11 @@ export class PublicLinkController extends PuterController {
             const link = await this.#open(req);
             entry = await this.services.publicLink.item(link, req.params.uid);
         } catch (err) {
-            // Someone whose page was open when the link ended sees why, rather
-            // than JSON.
+            // Someone whose page was open when the link ended, or who has to try
+            // again, sees that there, rather than JSON.
             const token = String(req.params.token);
             if (
-                err instanceof HttpError &&
-                err.legacyCode === 'link_not_found' &&
+                (isLinkNotFound(err) || isLinkUnchecked(err)) &&
                 req.headers['sec-fetch-dest'] === 'document' &&
                 parsePublicLinkToken(token)
             ) {

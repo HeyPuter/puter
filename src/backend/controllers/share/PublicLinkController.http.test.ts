@@ -371,6 +371,31 @@ describe('links that need no account', () => {
         expect((await visit(odd, page)).status).toBe(404);
     });
 
+    it('sends someone to its page while the link can’t be checked', async () => {
+        const owner = await makeUser();
+        const { uuid } = await writeFile(owner, 'web/later', 'x');
+        const { token } = await makeLink(owner, uuid);
+        const leaveTeam = installSeatStub(env.server as never, [owner.id], {
+            policy: {},
+        });
+        const policies = env.server.stores.teamPolicies!;
+        const checking = vi
+            .spyOn(policies, 'effectiveFor')
+            .mockRejectedValue(new Error('unavailable'));
+        const path = `${token}/file/${uuid}`;
+        const asPage = await visit(path, {
+            headers: { 'sec-fetch-dest': 'document' },
+            redirect: 'manual',
+        });
+        const asData = await visit(path, { redirect: 'manual' });
+        checking.mockRestore();
+        leaveTeam();
+        expect(asPage.status).toBe(302);
+        expect(asPage.headers.get('location')).toBe(`${env.origin}/s/${token}`);
+        expect(asData.status).toBe(503);
+        expect(await asData.json()).toMatchObject({ code: 'link_unavailable' });
+    });
+
     it.each(['image/png, text/html', 'text/plain, text/html'])(
         'runs nothing in a file typed %s',
         async (contentType) => {

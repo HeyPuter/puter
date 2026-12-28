@@ -350,7 +350,19 @@ describe('PuterHomepageService — gui() parameters', () => {
             metadata: false,
             versions: true,
             publicLinks: false,
+            uploadLinks: false,
         });
+    });
+
+    it('says what an upload link may be set to where there are any', async () => {
+        const limitsOf = async (uploadLinks: boolean) =>
+            guiParamsOf(
+                await render(makeService({ fileLibrary: { uploadLinks } })),
+            ).upload_link_limits;
+        expect(await limitsOf(true)).toMatchObject({
+            maxFiles: { default: 100, most: 10_000 },
+        });
+        expect(await limitsOf(false)).toBeUndefined();
     });
 
     it('has the file library on only for the accounts listed', async () => {
@@ -360,11 +372,16 @@ describe('PuterHomepageService — gui() parameters', () => {
         const libraryOf = async (actor?: { user: { id: number } }) =>
             guiParamsOf(await render(service, makeReq(), undefined, actor))
                 .file_library;
-        const off = { metadata: false, versions: false, publicLinks: false };
+        const off = {
+            metadata: false,
+            versions: false,
+            publicLinks: false,
+            uploadLinks: false,
+        };
         expect(await libraryOf({ user: { id: 7 } })).toEqual({
+            ...off,
             metadata: true,
             versions: true,
-            publicLinks: false,
         });
         expect(await libraryOf({ user: { id: 8 } })).toEqual(off);
         expect(await libraryOf()).toEqual(off);

@@ -362,6 +362,17 @@ export class SubdomainStore extends PuterStore {
         return trashed;
     }
 
+    /** Which of these folders a site serves, as the primary has it. */
+    async servedRootDirIds(rootDirIds: number[]): Promise<Set<number>> {
+        if (rootDirIds.length === 0) return new Set();
+        const rows = await this.clients.db.pread(
+            'SELECT DISTINCT `root_dir_id` FROM `subdomains` WHERE ' +
+                `\`root_dir_id\` IN (${rootDirIds.map(() => '?').join(', ')})`,
+            rootDirIds,
+        );
+        return new Set(rows.map((row) => Number(row.root_dir_id)));
+    }
+
     /**
      * Names of the sites whose root folder is one of `dirs` or anywhere below
      * them, in name order: at most `limit`, starting past `after`.

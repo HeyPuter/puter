@@ -9,7 +9,12 @@ import {
 
 const config = (fileLibrary?: IFileLibraryConfig) =>
     ({ fileLibrary }) as IConfig;
-const OFF = { metadata: false, versions: false, publicLinks: false };
+const OFF = {
+    metadata: false,
+    versions: false,
+    publicLinks: false,
+    uploadLinks: false,
+};
 
 describe('fileLibraryFor', () => {
     it('has every part off until it is turned on', () => {
@@ -23,8 +28,8 @@ describe('fileLibraryFor', () => {
         const on = config({ metadata: true, publicLinks: true });
         for (const userId of [1, undefined, null]) {
             expect(fileLibraryFor(on, userId)).toEqual({
+                ...OFF,
                 metadata: true,
-                versions: false,
                 publicLinks: true,
             });
         }

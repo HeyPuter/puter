@@ -52,13 +52,18 @@ export interface LinkRow {
     expires_at?: number | null;
 }
 
-const badRequest = (message: string) =>
+export const badRequest = (message: string) =>
     new HttpError(400, message, { legacyCode: 'bad_request' });
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(T.+)?$/;
 
-const parseExpiry = (value: unknown, now: number): number | null => {
-    if (value === null) return null;
+/** `value` as epoch ms, if it lies between now and `lifetimeMs` from now. */
+export const parseExpiry = (
+    value: unknown,
+    now: number,
+    lifetimeMs: number,
+    within: string,
+): number => {
     const at =
         typeof value === 'number'
             ? value
@@ -71,8 +76,8 @@ const parseExpiry = (value: unknown, now: number): number | null => {
         );
     }
     if (at <= now) throw badRequest('`expiresAt` must be in the future');
-    if (at > now + MAX_LINK_LIFETIME_MS) {
-        throw badRequest('`expiresAt` must be within a year');
+    if (at > now + lifetimeMs) {
+        throw badRequest(`\`expiresAt\` must be within ${within}`);
     }
     return at;
 };
@@ -103,6 +108,11 @@ export const assertNoLinkOptions = ({
     );
 };
 
+export const assertRotate = (rotate: unknown): void => {
+    if (rotate === undefined || typeof rotate === 'boolean') return;
+    throw badRequest('`rotate` must be true or false');
+};
+
 /**
  * The link that needs no account this call asks for, or null for any other.
  * Only an owner makes one, so `issuerId` has to have them on.
@@ -126,12 +136,12 @@ export const parseNoAccountRequest = (
             { legacyCode: 'invalid_mode' },
         );
     }
-    if (rotate !== undefined && typeof rotate !== 'boolean') {
-        throw badRequest('`rotate` must be true or false');
-    }
+    assertRotate(rotate);
     return {
         expiresAt:
-            expiresAt === undefined ? undefined : parseExpiry(expiresAt, now),
+            expiresAt === undefined || expiresAt === null
+                ? (expiresAt as null | undefined)
+                : parseExpiry(expiresAt, now, MAX_LINK_LIFETIME_MS, 'a year'),
         rotate: rotate === true,
     };
 };

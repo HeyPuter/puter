@@ -106,6 +106,7 @@ export function toPendingUploadSession(
         completedAt: null,
         reservationOwnerId: input.reservationOwnerId ?? null,
         reservedBytes: input.reservedBytes ?? null,
+        uploadLink: input.uploadLink ?? null,
     };
 }
 

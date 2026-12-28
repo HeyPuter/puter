@@ -20,7 +20,7 @@
 import { makeActor, type Actor } from '../../core/actor.js';
 import { HttpError, isHttpError } from '../../core/http/HttpError.js';
 import type { ImagePreview } from '../../core/previews.js';
-import { teamAllowsPublicAccess } from '../../core/teamPolicy.js';
+import { readTeamPublicAccess } from '../../core/teamPolicy.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
@@ -64,7 +64,20 @@ export const linkNotFound = (): HttpError =>
         legacyCode: 'link_not_found',
     });
 
-const inAppData = (path: string): boolean =>
+export const isLinkNotFound = (err: unknown): boolean =>
+    isHttpError(err) && err.legacyCode === 'link_not_found';
+
+export const isLinkUnchecked = (err: unknown): boolean =>
+    isHttpError(err) && err.legacyCode === 'link_unavailable';
+
+/** Not `linkNotFound`: a check that failed doesn't say the link has ended. */
+const linkUnchecked = (cause?: unknown): HttpError =>
+    new HttpError(503, 'This link could not be checked. Please try again.', {
+        legacyCode: 'link_unavailable',
+        cause,
+    });
+
+export const inAppData = (path: string): boolean =>
     /^\/[^/]+\/AppData(\/|$)/i.test(path);
 
 /**
@@ -72,7 +85,7 @@ const inAppData = (path: string): boolean =>
  * shortcut leads elsewhere, and Trash and AppData are not what someone means by
  * sharing the folder above them.
  */
-const isHidden = (entry: FSEntry, root: FSEntry): boolean =>
+export const isHidden = (entry: FSEntry, root: FSEntry): boolean =>
     entry.isShortcut ||
     entry.isSymlink ||
     isTrashedPath(entry.path) ||
@@ -129,6 +142,33 @@ export class PublicLinkService extends PuterService {
             throw linkNotFound();
         }
         return link;
+    }
+
+    /**
+     * What a link's row shares and whose it is, as the primary has them, or
+     * null unless its owner may still hand it to people without an account.
+     * Throws when that can't be told.
+     */
+    async sharedItem(row: {
+        entry_uuid: string;
+        issuer_user_id: number;
+    }): Promise<Pick<OpenLink, 'root' | 'owner'> | null> {
+        const issuerId = Number(row.issuer_user_id);
+        const [root, owner, teamAllows] = await Promise.all([
+            this.#entry(row.entry_uuid),
+            this.#payingOwner(issuerId),
+            this.#teamAllows(issuerId),
+        ]);
+        if (
+            !root ||
+            !owner ||
+            !teamAllows ||
+            root.userId !== issuerId ||
+            isHidden(root, root)
+        ) {
+            return null;
+        }
+        return { root, owner };
     }
 
     /** The entry `uid` names, if it is what `link` shares or sits under it. */
@@ -245,27 +285,14 @@ export class PublicLinkService extends PuterService {
         ) {
             return null;
         }
-        const issuerId = Number(row.issuer_user_id);
-        const [root, owner, teamAllows] = await Promise.all([
-            this.#entry(row.entry_uuid),
-            this.#payingOwner(issuerId),
-            teamAllowsPublicAccess(issuerId, this.stores),
-        ]);
-        if (
-            !root ||
-            !owner ||
-            !teamAllows ||
-            root.userId !== issuerId ||
-            isHidden(root, root)
-        ) {
-            return null;
-        }
-        return {
-            root,
-            owner,
-            expiresAt: row.expires_at ?? null,
-            nonce: row.link_nonce,
-        };
+        const shared = await this.sharedItem(row);
+        return (
+            shared && {
+                ...shared,
+                expiresAt: row.expires_at ?? null,
+                nonce: row.link_nonce,
+            }
+        );
     }
 
     /** The owner, unless suspended, gone, or on a plan without link sharing. */
@@ -279,7 +306,20 @@ export class PublicLinkService extends PuterService {
             true,
             this.config,
         );
-        return covered ? actor : null;
+        if (covered) return actor;
+        // A plan that could not be looked up reads as the free one.
+        const { provisional } =
+            await this.services.metering.getActorSubscriptionStatus(actor);
+        if (provisional) throw linkUnchecked();
+        return null;
+    }
+
+    async #teamAllows(userId: number): Promise<boolean> {
+        try {
+            return await readTeamPublicAccess(userId, this.stores);
+        } catch (err) {
+            throw linkUnchecked(err);
+        }
     }
 
     async #entry(uuid: string): Promise<FSEntry | null> {

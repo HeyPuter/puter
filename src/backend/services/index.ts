@@ -54,6 +54,7 @@ import { DefaultUserService } from './selfhosted/DefaultUserService';
 import { PublicLinkService } from './share/PublicLinkService';
 import { ShareNotificationService } from './share/ShareNotificationService';
 import { ShareService } from './share/ShareService';
+import { UploadLinkService } from './share/UploadLinkService';
 import { SocketService } from './socket/SocketService';
 import { SubdomainPermissionService } from './subdomain/SubdomainPermissionService';
 import type { IPuterServiceRegistry } from './types';
@@ -77,6 +78,7 @@ declare module './types' {
         acl: ACLService;
         share: ShareService;
         publicLink: PublicLinkService;
+        uploadLink: UploadLinkService;
         shareNotification: ShareNotificationService;
         profile: ProfileService;
         token: TokenService;
@@ -146,6 +148,8 @@ export const puterServices = {
     share: ShareService,
     // Reads content through `fs` and asks `metering` about the owner's plan.
     publicLink: PublicLinkService,
+    // Takes files through `fs`, on the conditions `publicLink` has.
+    uploadLink: UploadLinkService,
     // Delivery only; it reaches `notification` at call time, so its position
     // relative to that service does not matter.
     shareNotification: ShareNotificationService,

@@ -197,15 +197,23 @@ export const assertTeamSharing = async (
 /**
  * Whether what an account opened to everyone, its public folder or a link that
  * needs no account, may be read: its team must let it share with anyone, by
- * link too. A policy that can't be read closes it.
+ * link too. Throws when the policy can't be read.
  */
+export const readTeamPublicAccess = async (
+    ownerId: number,
+    stores: TeamPolicyStores,
+): Promise<boolean> => {
+    const { policy } = await readTeamLimits(ownerId, stores);
+    return !policy || (policy.sharing === 'on' && policy.publicLinks);
+};
+
+/** The same, where a policy that can't be read closes it. */
 export const teamAllowsPublicAccess = async (
     ownerId: number,
     stores: TeamPolicyStores,
 ): Promise<boolean> => {
     try {
-        const { policy } = await readTeamLimits(ownerId, stores);
-        return !policy || (policy.sharing === 'on' && policy.publicLinks);
+        return await readTeamPublicAccess(ownerId, stores);
     } catch (err) {
         console.warn('[acl] public access closed, team policy unread:', err);
         return false;

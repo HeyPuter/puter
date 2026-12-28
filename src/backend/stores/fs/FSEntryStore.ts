@@ -1531,9 +1531,23 @@ export class FSEntryStore extends PuterStore {
     async getAncestorUuidsFromPrimary(
         uuid: string,
     ): Promise<{ uuids: string[]; complete: boolean }> {
+        const { ancestors, complete } =
+            await this.getAncestorsFromPrimary(uuid);
+        return { uuids: ancestors.map((row) => row.uuid), complete };
+    }
+
+    /** The entry and every folder above it, its home folder last. */
+    async getAncestorsFromPrimary(uuid: string): Promise<{
+        ancestors: { id: number; uuid: string; name: string }[];
+        complete: boolean;
+    }> {
         const rows = await this.#primaryAncestorRows(uuid);
         return {
-            uuids: rows.map((row) => row.uuid),
+            ancestors: rows.map((row) => ({
+                id: Number(row.id),
+                uuid: row.uuid,
+                name: row.name,
+            })),
             complete: rows.at(-1)?.parent_uid === null,
         };
     }

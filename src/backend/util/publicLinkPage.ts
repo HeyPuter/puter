@@ -24,16 +24,19 @@ const RELATIVE = 'http://relative.invalid';
 /**
  * The page at `/s/<token>`: the same for every link, since its script reads the
  * token from the address and asks the API. `script` is a path on this origin,
- * or a URL when the GUI is served from elsewhere.
+ * or a URL when the GUI is served from elsewhere; `uploadSources` are the
+ * places a visitor's files go to.
  */
 export const renderPublicLinkPage = ({
     title,
     apiOrigin,
     script,
+    uploadSources = [],
 }: {
     title: string;
     apiOrigin: string;
     script: string;
+    uploadSources?: string[];
 }): { html: string; csp: string } => {
     const config = JSON.stringify({ apiOrigin }).replace(/</g, '\\u003c');
     // The script's own directory: it loads its translations from there.
@@ -45,7 +48,7 @@ export const renderPublicLinkPage = ({
             `script-src ${scripts.origin === RELATIVE ? "'self'" : scripts.href}`,
             "style-src 'self'",
             `img-src 'self' ${api}`,
-            `connect-src ${api}`,
+            `connect-src ${[api, ...uploadSources].join(' ')}`,
             "base-uri 'none'",
             "form-action 'none'",
             "frame-ancestors 'none'",
