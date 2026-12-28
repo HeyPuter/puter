@@ -1644,6 +1644,7 @@ export class FSController extends PuterController {
             ...(found.cursor ? { cursor: found.cursor } : {}),
             ...(found.total !== undefined ? { total: found.total } : {}),
             ...(found.indexing ? { indexing: true } : {}),
+            ...(found.sharesOmitted ? { sharesOmitted: true } : {}),
         };
         res.json(result);
     }
@@ -1698,12 +1699,13 @@ export class FSController extends PuterController {
                 legacyCode: 'bad_request',
             });
         }
-        const { total, fields, indexing } =
+        const { total, fields, indexing, sharesOmitted } =
             await this.services.fileSearchQuery.counts(actor, request, folder);
         const counts: ClientSearchCounts = {
             ...(total !== undefined ? { total } : {}),
             fields,
             ...(indexing ? { indexing: true } : {}),
+            ...(sharesOmitted ? { sharesOmitted: true } : {}),
         };
         res.json(counts);
     }

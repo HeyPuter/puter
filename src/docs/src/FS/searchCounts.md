@@ -43,6 +43,7 @@ A `Promise` that resolves to an object with:
     - `type` (String) - `text`, `list`, `boolean`, `number` or `date`.
     - `values` (Array) - Up to 50 `{ value, count }` entries, most common first. Numbers and dates have no `values`. Filter them with a range instead.
 - `indexing` (Boolean) - `true` while the files are still being indexed, so counts may be low.
+- `sharesOmitted` (Boolean) - `true` when more is shared with the user than one search looks in, so counts may be low.
 
 A field whose counts take too long is left out of `fields`, so a number you get is never partial. A field's own value or any-of condition in `where` is left out of that field's counts, so you can show the other choices.
 

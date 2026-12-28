@@ -1107,6 +1107,7 @@ const en = {
         library_search_stopped: 'Stopped searching.',
         library_search_stopped_empty: 'Stopped searching. Nothing found so far.',
         library_still_indexing: 'Still indexing, some files may be missing.',
+        library_shares_omitted: '{{results}}, some shared items left out',
         library_result_one: '1 result',
         library_results: '{{count}} results',
         library_results_or_more: '{{count}}+ results',

@@ -114,6 +114,8 @@ export interface ClientSearchResult {
     total?: number;
     /** Files are still being indexed, so some may be missing. */
     indexing?: true;
+    /** More is shared with the account than one search looks in. */
+    sharesOmitted?: true;
 }
 
 /** What `/fs/search/counts` answers; what took too long to count is missing. */
@@ -121,4 +123,5 @@ export interface ClientSearchCounts {
     total?: number;
     fields: FileSearchField[];
     indexing?: true;
+    sharesOmitted?: true;
 }

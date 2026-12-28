@@ -756,7 +756,7 @@ export class LibrarySearch {
     /** How many results there are, or what keeps that from being known; empty while they are counted. */
     statusText () {
         if ( ! this.active ) return this.refused ? t('library_search_unavailable') : '';
-        const { indexing, error } = this.loader.state;
+        const { indexing, sharesOmitted, error } = this.loader.state;
         const { total } = this.applied;
         if ( indexing ) return t('library_still_indexing');
         if ( total === undefined ) return '';
@@ -764,8 +764,10 @@ export class LibrarySearch {
         const count = Math.max(total ?? 0, this.rows.length);
         if ( error && count === 0 ) return '';
         // Too many to count in time.
-        if ( total === null ) return count > 0 ? t('library_results_or_more', { count: count.toLocaleString() }) : '';
-        return t(count === 1 ? 'library_result_one' : 'library_results', { count: count.toLocaleString() });
+        if ( total === null && count === 0 ) return '';
+        const key = total === null ? 'library_results_or_more' : count === 1 ? 'library_result_one' : 'library_results';
+        const results = t(key, { count: count.toLocaleString() });
+        return sharesOmitted ? t('library_shares_omitted', { results }) : results;
     }
 
     togglePanel () {

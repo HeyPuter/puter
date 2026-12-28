@@ -999,6 +999,13 @@ describe('search in the Files tab', () => {
         expect($('.files-empty-notice').text()).toBe('No files match.');
     });
 
+    it('says when some of what is shared was left out', async () => {
+        search.mockResolvedValue({ items: [file('boat.jpg')], sharesOmitted: true });
+        searchCounts.mockResolvedValue({ total: 1, fields: [] });
+        await type('boat');
+        expect($('.library-status').text()).toBe('1 result, some shared items left out');
+    });
+
     it('offers another try when the search fails', async () => {
         search.mockRejectedValueOnce({ message: '<b>down</b>' });
         await type('boat');

@@ -57,12 +57,18 @@ import {
     MAX_COUNTED_FIELDS,
 } from './searchRequest.js';
 
-/** Shared items one search without a `path` looks in. */
+/** Shared items one search without a `path` looks in, over all senders. */
 const MAX_SHARED_ROOTS = 100;
 const SHARE_PAGE = 200;
 const MAX_SHARE_PAGES = 5;
 const ACCESS_CONCURRENCY = 8;
 const VALUES_CONCURRENCY = 2;
+
+interface ShareRow {
+    fsentry_id: unknown;
+    issuer_user_id: unknown;
+    holder_group_id: unknown;
+}
 
 export interface FileSearchResult {
     entries: FSEntry[];
@@ -71,6 +77,8 @@ export interface FileSearchResult {
     total?: number;
     /** Some owner's files are still being indexed. */
     indexing: boolean;
+    /** More is shared with the account than one search looks in. */
+    sharesOmitted: boolean;
     /** Metadata by entry uuid, when it was asked for. */
     metadata?: Map<string, Record<string, MetadataValue>>;
 }
@@ -89,6 +97,8 @@ export interface FileSearchCounts {
     fields: FileSearchField[];
     /** Some owner's files are still being indexed. */
     indexing: boolean;
+    /** More is shared with the account than one search looks in. */
+    sharesOmitted: boolean;
 }
 
 /** A count, or undefined when it ran out of time. */
@@ -109,6 +119,20 @@ const hasValues = (type: SearchFieldType): boolean =>
 
 const isUnder = (path: string, folder: string): boolean =>
     path.startsWith(`${folder}/`);
+
+/** Those of `entries` that aren't inside one of `roots`. */
+const outside = (entries: FSEntry[], roots: FSEntry[]): FSEntry[] => {
+    const folders = new Set(
+        roots.filter((root) => root.isDir).map((root) => root.path),
+    );
+    const isInside = (path: string): boolean => {
+        const end = path.lastIndexOf('/');
+        if (end <= 0) return false;
+        const parent = path.slice(0, end);
+        return folders.has(parent) || isInside(parent);
+    };
+    return entries.filter((entry) => !isInside(entry.path));
+};
 
 /**
  * Searches the file index. What the actor may read is settled against the live
@@ -132,11 +156,8 @@ export class FileSearchQueryService extends PuterService {
         const pin = this.#pin(actor, request, folder);
         const after = this.#openCursor(request, pin);
 
-        const { scopes, searched, indexing } = await this.#prepare(
-            actor,
-            request,
-            folder,
-        );
+        const { scopes, searched, indexing, sharesOmitted } =
+            await this.#prepare(actor, request, folder);
         const conditions = this.#conditions(request);
         const [page, total] = await Promise.all([
             searched.length > 0
@@ -176,6 +197,7 @@ export class FileSearchQueryService extends PuterService {
         return {
             entries,
             indexing,
+            sharesOmitted,
             ...(cursor ? { cursor } : {}),
             ...(total !== undefined ? { total } : {}),
             ...(metadata ? { metadata: metadata.values } : {}),
@@ -191,7 +213,7 @@ export class FileSearchQueryService extends PuterService {
         request: FileSearchCountsRequest,
         folder?: FSEntry,
     ): Promise<FileSearchCounts> {
-        const { searched, indexing } = await this.#prepare(
+        const { searched, indexing, sharesOmitted } = await this.#prepare(
             actor,
             request,
             folder,
@@ -213,6 +235,7 @@ export class FileSearchQueryService extends PuterService {
             ...(total !== undefined ? { total } : {}),
             fields,
             indexing,
+            sharesOmitted,
         };
     }
 
@@ -377,15 +400,21 @@ export class FileSearchQueryService extends PuterService {
         scopes: SearchScope[];
         searched: SearchScope[];
         indexing: boolean;
+        sharesOmitted: boolean;
     }> {
-        const scopes = await this.#scopesFor(actor, folder);
+        const { scopes, sharesOmitted } = await this.#scopesFor(actor, folder);
         const { indexing } =
             scopes.length > 0
                 ? await this.services.fileSearch.prepareSearch(
                       scopes.map((scope) => scope.ownerId),
                   )
                 : { indexing: false };
-        return { scopes, searched: matchesNothing ? [] : scopes, indexing };
+        return {
+            scopes,
+            searched: matchesNothing ? [] : scopes,
+            indexing,
+            sharesOmitted,
+        };
     }
 
     /** `without`: the field whose own picks don't count. */
@@ -456,10 +485,16 @@ export class FileSearchQueryService extends PuterService {
 
     // -- Scopes -----------------------------------------------------------
 
-    async #scopesFor(actor: Actor, folder?: FSEntry): Promise<SearchScope[]> {
-        if (folder) return this.#folderScope(actor, folder);
-        if (!isAccountContext(actor)) return [];
-        return this.#accountScopes(actor);
+    async #scopesFor(
+        actor: Actor,
+        folder?: FSEntry,
+    ): Promise<{ scopes: SearchScope[]; sharesOmitted: boolean }> {
+        if (!folder && isAccountContext(actor))
+            return this.#accountScopes(actor);
+        return {
+            scopes: folder ? await this.#folderScope(actor, folder) : [],
+            sharesOmitted: false,
+        };
     }
 
     async #folderScope(actor: Actor, folder: FSEntry): Promise<SearchScope[]> {
@@ -510,9 +545,11 @@ export class FileSearchQueryService extends PuterService {
     }
 
     /** The account's own files, and what others have shared with it. */
-    async #accountScopes(actor: Actor): Promise<SearchScope[]> {
+    async #accountScopes(
+        actor: Actor,
+    ): Promise<{ scopes: SearchScope[]; sharesOmitted: boolean }> {
         const home = `/${actor.user.username}`;
-        const [excluded, shared] = await Promise.all([
+        const [excluded, { roots: shared, omitted }] = await Promise.all([
             this.#hiddenIn(home, true),
             this.#sharedRoots(actor),
         ]);
@@ -549,16 +586,19 @@ export class FileSearchQueryService extends PuterService {
                 };
             },
         );
-        return [
-            {
-                ownerId: actor.user.id as number,
-                folders: [home],
-                entryIds: [],
-                excluded,
-                wholeHome: true,
-            },
-            ...others,
-        ];
+        return {
+            scopes: [
+                {
+                    ownerId: actor.user.id as number,
+                    folders: [home],
+                    entryIds: [],
+                    excluded,
+                    wholeHome: true,
+                },
+                ...others,
+            ],
+            sharesOmitted: omitted,
+        };
     }
 
     /** The parts of a home no search of the whole of it reaches. */
@@ -583,58 +623,86 @@ export class FileSearchQueryService extends PuterService {
      * What others shared with the account or its teams, and it can read right
      * now by that: neither a link share nor a Public folder brings an item in.
      * An item inside another one here is left to that one. Items of owners who
-     * have metadata off are left out.
+     * have metadata off are left out, and so is what someone the account has
+     * blocked shared with it. `omitted` if there was more than it looks in.
      */
-    async #sharedRoots(actor: Actor): Promise<FSEntry[]> {
-        const holderId = actor.user.id as number;
-        const groupIds =
-            (await this.stores.team?.listGroupIdsForUser(holderId)) ?? [];
+    async #sharedRoots(
+        actor: Actor,
+    ): Promise<{ roots: FSEntry[]; omitted: boolean }> {
+        const { shared, isAll } = await this.#sharedInTurn(actor);
+        let roots: FSEntry[] = [];
+        let left = shared;
+        while (left.length > 0 && roots.length < MAX_SHARED_ROOTS) {
+            const batch = left.slice(0, MAX_SHARED_ROOTS - roots.length);
+            const allowed = await runWithConcurrencyLimit(
+                batch,
+                ACCESS_CONCURRENCY,
+                (entry) => this.#isSharedByName(actor, entry),
+            );
+            const readable = batch.filter((_, index) => allowed[index]);
+            roots = outside([...roots, ...readable], [...roots, ...readable]);
+            left = outside(left.slice(batch.length), roots);
+        }
+        return { roots, omitted: !isAll || left.length > 0 };
+    }
 
-        const readable = new Map<number, FSEntry>();
+    /**
+     * What `#sharedRoots` is to look at, the outermost first and the senders
+     * taking turns, so that one who shares a lot leaves room for the others.
+     */
+    async #sharedInTurn(
+        actor: Actor,
+    ): Promise<{ shared: FSEntry[]; isAll: boolean }> {
+        const holderId = actor.user.id as number;
+        const [groupIds, blocks] = await Promise.all([
+            this.stores.team?.listGroupIdsForUser(holderId),
+            this.stores.userBlock.listByBlocker(holderId),
+        ]);
+        const blocked = new Set(blocks.map((row) => row.blocked_user_id));
+
+        const senderOf = new Map<number, number>();
         let cursor: string | undefined;
         for (let i = 0; i < MAX_SHARE_PAGES; i++) {
             const page = await this.stores.share.listByHolder(holderId, {
                 limit: SHARE_PAGE,
                 cursor,
-                groupIds,
+                groupIds: groupIds ?? [],
             });
-            const entries = await this.stores.fsEntry.getEntriesByIds(
-                page.items.map((row: { fsentry_id: unknown }) =>
-                    Number(row.fsentry_id),
-                ),
-            );
-            const others = [...entries.values()].filter(
-                (entry) =>
-                    entry.userId !== holderId &&
-                    fileLibraryFor(this.config, entry.userId).metadata &&
-                    !readable.has(entry.id) &&
-                    !isTrashedPath(entry.path),
-            );
-            const allowed = await runWithConcurrencyLimit(
-                others,
-                ACCESS_CONCURRENCY,
-                (entry) => this.#isSharedByName(actor, entry),
-            );
-            for (const [index, entry] of others.entries())
-                if (allowed[index]) readable.set(entry.id, entry);
+            for (const row of page.items as ShareRow[]) {
+                const sender = Number(row.issuer_user_id);
+                // A team's share isn't its sender's to be blocked with.
+                if (!row.holder_group_id && blocked.has(sender)) continue;
+                const id = Number(row.fsentry_id);
+                if (!senderOf.has(id)) senderOf.set(id, sender);
+            }
             cursor = page.cursor;
-            if (!cursor || readable.size >= MAX_SHARED_ROOTS) break;
+            if (!cursor) break;
         }
 
-        const roots: FSEntry[] = [];
-        const byDepth = [...readable.values()].sort(
-            (a, b) => a.path.length - b.path.length,
-        );
-        for (const entry of byDepth) {
-            const inside = roots.some(
-                (root) =>
-                    root.isDir &&
-                    root.userId === entry.userId &&
-                    isUnder(entry.path, root.path),
-            );
-            if (!inside) roots.push(entry);
+        const entries = await this.stores.fsEntry.getEntriesByIds([
+            ...senderOf.keys(),
+        ]);
+        const bySender = new Map<number, FSEntry[]>();
+        for (const sender of senderOf.values()) bySender.set(sender, []);
+        for (const [id, entry] of entries) {
+            if (
+                entry.userId !== holderId &&
+                fileLibraryFor(this.config, entry.userId).metadata &&
+                !isTrashedPath(entry.path)
+            )
+                bySender.get(senderOf.get(id)!)!.push(entry);
         }
-        return roots.slice(0, MAX_SHARED_ROOTS);
+        const inTurn = [...bySender.values()].flatMap((own) =>
+            own
+                .sort((a, b) => a.path.length - b.path.length)
+                .map((entry, turn) => ({ entry, turn })),
+        );
+        return {
+            shared: inTurn
+                .sort((a, b) => a.turn - b.turn)
+                .map(({ entry }) => entry),
+            isAll: !cursor,
+        };
     }
 
     // -- Results ----------------------------------------------------------

@@ -64,6 +64,7 @@ interface Answer {
     cursor?: string;
     total?: number;
     indexing?: boolean;
+    sharesOmitted?: boolean;
 }
 interface Counts {
     total?: number;
@@ -73,6 +74,7 @@ interface Counts {
         values?: Array<{ value: string; count: number }>;
     }>;
     indexing?: boolean;
+    sharesOmitted?: boolean;
 }
 type User = TestUserCredentials & { id: number; home: string };
 
@@ -1301,6 +1303,54 @@ describe('POST /fs/search', () => {
             ).toEqual(['gnu public.txt']);
         });
 
+        it('leaves room for everyone who shared something', async () => {
+            const { owner, reader, folder } = await scene();
+            const busy = await makeUser();
+            const paths = Array.from(
+                { length: 101 },
+                (_, i) => `${busy.home}/${i}`,
+            );
+            for (const path of paths)
+                await env.server.services.fs.mkdir(busy.id, { path });
+            await add(busy, `${busy.home}/0/gnu busy.txt`);
+            const folders =
+                await env.server.stores.fsEntry.getEntriesByPaths(paths);
+            const uids = [...folders.values()].map(({ uuid }) => uuid);
+            for (let i = 0; i < uids.length; i += 50) {
+                const { json } = await post('/share', busy.token, {
+                    recipients: [reader.username],
+                    items: uids.slice(i, i + 50).map((uid) => ({ uid })),
+                    mode: 'read',
+                });
+                expect(json.status, JSON.stringify(json)).toBe('success');
+            }
+            await share(owner, folder, reader.username);
+
+            const all = ['gnu a.txt', 'gnu b.txt', 'gnu busy.txt'];
+            expect(await names(reader.token, everywhere)).toEqual([
+                ...all,
+                'gnu mine.txt',
+            ]);
+            const omits = async (body: unknown) => [
+                (await search(reader.token, body)).sharesOmitted,
+                (await counts(reader.token, body)).sharesOmitted,
+            ];
+            expect(await omits(everywhere)).toEqual([true, true]);
+            const own = { query: 'gnu', path: reader.home };
+            expect(await omits(own)).toEqual([undefined, undefined]);
+
+            const blocked = await post('/share/blocks', reader.token, {
+                username: busy.username,
+            });
+            expect(blocked.status).toBe(200);
+            expect(await names(reader.token, everywhere)).toEqual([
+                'gnu a.txt',
+                'gnu b.txt',
+                'gnu mine.txt',
+            ]);
+            expect(await omits(everywhere)).toEqual([undefined, undefined]);
+        });
+
         it('forgets what its owner trashed', async () => {
             const { owner, reader, folder } = await scene();
             await share(owner, folder, reader.username);
@@ -1369,6 +1419,11 @@ describe('POST /fs/search', () => {
                     'gnu b.txt',
                     'gnu private.txt',
                 ]);
+                // What the team has isn't theirs to refuse.
+                await post('/share/blocks', reader.token, {
+                    username: owner.username,
+                });
+                expect(await names(reader.token, everywhere)).toHaveLength(3);
                 // Out of the team, while a stale list still names it.
                 await db.write(
                     'DELETE FROM `jct_user_group` WHERE `user_id` = ? AND `group_id` = ?',

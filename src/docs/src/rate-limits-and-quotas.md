@@ -420,7 +420,7 @@ Per minute unless stated:
 | Fields read from a photo's own XMP properties | 30 | Per file |
 | Items in one [`search()`](/FS/search/) page | 200 (50 by default) | Per request |
 | [`searchCounts()`](/FS/searchCounts/) fields | 10, with 50 values each | Per request |
-| Shared items that [`search()`](/FS/search/) without `path` looks in | 100, folders counted with everything inside them as one | Per request |
+| Shared items that [`search()`](/FS/search/) without `path` looks in | 100, folders counted with everything inside them as one, split equally between the people who shared them | Per request |
 | Time spent counting, for [`searchCounts()`](/FS/searchCounts/) or `includeTotal`. What isn't counted by then is left out | 5 s | Per request |
 | Expiry of a [link without an account](/FS/share/#links-that-work-without-an-account) | 366 days | Per link |
 | Opening a link without an account and listing its folders | 3,000/min | Per link, all visitors |

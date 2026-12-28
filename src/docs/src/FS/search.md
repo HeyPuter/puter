@@ -18,7 +18,7 @@ There are two kinds of search, and `path` decides which one an app gets.
 | Paging | With `cursor`. | None. There is only one page. |
 | Order | `sortBy` and `sortOrder`. | Most recently modified first. |
 
-A file search without `path` covers the user's own files and up to 100 items shared with them, where a shared folder is one item. Trash and app data folders are left out, and so are items reached only through a link.
+A file search without `path` covers the user's own files and up to 100 items shared with them, where a shared folder is one item. With more than 100, everyone who shared something gets an equal part of them, and the result has `sharesOmitted`. Search a shared folder by its `path` to be sure it's covered. Trash and app data folders are left out, and so are items reached only through a link or shared by someone the user has blocked.
 
 A name search without a `query` rejects with `bad_request`, even if it has `where`. With a `query` and any option besides `limit`, it rejects with `not_enabled`.
 
@@ -58,6 +58,7 @@ A `Promise` that resolves to an object with:
 - `cursor` (String) - Present while more pages remain.
 - `total` (Number) - Number of matches. Present when `includeTotal` was set. It's left out when counting takes too long.
 - `indexing` (Boolean) - `true` while the files are still being indexed, so results may be missing.
+- `sharesOmitted` (Boolean) - `true` when more is shared with the user than one search looks in, so results may be missing.
 
 To count matches and their values for filters, call [`searchCounts()`](/FS/searchCounts/).
 

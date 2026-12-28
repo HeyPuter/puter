@@ -20,7 +20,7 @@
 /** The most one request answers. */
 const MOST_AT_ONCE = 200;
 
-const IDLE = { loading: false, searching: false, paused: false, indexing: false, more: false, error: null };
+const IDLE = { loading: false, searching: false, paused: false, indexing: false, sharesOmitted: false, more: false, error: null };
 
 /**
  * Loads search results a page at a time. Starting another search drops the
@@ -28,10 +28,10 @@ const IDLE = { loading: false, searching: false, paused: false, indexing: false,
  * more to look through: that goes on by itself until something turns up.
  *
  * @param {Object} opts
- * @param {(params: Object) => Promise<{ items: Object[], cursor?: string, indexing?: boolean }>} opts.search
+ * @param {(params: Object) => Promise<{ items: Object[], cursor?: string, indexing?: boolean, sharesOmitted?: boolean }>} opts.search
  * @param {(item: Object) => boolean} [opts.accepts] - Items to show
  * @param {(items: Object[], page: { first: boolean, isCurrent: () => boolean }) => Promise<void>|void} opts.onItems
- * @param {(state: { loading: boolean, searching: boolean, paused: boolean, indexing: boolean, more: boolean, error: Object|null }) => void} opts.onState - `searching`
+ * @param {(state: { loading: boolean, searching: boolean, paused: boolean, indexing: boolean, sharesOmitted: boolean, more: boolean, error: Object|null }) => void} opts.onState - `searching`
  *   while pages come back empty, `paused` once that was stopped
  * @param {number} [opts.pageSize]
  */
@@ -70,6 +70,7 @@ export const createResultsLoader = ({ search, accepts = () => true, onItems, onS
                 // Files can move between pages while more are being loaded.
                 const items = page.items.filter(item => ! seen.has(item.uid) && accepts(item));
                 for ( const item of items ) seen.add(item.uid);
+                const missing = { indexing: !! page.indexing, sharesOmitted: !! page.sharesOmitted };
                 // A cursor that doesn't move would never end.
                 const next = page.cursor && page.cursor !== cursor ? page.cursor : null;
                 cursor = next;
@@ -80,11 +81,11 @@ export const createResultsLoader = ({ search, accepts = () => true, onItems, onS
                     showing = true;
                     wanted = 1;
                     await onItems(found.splice(0), { first, isCurrent });
-                    if ( isCurrent() ) update({ loading: false, searching: false, indexing: !! page.indexing, more: !! next });
+                    if ( isCurrent() ) update({ loading: false, searching: false, ...missing, more: !! next });
                     return;
                 }
                 // Nothing yet, but there is more to look through.
-                if ( found.length === 0 ) update({ searching: true, indexing: !! page.indexing });
+                if ( found.length === 0 ) update({ searching: true, ...missing });
             }
         } catch ( error ) {
             if ( isCurrent() ) update({ loading: false, searching: false, error: error ?? {} });
@@ -127,7 +128,7 @@ export const createResultsLoader = ({ search, accepts = () => true, onItems, onS
             const isCurrent = () => current === run;
             started = true;
             await onItems([], { first: true, isCurrent });
-            if ( isCurrent() ) update({ ...IDLE, indexing: state.indexing });
+            if ( isCurrent() ) update({ ...IDLE, indexing: state.indexing, sharesOmitted: state.sharesOmitted });
         },
         /** Drops the search and anything still on its way. */
         stop () {

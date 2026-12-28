@@ -633,6 +633,8 @@
  * @property {number} [total] Present when `includeTotal` was set and counting didn't take too long.
  * @property {boolean} [indexing] `true` while the index is still being built, so results may be
  * missing.
+ * @property {boolean} [sharesOmitted] `true` when more is shared with the user than one search looks
+ * in, so results may be missing.
  */
 
 /**
@@ -661,6 +663,8 @@
  * @property {number} [total] Number of matches. Left out when counting it took too long.
  * @property {SearchFieldCounts[]} fields A field is left out when counting it took too long.
  * @property {boolean} [indexing] `true` while the index is still being built, so counts may be low.
+ * @property {boolean} [sharesOmitted] `true` when more is shared with the user than one search looks
+ * in, so counts may be low.
  */
 
 /**
