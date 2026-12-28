@@ -268,7 +268,7 @@ async function create_app (title, source_path = null, items = null) {
 
         }).catch(async (err) => {
             $('#create-app-error').show();
-            $('#create-app-error').html(err.message);
+            $('#create-app-error').text(err.message);
             // scroll to top so that user sees error message
             document.body.scrollTop = document.documentElement.scrollTop = 0;
         });
@@ -316,6 +316,11 @@ $(document).on('click', '.deploy-app-card', function () {
 $(document).on('input change', '#deploy-app-index-url', () => {
     $('.deploy-btn').removeClass('disabled');
 });
+
+// A CSS url() holding exactly this address, whatever characters it has
+function css_url (address) {
+    return `url("${String(address).replace(/["\\\n\r\f]/g, c => `\\${c.charCodeAt(0).toString(16)} `)}")`;
+}
 
 // generate app link
 function applink (app) {
@@ -438,7 +443,7 @@ function generate_edit_app_section (app) {
                 </div>
 
                 <label for="edit-app-icon">Icon</label>
-                <div id="edit-app-icon" style="background-image:url(${!app.icon ? './img/app.svg' : html_encode(app.icon)});" ${app.icon ? `data-url="${html_encode(app.icon)}"` : ''}  ${app.icon ? `data-base64="${html_encode(app.icon)}"` : ''} >
+                <div id="edit-app-icon" style="background-image:${html_encode(css_url(app.icon || './img/app.svg'))};" ${app.icon ? `data-url="${html_encode(app.icon)}"` : ''}  ${app.icon ? `data-base64="${html_encode(app.icon)}"` : ''} >
                     <div id="change-app-icon">Change App Icon</div>
                 </div>
                 <span id="edit-app-icon-delete" style="${app.icon ? 'display:block;' : ''}">Remove icon</span>
@@ -458,7 +463,7 @@ function generate_edit_app_section (app) {
                 <label for="edit-app-filetype-associations">File Associations</label>
                <p style="margin-top: 10px; font-size:13px;">A list of file type specifiers. For example if you include <code>.txt</code> your apps could be opened when a user clicks on a TXT file.</p>
                <p style="margin-top: 5px; font-size:13px;">You can paste multiple extensions at once (comma, space, or tab separated) or press comma to add each extension.</p>
-               <textarea id="edit-app-filetype-associations"  placeholder="Paste multiple extensions like: .txt, .doc, .pdf, application/json">${JSON.stringify(app.filetype_associations.map(item => ({ 'value': item })), null, app.filetype_associations.length).replace(/</g, '\\u003c')}</textarea>
+               <textarea id="edit-app-filetype-associations"  placeholder="Paste multiple extensions like: .txt, .doc, .pdf, application/json"></textarea>
 
                 <h3 style="font-size: 23px; border-bottom: 1px solid #EEE; margin-top: 50px; margin-bottom: 0px;">Window</h3>
                 <div>
@@ -683,7 +688,7 @@ function resetToOriginalValues () {
     $('#edit-app-user-feedback').prop('checked', originalValues.checkboxes.userFeedback);
 
     if ( originalValues.icon ) {
-        $('#edit-app-icon').css('background-image', `url(${originalValues.icon})`);
+        $('#edit-app-icon').css('background-image', css_url(originalValues.icon));
         $('#edit-app-icon').attr('data-url', originalValues.icon);
         $('#edit-app-icon').attr('data-base64', originalValues.icon);
         $('#edit-app-icon-delete').show();
@@ -695,7 +700,7 @@ function resetToOriginalValues () {
     }
 
     if ( originalValues.socialImage ) {
-        $('#edit-app-social-image').css('background-image', `url(${originalValues.socialImage})`);
+        $('#edit-app-social-image').css('background-image', css_url(originalValues.socialImage));
         $('#edit-app-social-image').attr('data-url', originalValues.socialImage);
         $('#edit-app-social-image').attr('data-base64', originalValues.socialImage);
     } else {
@@ -720,6 +725,12 @@ async function edit_app_section (cur_app_name, tab = 'deploy') {
 
     // generate edit app section
     $('#edit-app').html(generate_edit_app_section(cur_app));
+    // Set as the field's value, not in its markup, which would decode entities.
+    // Puter returns extensions without their dot, which Tagify's pattern needs.
+    const filetype_association_input = document.querySelector('textarea[id=edit-app-filetype-associations]');
+    filetype_association_input.value = JSON.stringify((cur_app.filetype_associations ?? [])
+        .filter(item => typeof item === 'string')
+        .map(item => ({ value: item.includes('/') || item.startsWith('.') ? item : `.${item}` })));
     applyPreviewImages(cur_app.metadata?.preview_images);
     trackOriginalValues(); // Track initial field values
     toggleSaveButton(); // Ensure Save button is initially disabled
@@ -727,8 +738,8 @@ async function edit_app_section (cur_app_name, tab = 'deploy') {
     $('#edit-app').show();
 
     // analytics
-    $('#analytics-users .count').html(cur_app.stats.user_count);
-    $('#analytics-opens .count').html(cur_app.stats.open_count);
+    $('#analytics-users .count').html(number_format(cur_app.stats.user_count));
+    $('#analytics-opens .count').html(number_format(cur_app.stats.open_count));
 
     render_analytics('today');
 
@@ -738,7 +749,6 @@ async function edit_app_section (cur_app_name, tab = 'deploy') {
     $('.section-tab-buttons .section-tab-btn').removeClass('active');
     $(`.section-tab-buttons .section-tab-btn[data-tab="${tab}"]`).addClass('active');
 
-    const filetype_association_input = document.querySelector('textarea[id=edit-app-filetype-associations]');
     let tagify = new Tagify(filetype_association_input, {
         pattern: /\.(?:[a-z0-9]+)|(?:[a-z]+\/(?:[a-z0-9.-]+|\*))/,
         delimiters: ',', // Use comma as delimiter
@@ -1248,7 +1258,7 @@ async function saveEditedApp (mode) {
             if ( fileType.includes('/') ) {
                 return lower;
             } else if ( fileType.includes('.') ) {
-                return `.${lower.split('.')[1]}`;
+                return lower.slice(lower.indexOf('.'));
             } else {
                 return `.${lower}`;
             }
@@ -1344,11 +1354,11 @@ async function saveEditedApp (mode) {
         if ( mode == 'edit-app-index-url' ) {
             $('#edit-app-success').hide();
             $('#edit-app-error').show();
-            $('#edit-app-error').html(err.error?.message);
+            $('#edit-app-error').text(err.error?.message ?? '');
         } else {
             $('.deploy-success-msg').hide();
             $('#deploy-app-error').show();
-            $('#deploy-app-error').html(err.error?.message);
+            $('#deploy-app-error').text(err.error?.message ?? '');
         }
         // scroll to top so that user sees error message
         document.body.scrollTop = document.documentElement.scrollTop = 0;
@@ -1523,7 +1533,7 @@ $(document).on('click', '#edit-app-icon', async function (e) {
         // Replace MIME type in the data URL
         image = image.replace('data:application/octet-stream;base64', `data:${mimeType};base64`);
 
-        $('#edit-app-icon').css('background-image', `url(${image})`);
+        $('#edit-app-icon').css('background-image', css_url(image));
         $('#edit-app-icon').attr('data-base64', image);
         $('#edit-app-icon-delete').show();
 
@@ -1577,7 +1587,7 @@ function generate_app_card (app) {
       background-position: center;
       background-repeat: no-repeat;
       background-size: 92%;
-      background-image: url(${html_encode(app.icon === null ? './img/app.svg' : app.icon)});
+      background-image: ${html_encode(css_url(app.icon === null ? './img/app.svg' : app.icon))};
       width: 60px;
       height: 60px;
       margin-right: 10px;
@@ -2640,7 +2650,7 @@ async function ensureAssetsURL () {
 window.generateSocialImageSection = (app) => {
     return `
         <label for="edit-app-social-image">Social Graph Image (1200×630 strongly recommended)</label>
-        <div id="edit-app-social-image" class="social-image-preview" ${app.metadata?.social_image ? `style="background-image:url(${html_encode(app.metadata.social_image)})" data-url="${html_encode(app.metadata.social_image)}" data-base64="${html_encode(app.metadata.social_image)}"` : ''}>
+        <div id="edit-app-social-image" class="social-image-preview" ${app.metadata?.social_image ? `style="background-image:${html_encode(css_url(app.metadata.social_image))}" data-url="${html_encode(app.metadata.social_image)}" data-base64="${html_encode(app.metadata.social_image)}"` : ''}>
             <div id="change-social-image">Change Social Image</div>
         </div>
         <span id="edit-app-social-image-delete" style="${app.metadata?.social_image ? 'display:block;' : ''}">Remove social image</span>
@@ -2685,7 +2695,7 @@ $(document).on('click', '#edit-app-social-image', async function (e) {
         // Replace MIME type in the data URL
         image = image.replace('data:application/octet-stream;base64', `data:image/${mimeType};base64`);
 
-        $('#edit-app-social-image').css('background-image', `url(${image})`);
+        $('#edit-app-social-image').css('background-image', css_url(image));
         $('#edit-app-social-image').attr('data-base64', image);
         $('#edit-app-social-image-delete').show();
 
@@ -2723,7 +2733,7 @@ function createPreviewThumbElement (item) {
     }
 
     if ( background ) {
-        $thumb.css('background-image', `url(${background})`);
+        $thumb.css('background-image', css_url(background));
     }
 
     $thumb.append('<span class="remove-preview-image" title="Remove">&times;</span>');
