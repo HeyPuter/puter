@@ -1640,6 +1640,27 @@ describe('ChatCompletionDriver when the balance runs out', () => {
         expect(usageLine.metadata).toEqual({ usage_limited: true });
     });
 
+    it('refuses a reply of less than one token with 400, not as a lack of credits', async () => {
+        const actor = freeUser() as never;
+        for (const maxTokens of [0, -1, 0.5]) {
+            await expect(
+                withTestActor(
+                    () =>
+                        driver.complete({
+                            model: 'priced',
+                            messages: [{ role: 'user', content: 'go' }],
+                            max_tokens: maxTokens,
+                        }),
+                    actor,
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+                message: 'The maximum number of output tokens must be at least 1',
+            });
+        }
+    });
+
     it('refuses with 402, not the retryable 429, when nothing is held', async () => {
         const actor = freeUser() as never;
         const metering = server.services.metering;
