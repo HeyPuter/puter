@@ -632,6 +632,8 @@ A worker's name may be up to 50 characters. A [`puter.workers.create()`](/Worker
 
 An app's `name` and `title` may be up to 100 characters and its `description` up to 7,000. A create or update over any of these is rejected with `400 bad_request`; nothing is truncated.
 
+Resized copies of an app icon are made for images of up to 64,000,000 pixels. A larger one is still saved, and is served as it was uploaded.
+
 ### Profiles
 
 | Limit                      | Value |

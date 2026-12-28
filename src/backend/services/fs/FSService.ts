@@ -181,7 +181,7 @@ const foreignAppDataOwner = (
     ownAppUid: string,
 ): string | null => {
     if (path.split('/')[1] !== username) return null;
-    const appUid = appDataOwnerOf(path)?.toLowerCase();
+    const appUid = appDataOwnerOf(path);
     if (!appUid || appUid === ownAppUid.toLowerCase()) return null;
     return appUid;
 };
@@ -4502,8 +4502,7 @@ export class FSService extends PuterService {
         );
         if (closed.size === 0) return entries;
         return entries.filter(
-            (entry) =>
-                !closed.has(appDataOwnerOf(entry.path)?.toLowerCase() ?? ''),
+            (entry) => !closed.has(appDataOwnerOf(entry.path) ?? ''),
         );
     }
 
