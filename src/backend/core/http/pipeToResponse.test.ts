@@ -21,7 +21,7 @@ import type { Response } from 'express';
 import http from 'node:http';
 import { Socket, type AddressInfo } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pipeToResponse } from './pipeToResponse.js';
 
 interface Served {
@@ -72,6 +72,21 @@ describe('pipeToResponse', () => {
         const { res, piped } = await served;
         await piped;
         expect(res.writableFinished).toBe(true);
+    });
+
+    it('answers a HEAD without reading the body', async () => {
+        const read = vi.fn();
+        const body = new Readable({ read });
+        const { served, listening } = serve(() => body);
+        const response = await fetch(`http://127.0.0.1:${await listening}/`, {
+            method: 'HEAD',
+        });
+        expect(response.status).toBe(200);
+        await (
+            await served
+        ).piped;
+        expect(read).not.toHaveBeenCalled();
+        expect(body.destroyed).toBe(true);
     });
 
     it("adds no 'close' listener beyond the one pipe adds", async () => {

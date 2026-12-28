@@ -421,6 +421,31 @@ describe('links that need no account', () => {
         }
     });
 
+    it('answers a HEAD with the headers alone, and bills no more', async () => {
+        const owner = await makeUser();
+        const file = await writeFile(owner, 'big.txt', 'x'.repeat(200_000));
+        const { token } = await makeLink(owner, file.uuid);
+        const metered = vi.spyOn(
+            env.server.services.metering,
+            'bufferIncrementUsages',
+        );
+        try {
+            const res = await visit(`${token}/file/${file.uuid}`, {
+                method: 'HEAD',
+            });
+            expect(res.status).toBe(200);
+            expect(res.headers.get('content-length')).toBe('200000');
+            await vi.waitFor(() => expect(metered).toHaveBeenCalled());
+            const [, usages] = metered.mock.calls[0]!;
+            expect(
+                usages.find(({ usageType }) => usageType === 'egress:bytes')!
+                    .usageAmount,
+            ).toBeLessThan(5_000);
+        } finally {
+            metered.mockRestore();
+        }
+    });
+
     // -- What sits under a link ---------------------------------------
 
     it('refuses anything that does not sit under the shared folder', async () => {

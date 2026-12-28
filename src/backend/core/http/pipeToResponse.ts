@@ -22,8 +22,9 @@ import type { Readable } from 'node:stream';
 
 /**
  * Streams `body` into the response. A body that fails mid-stream cuts the
- * response off, and a response that closes first releases the body. Resolves
- * once the response is done with the body; never rejects.
+ * response off, and a response that closes first releases the body. The answer
+ * to a HEAD has no body, so none is read. Resolves once the response is done
+ * with the body; never rejects.
  */
 export const pipeToResponse = (
     body: Readable,
@@ -33,6 +34,12 @@ export const pipeToResponse = (
     body.on('error', (err) => res.destroy(err));
     if (res.destroyed) {
         body.destroy();
+        resolve();
+        return promise;
+    }
+    if (res.req?.method === 'HEAD') {
+        body.destroy();
+        res.end();
         resolve();
         return promise;
     }
