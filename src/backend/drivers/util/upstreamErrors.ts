@@ -101,7 +101,7 @@ export const inputFetchError = (
         isUpstreamTimeoutError(err)
             ? `Timed out fetching ${what} after ${timeoutMs} ms`
             : `Failed to fetch ${what}`,
-        { legacyCode: 'bad_request' },
+        { legacyCode: 'bad_request', cause: err },
     );
 };
 

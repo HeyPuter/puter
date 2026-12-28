@@ -683,7 +683,7 @@ describe('loadFileInput web URL', () => {
                     { acceptWebInput: true },
                 ),
             ),
-        ).rejects.toBeDefined();
+        ).rejects.toBe(hangUp.signal.reason);
         expect(fetchSignal?.aborted).toBe(true);
     });
 });
