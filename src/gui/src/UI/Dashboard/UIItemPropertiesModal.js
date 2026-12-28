@@ -320,6 +320,10 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab
                     if ( metadata.original_path ) {
                         addRow($list, i18n('original_path'), html_encode(metadata.original_path));
                     }
+                    const link = metadata['puter:uploadLink'];
+                    if ( link && libraryEnabled('uploadLinks') ) {
+                        addRow($list, i18n('library_added_through'), html_encode(link.title || i18n('library_added_through_link', [], false)), 'uploadLink');
+                    }
                 } catch { /* metadata is not always valid JSON */ }
             }
 

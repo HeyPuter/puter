@@ -272,6 +272,379 @@ describe('UIShareModal links that need no account', () => {
     });
 });
 
+describe('UIShareModal links that add files', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const MB = 1024 ** 2;
+    const GB = 1024 ** 3;
+    const FOLDER = { path: '/alice/photos', fsentry: { uid: 'f1', is_dir: true } };
+    const say = (key, vars) => i18n(key, vars ?? [], false);
+    /** What the server has for the folder. */
+    let view;
+    let upload;
+    const section = () => $('.library-upload-link');
+    const access = () => $('.library-upload-link-access');
+    const viewing = () => $('.share-modal-link-access');
+    const note = () => $('.library-upload-link .share-modal-general-note').text();
+    const status = () => $('.share-modal-status').text();
+    const press = async (text) => {
+        $('.library-upload-link button').filter((_, el) => el.textContent === say(text))[0].click();
+        await settle();
+    };
+    const choose = async (value) => {
+        access().val(value)[0].dispatchEvent(new Event('change'));
+        await settle();
+    };
+    const control = label => $(`#${$('.library-upload-link label').filter((_, el) => el.textContent === say(label)).attr('for')}`)[0];
+    const fill = (label, value) => {
+        control(label).value = value;
+        control(label).dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const submit = async () => {
+        $('.library-upload-link form')[0].dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await settle();
+    };
+    const open = async (options = FOLDER) => {
+        document.body.innerHTML = '';
+        UIShareModal(options);
+        await settle();
+    };
+    const shared = () => puter.fs.share.mock.calls.at(-1)[0];
+    const link = (changes = {}) => ({
+        anyone: true, requireAccount: false, mode: 'upload', path: FOLDER.path, url: 'https://puter.test/s/up',
+        title: null, maxFileSize: GB, maxFiles: 100, maxTotalSize: 10 * GB,
+        received: { files: 0, bytes: 0 }, expiresAt: new Date(Date.now() + 14 * DAY).toISOString(), ...changes,
+    });
+
+    beforeEach(() => {
+        window.gui_params = {
+            file_library: { publicLinks: true, uploadLinks: true },
+            upload_link_limits: {
+                lifetimeMs: { default: 14 * DAY, most: 90 * DAY },
+                titleLength: 100,
+                maxFileSize: { default: GB, most: 5 * GB },
+                maxFiles: { default: 100, most: 10_000 },
+                maxTotalSize: { default: 10 * GB, most: 100 * GB },
+            },
+        };
+        window.byte_format = bytes => (bytes >= GB ? `${(bytes / GB).toFixed(2)} GB` : `${(bytes / MB).toFixed(2)} MB`);
+        window.copy_to_clipboard = vi.fn(async () => {});
+        view = upload = null;
+        puter.fs.getShares = vi.fn(async () => [view, upload].filter(Boolean));
+        puter.fs.share = vi.fn(async ({ path, paths = [path], recipient, mode, rotate, ...rest }) => {
+            if ( mode === 'upload' ) {
+                const isNew = ! upload;
+                upload = { ...(upload ?? link()), ...rest, ...(rotate ? { url: 'https://puter.test/s/new' } : {}) };
+                return [{ ...upload, isNew }];
+            }
+            view = { anyone: true, mode, requireAccount: recipient.requireAccount ?? true, url: 'https://puter.test/s/view', ...rest };
+            return paths.map(path => ({ ...view, path }));
+        });
+        puter.fs.unshare = vi.fn(async ({ mode }) => {
+            if ( mode !== 'upload' ) view = null;
+            if ( (mode ?? 'upload') === 'upload' ) upload = null;
+            return { failed: [] };
+        });
+    });
+    afterEach(() => {
+        delete window.gui_params;
+    });
+
+    it('change nothing and ask for nothing while the account has them off', async () => {
+        const dialog = async () => {
+            await open();
+            return $('.share-modal')[0].outerHTML.replace(/share-modal-items-\d+|library-link-expiry-\d+/g, '');
+        };
+        window.gui_params.file_library.uploadLinks = false;
+        const off = await dialog();
+        window.gui_params.file_library = { publicLinks: true };
+        delete window.gui_params.upload_link_limits;
+        expect(await dialog()).toBe(off);
+        expect(section()).toHaveLength(0);
+        expect(puter.fs.getShares.mock.calls).toEqual([[FOLDER.path], [FOLDER.path]]);
+        expect(puter.fs.stat).not.toHaveBeenCalled();
+
+        view = { anyone: true, mode: 'read', requireAccount: true };
+        await open();
+        viewing().val('restricted').trigger('change');
+        await settle();
+        expect(puter.fs.unshare).toHaveBeenCalledWith({ paths: [FOLDER.path], recipient: { anyone: true } });
+    });
+
+    it('are for one folder of your own', async () => {
+        await open({ path: '/alice/a.txt', fsentry: { uid: 'u1', is_dir: false } });
+        expect(section()).toHaveLength(0);
+        await open({ ...FOLDER, path: '/bob/photos' });
+        expect(section()).toHaveLength(0);
+        await open({ items: [FOLDER, { path: '/alice/other' }] });
+        expect(section()).toHaveLength(0);
+        // The rows of a selection don't say what they are; the lookup for the item's own link does.
+        puter.fs.stat = vi.fn(async () => ({ uid: 'f1', is_dir: true }));
+        await open({ items: [{ path: FOLDER.path }] });
+        expect(section().prop('hidden')).toBe(false);
+        expect(puter.fs.stat).toHaveBeenCalledTimes(1);
+    });
+
+    it('are made with the limits on screen, and copied', async () => {
+        await open();
+        expect(access().val()).toBe('off');
+        await choose('on');
+        expect(puter.fs.share).not.toHaveBeenCalled();
+        expect($('.library-upload-limits').prop('hidden')).toBe(true);
+        expect(section().text()).toContain(say('library_upload_who_note', { username: 'alice' }));
+        fill('library_upload_title', ' Photos from Saturday ');
+        await submit();
+        const { expiresAt, ...rest } = shared();
+        expect(rest).toEqual({
+            uid: 'f1', recipient: { anyone: true, requireAccount: false }, mode: 'upload',
+            title: 'Photos from Saturday', maxFileSize: GB, maxFiles: 100, maxTotalSize: 10 * GB,
+        });
+        const end = new Date(expiresAt);
+        expect(Math.floor((end.getTime() - Date.now()) / DAY)).toBe(14);
+        expect([end.getHours(), end.getMinutes()]).toEqual([23, 59]);
+        expect(status()).toBe(say('library_upload_made'));
+        expect(access().val()).toBe('on');
+        expect(section().text()).toContain('Photos from Saturday');
+        expect(section().text()).toContain(say('library_upload_nothing_received'));
+        await press('library_upload_copy');
+        expect(window.copy_to_clipboard).toHaveBeenCalledWith('https://puter.test/s/up');
+        // The other link is another one.
+        expect(viewing().val()).toBe('restricted');
+        $('.share-modal-copy-link').trigger('click');
+        await settle();
+        expect(window.copy_to_clipboard.mock.calls.at(-1)[0]).toContain('f1');
+    });
+
+    it('take limits up to what is allowed, in either unit', async () => {
+        await open();
+        await choose('on');
+        fill('library_upload_max_file', '6');
+        fill('library_upload_max_files', '1.5');
+        control('library_upload_until').value = '2001-01-01';
+        await submit();
+        expect(puter.fs.share).not.toHaveBeenCalled();
+        // Out of sight they would be a mystery.
+        expect($('.library-upload-limits').prop('hidden')).toBe(false);
+        expect(['library_upload_until', 'library_upload_max_file', 'library_upload_max_files', 'library_upload_max_total']
+            .map(label => control(label).getAttribute('aria-invalid'))).toEqual(['true', 'true', 'true', 'false']);
+
+        fill('library_upload_max_file', '250');
+        $('.library-upload-unit').first().val(MB)[0].dispatchEvent(new Event('input', { bubbles: true }));
+        fill('library_upload_max_files', '10000');
+        expect($('.library-upload-limits-toggle').text()).toContain('Up to 10,000 files, 250 MB each, 10 GB in all');
+        control('library_upload_until').value = control('library_upload_until').max;
+        await submit();
+        expect(shared()).toMatchObject({ maxFileSize: 250 * MB, maxFiles: 10_000, maxTotalSize: 10 * GB });
+        expect(new Date(shared().expiresAt).getTime()).toBeLessThan(Date.now() + 90 * DAY);
+    });
+
+    it('are changed in what was changed only', async () => {
+        upload = link({ title: 'Old', maxFileSize: 1_234_567, received: { files: 3, bytes: 5 * MB } });
+        await open();
+        expect(section().text()).toContain('Received: 3 of 100 files, 5 MB of 10 GB');
+        await press('library_upload_change');
+        await submit();
+        expect(puter.fs.share).not.toHaveBeenCalled();
+        await press('library_upload_change');
+        fill('library_upload_title', '');
+        fill('library_upload_max_files', '200');
+        await submit();
+        expect(shared()).toEqual({ uid: 'f1', recipient: { anyone: true, requireAccount: false }, mode: 'upload', title: null, maxFiles: 200 });
+        expect(status()).toBe(say('library_upload_changed'));
+
+        // It ended meanwhile, so this made another.
+        upload = null;
+        await press('library_upload_change');
+        fill('library_upload_max_files', '300');
+        await submit();
+        expect(status()).toBe(say('library_upload_replaced'));
+    });
+
+    it('get another address once that is confirmed', async () => {
+        upload = link();
+        await open();
+        await press('library_upload_new_address');
+        expect(puter.fs.share).not.toHaveBeenCalled();
+        await press('cancel');
+        await press('library_upload_new_address');
+        $('.library-upload-link .share-modal-btn-danger')[0].click();
+        await settle();
+        expect(shared()).toEqual({ uid: 'f1', recipient: { anyone: true, requireAccount: false }, mode: 'upload', rotate: true });
+        await press('library_upload_copy');
+        expect(window.copy_to_clipboard).toHaveBeenCalledWith('https://puter.test/s/new');
+    });
+
+    it('end without the link that opens the folder, and the other way round', async () => {
+        view = { anyone: true, mode: 'read', requireAccount: true };
+        upload = link({ pausedBecause: 'sharedWithAnyone' });
+        await open();
+        expect([viewing().val(), access().val()]).toEqual(['anyone', 'on']);
+        expect(note()).toBe(say('library_upload_paused_link'));
+        viewing().val('restricted').trigger('change');
+        await settle();
+        expect(puter.fs.unshare.mock.calls).toEqual([[{ paths: [FOLDER.path], recipient: { anyone: true }, mode: 'read' }]]);
+        expect(upload).not.toBeNull();
+        expect([viewing().val(), access().val()]).toEqual(['restricted', 'on']);
+
+        view = { anyone: true, mode: 'read', requireAccount: true };
+        await open();
+        await choose('off');
+        expect(puter.fs.unshare).toHaveBeenLastCalledWith({ uid: 'f1', recipient: { anyone: true }, mode: 'upload' });
+        expect(view).not.toBeNull();
+        expect([viewing().val(), access().val()]).toEqual(['anyone', 'off']);
+        expect(status()).toBe(say('library_upload_turned_off'));
+    });
+
+    it('say why they are paused or full, and why there can be none', async () => {
+        for ( const [pausedBecause, text] of [['publishedSite', 'site'], ['publicFolder', 'public'], ['sharedWithAnyone', 'link']] ) {
+            upload = link({ pausedBecause });
+            await open();
+            expect(note()).toBe(say(`library_upload_paused_${text}`));
+            expect($('.library-upload-link .share-modal-general-icon-open')).toHaveLength(0);
+        }
+        upload = link({ maxFiles: 2, received: { files: 2, bytes: 2 } });
+        await open();
+        expect(note()).toBe(say('library_upload_full_note'));
+
+        // Through a link of the folder itself, or of one above it.
+        upload = null;
+        view = { anyone: true, mode: 'read', requireAccount: true, inheritedFrom: '/alice' };
+        await open();
+        expect(access().prop('disabled')).toBe(true);
+        expect(note()).toBe(say('library_upload_blocked_note'));
+
+        view = null;
+        for ( const [path, blocked] of [['/alice/Public', true], ['/alice/Public/in', true], ['/alice/photos/Public', false]] ) {
+            await open({ ...FOLDER, path });
+            expect(access().prop('disabled')).toBe(blocked);
+            expect(note()).toBe(say(blocked ? 'library_upload_blocked_public_note' : 'library_upload_off_note'));
+        }
+        // One made before the folder was moved there can still be ended.
+        upload = link({ pausedBecause: 'publicFolder' });
+        await open({ ...FOLDER, path: '/alice/Public/in' });
+        expect(access().prop('disabled')).toBe(false);
+    });
+
+    it('say why they were refused, and keep what was filled in', async () => {
+        const refusals = {
+            folder_is_public: 'library_upload_error_public',
+            too_many_upload_links: 'library_upload_error_too_many',
+            team_feature_disabled: 'library_upload_error_team',
+            subscription_required: 'share_link_requires_plan',
+            cannot_share_item: 'library_upload_error_folder',
+        };
+        await open();
+        await choose('on');
+        fill('library_upload_title', 'Kept');
+        for ( const [code, message] of Object.entries(refusals) ) {
+            puter.fs.share.mockRejectedValueOnce({ code, message: 'in words for developers' });
+            await submit();
+            expect(status()).toBe(say(message));
+        }
+        expect(control('library_upload_title').value).toBe('Kept');
+        expect($('.library-upload-link [inert]')).toHaveLength(0);
+        await submit();
+        expect(upload.title).toBe('Kept');
+    });
+
+    it('keep Done from closing the dialog while their form is open', async () => {
+        const isDoneOff = () => $('.share-modal-done').prop('disabled');
+        const isOpen = () => $('.share-modal-overlay').hasClass('share-modal-show');
+        await open();
+        expect(isDoneOff()).toBe(false);
+        await choose('on');
+        expect(isDoneOff()).toBe(true);
+        $('.share-modal-overlay').trigger('mousedown').trigger('click');
+        expect(isOpen()).toBe(true);
+        await press('cancel');
+        expect(isDoneOff()).toBe(false);
+
+        await choose('on');
+        puter.fs.share.mockRejectedValueOnce({ code: 'too_many_upload_links' });
+        await submit();
+        expect(isDoneOff()).toBe(true);
+        await submit();
+        expect(isDoneOff()).toBe(false);
+        // Nothing was filled in here.
+        await press('library_upload_new_address');
+        expect(isDoneOff()).toBe(false);
+
+        await press('cancel');
+        await press('library_upload_change');
+        $('.share-modal-close')[0].click();
+        expect(isOpen()).toBe(false);
+    });
+
+    it('go by the folder, whatever it is called by now', async () => {
+        const gone = { code: 'subject_does_not_exist', message: 'Subject does not exist' };
+        // What the server has for the path is another folder's, or nothing.
+        const byUid = answer => vi.fn(async (item) => {
+            if ( item.uid !== 'f1' ) throw gone;
+            return answer(item);
+        });
+        const { share, getShares, unshare } = puter.fs;
+        upload = link();
+        await open();
+        Object.assign(puter.fs, { share: byUid(share), getShares: byUid(getShares), unshare: byUid(unshare) });
+        await press('library_upload_new_address');
+        $('.library-upload-link .share-modal-btn-danger')[0].click();
+        await settle();
+        expect(status()).toBe(say('library_upload_rotated'));
+        await choose('off');
+        expect(upload).toBeNull();
+        expect([access().val(), status()]).toEqual(['off', say('library_upload_turned_off')]);
+    });
+
+    it('stay on when the server takes none of it back', async () => {
+        upload = link();
+        await open();
+        puter.fs.unshare.mockResolvedValueOnce({ revoked: 0, failed: [{ code: 'subject_does_not_exist', message: 'Subject does not exist' }] });
+        await choose('off');
+        expect([access().val(), status()]).toEqual(['on', say('library_error_gone')]);
+        expect($('.share-modal-status').hasClass('share-modal-status-error')).toBe(true);
+    });
+
+    it('say so when a change fails after the dialog was closed', async () => {
+        const failLate = async (method, change) => {
+            let fail;
+            puter.fs[method].mockImplementationOnce(() => new Promise((_, reject) => {
+                fail = reject;
+            }));
+            await open({ ...FOLDER, name: '<i>photos' });
+            await change();
+            $('.share-modal-close')[0].click();
+            await settle();
+            expect($('.dashboard-dialog')).toHaveLength(0);
+            fail({ message: 'No answer' });
+            await settle();
+            expect($('.dashboard-dialog-title').text()).toBe(say('library_upload_heading'));
+            expect($('.dashboard-dialog-message').text())
+                .toBe(say('library_upload_late_problem', { name: '<i>photos', reason: 'No answer' }));
+            $('.dashboard-dialog-btn-primary').trigger('click');
+        };
+        upload = link();
+        await failLate('unshare', () => choose('off'));
+        await failLate('share', async () => {
+            await press('library_upload_new_address');
+            $('.library-upload-link .share-modal-btn-danger')[0].click();
+        });
+        upload = null;
+        await failLate('share', async () => {
+            await choose('on');
+            await submit();
+        });
+    });
+
+    it('close their form on Escape, not the dialog', async () => {
+        await open();
+        await choose('on');
+        control('library_upload_title').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect($('.library-upload-link form')).toHaveLength(0);
+        expect(access().val()).toBe('off');
+        expect($('.share-modal-overlay')).toHaveLength(1);
+        expect(document.activeElement).toBe(access()[0]);
+    });
+});
+
 describe('UIShareModal general access', () => {
     const items = (count) => Array.from({ length: count }, (_, i) => ({ path: `/alice/f${i}.txt` }));
 
