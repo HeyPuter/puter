@@ -101,6 +101,29 @@ describe('changing many files', () => {
         expect(progress.at(-1)).toBe(500);
     });
 
+    it('leaves out of a later part what may have been changed since', async () => {
+        vi.useFakeTimers();
+        try {
+            let answerFirst;
+            puter.fs.setMetadata
+                .mockRejectedValueOnce({ code: 'metadata_too_large' })
+                .mockImplementationOnce(() => new Promise(resolve => {
+                    answerFirst = () => resolve([{ uid: 'a' }, { uid: 'b' }]);
+                }))
+                .mockImplementation(async ({ uids }) => uids.map(uid => ({ uid })));
+            const many = setDetailsOnMany(['a', 'b', 'c', 'd'].map(uid => ({ uid })), { title: 'old' });
+            const later = vi.fn().mockResolvedValue('stored');
+            changeInTurn(['d'], later);
+            await vi.advanceTimersByTimeAsync(10_100);
+            expect(later).toHaveBeenCalled();
+            answerFirst();
+            expect(await many).toEqual({ done: 3, failed: [], unknown: ['d'] });
+            expect(puter.fs.setMetadata.mock.calls.at(-1)[0].uids).toEqual(['c']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('waits for earlier changes to any of the files, and later ones wait for it', async () => {
         const answers = {};
         const send = name => () => new Promise((resolve, reject) => {

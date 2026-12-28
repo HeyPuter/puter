@@ -72,15 +72,18 @@ const changing = new Map();
  *
  * @template T
  * @param {string[]} uids
- * @param {() => Promise<T>} send
+ * @param {(isInTurn: (uid: string) => boolean) => Promise<T>} send - `isInTurn` is false
+ *   once a later change to the file may have stopped waiting for this one
  * @returns {Promise<T>}
  */
 export const changeInTurn = async (uids, send) => {
+    const enteredAt = Date.now();
+    const isInTurn = uid => changing.get(uid) === turn || Date.now() - enteredAt < MAX_TURN_MS;
     const earlier = uids.map(uid => changing.get(uid)).filter(Boolean);
     const turn = (earlier.length === 0 ? Promise.resolve() : Promise.race([
         Promise.allSettled(earlier),
         new Promise(resolve => setTimeout(resolve, MAX_TURN_MS)),
-    ])).then(send);
+    ])).then(() => send(isInTurn));
     for ( const uid of uids ) changing.set(uid, turn);
     try {
         return await turn;
@@ -104,7 +107,7 @@ export const setDetailsOnMany = async (items, changes, { onProgress } = {}) => {
     const failed = [];
     const unknown = [];
     let done = 0;
-    const send = async (uids) => {
+    const send = async (uids, isInTurn) => {
         try {
             const results = await puter.fs.setMetadata({ uids, changes });
             for ( const result of results ) {
@@ -115,8 +118,11 @@ export const setDetailsOnMany = async (items, changes, { onProgress } = {}) => {
             // Of files with a lot of details, one request takes fewer.
             if ( err?.code === 'metadata_too_large' && uids.length > 1 ) {
                 const half = Math.ceil(uids.length / 2);
-                await send(uids.slice(0, half));
-                await send(uids.slice(half));
+                for ( const part of [uids.slice(0, half), uids.slice(half)] ) {
+                    const late = new Set(part.filter(uid => ! isInTurn(uid)));
+                    unknown.push(...late);
+                    if ( late.size < part.length ) await send(part.filter(uid => ! late.has(uid)), isInTurn);
+                }
                 return;
             }
             if ( isRefusal(err) ) failed.push(...uids.map(uid => ({ uid, error: err })));
@@ -126,7 +132,7 @@ export const setDetailsOnMany = async (items, changes, { onProgress } = {}) => {
     };
     for ( let at = 0; at < items.length; at += MAX_ITEMS_PER_CHANGE ) {
         const uids = items.slice(at, at + MAX_ITEMS_PER_CHANGE).map(({ uid }) => uid);
-        await changeInTurn(uids, () => send(uids));
+        await changeInTurn(uids, isInTurn => send(uids, isInTurn));
     }
     return { done, failed, unknown };
 };
