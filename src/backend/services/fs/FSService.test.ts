@@ -2938,8 +2938,8 @@ describe('FSService signed (direct-to-S3) writes', () => {
         // The object actually landed (11 bytes) but the confirming HEAD is
         // about to fail transiently — the declared 5 must survive, not 11.
         await fetch(response.url!, { method: 'PUT', body: 'hello world' });
-        const headObjectSize = vi
-            .spyOn(server.stores.s3Object, 'headObjectSize')
+        const headObject = vi
+            .spyOn(server.stores.s3Object, 'headObject')
             .mockRejectedValueOnce(
                 Object.assign(new Error('service unavailable'), {
                     name: 'Unknown',
@@ -2955,7 +2955,7 @@ describe('FSService signed (direct-to-S3) writes', () => {
         });
         expect(completed.fsEntry.size).toBe(5);
 
-        headObjectSize.mockRestore();
+        headObject.mockRestore();
         consoleWarn.mockRestore();
     });
 
@@ -3018,6 +3018,7 @@ describe('FSService signed (direct-to-S3) writes', () => {
         const response = await fs.startUrlWrite(user.userId, {
             fileMetadata: { path, size: 40, overwrite: true },
         });
+        await fetch(response.url!, { method: 'PUT', body: 'x'.repeat(40) });
         const deleteObject = vi.spyOn(server.stores.s3Object, 'deleteObject');
 
         await fs.abortUrlWrite(user.userId, response.sessionId);
@@ -3078,6 +3079,7 @@ describe('FSService signed (direct-to-S3) writes', () => {
         const response = await fs.startUrlWrite(user.userId, {
             fileMetadata: { path, size: 40, overwrite: true },
         });
+        await fetch(response.url!, { method: 'PUT', body: 'x'.repeat(40) });
         // Removed out from under the pending session, which changes nothing.
         await fs.remove(user.userId, { entry: original });
         const deleteObject = vi.spyOn(server.stores.s3Object, 'deleteObject');

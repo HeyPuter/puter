@@ -83,6 +83,12 @@ export interface GetObjectInput {
     range?: string;
 }
 
+export interface ObjectHead {
+    size: number | null;
+    /** Left out where the bucket keeps no versions. */
+    versionId?: string;
+}
+
 export interface SignedReadInput {
     bucket: string;
     objectKey: string;

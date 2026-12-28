@@ -224,6 +224,8 @@ export interface UploadedBatchWriteItem {
     objectKey: string;
     uploadedSize: number;
     contentHashSha256: string | null;
+    /** Set where the bucket keeps versions. */
+    versionId?: string;
 }
 
 export interface UploadPreparedBatchItemInput {

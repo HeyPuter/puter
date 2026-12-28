@@ -40,6 +40,7 @@ import type {
     GetObjectInput,
     GetObjectResult,
     MultipartCompleteInput,
+    ObjectHead,
     ServerUploadInput,
     SignedMultipartPartUrlsInput,
     SignedReadInput,
@@ -503,11 +504,12 @@ export class S3ObjectStore extends PuterStore {
         );
     }
 
+    /** Returns the version stored, where the bucket keeps versions. */
     @Span('s3.uploadFromServer')
     async uploadFromServer(
         input: ServerUploadInput,
         region: string,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         const client = this.#getClientForRegion(region);
         const maxSingleUploadSize = this.getMaxSingleUploadSize();
         const resolvedContentLength = this.#resolveContentLength(input);
@@ -528,7 +530,7 @@ export class S3ObjectStore extends PuterStore {
             const streamed = input.body instanceof Readable ? input.body : null;
             streamed?.once('error', onBodyError);
             try {
-                await client.send(
+                const { VersionId } = await client.send(
                     new PutObjectCommand({
                         Bucket: input.bucket,
                         Key: input.objectKey,
@@ -547,6 +549,7 @@ export class S3ObjectStore extends PuterStore {
                     }),
                     { abortSignal: abort.signal },
                 );
+                return VersionId;
             } catch (error) {
                 if (
                     streamed &&
@@ -559,10 +562,9 @@ export class S3ObjectStore extends PuterStore {
             } finally {
                 streamed?.off('error', onBodyError);
             }
-            return;
         }
 
-        await this.#uploadFromServerMultipart(
+        return this.#uploadFromServerMultipart(
             input,
             region,
             this.#resolveMultipartPartSize(),
@@ -575,12 +577,20 @@ export class S3ObjectStore extends PuterStore {
      * authoritative size of a direct-to-S3 (signed-URL) upload against the
      * client-declared size, which is otherwise untrusted.
      */
-    @Span('s3.headObjectSize')
     async headObjectSize(
         bucket: string,
         objectKey: string,
         region: string,
     ): Promise<number | null> {
+        return (await this.headObject(bucket, objectKey, region)).size;
+    }
+
+    @Span('s3.headObject')
+    async headObject(
+        bucket: string,
+        objectKey: string,
+        region: string,
+    ): Promise<ObjectHead> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('read');
         const response = await client.send(
@@ -589,16 +599,22 @@ export class S3ObjectStore extends PuterStore {
                 Key: objectKey,
             }),
         );
-        return typeof response.ContentLength === 'number'
-            ? response.ContentLength
-            : null;
+        return {
+            size:
+                typeof response.ContentLength === 'number'
+                    ? response.ContentLength
+                    : null,
+            versionId: response.VersionId,
+        };
     }
 
+    /** With `versionId`, deletes that version for good, leaving no marker. */
     @Span('s3.deleteObject')
     async deleteObject(
         bucket: string,
         objectKey: string,
         region: string,
+        versionId?: string,
     ): Promise<void> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('delete');
@@ -607,6 +623,9 @@ export class S3ObjectStore extends PuterStore {
                 new DeleteObjectCommand({
                     Bucket: bucket,
                     Key: objectKey,
+                    ...(versionId !== undefined
+                        ? { VersionId: versionId }
+                        : {}),
                 }),
             );
         } catch (err) {
@@ -856,7 +875,7 @@ export class S3ObjectStore extends PuterStore {
         input: ServerUploadInput,
         region: string,
         partSize: number,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         const client = this.#getClientForRegion(region);
         recordStorageOps('write');
         const createResult = await client.send(
@@ -963,7 +982,7 @@ export class S3ObjectStore extends PuterStore {
                     }),
                 );
                 recordStorageOps('write');
-                await client.send(
+                const stored = await client.send(
                     new PutObjectCommand({
                         Bucket: input.bucket,
                         Key: input.objectKey,
@@ -972,11 +991,11 @@ export class S3ObjectStore extends PuterStore {
                         ContentLength: 0,
                     }),
                 );
-                return;
+                return stored.VersionId;
             }
 
             recordStorageOps('write');
-            await client.send(
+            const { VersionId } = await client.send(
                 new CompleteMultipartUploadCommand({
                     Bucket: input.bucket,
                     Key: input.objectKey,
@@ -986,6 +1005,7 @@ export class S3ObjectStore extends PuterStore {
                     },
                 }),
             );
+            return VersionId;
         } catch (error) {
             recordStorageOps('delete');
             await client

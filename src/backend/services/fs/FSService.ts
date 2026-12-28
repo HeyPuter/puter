@@ -58,6 +58,7 @@ import {
 import { toUploadReservationBytes } from '../../stores/fs/UploadReservationStore.js';
 import type {
     MultipartCompletePart,
+    ObjectHead,
     ServerUploadInput,
     SignedUploadResult,
 } from '../../stores/fs/s3Types.js';
@@ -433,6 +434,8 @@ interface SignedMultipartCleanupTarget {
     objectKey: string;
     signedUploadResult: SignedUploadResult;
 }
+
+type LandedObject = Pick<ObjectHead, 'size' | 'versionId'>;
 
 interface StartSignedWriteResult {
     response: SignedWriteResponse;
@@ -1946,9 +1949,13 @@ export class FSService extends PuterService {
         input: ServerUploadInput,
         region: string,
         uploadBody: UploadPayload,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
+        let versionId: string | undefined;
         try {
-            await this.stores.s3Object.uploadFromServer(input, region);
+            versionId = await this.stores.s3Object.uploadFromServer(
+                input,
+                region,
+            );
         } catch (error) {
             // Nothing reads the body any more, and a source left piped into it
             // would never finish its request.
@@ -1978,6 +1985,7 @@ export class FSService extends PuterService {
         }
         const overflow = uploadBody.overflowError?.();
         if (overflow) throw overflow;
+        return versionId;
     }
 
     /**
@@ -1991,15 +1999,19 @@ export class FSService extends PuterService {
         rowsMayExist: boolean,
         failedIndexes: Iterable<number> = [],
     ): Promise<void> {
-        const keysByIndex = new Map<number, string>();
+        const stagedByIndex = new Map<
+            number,
+            { key: string; versionId?: string }
+        >();
         for (const index of failedIndexes) {
             const key = preparedBatch.itemsByIndex.get(index)?.objectKey;
-            if (key) keysByIndex.set(index, key);
+            if (key) stagedByIndex.set(index, { key });
         }
-        for (const uploadedItem of uploadedItems) {
-            keysByIndex.set(uploadedItem.index, uploadedItem.objectKey);
+        for (const { index, objectKey, versionId } of uploadedItems) {
+            stagedByIndex.set(index, { key: objectKey, versionId });
         }
-        const uploads = [...keysByIndex].flatMap(([index, key]) => {
+        const uploads = [...stagedByIndex].flatMap(([index, staged]) => {
+            const { key, versionId } = staged;
             const preparedItem = preparedBatch.itemsByIndex.get(index);
             if (!preparedItem || key === preparedItem.existingEntry?.uuid) {
                 return [];
@@ -2009,6 +2021,7 @@ export class FSService extends PuterService {
                     bucket: preparedItem.normalizedInput.bucket,
                     region: preparedItem.normalizedInput.bucketRegion,
                     key,
+                    ...(preparedItem.existingEntry ? { versionId } : {}),
                 },
             ];
         });
@@ -2018,10 +2031,16 @@ export class FSService extends PuterService {
     /**
      * Deletes what a failed write uploaded. Once its rows may have been
      * written, a key a row on the primary holds is kept: some rows of a batch
-     * can land before another is refused.
+     * can land before another is refused. `versionId` is for an overwrite's
+     * upload only: a new file's key could still turn out to have a row.
      */
     async #deleteFailedUploads(
-        uploads: Array<{ bucket: string; region: string; key: string }>,
+        uploads: Array<{
+            bucket: string;
+            region: string;
+            key: string;
+            versionId?: string;
+        }>,
         rowsMayExist: boolean,
     ): Promise<void> {
         if (uploads.length === 0) return;
@@ -2043,8 +2062,8 @@ export class FSService extends PuterService {
         await Promise.all(
             uploads
                 .filter(({ key }) => !held.has(key))
-                .map(({ bucket, region, key }) =>
-                    this.#deleteUploadedObject(bucket, key, region),
+                .map(({ bucket, region, key, versionId }) =>
+                    this.#deleteUploadedObject(bucket, key, region, versionId),
                 ),
         );
     }
@@ -2053,9 +2072,14 @@ export class FSService extends PuterService {
         bucket: string,
         objectKey: string,
         region: string,
+        stagedVersionId?: string,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(bucket, objectKey, region);
+            await this.#deleteStagedObject(
+                objectKey,
+                { bucket, region },
+                stagedVersionId,
+            );
         } catch (error) {
             console.error(
                 "failed to clean up a write's uploaded object",
@@ -2379,7 +2403,7 @@ export class FSService extends PuterService {
         );
         drawKnownLength(uploadBody, declaredSize, storageBudget);
 
-        await this.#uploadContent(
+        const versionId = await this.#uploadContent(
             {
                 bucket: preparedItem.normalizedInput.bucket,
                 objectKey: preparedItem.objectKey,
@@ -2413,6 +2437,7 @@ export class FSService extends PuterService {
             contentHashSha256: uploadBody.finalizeContentHashSha256
                 ? uploadBody.finalizeContentHashSha256()
                 : uploadBody.contentHashSha256,
+            versionId,
         };
     }
 
@@ -2456,6 +2481,7 @@ export class FSService extends PuterService {
                         uploadedItem.objectKey,
                     ),
                     liveKey: item.existingEntry?.uuid,
+                    versionId: uploadedItem.versionId,
                 };
             });
 
@@ -3270,15 +3296,15 @@ export class FSService extends PuterService {
         };
     }
 
-    // Object size once landed, 'missing' when the store says it isn't there,
+    // What landed, or 'missing' when the store says it isn't there. The size is
     // null when the check failed or gave no length.
-    async #probeObjectSize(
+    async #probeObject(
         bucket: string,
         objectKey: string,
         region: string,
-    ): Promise<number | 'missing' | null> {
+    ): Promise<LandedObject | 'missing'> {
         try {
-            return await this.stores.s3Object.headObjectSize(
+            return await this.stores.s3Object.headObject(
                 bucket,
                 objectKey,
                 region,
@@ -3288,7 +3314,7 @@ export class FSService extends PuterService {
             console.warn(
                 `[fs] object size check failed for ${objectKey}: ${this.#toErrorMessage(error)}`,
             );
-            return null;
+            return { size: null };
         }
     }
 
@@ -3317,10 +3343,10 @@ export class FSService extends PuterService {
         throw uploadNotReceivedError();
     }
 
-    // Probes each item's size into `sizes`; refuses the batch if any object never arrived.
+    // Probes each item into `landed`; refuses the batch if any object never arrived.
     async #probeBatchUploads(
         items: BatchCompletionProbeItem[],
-        sizes: Map<string, number | null>,
+        landed: Map<string, LandedObject>,
     ): Promise<void> {
         if (items.length === 0) return;
         const missing: PendingUploadSession[] = [];
@@ -3336,7 +3362,7 @@ export class FSService extends PuterService {
                     item.session.bucketRegion ??
                     item.finalData.bucketRegion ??
                     this.#resolveBucketRegion();
-                const uploaded = await this.#probeObjectSize(
+                const uploaded = await this.#probeObject(
                     bucket,
                     item.session.objectKey,
                     region,
@@ -3345,7 +3371,7 @@ export class FSService extends PuterService {
                     missing.push(item.session);
                     return;
                 }
-                sizes.set(item.session.sessionId, uploaded);
+                landed.set(item.session.sessionId, uploaded);
             },
         );
         if (missing.length > 0) {
@@ -3353,12 +3379,16 @@ export class FSService extends PuterService {
         }
     }
 
-    /** Puts a staged overwrite in place, the completion having been allowed. */
+    /**
+     * Puts a staged overwrite in place, the completion having been allowed.
+     * `stagedVersionId` is the version uploaded under the session's own key.
+     */
     async #promoteStagedOverwrite(
         session: PendingUploadSession,
         size: number,
         bucket: string,
         region: string,
+        stagedVersionId: string | undefined,
     ): Promise<void> {
         const liveKey = session.overwriteTargetUid;
         if (!liveKey || liveKey === session.objectKey) return;
@@ -3379,7 +3409,7 @@ export class FSService extends PuterService {
             at,
             session.contentType,
         );
-        await this.#deleteMovedSource(session.objectKey, at);
+        await this.#deleteMovedSource(session.objectKey, at, stagedVersionId);
     }
 
     /** The staged overwrites among `items`, by the live key each moved onto. */
@@ -3440,31 +3470,59 @@ export class FSService extends PuterService {
         try {
             const [row, stored] = await Promise.all([
                 this.stores.fsEntry.getEntryByUuidFromPrimary(key),
-                this.#probeObjectSize(at.bucket, key, at.region),
+                this.#probeObject(at.bucket, key, at.region),
             ]);
             const s3 = this.stores.s3Object;
             if (
                 !row ||
-                typeof stored !== 'number' ||
-                row.size === stored ||
+                stored === 'missing' ||
+                stored.size === null ||
+                row.size === stored.size ||
                 s3.resolveBucket(row.bucket) !== at.bucket ||
                 s3.resolveRegion(row.bucketRegion) !== at.region
             ) {
                 return;
             }
-            await this.stores.fsEntry.setSizeIfUnchanged(key, row.size, stored);
+            await this.stores.fsEntry.setSizeIfUnchanged(
+                key,
+                row.size,
+                stored.size,
+            );
         } catch (error) {
             console.warn('[fs] size check failed', error);
         }
+    }
+
+    /**
+     * Deletes a staged object, by version where it has one: a plain delete only
+     * hides those bytes, so it is the fallback. Never pass a version of an
+     * entry's own key.
+     */
+    async #deleteStagedObject(
+        key: string,
+        { bucket, region }: { bucket: string; region: string },
+        versionId?: string,
+    ): Promise<void> {
+        const s3 = this.stores.s3Object;
+        if (versionId !== undefined) {
+            try {
+                await s3.deleteObject(bucket, key, region, versionId);
+                return;
+            } catch (error) {
+                console.warn('[fs] staged version left behind:', error);
+            }
+        }
+        await s3.deleteObject(bucket, key, region);
     }
 
     /** Never throws: the copy already landed, so the source is only litter. */
     async #deleteMovedSource(
         key: string,
         at: { bucket: string; region: string },
+        versionId: string | undefined,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(at.bucket, key, at.region);
+            await this.#deleteStagedObject(key, at, versionId);
         } catch (e) {
             console.warn('[fs] moved object left behind:', e);
         }
@@ -3475,12 +3533,17 @@ export class FSService extends PuterService {
      * overwrite copies its bytes onto the entry's key first, refused if the
      * entry has left the path, and then replaces only that row. A new file
      * whose path another writer took first copies onto that writer's key.
+     * `versionId` is what each upload was stored as.
      */
     async #createUploadedEntries(
-        items: Array<{ input: FSEntryCreateInput; liveKey?: string }>,
+        items: Array<{
+            input: FSEntryCreateInput;
+            liveKey?: string;
+            versionId?: string;
+        }>,
     ): Promise<FSEntry[]> {
-        const overwrites = items.flatMap(({ input, liveKey }) =>
-            liveKey ? [{ input, liveKey }] : [],
+        const overwrites = items.flatMap(({ input, liveKey, versionId }) =>
+            liveKey ? [{ input, liveKey, versionId }] : [],
         );
         const entries = await this.#writeAfterCopies(
             overwrites,
@@ -3496,10 +3559,10 @@ export class FSService extends PuterService {
                 ),
         );
 
-        const raced = items.flatMap(({ input, liveKey }, index) => {
+        const raced = items.flatMap(({ input, liveKey, versionId }, index) => {
             const winner = entries[index];
             if (liveKey || !winner || winner.uuid === input.uuid) return [];
-            return [{ input, index, liveKey: winner.uuid, winner }];
+            return [{ input, index, liveKey: winner.uuid, versionId, winner }];
         });
         if (raced.length === 0) return entries;
         // The copy lands in this upload's bucket, and the row follows it there;
@@ -3543,7 +3606,11 @@ export class FSService extends PuterService {
      * bytes already on a live key are recorded and the error is thrown.
      */
     async #writeAfterCopies<T>(
-        moves: Array<{ input: FSEntryCreateInput; liveKey: string }>,
+        moves: Array<{
+            input: FSEntryCreateInput;
+            liveKey: string;
+            versionId?: string;
+        }>,
         { checkTarget }: { checkTarget: boolean },
         write: () => Promise<T>,
     ): Promise<T> {
@@ -3567,8 +3634,15 @@ export class FSService extends PuterService {
             );
             throw failed.reason;
         }
-        const dropped = runWithConcurrencyLimitSettled(moves, 8, ({ input }) =>
-            this.#deleteMovedSource(input.uuid, this.#objectLocationOf(input)),
+        const dropped = runWithConcurrencyLimitSettled(
+            moves,
+            8,
+            ({ input, versionId }) =>
+                this.#deleteMovedSource(
+                    input.uuid,
+                    this.#objectLocationOf(input),
+                    versionId,
+                ),
         );
         try {
             return await write();
@@ -3697,7 +3771,7 @@ export class FSService extends PuterService {
                 session.bucketRegion ??
                 createInput.bucketRegion ??
                 this.#resolveBucketRegion();
-            const uploaded = await this.#probeObjectSize(
+            const uploaded = await this.#probeObject(
                 reconcileBucket,
                 session.objectKey,
                 reconcileRegion,
@@ -3708,13 +3782,12 @@ export class FSService extends PuterService {
             }
             await this.#promoteStagedOverwrite(
                 session,
-                typeof uploaded === 'number' && uploaded >= 0
-                    ? uploaded
-                    : session.size,
+                uploaded.size ?? session.size,
                 reconcileBucket,
                 reconcileRegion,
+                uploaded.versionId,
             );
-            if (typeof uploaded === 'number' && uploaded >= 0) {
+            if (uploaded.size !== null) {
                 // Record the true size only — do not re-assert the quota
                 // here. The bytes are already in the object store, so a
                 // completion-time reject can't reclaim them; it only
@@ -3723,7 +3796,7 @@ export class FSService extends PuterService {
                 // session) and deletes within-quota uploads. Over-declaration
                 // is closed at signing time now, so what's left is the
                 // bounded check-then-act window the start-check already has.
-                createInput.size = uploaded;
+                createInput.size = uploaded.size;
             }
 
             let fsEntry: FSEntry;
@@ -3841,13 +3914,13 @@ export class FSService extends PuterService {
             await this.#refuseExpiredSessions(expiredSessions);
         }
 
-        const uploadedSizes = new Map<string, number | null>();
+        const landed = new Map<string, LandedObject>();
         const singleItems = completionItems.filter(
             (item) => item.session.uploadMode !== 'multipart',
         );
         // Probe the single-mode items before any multipart completion runs —
         // a multipart completion can't be undone if a sibling is refused.
-        await this.#probeBatchUploads(singleItems, uploadedSizes);
+        await this.#probeBatchUploads(singleItems, landed);
 
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
@@ -3907,7 +3980,7 @@ export class FSService extends PuterService {
         }
 
         // Also records the multipart sizes.
-        await this.#probeBatchUploads(multipartItems, uploadedSizes);
+        await this.#probeBatchUploads(multipartItems, landed);
 
         // Record the true sizes only — do not re-assert the quota here. See
         // completeUrlWrite: the bytes are already in the object store so a
@@ -3917,9 +3990,9 @@ export class FSService extends PuterService {
         // accurate so the next signed-write start-check blocks an
         // over-quota user.
         for (const item of completionItems) {
-            const uploaded = uploadedSizes.get(item.session.sessionId);
-            if (typeof uploaded !== 'number' || uploaded < 0) continue;
-            item.finalData.size = uploaded;
+            const uploadedSize = landed.get(item.session.sessionId)?.size;
+            if (typeof uploadedSize !== 'number') continue;
+            item.finalData.size = uploadedSize;
         }
 
         const promotions = completionItems.map((item) => ({
@@ -3942,7 +4015,13 @@ export class FSService extends PuterService {
                 promotions,
                 BATCH_OBJECT_REQUEST_CONCURRENCY,
                 ({ session, size, bucket, region }) =>
-                    this.#promoteStagedOverwrite(session, size, bucket, region),
+                    this.#promoteStagedOverwrite(
+                        session,
+                        size,
+                        bucket,
+                        region,
+                        landed.get(session.sessionId)?.versionId,
+                    ),
             );
             const refused = promoted.find(
                 (result) => result.status === 'rejected',
@@ -4064,11 +4143,21 @@ export class FSService extends PuterService {
                 session.objectKey,
             ))
         ) {
-            // Never the live key, unless the session predates staging.
-            await this.stores.s3Object.deleteObject(
-                bucket,
+            // Never the live key, unless the session predates staging. A new
+            // file's key may yet get a row, so only an overwrite goes by
+            // version.
+            const staged = session.overwriteTargetUid
+                ? await this.#probeObject(
+                      bucket,
+                      session.objectKey,
+                      bucketRegion,
+                  )
+                : null;
+            if (staged === 'missing') return;
+            await this.#deleteStagedObject(
                 session.objectKey,
-                bucketRegion,
+                { bucket, region: bucketRegion },
+                staged?.versionId,
             );
         }
     }
@@ -4204,11 +4293,12 @@ export class FSService extends PuterService {
         // An overwrite uploads under its own key too, and moves onto the
         // entry's key only once the write is accepted.
         const objectKey = uuidv4();
+        let versionId: string | undefined;
         let contentHashSha256: string | null;
         let fsEntry: FSEntry | undefined;
         let rowsMayExist = false;
         try {
-            await this.#uploadContent(
+            versionId = await this.#uploadContent(
                 {
                     bucket: normalizedInput.bucket,
                     objectKey,
@@ -4252,7 +4342,7 @@ export class FSService extends PuterService {
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
             rowsMayExist = true;
             [fsEntry] = await this.#createUploadedEntries([
-                { input: createInput, liveKey: existingEntry?.uuid },
+                { input: createInput, liveKey: existingEntry?.uuid, versionId },
             ]);
             if (!fsEntry) {
                 throw new Error('Failed to create entry');
@@ -4264,6 +4354,7 @@ export class FSService extends PuterService {
                         bucket: normalizedInput.bucket,
                         region: normalizedInput.bucketRegion,
                         key: objectKey,
+                        ...(existingEntry ? { versionId } : {}),
                     },
                 ],
                 rowsMayExist,
@@ -6889,8 +6980,9 @@ export class FSService extends PuterService {
         allowance: CopyAllowance,
     ): Promise<number> {
         const recordedSize = source.size ?? 0;
-        const probed = await this.#probeObjectSize(bucket, key, region);
-        const copiedSize = typeof probed === 'number' ? probed : recordedSize;
+        const probed = await this.#probeObject(bucket, key, region);
+        const copiedSize =
+            (probed === 'missing' ? null : probed.size) ?? recordedSize;
         if (copiedSize <= recordedSize) return copiedSize;
         try {
             await this.#assertStorageAllowance(
