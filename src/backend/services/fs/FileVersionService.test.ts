@@ -539,9 +539,8 @@ const sharedCases = () => {
     it('refuses to restore more than the owner has room for', async () => {
         const small = await makeUser(1000);
         const path = `${small.home}/Documents/big.txt`;
-        await write(small, path, 'x'.repeat(900));
+        await write(small, path, 'x'.repeat(600));
         const entry = await write(small, path, 'tiny');
-        await write(small, `${small.home}/Documents/rest.txt`, 'y'.repeat(500));
         const [, old] = (await server.services.fileVersion.list(entry)).items;
 
         const error = await caught(() =>
@@ -877,21 +876,6 @@ describe('FileVersionService', () => {
                         spy.mockRestore();
                         await then();
                     }
-                    return versionId;
-                });
-        };
-
-        /** Runs `then` once, as soon as the version to restore is staged. */
-        const onceStaged = (uuid: string, then: () => Promise<unknown>) => {
-            const s3 = server.stores.s3Object;
-            const copy = s3.copyObjectOfAnySize.bind(s3);
-            const spy = vi
-                .spyOn(s3, 'copyObjectOfAnySize')
-                .mockImplementation(async (input, ...rest) => {
-                    expect(input.destinationKey).not.toBe(uuid);
-                    const versionId = await copy(input, ...rest);
-                    spy.mockRestore();
-                    await then();
                     return versionId;
                 });
         };
@@ -1266,7 +1250,7 @@ describe('FileVersionService', () => {
             const small = await makeUser(1000);
             const shrunk = async (name: string) => {
                 const at = `${small.home}/Documents/${name}`;
-                await write(small, at, 'x'.repeat(600));
+                await write(small, at, 'x'.repeat(300));
                 const file = await write(small, at, 'tiny');
                 const { fileVersion } = server.services;
                 const [, big] = (await fileVersion.list(file)).items;
@@ -1288,54 +1272,6 @@ describe('FileVersionService', () => {
                     consistentRead: true,
                 });
             expect(curr).toBeLessThanOrEqual(1000);
-        });
-
-        describe('when the file shrinks while its old version is copied', () => {
-            let small: TestUser;
-            let file: FSEntry;
-            let big: string;
-            const inDocuments = (name: string) =>
-                `${small.home}/Documents/${name}`;
-
-            // As big as what it replaces, so no room is asked for at first.
-            beforeEach(async () => {
-                small = await makeUser(1000);
-                await write(small, inDocuments('a'), 'x'.repeat(600));
-                file = await write(small, inDocuments('a'), 'y'.repeat(600));
-                const { items } = await server.services.fileVersion.list(file);
-                big = items[1]!.id;
-            });
-            const restoreBig = () =>
-                as(small, () =>
-                    server.services.fileVersion.restore(small.id, file, big),
-                );
-
-            it('is refused if the room went to another file', async () => {
-                onceStaged(file.uuid, async () => {
-                    await write(small, inDocuments('a'), 'tiny');
-                    await write(small, inDocuments('b'), 'z'.repeat(600));
-                });
-                expect((await caught(restoreBig)).legacyCode).toBe(
-                    'storage_limit_reached',
-                );
-                expect(await readLive(file)).toBe('tiny');
-                expect(
-                    await server.stores.uploadReservation.outstanding(small.id),
-                ).toEqual({ activeBytes: 0, settledBytes: 0 });
-            });
-
-            it('takes the room it needs now', async () => {
-                const take = vi.spyOn(server.stores.uploadReservation, 'take');
-                onceStaged(file.uuid, () =>
-                    write(small, inDocuments('a'), 'tiny'),
-                );
-                expect(await restoreBig()).toMatchObject({ size: 600 });
-                expect(
-                    take.mock.calls.flatMap(([, leases]) =>
-                        leases.map(({ bytes }) => bytes),
-                    ),
-                ).toEqual([0, 596]);
-            });
         });
 
         it('leaves neither a copy nor a reservation behind', async () => {
@@ -1681,10 +1617,9 @@ describe('FileVersionService', () => {
         it('does not fail a write whose author cannot be recorded', async () => {
             const owner = await makeUser();
             const other = await makeUser();
-            vi.spyOn(
-                server.stores.fileVersion,
-                'recordAuthors',
-            ).mockRejectedValue(new Error('lock wait timeout'));
+            vi.spyOn(server.stores.fileVersion, 'record').mockRejectedValue(
+                new Error('lock wait timeout'),
+            );
             const warn = vi.spyOn(console, 'warn').mockReturnValue();
             const entry = await write(
                 other,
@@ -1714,6 +1649,8 @@ describe('FileVersionService', () => {
 
     describe('cost of a write', () => {
         const SQL = /fsentry_versions|fsentry_search_libraries/;
+        /** What earlier versions add up to, read with the rest of the usage. */
+        const USAGE = /SUM\(.*fsentry_versions/;
 
         // Calls of the measured write only, not of work an earlier one left.
         const measured = new AsyncLocalStorage<{
@@ -1747,14 +1684,20 @@ describe('FileVersionService', () => {
                 for (const spy of spies) spy.mockRestore();
                 bucket.onSend = undefined;
             }
+            const statements = calls.statements.filter(
+                (sql) => !USAGE.test(sql),
+            );
             return {
-                db: calls.statements.length,
-                extra: calls.statements.filter((sql) => SQL.test(sql)),
+                db: statements.length,
+                extra: statements.filter((sql) => SQL.test(sql)),
                 s3: [...calls.s3],
             };
         };
 
-        /** Each way of storing a file, creating one and then replacing it. */
+        /**
+         * Each way of storing a file: creating one, replacing it, and replacing
+         * it again.
+         */
         const measure = async (writer: TestUser, home: string) => {
             const fs = server.services.fs;
             const dir = `${home}/Documents/${uuidv4()}`;
@@ -1804,6 +1747,9 @@ describe('FileVersionService', () => {
             > = {};
             for (const [name, way] of Object.entries(ways)) {
                 calls[`${name}: new`] = await callsOf(() => as(writer, way));
+                calls[`${name}: first overwrite`] = await callsOf(() =>
+                    as(writer, way),
+                );
                 calls[`${name}: overwrite`] = await callsOf(() =>
                     as(writer, way),
                 );
@@ -1823,16 +1769,22 @@ describe('FileVersionService', () => {
             'CopyObjectCommand',
             'DeleteObjectCommand',
         ];
-        const S3_CALLS = {
+        const LOOKUP = ['ListObjectVersionsCommand'];
+        /** `first` is what a file's first overwrite takes on top. */
+        const s3Calls = (first: string[] = []) => ({
             'write: new': UPLOAD,
+            'write: first overwrite': [...REPLACE, ...first],
             'write: overwrite': REPLACE,
             'batch: new': UPLOAD,
+            'batch: first overwrite': [...REPLACE, ...first],
             'batch: overwrite': REPLACE,
             'signed: new': COMPLETE,
+            'signed: first overwrite': [...PROMOTE, ...first],
             'signed: overwrite': PROMOTE,
             'signedBatch: new': COMPLETE,
+            'signedBatch: first overwrite': [...PROMOTE, ...first],
             'signedBatch: overwrite': PROMOTE,
-        };
+        });
         const s3Of = (calls: Awaited<ReturnType<typeof measure>>) =>
             Object.fromEntries(
                 Object.entries(calls).map(([name, { s3 }]) => [name, s3]),
@@ -1855,42 +1807,321 @@ describe('FileVersionService', () => {
                 for (const { extra } of Object.values(calls)) {
                     expect(extra).toEqual([]);
                 }
-                expect(s3Of(calls)).toEqual(S3_CALLS);
+                expect(s3Of(calls)).toEqual(s3Calls());
             }
         });
+
+        const extraOf = (
+            calls: Awaited<ReturnType<typeof measure>>,
+            kind: string,
+        ) =>
+            Object.entries(calls)
+                .filter(([name]) => name.endsWith(`: ${kind}`))
+                .map(([, { extra }]) => extra);
+        const ONE_BATCH = [
+            expect.stringMatching(
+                /UPDATE .*fsentry_versions.*INSERT .*fsentry_versions/,
+            ),
+        ];
 
         // The in-memory Postgres is slow enough for caches to expire meanwhile.
         it.skipIf(
             process.env.PUTER_TEST_DB_ENGINE?.toLowerCase() === 'postgres',
-        )('is unchanged for an owner without a library', async () => {
+        )('is one batch for an overwrite, nothing for a new file', async () => {
             const owner = await makeUser();
             Object.assign(switches, { metadata: false, versions: false });
             await measure(owner, owner.home); // fills the entry caches
-            const off = await measure(owner, owner.home);
+            const off = dbOf(await measure(owner, owner.home));
 
             for (const metadata of [false, true]) {
                 Object.assign(switches, { metadata, versions: true });
                 // One lookup says there is no library, for a while.
                 await server.services.fileSearch.hasLibrary(owner.id);
+                await measure(owner, owner.home); // and the bucket's versioning
                 const on = await measure(owner, owner.home);
-                for (const { extra } of Object.values(on)) {
-                    expect(extra).toEqual([]);
+                expect(s3Of(on)).toEqual(s3Calls(LOOKUP));
+                expect(extraOf(on, 'new')).toEqual([[], [], [], []]);
+                expect(extraOf(on, 'overwrite')).toEqual([
+                    ONE_BATCH,
+                    ONE_BATCH,
+                    ONE_BATCH,
+                    ONE_BATCH,
+                ]);
+                for (const [name, db] of Object.entries(dbOf(on))) {
+                    if (name.endsWith(': new')) {
+                        expect(db).toBe(off[name]);
+                    } else if (name.endsWith(': overwrite')) {
+                        expect(db).toBe(off[name]! + 1);
+                    }
                 }
-                expect(dbOf(on)).toEqual(dbOf(off));
-                expect(s3Of(on)).toEqual(S3_CALLS);
             }
         });
 
-        it('is one insert for a file of someone else, and nothing more of the store', async () => {
+        it('is one insert for a new file of someone else', async () => {
             const owner = await makeUser();
             const other = await makeUser();
             Object.assign(switches, { metadata: false, versions: true });
+            await measure(other, owner.home);
             const shared = await measure(other, owner.home);
-            expect(s3Of(shared)).toEqual(S3_CALLS);
-            for (const { extra } of Object.values(shared)) {
-                expect(extra).toHaveLength(1);
-                expect(extra[0]).toMatch(/INSERT .*fsentry_versions/);
+            // Who wrote what is replaced is known already, so not looked up.
+            expect(s3Of(shared)).toEqual(s3Calls());
+            for (const extra of extraOf(shared, 'new')) {
+                expect(extra).toEqual([
+                    expect.stringMatching(/^"INSERT .*fsentry_versions/),
+                ]);
             }
+            for (const extra of extraOf(shared, 'overwrite')) {
+                expect(extra).toEqual(ONE_BATCH);
+            }
+        });
+    });
+
+    describe('as storage', () => {
+        let owner: TestUser;
+        let path: string;
+        beforeEach(async () => {
+            owner = await makeUser(1000);
+            path = `${owner.home}/Documents/kept.txt`;
+        });
+
+        const usageOf = async ({ id }: TestUser) => {
+            const { fsEntry } = server.stores;
+            const { curr, versions } = await fsEntry.getUserStorageAllowance(
+                id,
+                { consistentRead: true },
+            );
+            // Every way of adding it up agrees.
+            expect(await fsEntry.getHeldBytes(id)).toBe(curr);
+            const several = await fsEntry.getHeldBytesForUsers([id]);
+            expect(several.get(id)).toBe(curr);
+            return { used: curr, versions };
+        };
+        const of = (size: number) => 'x'.repeat(size);
+        const isFull = { legacyCode: 'storage_limit_reached' };
+
+        /** Holds the checks made once writes settle; the result runs them. */
+        const holdChecks = () => {
+            const schedule = globalThis.setTimeout;
+            const held: Array<() => Promise<void>> = [];
+            const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+                callback: () => Promise<void>,
+                ms?: number,
+                ...args: unknown[]
+            ) => {
+                if (ms !== SIZE_CHECK_DELAY_MS) {
+                    return schedule(callback, ms, ...args);
+                }
+                held.push(callback);
+                return { unref: () => undefined };
+            }) as unknown as typeof setTimeout);
+            return async () => {
+                spy.mockRestore();
+                await Promise.all(held.map((check) => check()));
+            };
+        };
+
+        const signedUpload = async (size: number) => {
+            const { fs } = server.services;
+            const session = await as(owner, () =>
+                fs.startUrlWrite(owner.id, {
+                    fileMetadata: { path, size, overwrite: true },
+                }),
+            );
+            await putPresigned(session.url!, of(size));
+            await as(owner, () =>
+                fs.completeUrlWrite(owner.id, { uploadId: session.sessionId }),
+            );
+        };
+        const batch = (sizes: number[]) =>
+            as(owner, () =>
+                server.services.fs.batchWrites(
+                    owner.id,
+                    sizes.map((size) => ({
+                        fileMetadata: { path, size, overwrite: true },
+                        fileContent: of(size),
+                    })),
+                ),
+            );
+
+        it('counts what each kind of write replaces', async () => {
+            expect(await usageOf(owner)).toEqual({ used: 0, versions: 0 });
+            await write(owner, path, of(10));
+            expect(await usageOf(owner)).toEqual({ used: 10, versions: 0 });
+            await write(owner, path, of(20));
+            expect(await usageOf(owner)).toEqual({ used: 30, versions: 10 });
+            await batch([40]);
+            expect(await usageOf(owner)).toEqual({ used: 70, versions: 30 });
+            await signedUpload(80);
+            expect(await usageOf(owner)).toEqual({ used: 150, versions: 70 });
+            const entry = await write(owner, path, '');
+            expect(await usageOf(owner)).toEqual({ used: 150, versions: 150 });
+
+            const { items } = await server.services.fileVersion.list(entry);
+            const first = items.at(-1)!;
+            await as(owner, () =>
+                server.services.fileVersion.restore(owner.id, entry, first.id),
+            );
+            expect(await usageOf(owner)).toEqual({ used: 160, versions: 150 });
+        });
+
+        it('counts the owner of the file, whoever writes it', async () => {
+            const other = await makeUser(1000);
+            await write(owner, path, of(10));
+            await write(other, path, of(20));
+            expect(await usageOf(owner)).toEqual({ used: 30, versions: 10 });
+            expect(await usageOf(other)).toEqual({ used: 0, versions: 0 });
+        });
+
+        it('leaves out what was replaced while versions were off', async () => {
+            switches.versions = false;
+            await write(owner, path, of(1));
+            const { uuid } = await write(owner, path, of(2));
+            expect(await usageOf(owner)).toEqual({ used: 2 });
+            for (const version of bucket.objects.get(uuid)!) {
+                version.modified = new Date(Date.now() - 3_600_000);
+            }
+            switches.versions = true;
+            await write(owner, path, of(4));
+            expect(await usageOf(owner)).toEqual({ used: 6, versions: 2 });
+            switches.versions = false;
+            expect(await usageOf(owner)).toEqual({ used: 4 });
+        });
+
+        it('refuses an overwrite there is no room for next to the old bytes', async () => {
+            const entry = await write(owner, path, of(600));
+            expect(
+                await caught(() => write(owner, path, of(500))),
+            ).toMatchObject(isFull);
+            expect(await caught(() => signedUpload(500))).toMatchObject(isFull);
+            await expect(batch([500])).rejects.toMatchObject(isFull);
+            expect(await readLive(entry)).toBe(of(600));
+            expect(await usageOf(owner)).toEqual({ used: 600, versions: 0 });
+            await write(owner, path, of(400));
+            expect(await usageOf(owner)).toEqual({ used: 1000, versions: 600 });
+
+            switches.versions = false;
+            await write(owner, path, of(900));
+        });
+
+        it('charges the difference where the bucket keeps nothing', async () => {
+            bucket.versioning = undefined;
+            // Not the state of the bucket that is remembered.
+            vi.spyOn(
+                server.stores.s3Object,
+                'bucketVersioning',
+            ).mockResolvedValue('none');
+            await write(owner, path, of(600));
+            await write(owner, path, of(900));
+            expect(await usageOf(owner)).toEqual({ used: 900, versions: 0 });
+        });
+
+        it('stops with the file, not in Trash', async () => {
+            await write(owner, path, of(10));
+            const entry = await write(owner, path, of(20));
+            const trash = (await server.stores.fsEntry.getEntryByPath(
+                `${owner.home}/Trash`,
+            ))!;
+            const trashed = await as(owner, () =>
+                server.services.fs.move(owner.id, {
+                    source: entry,
+                    destinationParent: trash,
+                }),
+            );
+            expect(await usageOf(owner)).toEqual({ used: 30, versions: 10 });
+            await as(owner, () =>
+                server.services.fs.remove(owner.id, { entry: trashed }),
+            );
+            expect(await usageOf(owner)).toEqual({ used: 0, versions: 0 });
+        });
+
+        it('leaves out what waits to be purged', async () => {
+            const { fsEntry } = server.stores;
+            await write(owner, path, of(10));
+            await write(owner, path, of(20));
+            const documents = (await fsEntry.getEntryByPath(
+                `${owner.home}/Documents`,
+            ))!;
+            const root = await fsEntry.createPurgeRoot(owner.id);
+            await fsEntry.moveChildrenToPurgeRoot(documents, root);
+            expect(await usageOf(owner)).toEqual({ used: 0, versions: 0 });
+        });
+
+        it('stays with the original when copied, and goes when copied over', async () => {
+            await write(owner, path, of(300));
+            const source = await write(owner, path, of(20));
+            const over = `${owner.home}/Documents/over.txt`;
+            await write(owner, over, of(100));
+            await write(owner, over, of(500));
+            expect(await usageOf(owner)).toEqual({ used: 920, versions: 400 });
+            const parent = (await server.stores.fsEntry.getEntryByPath(
+                `${owner.home}/Documents`,
+            ))!;
+            await as(owner, () =>
+                server.services.fs.copy(owner.id, {
+                    source,
+                    destinationParent: parent,
+                    newName: 'over.txt',
+                    overwrite: true,
+                }),
+            );
+            expect(await usageOf(owner)).toEqual({ used: 340, versions: 300 });
+        });
+
+        it('moves to another account with the folder it is in', async () => {
+            const { fs } = server.services;
+            const folder = await as(owner, () =>
+                fs.mkdir(owner.id, { path: `${owner.home}/Documents/moved` }),
+            );
+            await write(owner, `${folder.path}/a.txt`, of(400));
+            await write(owner, `${folder.path}/a.txt`, of(100));
+            const move = async (to: TestUser) => {
+                const parent = (await server.stores.fsEntry.getEntryByPath(
+                    `${to.home}/Documents`,
+                ))!;
+                return as(owner, () =>
+                    fs.move(owner.id, {
+                        source: folder,
+                        destinationParent: parent,
+                    }),
+                );
+            };
+            const small = await makeUser(450);
+            expect(await caught(() => move(small))).toMatchObject(isFull);
+            const other = await makeUser(500);
+            await move(other);
+            expect(await usageOf(owner)).toEqual({ used: 0, versions: 0 });
+            expect(await usageOf(other)).toEqual({ used: 500, versions: 400 });
+        });
+
+        it('settles on every version but the current one after a race', async () => {
+            const entry = await write(owner, path, of(1));
+            const settle = holdChecks();
+            await Promise.all(
+                [2, 4, 8, 16].map((size) => write(owner, path, of(size))),
+            );
+            await settle();
+            const { items } = await server.services.fileVersion.list(entry);
+            expect(items).toHaveLength(5);
+            expect(await usageOf(owner)).toEqual({
+                used: 31,
+                versions: 31 - items[0]!.size,
+            });
+        });
+
+        it('makes up for versions that could not be recorded', async () => {
+            await write(owner, path, of(1));
+            await write(owner, path, of(2));
+            vi.spyOn(console, 'warn').mockReturnValue();
+            const settle = holdChecks();
+            vi.spyOn(
+                server.stores.fileVersion,
+                'replace',
+            ).mockRejectedValueOnce(new Error('lock wait timeout'));
+            await write(owner, path, of(4));
+            await settle();
+            expect(await usageOf(owner)).toEqual({ used: 7, versions: 3 });
+            await write(owner, path, of(8));
+            expect(await usageOf(owner)).toEqual({ used: 15, versions: 7 });
         });
     });
 });

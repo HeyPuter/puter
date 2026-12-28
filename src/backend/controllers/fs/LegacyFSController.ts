@@ -1687,7 +1687,11 @@ export class LegacyFSController extends PuterController {
                 : targetEntry.path;
             const assertWritable = () =>
                 targetEntry.isDir
-                    ? assertCanCreate(this.services.acl, callerActor, targetPath)
+                    ? assertCanCreate(
+                          this.services.acl,
+                          callerActor,
+                          targetPath,
+                      )
                     : assertAccess(
                           this.services.acl,
                           callerActor,
@@ -1972,6 +1976,9 @@ export class LegacyFSController extends PuterController {
         res.json({
             used: allowance.curr,
             capacity: allowance.max,
+            ...(allowance.versions !== undefined
+                ? { versions: allowance.versions }
+                : {}),
         });
     };
 

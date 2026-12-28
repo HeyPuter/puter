@@ -11,7 +11,7 @@ Three independent checks can stop a request:
 | ----------------- | ---------------------------------------------------------------- | --------------------------------------- | ----------------------------- |
 | **Usage credit**  | What usage costs (AI, requests, egress, KV, storage, workers)    | Monthly, per plan                       | `402` `insufficient_funds`    |
 | **Rate limit**    | How many requests are made in a window                           | Rolling window (10 s, 1 min or 1 h)     | `429` `too_many_requests`     |
-| **Storage quota** | How many bytes are stored                                        | When the user deletes files or upgrades | `413` `storage_limit_reached` |
+| **Storage quota** | How many bytes are stored, [earlier versions](/FS/listVersions/) included | When the user deletes files or upgrades | `413` `storage_limit_reached` |
 
 Credit doesn't buy rate-limit headroom, and an empty balance doesn't block reads that cost nothing.
 

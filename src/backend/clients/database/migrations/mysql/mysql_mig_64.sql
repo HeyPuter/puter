@@ -15,8 +15,8 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Who wrote each stored version of a file. See
--- sqlite/0110_file-version-authors.sql for the rationale. Nothing has written
+-- Who wrote each stored version of a file, and what the earlier ones take up.
+-- See sqlite/0110_file-version-authors.sql for the rationale. Nothing has written
 -- to the table before this.
 --
 -- allow: a new collation and a new foreign key copy the table, and it has no rows.
@@ -53,6 +53,31 @@ BEGIN
   ) THEN
     ALTER TABLE `fsentry_versions`
       ADD UNIQUE KEY `idx_fsentry_versions_entry_version` (`fsentry_id`, `version_id`),
+      ALGORITHM=INPLACE, LOCK=NONE;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME   = 'fsentry_versions'
+       AND COLUMN_NAME  = 'owner_id'
+  ) THEN
+    ALTER TABLE `fsentry_versions`
+      ADD COLUMN `owner_id` int unsigned DEFAULT NULL,
+      ADD COLUMN `size` bigint NOT NULL DEFAULT 0,
+      ADD COLUMN `is_current` tinyint(1) NOT NULL DEFAULT 1;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME   = 'fsentry_versions'
+       AND INDEX_NAME   = 'idx_fsentry_versions_owner'
+  ) THEN
+    ALTER TABLE `fsentry_versions`
+      ADD KEY `idx_fsentry_versions_owner` (`owner_id`, `is_current`, `fsentry_id`, `size`),
       ALGORITHM=INPLACE, LOCK=NONE;
   END IF;
 

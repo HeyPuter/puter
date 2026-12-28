@@ -6,7 +6,7 @@ platforms: [websites, apps, nodejs, workers]
 
 This method makes an earlier version of a file the current one.
 
-The content it replaces stays in the version list. You need write access to the file, and the restored content counts towards storage like any other write.
+The content it replaces stays in the version list and keeps [counting towards storage](/FS/listVersions/), so the owner needs room for the restored content as well. You need write access to the file.
 
 ## Syntax
 
@@ -51,7 +51,7 @@ A rejection carries `{ message, code }`.
 | `bad_request` | The path is a folder. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |
-| `storage_limit_reached` | The restored content doesn't fit in your storage. |
+| `storage_limit_reached` | The restored content doesn't fit in the owner's storage. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | The server has this feature turned off. |
 

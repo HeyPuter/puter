@@ -10,6 +10,8 @@ You need write access to the file. People who can only view it don't see earlier
 
 A file keeps its versions when you move, rename, or share it. If you move a file into a folder where someone else has write access, or give someone write access to it, they can also read the versions from before that. To hand over only the current content, use [`copy()`](/FS/copy/). A copy starts without earlier versions.
 
+Earlier versions count towards the storage of the file's owner, so overwriting a file takes room for the new content next to the old. They stop counting when the file is deleted for good, not while it is in Trash. Content that was replaced before the server kept versions for the owner may be listed but doesn't count. [`space()`](/FS/space/) says how much they take up.
+
 ## Syntax
 
 ```js

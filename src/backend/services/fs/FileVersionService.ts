@@ -25,12 +25,14 @@ import {
     isKeptVersion,
     isMissingVersionError,
 } from '../../stores/fs/S3ObjectStore.js';
+import type { StoredVersion } from '../../stores/fs/FileVersionStore.js';
 import type { puterStores } from '../../stores/index.js';
 import type {
     GetObjectResult,
     ObjectVersion,
 } from '../../stores/fs/s3Types.js';
 import type { LayerInstances } from '../../types.js';
+import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
 import {
     decodeCursor,
@@ -48,10 +50,19 @@ const MAX_PAGE_SIZE = 200;
 const REPLICA_LAG_MS = 60_000;
 const MAX_VERSION_ID_LENGTH = 1024;
 
+/** How far apart writes to one file may record what they stored. */
+const SAME_MOMENT_MS = 60_000;
+/** Files whose earlier version is looked up at a time. */
+const LOOKUP_CONCURRENCY = 8;
+
 /** A file just written, and what the bucket called the version it stored. */
 export interface WrittenVersion {
     entry: FSEntry;
     versionId?: string;
+    /** Whether it went over what the file held before. */
+    replaces: boolean;
+    /** Unless it is what `entry` says. */
+    size?: number;
 }
 
 export interface FileVersion {
@@ -91,52 +102,188 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * Records the acting user as the author of versions just written to a
-     * library, or to a file of someone else's, where the owner has versions on.
-     * The owner of a file outside a library is not recorded, so their own
-     * writes cost nothing. Never throws: the write is done, and without a row
-     * the author reads as unknown.
+     * Records versions just written, where the owner has versions on. One that
+     * replaced another always is: what it replaced counts towards the owner's
+     * storage from then on. A new file is recorded for its author's sake alone,
+     * so not when its owner wrote it outside a library. Never throws: the write
+     * is done.
      */
     async noteWritten(
         written: WrittenVersion[],
         userId = actingUserId(),
     ): Promise<void> {
-        if (userId === undefined) return;
-        const authors = written.flatMap(({ entry, versionId }) =>
-            isKeptVersion(versionId) &&
-            fileLibraryFor(this.config, entry.userId).versions
-                ? [
-                      {
-                          entryId: entry.id,
-                          entryUuid: entry.uuid,
-                          ownerId: entry.userId,
-                          versionId,
-                          userId,
-                      },
-                  ]
-                : [],
-        );
-        if (authors.length === 0) return;
-        try {
-            const recorded = new Set<number>();
-            await Promise.all(
-                [...new Set(authors.map(({ ownerId }) => ownerId))].map(
-                    async (ownerId) => {
-                        if (
-                            ownerId !== userId ||
-                            (await this.services.fileSearch.hasLibrary(ownerId))
-                        ) {
-                            recorded.add(ownerId);
-                        }
-                    },
-                ),
-            );
-            await this.stores.fileVersion.recordAuthors(
-                authors.filter(({ ownerId }) => recorded.has(ownerId)),
-            );
-        } catch (err) {
-            console.warn('[fs] failed to record who wrote a version', err);
+        const created: StoredVersion[] = [];
+        const replacing = new Map<number, StoredVersion>();
+        const outdone: StoredVersion[] = [];
+        for (const { entry, versionId, replaces, size } of written) {
+            if (
+                !isKeptVersion(versionId) ||
+                !fileLibraryFor(this.config, entry.userId).versions
+            ) {
+                continue;
+            }
+            const version = {
+                entryId: entry.id,
+                entryUuid: entry.uuid,
+                versionId,
+                ownerId: entry.userId,
+                size: size ?? entry.size ?? 0,
+                userId: userId ?? null,
+            };
+            if (!replaces) {
+                if (userId !== undefined) created.push(version);
+                continue;
+            }
+            const before = replacing.get(entry.id);
+            if (before) outdone.push(before);
+            replacing.set(entry.id, version);
         }
+        try {
+            const store = this.stores.fileVersion;
+            await Promise.all([
+                this.#recordCreated(created),
+                store.record(outdone, { isCurrent: false }),
+                this.#recordReplacing([...replacing.values()], written),
+            ]);
+        } catch (err) {
+            console.warn('[fs] failed to record a version', err);
+        }
+    }
+
+    async #recordCreated(versions: StoredVersion[]): Promise<void> {
+        const recorded = new Set<number>();
+        await Promise.all(
+            [...new Set(versions.map(({ ownerId }) => ownerId))].map(
+                async (ownerId) => {
+                    if (
+                        versions[0]!.userId !== ownerId ||
+                        (await this.services.fileSearch.hasLibrary(ownerId))
+                    ) {
+                        recorded.add(ownerId);
+                    }
+                },
+            ),
+        );
+        await this.stores.fileVersion.record(
+            versions.filter(({ ownerId }) => recorded.has(ownerId)),
+            { isCurrent: true },
+        );
+    }
+
+    /**
+     * The first time something replaces what a file held, what that was is
+     * looked up in the object store. Anything older is left out: it was written
+     * before versions were on for the owner.
+     */
+    async #recordReplacing(
+        versions: StoredVersion[],
+        written: WrittenVersion[],
+    ): Promise<void> {
+        const { fileVersion: store, s3Object: s3 } = this.stores;
+        const unknown = await store.replace(versions);
+        const earlier: StoredVersion[] = [];
+        await runWithConcurrencyLimit(
+            unknown,
+            LOOKUP_CONCURRENCY,
+            async (version) => {
+                const { entry } = written.find(
+                    (item) => item.entry.id === version.entryId,
+                )!;
+                const { versions: stored } = await s3.listObjectVersions(
+                    {
+                        bucket: s3.resolveBucket(entry.bucket),
+                        objectKey: entry.uuid,
+                    },
+                    s3.resolveRegion(entry.bucketRegion),
+                );
+                const at = stored.findIndex(
+                    ({ versionId }) => versionId === version.versionId,
+                );
+                if (at === -1) return;
+                for (const replaced of stored.slice(at + 1)) {
+                    earlier.push({
+                        ...version,
+                        versionId: replaced.versionId,
+                        size: replaced.size,
+                        userId: null,
+                    });
+                    // One this recent may be of a write at the same moment,
+                    // which won't look further itself.
+                    if (Date.now() - modifiedMs(replaced) > SAME_MOMENT_MS) {
+                        break;
+                    }
+                }
+            },
+        );
+        await store.record(earlier, { isCurrent: false });
+    }
+
+    /**
+     * Sets right what writes to one file at the same moment, or a failed
+     * record, left behind: `live` is what its key holds once they settled.
+     */
+    async settleCurrent(
+        entry: FSEntry,
+        live: { versionId?: string; size: number },
+    ): Promise<void> {
+        const { versionId, size } = live;
+        if (
+            !isKeptVersion(versionId) ||
+            !fileLibraryFor(this.config, entry.userId).versions
+        ) {
+            return;
+        }
+        const store = this.stores.fileVersion;
+        const version = { entryId: entry.id, versionId, size };
+        if (await store.isCurrent(version)) return;
+        const row: StoredVersion = {
+            ...version,
+            entryUuid: entry.uuid,
+            ownerId: entry.userId,
+            userId: null,
+        };
+        await this.#recordReplacing(
+            [row],
+            [{ entry, versionId, replaces: true }],
+        );
+        await store.makeCurrent(version);
+    }
+
+    /**
+     * Those of `entries` whose bucket keeps what a write over them replaces,
+     * for an owner with versions on: it goes on taking up their storage.
+     */
+    async keepingReplaced(entries: FSEntry[]): Promise<Set<string>> {
+        const s3 = this.stores.s3Object;
+        const byLocation = new Map<string, FSEntry[]>();
+        for (const entry of entries) {
+            if (!fileLibraryFor(this.config, entry.userId).versions) continue;
+            const key = JSON.stringify([
+                s3.resolveBucket(entry.bucket),
+                s3.resolveRegion(entry.bucketRegion),
+            ]);
+            byLocation.set(key, [...(byLocation.get(key) ?? []), entry]);
+        }
+        const keeping = new Set<string>();
+        await Promise.all(
+            [...byLocation].map(async ([key, stored]) => {
+                const [bucket, region] = JSON.parse(key) as [string, string];
+                try {
+                    if (
+                        (await s3.bucketVersioning(bucket, region)) !==
+                        'enabled'
+                    ) {
+                        return;
+                    }
+                } catch (err) {
+                    // The write itself says what is wrong with the store.
+                    console.warn('[fs] bucket versioning not read', err);
+                    return;
+                }
+                for (const { uuid } of stored) keeping.add(uuid);
+            }),
+        );
+        return keeping;
     }
 
     /** One page of the file's versions, newest first. */

@@ -89,6 +89,7 @@ export const createVersionsTab = ({ panel, file, person, $container, onRestored 
 
     const status = el('p', { class: 'library-saved', role: 'status' });
     const problem = el('p', { class: 'library-dialog-status', role: 'alert' });
+    const storage = el('p', { class: 'library-from-file', text: t('library_versions_storage') });
     const list = el('ul', { class: 'library-versions' });
     const more = el('button', { type: 'button', class: 'library-link-btn', text: t('library_older_versions'), hidden: true, on: { click: () => loadMore() } });
 
@@ -211,10 +212,11 @@ export const createVersionsTab = ({ panel, file, person, $container, onRestored 
         list.replaceChildren(...items);
         panel.replaceChildren(...[
             items.length === 0 ? el('div', { class: 'item-props-empty', text: t('library_no_versions') }) : list,
+            items.length > 1 || cursor ? storage : null,
             more,
             status,
             problem,
-        ]);
+        ].filter(Boolean));
         paintAvatars(panel);
     };
     const loadMore = () => act(more, t('loading'), async () => {

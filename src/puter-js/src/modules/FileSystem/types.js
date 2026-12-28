@@ -12,6 +12,8 @@
  * @typedef {Object} SpaceInfo
  * @property {number} capacity Total storage capacity available to the user, in bytes.
  * @property {number} used Amount of storage space used by the user, in bytes.
+ * @property {number} [versions] How much of `used` is earlier versions of files, in bytes. Only
+ * included where versions are kept.
  */
 
 /**

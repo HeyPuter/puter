@@ -189,7 +189,7 @@ describe('/fs/versions', () => {
                     modified: expect.any(Number),
                     size: 3,
                     isCurrent: true,
-                    user: null,
+                    user: { username: owner.username },
                     archived: false,
                 },
                 expect.objectContaining({ id: old, isCurrent: false }),
@@ -328,7 +328,7 @@ describe('/fs/versions', () => {
                 user: { username: recipient.username },
             },
             { size: 6, user: { username: recipient.username } },
-            { size: 3, user: null },
+            { size: 3, user: { username: owner.username } },
             { size: 3, user: null },
         ]);
     }, 60_000);

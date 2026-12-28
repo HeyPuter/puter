@@ -670,7 +670,10 @@ export interface IGuiParams {
 export interface IFileLibraryConfig {
     /** Metadata on files, and filtered search over it. */
     metadata?: boolean;
-    /** Listing, reading and restoring earlier versions of a file. */
+    /**
+     * Listing, reading and restoring earlier versions of a file. They count
+     * towards the storage of its owner.
+     */
     versions?: boolean;
     /** Links that open a file without an account. */
     publicLinks?: boolean;
@@ -678,7 +681,7 @@ export interface IFileLibraryConfig {
      * Ids of the accounts the parts above are on for; unset means every
      * account, and an empty list none. For someone else's file its owner has to
      * be listed too. Taking an account off stops its links and its index, and
-     * deletes nothing.
+     * deletes nothing; its earlier versions no longer count.
      */
     userIds?: number[];
 }

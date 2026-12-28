@@ -1693,6 +1693,41 @@ export class FSService extends PuterService {
         return entry.size ?? 0;
     }
 
+    /**
+     * As above, with the earlier versions that go wherever the entry does, as
+     * `accountId` is or would be charged for them.
+     */
+    async #entryStorageSizeWithVersions(
+        entry: FSEntry,
+        accountId: number,
+    ): Promise<number> {
+        const [size, earlier] = await Promise.all([
+            this.#entryStorageSize(entry),
+            fileLibraryFor(this.config, accountId).versions
+                ? this.stores.fsEntry.getSubtreeEarlierBytes(
+                      entry.userId,
+                      entry.path,
+                  )
+                : 0,
+        ]);
+        return size + earlier;
+    }
+
+    /**
+     * The bytes writing over each of `entries` takes off its owner's usage:
+     * none where what it holds is kept as an earlier version.
+     */
+    async #freedByOverwrites(
+        entries: Array<FSEntry | null | undefined>,
+    ): Promise<number[]> {
+        const keeping = await this.services.fileVersion.keepingReplaced(
+            entries.filter((entry) => !!entry),
+        );
+        return entries.map((entry) =>
+            !entry || keeping.has(entry.uuid) ? 0 : (entry.size ?? 0),
+        );
+    }
+
     #toErrorMessage(error: unknown): string {
         if (error instanceof Error) {
             return error.message;
@@ -2475,7 +2510,10 @@ export class FSService extends PuterService {
             number,
             Array<{ incomingSize: number; existingSize: number }>
         >();
-        for (const item of preparedBatch.items) {
+        const freed = await this.#freedByOverwrites(
+            preparedBatch.items.map((item) => item.existingEntry),
+        );
+        for (const [i, item] of preparedBatch.items.entries()) {
             const uploadedItem = uploadedItemMap.get(item.index);
             const owner =
                 owners.get(item.normalizedInput.path) ?? preparedBatch.userId;
@@ -2484,7 +2522,7 @@ export class FSService extends PuterService {
                 incomingSize: uploadedItem
                     ? uploadedItem.uploadedSize
                     : item.normalizedInput.size,
-                existingSize: item.existingEntry?.size ?? 0,
+                existingSize: freed[i]!,
             });
             sizeChangesByOwner.set(owner, sizeChanges);
         }
@@ -2722,7 +2760,7 @@ export class FSService extends PuterService {
         normalizedInput = resolvedTarget.normalizedInput;
         const existingEntry = resolvedTarget.existingEntry;
 
-        const existingSize = existingEntry?.size ?? 0;
+        const [existingSize] = await this.#freedByOverwrites([existingEntry]);
         const parentPath = pathPosix.dirname(normalizedInput.path);
         const sessionId = uuidv4();
         const expiresInSeconds =
@@ -2738,7 +2776,7 @@ export class FSService extends PuterService {
                     sessionId,
                     path: normalizedInput.path,
                     incomingSize: normalizedInput.size,
-                    existingSize,
+                    existingSize: existingSize!,
                     expiresInSeconds,
                 },
             ],
@@ -2953,12 +2991,15 @@ export class FSService extends PuterService {
         });
 
         const sessionIds = resolvedFileItems.map(() => uuidv4());
+        const freed = await this.#freedByOverwrites(
+            resolvedFileItems.map((item) => item.existingEntry),
+        );
         const claims: UploadReservationClaim[] = resolvedFileItems.map(
             (item, index) => ({
                 sessionId: sessionIds[index] as string,
                 path: item.normalizedInput.path,
                 incomingSize: item.normalizedInput.size,
-                existingSize: item.existingEntry?.size ?? 0,
+                existingSize: freed[index]!,
                 expiresInSeconds:
                     item.request.expiresInSeconds ??
                     DEFAULT_SIGNED_UPLOAD_EXPIRY_SECONDS,
@@ -3625,7 +3666,8 @@ export class FSService extends PuterService {
     /**
      * Two writes to one file can copy in one order and write its row in the
      * other. Each checks once they have settled, so the row ends up with the
-     * size of the bytes it serves.
+     * size of the bytes it serves, and only what they replaced counts as
+     * earlier versions.
      */
     async #checkSize(
         key: string,
@@ -3641,12 +3683,16 @@ export class FSService extends PuterService {
                 !row ||
                 stored === 'missing' ||
                 stored.size === null ||
-                row.size === stored.size ||
                 s3.resolveBucket(row.bucket) !== at.bucket ||
                 s3.resolveRegion(row.bucketRegion) !== at.region
             ) {
                 return;
             }
+            await this.services.fileVersion.settleCurrent(row, {
+                versionId: stored.versionId,
+                size: stored.size,
+            });
+            if (row.size === stored.size) return;
             await this.stores.fsEntry.setSizeIfUnchanged(
                 key,
                 row.size,
@@ -3682,6 +3728,7 @@ export class FSService extends PuterService {
             entries.map((entry, i) => ({
                 entry,
                 versionId: uploads[i]?.versionId,
+                replaces: Boolean(uploads[i]?.liveKey),
             })),
         );
         return entries;
@@ -3875,7 +3922,7 @@ export class FSService extends PuterService {
                         liveKey,
                         { size },
                     );
-                    kept.push({ entry, versionId });
+                    kept.push({ entry, versionId, replaces: true, size });
                 } catch (error) {
                     if (
                         !(error instanceof HttpError) ||
@@ -3904,7 +3951,11 @@ export class FSService extends PuterService {
         versionId: string | undefined,
     ): WrittenVersion {
         const key = session.overwriteTargetUid ?? session.objectKey;
-        return { entry, versionId: entry.uuid === key ? versionId : undefined };
+        return {
+            entry,
+            versionId: entry.uuid === key ? versionId : undefined,
+            replaces: Boolean(session.overwriteTargetUid),
+        };
     }
 
     async completeUrlWrite(
@@ -4478,7 +4529,7 @@ export class FSService extends PuterService {
             writeRequest.thumbnailData ?? normalizedInput.thumbnail ?? null;
         normalizedInput.thumbnail = null;
 
-        const existingSize = existingEntry?.size ?? 0;
+        const [existingSize] = await this.#freedByOverwrites([existingEntry]);
         const ownerAllowanceMax = this.#allowanceOverrideFor(
             storageOwner,
             userId,
@@ -4599,7 +4650,6 @@ export class FSService extends PuterService {
         },
         storageAllowanceMax?: number,
     ): Promise<FSEntry> {
-        // From the primary: what it replaces counts against the room it needs.
         const entry = await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid);
         if (!entry || !entryNamesMatch(entry.path, path)) {
             throw writeTargetChanged();
@@ -4619,7 +4669,8 @@ export class FSService extends PuterService {
                     sessionId: stagingKey,
                     path: entry.path,
                     incomingSize: version.size,
-                    existingSize: entry.size ?? 0,
+                    // What it replaces is kept.
+                    existingSize: 0,
                     expiresInSeconds: RESTORE_RESERVATION_SECONDS,
                 },
             ],
@@ -4672,15 +4723,6 @@ export class FSService extends PuterService {
             if (!current || !entryNamesMatch(current.path, path)) {
                 throw writeTargetChanged();
             }
-            reserved.push(
-                ...(await this.#reserveShrunk(
-                    userId,
-                    entry,
-                    current,
-                    version.size,
-                    storageAllowanceMax,
-                )),
-            );
             const versionId = await this.#copyObjectOntoKey(
                 stagingKey,
                 uuid,
@@ -4710,35 +4752,6 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Room for what `before`, whose size a reservation went by, has shrunk by
-     * since, as far as `incomingSize` more bytes need it.
-     */
-    async #reserveShrunk(
-        userId: number,
-        before: FSEntry,
-        current: FSEntry,
-        incomingSize: number,
-        storageAllowanceMax?: number,
-    ): Promise<HeldUploadReservation[]> {
-        const counted = Math.min(incomingSize, before.size ?? 0);
-        const existingSize = current.size ?? 0;
-        if (existingSize >= counted) return [];
-        return this.#reserveUploadStorage(
-            userId,
-            [
-                {
-                    sessionId: uuidv4(),
-                    path: current.path,
-                    incomingSize: counted,
-                    existingSize,
-                    expiresInSeconds: RESTORE_RESERVATION_SECONDS,
-                },
-            ],
-            storageAllowanceMax,
-        );
-    }
-
-    /**
      * The rest of a restore, its bytes being live. Should the row not be
      * writable now, it is made to describe them a little later. `cleared` says
      * whether the staged copy is gone.
@@ -4750,7 +4763,7 @@ export class FSService extends PuterService {
         cleared: Promise<boolean>,
     ): Promise<FSEntry> {
         const noted = this.services.fileVersion.noteWritten([
-            { entry, versionId },
+            { entry, versionId, replaces: true, size: restored.size },
         ]);
         let described: DescribedRestore | null;
         try {
@@ -4903,7 +4916,7 @@ export class FSService extends PuterService {
             if (described?.changed) {
                 const { row, versionId } = described;
                 await this.services.fileVersion.noteWritten(
-                    [{ entry: row, versionId }],
+                    [{ entry: row, versionId, replaces: true }],
                     restored.authorId,
                 );
                 this.#emitFsEvent('fs.write.file', row);
@@ -5055,7 +5068,7 @@ export class FSService extends PuterService {
 
     async getUsersStorageAllowance(
         userId: string | number,
-    ): Promise<{ curr: number; max: number }> {
+    ): Promise<{ curr: number; max: number; versions?: number }> {
         const numericUserId =
             typeof userId === 'string' ? Number(userId) : userId;
         if (Number.isNaN(numericUserId)) {
@@ -6972,9 +6985,9 @@ export class FSService extends PuterService {
         const newOwnerId = destinationParent.userId;
         if (newOwnerId !== source.userId) {
             const [incomingSize, freedSize] = await Promise.all([
-                this.#entryStorageSize(source),
+                this.#entryStorageSizeWithVersions(source, newOwnerId),
                 replaced?.userId === newOwnerId
-                    ? this.#entryStorageSize(replaced)
+                    ? this.#entryStorageSizeWithVersions(replaced, newOwnerId)
                     : 0,
             ]);
             await this.#assertStorageAllowance(
@@ -7064,6 +7077,12 @@ export class FSService extends PuterService {
                 newOwnerId,
                 finalPath,
             );
+            if (this.services.fileVersion.enabled) {
+                await this.stores.fileVersion.reassignOwnerUnder(
+                    newOwnerId,
+                    finalPath,
+                );
+            }
         }
 
         try {
@@ -7295,7 +7314,10 @@ export class FSService extends PuterService {
             allowance.ownerId,
             await this.#entryStorageSize(source),
             collision && replacesCollision
-                ? await this.#entryStorageSize(collision)
+                ? await this.#entryStorageSizeWithVersions(
+                      collision,
+                      allowance.ownerId,
+                  )
                 : 0,
             allowance.max,
         );
@@ -7536,6 +7558,7 @@ export class FSService extends PuterService {
             created.map((entry) => ({
                 entry,
                 versionId: copies.get(entry.uuid)?.versionId,
+                replaces: false,
             })),
         );
         const createdByUuid = new Map(

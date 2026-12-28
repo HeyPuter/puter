@@ -79,6 +79,14 @@ describe('versions of a file', () => {
         expect([...row('1').querySelectorAll('button')].every(node => node.disabled)).toBe(true);
     });
 
+    it('says that earlier ones take up storage, once there are any', async () => {
+        await open();
+        expect(panel.textContent).toContain('library_versions_storage');
+        fs.listVersions.mockResolvedValueOnce({ items: [version('1', { isCurrent: true })] });
+        await open();
+        expect(panel.textContent).not.toContain('library_versions_storage');
+    });
+
     it('pages with the cursor', async () => {
         fs.listVersions.mockResolvedValueOnce({ items: [version('3')], cursor: 'c1' });
         await open();

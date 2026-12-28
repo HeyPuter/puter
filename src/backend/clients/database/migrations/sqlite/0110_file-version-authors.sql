@@ -15,8 +15,10 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Who wrote each stored version of a file. The versions themselves live in
--- object storage; `version_id` is the id it gave one, compared byte for byte.
+-- Who wrote each stored version of a file, and what the earlier ones take up.
+-- The versions themselves live in object storage; `version_id` is the id it
+-- gave one, compared byte for byte. The `size` of one that isn't the file's
+-- current one counts towards the storage of `owner_id`, who the file belongs to.
 -- One row per version, so recording it again changes nothing. A row goes with
 -- its file, but outlives its author, who then reads as unknown.
 -- Mirrored by mysql_mig_64 and postgres_mig_53.
@@ -33,6 +35,9 @@ CREATE TABLE `fsentry_versions_new` (
     `user_id` INTEGER DEFAULT NULL,
     `message` mediumtext,
     `ts_epoch` INTEGER DEFAULT NULL,
+    `owner_id` INTEGER DEFAULT NULL,
+    `size` INTEGER NOT NULL DEFAULT 0,
+    `is_current` tinyint(1) NOT NULL DEFAULT 1,
     FOREIGN KEY (`fsentry_id`) REFERENCES `fsentries` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 );
@@ -51,5 +56,7 @@ CREATE INDEX IF NOT EXISTS `idx_fsentry_versions_fsentry_uuid`
     ON `fsentry_versions` (`fsentry_uuid`);
 CREATE INDEX IF NOT EXISTS `idx_fsentry_versions_user_id`
     ON `fsentry_versions` (`user_id`);
+CREATE INDEX IF NOT EXISTS `idx_fsentry_versions_owner`
+    ON `fsentry_versions` (`owner_id`, `is_current`, `fsentry_id`, `size`);
 
 PRAGMA foreign_keys = ON;

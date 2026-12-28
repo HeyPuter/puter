@@ -15,16 +15,24 @@
 -- You should have received a copy of the GNU Affero General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
--- Who wrote each stored version of a file. See
--- sqlite/0110_file-version-authors.sql for the rationale. The user constraint
--- is found by column, not by name. Idempotent: a replay sees each change
--- already in place.
+-- Who wrote each stored version of a file, and what the earlier ones take up.
+-- See sqlite/0110_file-version-authors.sql for the rationale. The user
+-- constraint is found by column, not by name. Idempotent: a replay sees each
+-- change already in place.
 
 ALTER TABLE fsentry_versions
     ALTER COLUMN version_id TYPE VARCHAR(255) COLLATE "C";
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_fsentry_versions_entry_version
     ON fsentry_versions (fsentry_id, version_id);
+
+ALTER TABLE fsentry_versions
+    ADD COLUMN IF NOT EXISTS owner_id integer,
+    ADD COLUMN IF NOT EXISTS size bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS is_current boolean NOT NULL DEFAULT TRUE;
+
+CREATE INDEX IF NOT EXISTS idx_fsentry_versions_owner
+    ON fsentry_versions (owner_id, is_current, fsentry_id, size);
 
 DO $$
 DECLARE

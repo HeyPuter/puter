@@ -42,6 +42,7 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
+import { fileLibraryFor } from '../../util/fileLibrary.js';
 import { fitsCharset } from '../../util/narrowCharset.js';
 import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
 import { escapeLike } from '../../util/sqlLike.js';
@@ -222,8 +223,8 @@ export const ENTRY_BROADCAST_CAP = 10_000;
 const PATH_COLUMN_MAX = 4096;
 const PURGE_ROOT_NAME_PATTERN = `${escapeLike(PURGE_ROOT_PREFIX)}%`;
 /** Entries waiting in a purge root are deleted to their owner and not counted. */
-const NOT_PURGED_SQL = "(path IS NULL OR path NOT LIKE ? ESCAPE '!')";
-const NOT_PURGED_PARAM = `/${PURGE_ROOT_NAME_PATTERN}`;
+export const NOT_PURGED_SQL = "(path IS NULL OR path NOT LIKE ? ESCAPE '!')";
+export const NOT_PURGED_PARAM = `/${PURGE_ROOT_NAME_PATTERN}`;
 /** A top-level directory holding entries on their way to being removed. */
 export const isPurgeRoot = (
     entry: Pick<FSEntry, 'isDir' | 'parentUid' | 'name'>,
@@ -3761,6 +3762,26 @@ export class FSEntryStore extends PuterStore {
         return Number(rows[0]?.total ?? 0);
     }
 
+    // What the earlier versions of the files at and under a path take up.
+    async getSubtreeEarlierBytes(
+        userId: number,
+        pathPrefix: string,
+    ): Promise<number> {
+        const prefix = this.#normalizePath(pathPrefix);
+        const [patterns] = await this.#subtreePatterns(
+            prefix,
+            `${escapeLike(prefix)}/%`,
+        );
+        const rows = (await this.clients.db.read(
+            `SELECT COALESCE(SUM(v.size), 0) AS total FROM fsentries
+             JOIN fsentry_versions v ON v.fsentry_id = fsentries.id
+             WHERE fsentries.user_id = ? AND v.is_current = ${this.clients.db.booleanLiteral(false)}
+               AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
+            [userId, prefix, ...patterns],
+        )) as unknown as { total: number | string }[];
+        return Number(rows[0]?.total ?? 0);
+    }
+
     // Simple case-insensitive substring search on name, scoped to one user.
     // When `pathScope` is set, results are further restricted to that path
     // and its descendants — used to keep app-under-user actors from peeking
@@ -4678,11 +4699,32 @@ export class FSEntryStore extends PuterStore {
 
     /** Bytes held, with no allowance or quota-bonus reckoning attached. */
     async getHeldBytes(userId: number): Promise<number> {
-        const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
-            [userId, NOT_PURGED_PARAM],
-        )) as { totalUsage: number }[];
-        return Number(rows[0]?.totalUsage ?? 0);
+        const [rows, earlier] = await Promise.all([
+            this.clients.db.read(
+                `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
+                [userId, NOT_PURGED_PARAM],
+            ) as Promise<{ totalUsage: number }[]>,
+            this.#earlierVersionBytes([userId]),
+        ]);
+        return Number(rows[0]?.totalUsage ?? 0) + (earlier.get(userId) ?? 0);
+    }
+
+    /**
+     * What earlier versions of the accounts' files take up. Only accounts with
+     * versions on are in the result, the others aren't charged for any.
+     */
+    async #earlierVersionBytes(
+        userIds: number[],
+        { primary = false }: { primary?: boolean } = {},
+    ): Promise<Map<number, number>> {
+        const charged = userIds.filter(
+            (id) => fileLibraryFor(this.config, id).versions,
+        );
+        if (charged.length === 0) return new Map();
+        const bytes = await this.stores.fileVersion.getEarlierBytes(charged, {
+            primary,
+        });
+        return new Map(charged.map((id) => [id, bytes.get(id) ?? 0]));
     }
 
     /**
@@ -4732,6 +4774,9 @@ export class FSEntryStore extends PuterStore {
                 out.set(Number(row.user_id), Number(row.totalUsage ?? 0));
             }
         }
+        for (const [id, bytes] of await this.#earlierVersionBytes(unique)) {
+            out.set(id, (out.get(id) ?? 0) + bytes);
+        }
         return out;
     }
 
@@ -4739,11 +4784,13 @@ export class FSEntryStore extends PuterStore {
      * `consistentRead` reads both queries from the primary instead of a replica
      * — used for the exact re-check when a replica-backed read would reject a
      * write, so `curr` and `max` come from the same, uncontestable snapshot.
+     * `versions` is the part of `curr` earlier versions of files take up, for
+     * an account with versions on.
      */
     async getUserStorageAllowance(
         userId: number,
         opts: { consistentRead?: boolean } = {},
-    ): Promise<{ curr: number; max: number }> {
+    ): Promise<{ curr: number; max: number; versions?: number }> {
         const read = opts.consistentRead
             ? this.clients.db.pread.bind(this.clients.db)
             : this.clients.db.read.bind(this.clients.db);
@@ -4755,13 +4802,15 @@ export class FSEntryStore extends PuterStore {
             force: opts.consistentRead,
         });
         const bonusPromise = this.#storageQuotaBonus(userId, userPromise);
-        const [usageRows, user] = await Promise.all([
+        const [usageRows, user, earlier] = await Promise.all([
             usageRowsPromise,
             userPromise,
+            this.#earlierVersionBytes([userId], {
+                primary: opts.consistentRead,
+            }),
         ]);
-        const usageRow = usageRows[0];
-
-        const curr = Number(usageRow?.totalUsage ?? 0);
+        const versions = earlier.get(userId);
+        const curr = Number(usageRows[0]?.totalUsage ?? 0) + (versions ?? 0);
         let max = Number(
             user?.free_storage ?? this.config.storage_capacity ?? 0,
         );
@@ -4787,7 +4836,7 @@ export class FSEntryStore extends PuterStore {
             }
         }
 
-        return { curr, max };
+        return { curr, max, ...(versions !== undefined ? { versions } : {}) };
     }
 
     /**

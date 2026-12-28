@@ -4,7 +4,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 ## December 27, 2026
 
-- Added file metadata with [`puter.fs.setMetadata()`](/FS/setMetadata/), [`puter.fs.getMetadata()`](/FS/getMetadata/) and [`puter.fs.scanMetadata()`](/FS/scanMetadata/), search by name and metadata with [`puter.fs.search()`](/FS/search/) and [`puter.fs.searchCounts()`](/FS/searchCounts/), and file versions with [`puter.fs.listVersions()`](/FS/listVersions/) and [`puter.fs.restoreVersion()`](/FS/restoreVersion/). [`puter.fs.readdir()`](/FS/readdir/) and [`puter.fs.stat()`](/FS/stat/) take `customMetadata`, [`puter.fs.read()`](/FS/read/) takes `version`, and [`puter.fs.share()`](/FS/share/) can make read-only links that work without an account.
+- Added file metadata with [`puter.fs.setMetadata()`](/FS/setMetadata/), [`puter.fs.getMetadata()`](/FS/getMetadata/) and [`puter.fs.scanMetadata()`](/FS/scanMetadata/), search by name and metadata with [`puter.fs.search()`](/FS/search/) and [`puter.fs.searchCounts()`](/FS/searchCounts/), and file versions with [`puter.fs.listVersions()`](/FS/listVersions/) and [`puter.fs.restoreVersion()`](/FS/restoreVersion/). Earlier versions count towards the owner's storage, and [`puter.fs.space()`](/FS/space/) gives their part as `versions`. [`puter.fs.readdir()`](/FS/readdir/) and [`puter.fs.stat()`](/FS/stat/) take `customMetadata`, [`puter.fs.read()`](/FS/read/) takes `version`, and [`puter.fs.share()`](/FS/share/) can make read-only links that work without an account.
 
 ## December 24, 2026
 
