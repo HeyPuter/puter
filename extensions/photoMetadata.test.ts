@@ -381,6 +381,27 @@ describe('copies', () => {
         expect(storedFor(copy.uuid)).toHaveLength(1);
     });
 
+    it('are read when what their source has stored is of other bytes', async () => {
+        const source = await write(
+            '/photo_owner/Pictures/replaced.jpg',
+            fixture('all-blocks.jpg'),
+        );
+        await settle();
+        await server.stores.fileMetadata.writeRows([
+            {
+                entryId: source.id,
+                entryUuid: source.uuid,
+                revision: null,
+                custom: {},
+                embedded: null,
+                contentKey: 'before',
+            },
+        ]);
+        const copy = await copyTo(source, 'replaced-copy.jpg');
+        await settle();
+        expect(storedFor(copy.uuid)).toHaveLength(1);
+    });
+
     it.each(['busy-copy.jpg', 'busy-copy.bin'])(
         'are read themselves while their source still is: %s',
         async (newName) => {

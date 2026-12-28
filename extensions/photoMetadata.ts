@@ -169,7 +169,7 @@ export class PhotoMetadataService extends PuterService {
 
     /**
      * A copy is given what its source has stored, and only needs reading if
-     * that was nothing, or was about to change.
+     * that was nothing, was about to change, or is of other bytes.
      */
     async #noteCopied(source: FSEntry, copy: FSEntry): Promise<void> {
         const sourceIsBusy =
@@ -198,9 +198,18 @@ export class PhotoMetadataService extends PuterService {
                 copies.map(({ copy }) => copy.id),
                 { primary: true },
             );
-            for (const { copy, sourceIsBusy } of copies) {
-                if (rows.get(copy.id)?.contentKey && !sourceIsBusy) continue;
-                await this.#enqueue(copy);
+            const unread = await runWithConcurrencyLimit(
+                copies,
+                SCAN_BATCH,
+                async ({ copy, sourceIsBusy }) =>
+                    sourceIsBusy ||
+                    this.services.fileMetadata.isUnread({
+                        ...copy,
+                        contentKey: rows.get(copy.id)?.contentKey ?? null,
+                    }),
+            );
+            for (const [index, { copy }] of copies.entries()) {
+                if (unread[index]) await this.#enqueue(copy);
             }
         } catch (err) {
             console.warn('[photo-metadata] copies left unread', err);
