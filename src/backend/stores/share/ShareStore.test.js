@@ -444,7 +444,14 @@ describe('ShareStore', () => {
                 );
             });
 
-            it('takes signed-in access away at once, whatever a replica still holds', async () => {
+            it('takes signed-in access away at once, whatever a replica still holds', async ({
+                skip,
+            }) => {
+                // A frozen replica is a copy of the SQLite file.
+                skip(
+                    process.env.PUTER_TEST_DB_ENGINE?.toLowerCase() ===
+                        'postgres',
+                );
                 const entry = await makeEntry(issuer);
                 const prior = await link(entry);
                 const replica = await lagReadReplica(server, /share/u, {
@@ -1932,9 +1939,7 @@ describe('ShareStore lookups by a value that is not a string', () => {
     it('match no row', async () => {
         const stores = lookupServer.stores;
         for (const value of [0, 1, true, ['x'], { uid: 'x' }]) {
-            for (const row of [
-                await stores.share.getByUid(value),
-            ])
+            for (const row of [await stores.share.getByUid(value)])
                 expect(row).toBeNull();
         }
     });
