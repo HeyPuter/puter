@@ -20,6 +20,7 @@
 import UIWindow from '../UI/UIWindow.js';
 import UIAlert from '../UI/UIAlert.js';
 import { readFileAsDataUrl } from './readFileAsDataUrl.js';
+import { forgetShortcutIcon, readShortcutIcon } from './shortcutIcon.js';
 
 // Icons are stored inline in the .weblink JSON as base64 data URLs. Because a
 // .weblink file can be shared or downloaded, its icon field is untrusted input
@@ -42,11 +43,6 @@ const WEBLINK_ICON_MAX_DIMENSION = 256;
 const WEBLINK_ICON_MAX_SVG_BYTES = 512 * 1024;
 
 const WEBLINK_VERSION = '2.1';
-
-// Cache the resolved icon per file so a folder full of weblinks doesn't fetch
-// every file's contents on each render/refresh. Keyed by path; entries are
-// refreshed when changeWeblinkIcon writes a new icon.
-const weblinkIconCache = new Map();
 
 export const defaultWeblinkIcon = () => window.icons['link.svg'];
 
@@ -294,37 +290,18 @@ export const changeWeblinkIcon = async (elItem) => {
     $views.find('.item-icon > img').attr('src', icon);
     $views.attr('data-icon', icon);
 
-    weblinkIconCache.set(path, icon);
+    forgetShortcutIcon(path);
 
     return icon;
 };
 
 export const getWeblinkIcon = async (fsentry) => {
-    const path = fsentry.path;
-
-    if ( !path ) {
-        // Avoid a doomed puter.fs.read({ path: undefined }) for listing entries
-        // that don't carry a path.
-        return defaultWeblinkIcon();
-    }
-
-    if ( weblinkIconCache.has(path) ) {
-        return weblinkIconCache.get(path);
-    }
-
-    try {
-        const data = await readWeblinkData(path);
+    const stored = await readShortcutIcon(fsentry, async (text) => {
+        const data = await parseWeblinkData(text);
         const icon = data.icon ?? data.metadata?.icon;
-
-        if ( isValidWeblinkIcon(icon) ) {
-            weblinkIconCache.set(path, icon);
-            return icon;
-        }
-    } catch (e) {
-        // Older weblinks may contain only a URL or malformed legacy JSON.
-    }
-
-    return defaultWeblinkIcon();
+        return isValidWeblinkIcon(icon) ? icon : null;
+    });
+    return stored ?? defaultWeblinkIcon();
 };
 
 // Shared "Change Icon" context-menu entry so UIItem and generate_file_context_menu

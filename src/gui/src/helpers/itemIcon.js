@@ -20,6 +20,7 @@
 import mime from '../lib/mime.js';
 import { isPageDocument } from '../services/uploadThumbnails/kinds.js';
 import content_type_to_icon from './contentTypeToIcon.js';
+import { readShortcutIcon, trustedAppIcon } from './shortcutIcon.js';
 import { getWeblinkIcon } from './weblink.js';
 
 /**
@@ -105,17 +106,8 @@ const item_icon = async (fsentry, { listRow = false } = {}) => {
     // .app files
     // --------------------------------------------------
     else if ( !fsentry.is_dir && fsentry.name && fsentry.name.toLowerCase().endsWith('.app') ) {
-        try {
-            const content = await puter.fs.read({ path: fsentry.path });
-            const text = typeof content === 'string' ? content : await content.text();
-            const data = JSON.parse(text);
-            if ( data.icon ) {
-                return { image: data.icon, type: 'icon' };
-            }
-        } catch (e) {
-            // ignore
-        }
-        return { image: window.icons['app.svg'], type: 'icon' };
+        const icon = await readShortcutIcon(fsentry, text => trustedAppIcon(JSON.parse(text).icon));
+        return { image: icon ?? window.icons['app.svg'], type: 'icon' };
     }
     // --------------------------------------------------
     // Directories
