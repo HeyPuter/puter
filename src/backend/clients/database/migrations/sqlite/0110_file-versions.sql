@@ -19,44 +19,33 @@
 -- The versions themselves live in object storage; `version_id` is the id it
 -- gave one, compared byte for byte. The `size` of one that isn't the file's
 -- current one counts towards the storage of `owner_id`, who the file belongs to.
--- One row per version, so recording it again changes nothing. A row goes with
+-- What an `is_overwrite` one replaced is recorded with it. One row per version,
+-- so recording it again changes nothing. A row goes with
 -- its file, but outlives its author, who then reads as unknown.
 -- Mirrored by mysql_mig_64 and postgres_mig_53.
 --
--- SQLite cannot add a constraint, so the table is rebuilt as 0043 does.
+-- `fsentry_versions` is older and stays as it is: nothing writes to it now, and
+-- the rows an installation may still have in it carry no sizes.
 
-PRAGMA foreign_keys = OFF;
-
-CREATE TABLE `fsentry_versions_new` (
+CREATE TABLE IF NOT EXISTS `file_versions` (
     `id` INTEGER PRIMARY KEY,
     `fsentry_id` INTEGER NOT NULL,
-    `fsentry_uuid` char(36) NOT NULL,
-    `version_id` varchar(255) NOT NULL,
+    `version_id` varchar(1024) NOT NULL,
     `user_id` INTEGER DEFAULT NULL,
-    `message` mediumtext,
-    `ts_epoch` INTEGER DEFAULT NULL,
-    `owner_id` INTEGER DEFAULT NULL,
-    `size` INTEGER NOT NULL DEFAULT 0,
-    `is_current` tinyint(1) NOT NULL DEFAULT 1,
+    `owner_id` INTEGER NOT NULL,
+    `size` INTEGER NOT NULL,
+    `is_current` tinyint(1) NOT NULL,
+    `is_overwrite` tinyint(1) NOT NULL,
+    `created_at` INTEGER NOT NULL,
     FOREIGN KEY (`fsentry_id`) REFERENCES `fsentries` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 );
 
-INSERT INTO `fsentry_versions_new`
-    (`id`, `fsentry_id`, `fsentry_uuid`, `version_id`, `user_id`, `message`, `ts_epoch`)
-SELECT `id`, `fsentry_id`, `fsentry_uuid`, `version_id`, `user_id`, `message`, `ts_epoch`
-FROM `fsentry_versions`;
-
-DROP TABLE `fsentry_versions`;
-ALTER TABLE `fsentry_versions_new` RENAME TO `fsentry_versions`;
-
-CREATE UNIQUE INDEX IF NOT EXISTS `idx_fsentry_versions_entry_version`
-    ON `fsentry_versions` (`fsentry_id`, `version_id`);
-CREATE INDEX IF NOT EXISTS `idx_fsentry_versions_fsentry_uuid`
-    ON `fsentry_versions` (`fsentry_uuid`);
-CREATE INDEX IF NOT EXISTS `idx_fsentry_versions_user_id`
-    ON `fsentry_versions` (`user_id`);
-CREATE INDEX IF NOT EXISTS `idx_fsentry_versions_owner`
-    ON `fsentry_versions` (`owner_id`, `is_current`, `fsentry_id`, `size`);
-
-PRAGMA foreign_keys = ON;
+CREATE UNIQUE INDEX IF NOT EXISTS `idx_file_versions_entry_version`
+    ON `file_versions` (`fsentry_id`, `version_id`);
+CREATE INDEX IF NOT EXISTS `idx_file_versions_current`
+    ON `file_versions` (`fsentry_id`, `is_current`);
+CREATE INDEX IF NOT EXISTS `idx_file_versions_owner`
+    ON `file_versions` (`owner_id`, `is_current`, `fsentry_id`, `size`);
+CREATE INDEX IF NOT EXISTS `idx_file_versions_user`
+    ON `file_versions` (`user_id`);

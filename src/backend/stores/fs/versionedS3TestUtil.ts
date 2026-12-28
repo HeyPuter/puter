@@ -332,7 +332,8 @@ export class VersionedS3 {
                       version.id === input.VersionIdMarker,
               ) + 1
             : 0;
-        const page = all.slice(start, start + this.maxKeys);
+        const most = Math.min(this.maxKeys, input.MaxKeys ?? Infinity);
+        const page = all.slice(start, start + most);
         const truncated = start + page.length < all.length;
         const last = page.at(-1);
         return {

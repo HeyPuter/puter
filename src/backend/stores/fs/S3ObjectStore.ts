@@ -737,7 +737,7 @@ export class S3ObjectStore extends PuterStore {
         input: ListObjectVersionsInput,
         region: string,
     ): Promise<{ versions: ObjectVersion[]; next?: string }> {
-        const { bucket, objectKey, after } = input;
+        const { bucket, objectKey, after, limit } = input;
         // Object stores price a listing like a write.
         recordStorageOps('write');
         const response = await this.#getClientForRegion(region).send(
@@ -745,6 +745,7 @@ export class S3ObjectStore extends PuterStore {
                 Bucket: bucket,
                 Prefix: objectKey,
                 OptionalObjectAttributes: ['RestoreStatus'],
+                ...(limit !== undefined ? { MaxKeys: limit } : {}),
                 ...(after !== undefined
                     ? { KeyMarker: objectKey, VersionIdMarker: after }
                     : {}),

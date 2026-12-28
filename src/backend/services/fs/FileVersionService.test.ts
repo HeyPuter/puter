@@ -178,7 +178,7 @@ const caught = async (fn: () => Promise<unknown>): Promise<HttpError> => {
 
 const authorRows = (entry: FSEntry) =>
     server.clients.db.pread(
-        'SELECT `version_id`, `user_id` FROM `fsentry_versions` WHERE `fsentry_id` = ?',
+        'SELECT `version_id`, `user_id` FROM `file_versions` WHERE `fsentry_id` = ?',
         [entry.id],
     );
 
@@ -1590,7 +1590,7 @@ describe('FileVersionService', () => {
                 `${owner.home}/Documents/lagging.txt`,
                 'x',
             );
-            const lag = await lagReadReplica(server, /fsentry_versions/);
+            const lag = await lagReadReplica(server, /file_versions/);
             try {
                 expect(await history(entry)).toEqual([
                     { content: 'x', by: other.username },
@@ -1648,9 +1648,9 @@ describe('FileVersionService', () => {
     });
 
     describe('cost of a write', () => {
-        const SQL = /fsentry_versions|fsentry_search_libraries/;
+        const SQL = /file_versions|fsentry_search_libraries/;
         /** What earlier versions add up to, read with the rest of the usage. */
-        const USAGE = /SUM\(.*fsentry_versions/;
+        const USAGE = /SUM\(.*file_versions/;
 
         // Calls of the measured write only, not of work an earlier one left.
         const measured = new AsyncLocalStorage<{
@@ -1820,7 +1820,7 @@ describe('FileVersionService', () => {
                 .map(([, { extra }]) => extra);
         const ONE_BATCH = [
             expect.stringMatching(
-                /UPDATE .*fsentry_versions.*INSERT .*fsentry_versions/,
+                /UPDATE .*file_versions.*INSERT .*file_versions/,
             ),
         ];
 
@@ -1867,7 +1867,7 @@ describe('FileVersionService', () => {
             expect(s3Of(shared)).toEqual(s3Calls());
             for (const extra of extraOf(shared, 'new')) {
                 expect(extra).toEqual([
-                    expect.stringMatching(/^"INSERT .*fsentry_versions/),
+                    expect.stringMatching(/^"INSERT .*file_versions/),
                 ]);
             }
             for (const extra of extraOf(shared, 'overwrite')) {
@@ -1975,11 +1975,8 @@ describe('FileVersionService', () => {
         it('leaves out what was replaced while versions were off', async () => {
             switches.versions = false;
             await write(owner, path, of(1));
-            const { uuid } = await write(owner, path, of(2));
+            await write(owner, path, of(2));
             expect(await usageOf(owner)).toEqual({ used: 2 });
-            for (const version of bucket.objects.get(uuid)!) {
-                version.modified = new Date(Date.now() - 3_600_000);
-            }
             switches.versions = true;
             await write(owner, path, of(4));
             expect(await usageOf(owner)).toEqual({ used: 6, versions: 2 });
@@ -2072,8 +2069,13 @@ describe('FileVersionService', () => {
             const folder = await as(owner, () =>
                 fs.mkdir(owner.id, { path: `${owner.home}/Documents/moved` }),
             );
-            await write(owner, `${folder.path}/a.txt`, of(400));
-            await write(owner, `${folder.path}/a.txt`, of(100));
+            // MySQL doesn't find a name like this by the folder's path alone.
+            const inner = `${folder.path}/\u{1F525} hot`;
+            await as(owner, () => fs.mkdir(owner.id, { path: inner }));
+            await write(owner, `${folder.path}/a.txt`, of(300));
+            await write(owner, `${folder.path}/a.txt`, of(50));
+            await write(owner, `${inner}/b.txt`, of(100));
+            await write(owner, `${inner}/b.txt`, of(50));
             const move = async (to: TestUser) => {
                 const parent = (await server.stores.fsEntry.getEntryByPath(
                     `${to.home}/Documents`,
@@ -2106,6 +2108,116 @@ describe('FileVersionService', () => {
                 used: 31,
                 versions: 31 - items[0]!.size,
             });
+        });
+
+        it('counts what was replaced once versions are on again', async () => {
+            await write(owner, path, of(1));
+            await write(owner, path, of(2));
+            switches.versions = false;
+            await write(owner, path, of(4));
+            switches.versions = true;
+            const settle = holdChecks();
+            await write(owner, path, of(8));
+            await settle();
+            expect(await usageOf(owner)).toEqual({ used: 15, versions: 7 });
+        });
+
+        it('counts all of a batch that is refused after its bytes landed', async () => {
+            const { fs } = server.services;
+            await write(owner, path, of(100));
+            const settle = holdChecks();
+            const uploads: Array<{ uploadId: string }> = [];
+            for (const size of [2, 4]) {
+                const session = await as(owner, () =>
+                    fs.startUrlWrite(owner.id, {
+                        fileMetadata: { path, size, overwrite: true },
+                    }),
+                );
+                await putPresigned(session.url!, of(size));
+                uploads.push({ uploadId: session.sessionId });
+            }
+            await expect(
+                as(owner, () => fs.batchCompleteUrlWrite(owner.id, uploads)),
+            ).rejects.toThrow();
+            await settle();
+            expect((await usageOf(owner)).used).toBe(106);
+        });
+
+        it('loses only what it could not look up, until that settles', async () => {
+            const { fs } = server.services;
+            const paths = ['a', 'b', 'c'].map(
+                (name) => `${owner.home}/Documents/${name}`,
+            );
+            for (const each of paths) await write(owner, each, of(10));
+            const settle = holdChecks();
+            const { s3Object } = server.stores;
+            vi.spyOn(s3Object, 'listObjectVersions').mockRejectedValueOnce(
+                new Error('slow down'),
+            );
+            await as(owner, () =>
+                fs.batchWrites(
+                    owner.id,
+                    paths.map((each) => ({
+                        fileMetadata: { path: each, size: 1, overwrite: true },
+                        fileContent: 'x',
+                    })),
+                ),
+            );
+            expect(await usageOf(owner)).toEqual({ used: 23, versions: 20 });
+            await settle();
+            expect(await usageOf(owner)).toEqual({ used: 33, versions: 30 });
+        });
+
+        it('is not undone by the check of an earlier write', async () => {
+            const { fileVersion } = server.services;
+            await write(owner, path, of(1));
+            const entry = await write(owner, path, of(500));
+            const before = await server.stores.s3Object.listObjectVersions(
+                { bucket: entry.bucket!, objectKey: entry.uuid },
+                entry.bucketRegion!,
+            );
+            await write(owner, path, of(2));
+            vi.spyOn(
+                server.stores.s3Object,
+                'listObjectVersions',
+            ).mockResolvedValueOnce(before);
+            await fileVersion.settle(entry, before.versions[0]!.versionId);
+            expect(await usageOf(owner)).toEqual({ used: 503, versions: 501 });
+        });
+
+        it('corrects a size or an owner recorded wrong', async () => {
+            await write(owner, path, of(10));
+            await write(owner, path, of(20));
+            const settle = holdChecks();
+            const entry = await write(owner, path, of(40));
+            const other = await makeUser();
+            await server.clients.db.write(
+                'UPDATE `file_versions` SET `size` = 1, `owner_id` = ? WHERE `fsentry_id` = ?',
+                [other.id, entry.id],
+            );
+            await settle();
+            expect(await usageOf(owner)).toEqual({ used: 70, versions: 30 });
+        });
+
+        it('asks nothing of a move between accounts it is off for', async () => {
+            const other = await makeUser();
+            const source = await write(owner, path, of(1));
+            Object.assign(switches, { userIds: [] });
+            const reassign = vi.spyOn(
+                server.stores.fsEntry,
+                'reassignEarlierBytes',
+            );
+            const destinationParent =
+                (await server.stores.fsEntry.getEntryByPath(
+                    `${other.home}/Documents`,
+                ))!;
+            await as(owner, () =>
+                server.services.fs.move(owner.id, {
+                    source,
+                    destinationParent,
+                }),
+            );
+            expect(reassign).not.toHaveBeenCalled();
         });
 
         it('makes up for versions that could not be recorded', async () => {

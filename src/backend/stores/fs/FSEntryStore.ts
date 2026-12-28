@@ -3774,12 +3774,33 @@ export class FSEntryStore extends PuterStore {
         );
         const rows = (await this.clients.db.read(
             `SELECT COALESCE(SUM(v.size), 0) AS total FROM fsentries
-             JOIN fsentry_versions v ON v.fsentry_id = fsentries.id
+             JOIN file_versions v ON v.fsentry_id = fsentries.id
              WHERE fsentries.user_id = ? AND v.is_current = ${this.clients.db.booleanLiteral(false)}
                AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
             [userId, prefix, ...patterns],
         )) as unknown as { total: number | string }[];
         return Number(rows[0]?.total ?? 0);
+    }
+
+    // After everything at and under a path became `ownerId`'s: so did what the
+    // earlier versions take up.
+    async reassignEarlierBytes(
+        ownerId: number,
+        pathPrefix: string,
+    ): Promise<void> {
+        const prefix = this.#normalizePath(pathPrefix);
+        const batches = await this.#subtreePatterns(
+            prefix,
+            `${escapeLike(prefix)}/%`,
+            { primary: true },
+        );
+        for (const patterns of batches) {
+            await this.clients.db.write(
+                `UPDATE file_versions SET owner_id = ? WHERE fsentry_id IN (
+                 SELECT id FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)}))`,
+                [ownerId, ownerId, prefix, ...patterns],
+            );
+        }
     }
 
     // Simple case-insensitive substring search on name, scoped to one user.

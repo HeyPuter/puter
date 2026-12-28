@@ -117,6 +117,8 @@ export interface ListObjectVersionsInput {
     objectKey: string;
     /** Resume after this version. */
     after?: string;
+    /** At most this many; the store's page size otherwise. */
+    limit?: number;
 }
 
 export interface SignedReadInput {

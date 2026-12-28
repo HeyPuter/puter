@@ -3657,7 +3657,7 @@ export class FSService extends PuterService {
             { partsAtOnce },
         );
         setTimeout(
-            () => this.#checkSize(toKey, at),
+            () => this.#checkSize(toKey, at, versionId),
             SIZE_CHECK_DELAY_MS,
         ).unref();
         return versionId;
@@ -3672,6 +3672,7 @@ export class FSService extends PuterService {
     async #checkSize(
         key: string,
         at: { bucket: string; region: string },
+        versionId: string | undefined,
     ): Promise<void> {
         try {
             const [row, stored] = await Promise.all([
@@ -3688,16 +3689,14 @@ export class FSService extends PuterService {
             ) {
                 return;
             }
-            await this.services.fileVersion.settleCurrent(row, {
-                versionId: stored.versionId,
-                size: stored.size,
-            });
-            if (row.size === stored.size) return;
-            await this.stores.fsEntry.setSizeIfUnchanged(
-                key,
-                row.size,
-                stored.size,
-            );
+            if (row.size !== stored.size) {
+                await this.stores.fsEntry.setSizeIfUnchanged(
+                    key,
+                    row.size,
+                    stored.size,
+                );
+            }
+            await this.services.fileVersion.settle(row, versionId);
         } catch (error) {
             console.warn('[fs] size check failed', error);
         }
@@ -7073,16 +7072,19 @@ export class FSService extends PuterService {
         // The subtree changed hands, so the owner recorded on its shares did
         // too. Stale there drops them from the new owner's outbound listing.
         if (newOwnerId !== source.userId) {
-            await this.stores.share.reassignEntryOwnerUnder(
-                newOwnerId,
-                finalPath,
-            );
-            if (this.services.fileVersion.enabled) {
-                await this.stores.fileVersion.reassignOwnerUnder(
+            await Promise.all([
+                this.stores.share.reassignEntryOwnerUnder(
                     newOwnerId,
                     finalPath,
-                );
-            }
+                ),
+                [source.userId, newOwnerId].some(
+                    (id) => fileLibraryFor(this.config, id).versions,
+                ) &&
+                    this.stores.fsEntry.reassignEarlierBytes(
+                        newOwnerId,
+                        finalPath,
+                    ),
+            ]);
         }
 
         try {

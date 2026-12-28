@@ -18,7 +18,6 @@
  */
 import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
 import { chunk } from '../../util/concurrency.js';
-import { escapeLike } from '../../util/sqlLike.js';
 import { PuterStore } from '../types.js';
 import { NOT_PURGED_PARAM, NOT_PURGED_SQL } from './FSEntryStore.js';
 
@@ -27,18 +26,23 @@ const CHUNK_ROWS = 500;
 
 export interface StoredVersion {
     entryId: number;
-    entryUuid: string;
     versionId: string;
     /** Whose storage it takes up once another version has replaced it. */
     ownerId: number;
     size: number;
     /** Who wrote it, null when that isn't known. */
     userId: number | null;
+    /** Went over another one, which counts from then on. */
+    isOverwrite: boolean;
 }
 
+export type RecordedVersion = Omit<StoredVersion, 'userId'> & {
+    isCurrent: boolean;
+};
+
 /**
- * Persistence for `fsentry_versions`: who wrote each stored version of a file,
- * and what the ones that aren't current take up.
+ * Persistence for `file_versions`: who wrote each stored version of a file, and
+ * what the ones that aren't current take up.
  */
 export class FileVersionStore extends PuterStore {
     /** A version already recorded stays as it is, but for a missing author. */
@@ -58,26 +62,23 @@ export class FileVersionStore extends PuterStore {
 
     /**
      * Records versions that went over what their files held, at most one per
-     * file, and makes the files' others earlier ones. Returns those that are
-     * the first recorded of their file: what they replaced isn't known.
+     * file, and makes the files' others earlier ones. Whether each file had one
+     * recorded as current, which it then replaced.
      */
-    async replace(versions: StoredVersion[]): Promise<StoredVersion[]> {
+    async replace(versions: StoredVersion[]): Promise<boolean> {
         const { db } = this.clients;
-        const current = db.booleanLiteral(true);
-        const earlier = db.booleanLiteral(false);
-        const unknown: StoredVersion[] = [];
+        let known = true;
         for (const rows of chunk(versions, CHUNK_ROWS)) {
             const marks = rows.map(() => '?').join(', ');
-            const entryIds = rows.map(({ entryId }) => entryId);
             const [replaced, inserted] = await db.batchWrite(
                 [
                     {
                         statement:
-                            `UPDATE \`fsentry_versions\` SET \`is_current\` = ${earlier} ` +
+                            `UPDATE \`file_versions\` SET \`is_current\` = ${db.booleanLiteral(false)} ` +
                             `WHERE \`fsentry_id\` IN (${marks}) AND \`version_id\` NOT IN (${marks}) ` +
-                            `AND \`is_current\` = ${current}`,
+                            `AND \`is_current\` = ${db.booleanLiteral(true)}`,
                         values: [
-                            ...entryIds,
+                            ...rows.map(({ entryId }) => entryId),
                             ...rows.map(({ versionId }) => versionId),
                         ],
                     },
@@ -92,85 +93,90 @@ export class FileVersionStore extends PuterStore {
             if (inserted!.affectedRows < rows.length) {
                 await this.#addAuthors(rows);
             }
-            if (replaced!.affectedRows >= rows.length) continue;
-            const first = await db.pread(
-                'SELECT `fsentry_id`, `version_id` FROM (' +
-                    'SELECT MIN(`id`) AS `first_id` FROM `fsentry_versions` ' +
-                    `WHERE \`fsentry_id\` IN (${marks}) GROUP BY \`fsentry_id\`) AS \`first\` ` +
-                    'JOIN `fsentry_versions` ON `id` = `first_id`',
-                entryIds,
-            );
-            const firstOf = new Map(
-                first.map((row) => [
-                    Number(row.fsentry_id),
-                    String(row.version_id),
-                ]),
-            );
-            unknown.push(
-                ...rows.filter(
-                    ({ entryId, versionId }) =>
-                        firstOf.get(entryId) === versionId,
-                ),
-            );
+            if (replaced!.affectedRows < rows.length) known = false;
         }
-        return unknown;
+        return known;
+    }
+
+    /** Those of a file's `versionIds` that are recorded. */
+    async getRecorded(
+        entryId: number,
+        versionIds: string[],
+    ): Promise<RecordedVersion[]> {
+        if (versionIds.length === 0) return [];
+        const rows = await this.clients.db.pread(
+            'SELECT `version_id`, `owner_id`, `size`, `is_current`, `is_overwrite` ' +
+                'FROM `file_versions` WHERE `fsentry_id` = ? ' +
+                `AND \`version_id\` IN (${versionIds.map(() => '?').join(', ')})`,
+            [entryId, ...versionIds],
+        );
+        return rows.map((row) => ({
+            entryId,
+            versionId: String(row.version_id),
+            ownerId: Number(row.owner_id),
+            size: Number(row.size),
+            isCurrent: Boolean(row.is_current),
+            isOverwrite: Boolean(row.is_overwrite),
+        }));
+    }
+
+    /** Sets the owner, the size and whether it is current. */
+    async correct({
+        entryId,
+        versionId,
+        ownerId,
+        size,
+        isCurrent,
+    }: Omit<RecordedVersion, 'isOverwrite'>): Promise<void> {
+        const { db } = this.clients;
+        await db.write(
+            'UPDATE `file_versions` SET `owner_id` = ?, `size` = ?, ' +
+                `\`is_current\` = ${db.booleanLiteral(isCurrent)} ` +
+                'WHERE `fsentry_id` = ? AND `version_id` = ?',
+            [ownerId, size, entryId, versionId],
+        );
     }
 
     /**
-     * Whether `live`, what the object store serves for a file, is the one
-     * version recorded as current, at its size.
+     * Makes `versionId` the current one, unless one that isn't among `listed`
+     * is: that was written after they were listed.
      */
-    async isCurrent({
-        entryId,
-        versionId,
-        size,
-    }: Pick<
-        StoredVersion,
-        'entryId' | 'versionId' | 'size'
-    >): Promise<boolean> {
-        const rows = await this.clients.db.pread(
-            'SELECT `version_id`, `size` FROM `fsentry_versions` ' +
-                `WHERE \`fsentry_id\` = ? AND \`is_current\` = ${this.clients.db.booleanLiteral(true)}`,
-            [entryId],
-        );
-        return (
-            rows.length === 1 &&
-            String(rows[0]!.version_id) === versionId &&
-            Number(rows[0]!.size) === size
-        );
-    }
-
-    /** For a version recorded as an earlier one, or with another size. */
-    async makeCurrent({
-        entryId,
-        versionId,
-        size,
-    }: Pick<StoredVersion, 'entryId' | 'versionId' | 'size'>): Promise<void> {
-        await this.clients.db.write(
-            `UPDATE \`fsentry_versions\` SET \`is_current\` = ${this.clients.db.booleanLiteral(true)}, \`size\` = ? ` +
-                'WHERE `fsentry_id` = ? AND `version_id` = ?',
-            [size, entryId, versionId],
+    async makeCurrent(
+        entryId: number,
+        versionId: string,
+        listed: string[],
+    ): Promise<void> {
+        const { db } = this.clients;
+        const current = db.booleanLiteral(true);
+        await db.write(
+            `UPDATE \`file_versions\` SET \`is_current\` = ${current} ` +
+                'WHERE `fsentry_id` = ? AND `version_id` = ? AND 0 = (' +
+                // MySQL reads the updated table only through a derived one.
+                'SELECT `newer`.`n` FROM (SELECT COUNT(*) AS `n` FROM `file_versions` ' +
+                `WHERE \`fsentry_id\` = ? AND \`is_current\` = ${current} ` +
+                `AND \`version_id\` NOT IN (${listed.map(() => '?').join(', ')})) AS \`newer\`)`,
+            [entryId, versionId, entryId, ...listed],
         );
     }
 
     #insert(rows: StoredVersion[], isCurrent: boolean): BatchEntry {
         const { db } = this.clients;
-        const now = Math.floor(Date.now() / 1000);
+        const now = Date.now();
         return {
             statement:
-                `${db.insertIgnoreInto('fsentry_versions')} ` +
-                '(`fsentry_id`, `fsentry_uuid`, `version_id`, `user_id`, `ts_epoch`, `owner_id`, `size`, `is_current`) ' +
+                `${db.insertIgnoreInto('file_versions')} ` +
+                '(`fsentry_id`, `version_id`, `user_id`, `created_at`, `owner_id`, `size`, `is_current`, `is_overwrite`) ' +
                 `VALUES ${rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}` +
                 db.insertIgnoreSuffix(),
             values: rows.flatMap((row) => [
                 row.entryId,
-                row.entryUuid,
                 row.versionId,
                 row.userId,
                 now,
                 row.ownerId,
                 row.size,
                 db.booleanValue(isCurrent),
+                db.booleanValue(row.isOverwrite),
             ]),
         };
     }
@@ -187,7 +193,7 @@ export class FileVersionStore extends PuterStore {
         for (const [userId, written] of byAuthor) {
             const marks = written.map(() => '?').join(', ');
             await this.clients.db.write(
-                'UPDATE `fsentry_versions` SET `user_id` = ? WHERE `user_id` IS NULL ' +
+                'UPDATE `file_versions` SET `user_id` = ? WHERE `user_id` IS NULL ' +
                     `AND \`fsentry_id\` IN (${marks}) AND \`version_id\` IN (${marks})`,
                 [
                     userId,
@@ -209,7 +215,7 @@ export class FileVersionStore extends PuterStore {
             // Added up per file first, which the index has in order.
             const query =
                 'SELECT `held`.`owner_id`, SUM(`held`.`bytes`) AS `bytes` FROM (' +
-                'SELECT `owner_id`, `fsentry_id`, SUM(`size`) AS `bytes` FROM `fsentry_versions` ' +
+                'SELECT `owner_id`, `fsentry_id`, SUM(`size`) AS `bytes` FROM `file_versions` ' +
                 `WHERE \`owner_id\` IN (${batch.map(() => '?').join(', ')}) AND \`is_current\` = ${db.booleanLiteral(false)} ` +
                 'GROUP BY `owner_id`, `fsentry_id`) AS `held` ' +
                 'JOIN `fsentries` ON `fsentries`.`id` = `held`.`fsentry_id` ' +
@@ -226,16 +232,6 @@ export class FileVersionStore extends PuterStore {
         return bytes;
     }
 
-    /** After everything at and under `path` became `ownerId`'s. */
-    async reassignOwnerUnder(ownerId: number, path: string): Promise<void> {
-        await this.clients.db.write(
-            'UPDATE `fsentry_versions` SET `owner_id` = ? WHERE `fsentry_id` IN (' +
-                'SELECT `id` FROM `fsentries` WHERE `user_id` = ? ' +
-                "AND (`path` = ? OR `path` LIKE ? ESCAPE '!'))",
-            [ownerId, ownerId, path, `${escapeLike(path)}/%`],
-        );
-    }
-
     /** Author ids by version id; a version without a known author is absent. */
     async getAuthors(
         entryId: number,
@@ -245,7 +241,7 @@ export class FileVersionStore extends PuterStore {
         if (versionIds.length === 0) return new Map();
         const { db } = this.clients;
         const query =
-            'SELECT `version_id`, `user_id` FROM `fsentry_versions` ' +
+            'SELECT `version_id`, `user_id` FROM `file_versions` ' +
             'WHERE `fsentry_id` = ? AND `user_id` IS NOT NULL ' +
             `AND \`version_id\` IN (${versionIds.map(() => '?').join(', ')})`;
         const params = [entryId, ...versionIds];
