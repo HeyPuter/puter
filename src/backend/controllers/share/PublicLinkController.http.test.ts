@@ -301,6 +301,12 @@ describe('links that need no account', () => {
         expect(saved.headers.get('content-disposition')).toMatch(/^attachment/);
         await saved.arrayBuffer();
 
+        for (const range of ['x', 'bytes=5-1', 'bytes=0-1,3-4']) {
+            const whole = await visit(path, { headers: { range } });
+            expect(whole.status).toBe(200);
+            expect(await whole.text()).toBe('0123456789');
+        }
+
         const past = await visit(path, { headers: { range: 'bytes=50-' } });
         expect(past.status).toBe(416);
         expect(await past.text()).not.toContain(owner.username);

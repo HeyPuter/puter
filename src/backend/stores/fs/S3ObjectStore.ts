@@ -127,6 +127,18 @@ export function isArchivedObjectError(err: unknown): boolean {
     );
 }
 
+/**
+ * The one byte range a Range header asks for. Any other header is ignored, as
+ * HTTP has it: stores differ in what they answer to it.
+ */
+export function singleByteRange(header?: string): string | undefined {
+    const [, first, last] =
+        /^bytes=(\d*)-(\d*)$/i.exec(header?.trim() ?? '') ?? [];
+    if (!first && !last) return undefined;
+    if (first && last && Number(last) < Number(first)) return undefined;
+    return `bytes=${first}-${last}`;
+}
+
 /** True when a read's range starts at or past the end of the object. */
 export function isInvalidRangeError(err: unknown): boolean {
     if (!err || typeof err !== 'object') return false;
@@ -995,12 +1007,13 @@ export class S3ObjectStore extends PuterStore {
         region: string,
     ): Promise<GetObjectResult> {
         const client = this.#getClientForRegion(region);
+        const range = singleByteRange(input.range);
         recordStorageOps('read');
         const response = await client.send(
             new GetObjectCommand({
                 Bucket: input.bucket,
                 Key: input.objectKey,
-                ...(input.range ? { Range: input.range } : {}),
+                ...(range ? { Range: range } : {}),
                 ...(input.versionId !== undefined
                     ? { VersionId: input.versionId }
                     : {}),

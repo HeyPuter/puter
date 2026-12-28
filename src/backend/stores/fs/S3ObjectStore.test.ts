@@ -35,6 +35,7 @@ import {
     isMissingVersionError,
     isRejectedPartsError,
     S3ObjectStore,
+    singleByteRange,
     UploadBodyStalledError,
 } from './S3ObjectStore.js';
 
@@ -262,6 +263,30 @@ describe('isIncompleteBodyError', () => {
         expect(isIncompleteBodyError(new Error('socket hang up'))).toBe(false);
         expect(isIncompleteBodyError(null)).toBe(false);
         expect(isIncompleteBodyError('IncompleteBody')).toBe(false);
+    });
+});
+
+describe('singleByteRange', () => {
+    it.each([
+        ['bytes=0-0', 'bytes=0-0'],
+        ['bytes=5-', 'bytes=5-'],
+        ['bytes=-5', 'bytes=-5'],
+        [' Bytes=2-4 ', 'bytes=2-4'],
+    ])('keeps %j', (header, range) => {
+        expect(singleByteRange(header)).toBe(range);
+    });
+
+    it.each([
+        undefined,
+        '',
+        'x',
+        'bytes=',
+        'bytes=-',
+        'bytes=5-1',
+        'bytes=0-1,3-4',
+        'items=0-1',
+    ])('ignores %j', (header) => {
+        expect(singleByteRange(header)).toBeUndefined();
     });
 });
 

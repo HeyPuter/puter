@@ -871,7 +871,7 @@ export const createPuterSiteMiddleware = (
                 return;
             }
         }
-        res.status(statusOverride ?? (range ? 206 : 200));
+        res.status(statusOverride ?? (download.contentRange ? 206 : 200));
 
         // Name who this response's bytes are billed to; the egress middleware
         // does the metering. A visitor carrying a token pays for what they

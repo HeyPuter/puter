@@ -100,4 +100,11 @@ describe.each([true, false])('hostingRevalidate: %s', (hostingRevalidate) => {
         expect(res.statusCode).toBe(206);
         expect(res.body).toHaveLength(2);
     });
+
+    it('answers a range it cannot make out with the whole file', async () => {
+        const res = await visit({ range: 'bytes=1-0' });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers).not.toHaveProperty('content-range');
+        expect(res.body).toHaveLength(3);
+    });
 });
