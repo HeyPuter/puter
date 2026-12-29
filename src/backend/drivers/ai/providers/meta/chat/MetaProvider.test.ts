@@ -177,6 +177,7 @@ describe('MetaProvider construction', () => {
             baseURL: 'https://api.meta.ai/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -187,6 +188,7 @@ describe('MetaProvider construction', () => {
             baseURL: 'https://staging.meta.test/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

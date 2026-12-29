@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import Groq from 'groq-sdk';
+import Groq, { type ClientOptions } from 'groq-sdk';
 import type { CompletionUsage } from 'openai/resources';
 import type { MeteringService } from '../../../../../services/metering/MeteringService.js';
 import type { PuterMessage } from '../../../interfaces/chat/types.js';
@@ -35,8 +35,12 @@ export class GroqAIProvider extends OpenAICompatProvider {
             client: new Groq({
                 apiKey: config.apiKey,
                 ...(config.apiBaseUrl ? { baseURL: config.apiBaseUrl } : {}),
-                // groq-sdk's own default timeout.
-                ...sdkClientOptions(60_000),
+                // groq-sdk's own default timeout. It types `fetch` as
+                // node-fetch's, but takes the platform's too.
+                ...(sdkClientOptions(60_000) as unknown as Pick<
+                    ClientOptions,
+                    'maxRetries' | 'timeout' | 'fetch'
+                >),
             }),
             defaultModel: 'openai/gpt-oss-20b',
             models: () => GROQ_MODELS,

@@ -150,6 +150,7 @@ describe('AlibabaProvider construction', () => {
             baseURL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -160,6 +161,7 @@ describe('AlibabaProvider construction', () => {
             baseURL: 'https://custom.endpoint/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

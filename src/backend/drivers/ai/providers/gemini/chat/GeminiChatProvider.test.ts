@@ -159,6 +159,7 @@ describe('GeminiChatProvider construction', () => {
             baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

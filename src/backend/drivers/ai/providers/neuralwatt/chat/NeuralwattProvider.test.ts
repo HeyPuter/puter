@@ -293,6 +293,7 @@ describe('NeuralwattProvider construction', () => {
             baseURL: 'https://api.neuralwatt.com/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -303,6 +304,7 @@ describe('NeuralwattProvider construction', () => {
             baseURL: 'https://custom.neuralwatt.example/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

@@ -101,6 +101,7 @@ describe('MiniMaxProvider construction', () => {
             baseURL: 'https://api.minimax.io/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -117,6 +118,7 @@ describe('MiniMaxProvider construction', () => {
             baseURL: 'https://example.test/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

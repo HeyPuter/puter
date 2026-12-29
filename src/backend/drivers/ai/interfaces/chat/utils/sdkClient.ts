@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
+
 /**
  * How long an upstream gets to start answering. A non-streaming completion only
  * answers once it's done, so this bounds the whole generation.
@@ -32,6 +34,7 @@ export const SDK_TIMEOUT_MS = 10 * 60 * 1000;
 export const sdkClientOptions = (timeoutMs = SDK_TIMEOUT_MS) => ({
     maxRetries: 0,
     timeout: timeoutMs,
+    fetch: jsonCheckedFetch,
 });
 
 /**

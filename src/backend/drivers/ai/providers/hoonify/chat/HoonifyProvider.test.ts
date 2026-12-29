@@ -161,6 +161,7 @@ describe('HoonifyProvider construction', () => {
             baseURL: 'https://api.hoonify.ai/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -171,6 +172,7 @@ describe('HoonifyProvider construction', () => {
             baseURL: 'https://staging.hoonify.test/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

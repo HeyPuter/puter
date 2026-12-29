@@ -143,6 +143,7 @@ describe('DeepSeekProvider construction', () => {
             baseURL: 'https://api.deepseek.com',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

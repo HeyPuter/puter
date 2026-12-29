@@ -19,6 +19,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { OUTBOUND_FETCH_TIMEOUT_MS } from '../../../../../util/nodeFetchDispatcherGuard.js';
+import { jsonCheckedFetch } from '../../../shared/jsonCheckedFetch.js';
 import {
     SDK_TIMEOUT_MS,
     sdkClientOptions,
@@ -30,6 +31,7 @@ describe('sdkClientOptions', () => {
         expect(sdkClientOptions()).toEqual({
             maxRetries: 0,
             timeout: SDK_TIMEOUT_MS,
+            fetch: jsonCheckedFetch,
         });
         expect(SDK_TIMEOUT_MS).toBe(10 * 60 * 1000);
     });
@@ -44,6 +46,7 @@ describe('sdkClientOptions', () => {
         expect(sdkClientOptions(60_000)).toEqual({
             maxRetries: 0,
             timeout: 60_000,
+            fetch: jsonCheckedFetch,
         });
     });
 });

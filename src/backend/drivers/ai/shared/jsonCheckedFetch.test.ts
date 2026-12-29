@@ -52,6 +52,37 @@ describe('jsonCheckedFetch', () => {
         },
     );
 
+    it('accepts a JSON answer that starts with a byte order mark', async () => {
+        answer(
+            new Response('\ufeff{"a":1}', {
+                headers: { 'content-type': 'application/json' },
+            }),
+        );
+        const response = await jsonCheckedFetch('https://x.test');
+        expect(await response.json()).toEqual({ a: 1 });
+    });
+
+    it('rejects when the request is aborted while the body arrives', async () => {
+        const controller = new AbortController();
+        answer(
+            new Response(
+                new ReadableStream({
+                    start(body) {
+                        controller.signal.addEventListener('abort', () =>
+                            body.error(controller.signal.reason),
+                        );
+                    },
+                }),
+                { headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const pending = jsonCheckedFetch('https://x.test', {
+            signal: controller.signal,
+        });
+        controller.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
     it('rejects a declared JSON body over the cap before reading it', async () => {
         const cancel = vi.fn();
         answer(new Response(new ReadableStream({ cancel }), {

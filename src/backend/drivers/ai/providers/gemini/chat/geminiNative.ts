@@ -38,7 +38,10 @@ import {
 } from '../../../interfaces/chat/utils/mediaParts.js';
 import { SDK_TIMEOUT_MS } from '../../../interfaces/chat/utils/sdkClient.js';
 import { promoteStopForToolCalls } from '../../../interfaces/chat/utils/stopReason.js';
-import { UpstreamDeadlineError } from '../../../../util/upstreamErrors.js';
+import {
+    malformedUpstreamResponse,
+    UpstreamDeadlineError,
+} from '../../../../util/upstreamErrors.js';
 import type { ChatCompletionsClient } from '../../../protocols/openaiCompatible/OpenAICompatProvider.js';
 
 import { GEMINI_AUDIO_MODELS } from './models.js';
@@ -601,6 +604,10 @@ export const geminiNativeClient = (
                               await client.models.generateContent(request),
                           );
                 } catch (err) {
+                    // What the SDK throws on a 2xx body that isn't JSON.
+                    if (err instanceof SyntaxError) {
+                        throw malformedUpstreamResponse('gemini', 'Gemini');
+                    }
                     throw timedOut(err);
                 }
             },

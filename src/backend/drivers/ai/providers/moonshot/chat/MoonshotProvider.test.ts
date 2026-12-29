@@ -184,6 +184,7 @@ describe('MoonshotProvider construction', () => {
             baseURL: 'https://api.moonshot.ai/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

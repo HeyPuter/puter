@@ -151,6 +151,7 @@ describe('OpenAiChatProvider construction', () => {
             maxRetries: 0,
 
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
 
         });
     });
