@@ -26,7 +26,8 @@ for (const site of sites) {
 ```
 
 Each entry is a [`Subdomain`](/Objects/subdomain/) object. `root_dir` is the
-folder it serves, and is `null` when that folder no longer exists.
+folder it serves, and is `null` when the site has no folder yet or the folder
+was deleted.
 
 When your code runs as a Puter app, the list only has the sites that app
 created. Sites the user published from somewhere else are left out, and the

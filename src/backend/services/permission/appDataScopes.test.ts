@@ -21,13 +21,52 @@ import { describe, expect, it } from 'vitest';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import {
     appDataFolderPages,
+    appDataOwnerOf,
     appDataRootPath,
     appDataScopeForActor,
+    closedAppDataOwners,
 } from './appDataScopes.js';
 
 describe('appDataRootPath', () => {
     it("names the app's folder under the user's AppData", () => {
         expect(appDataRootPath('alice', 'app-1')).toBe('/alice/AppData/app-1');
+    });
+});
+
+describe('appDataOwnerOf', () => {
+    const uid = 'app-0a1b2c3d-ffff-4aaa-8bbb-0123456789ff';
+
+    it.each([
+        ['the exact name', uid],
+        ['another case', uid.toUpperCase()],
+        // Path lookups take the ligature and `ff` for the same name.
+        ['a ligature that folds to `ff`', uid.replaceAll('ff', '\uFB00')],
+    ])('names the app for %s', (_label, folder) => {
+        expect(appDataOwnerOf(`/alice/AppData/${folder}/file.txt`)).toBe(uid);
+    });
+
+    it.each([
+        ['outside AppData', `/alice/Documents/${uid}`],
+        ['the AppData folder itself', '/alice/AppData'],
+        ['a folder that is no app uid', '/alice/AppData/app-notes'],
+    ])('names no app for %s', (_label, path) => {
+        expect(appDataOwnerOf(path)).toBeNull();
+    });
+
+    it('finds a closed app however its folder is spelled', async () => {
+        const app = { uid, metadata: { share_app_data: false } };
+        const apps = {
+            getByUids: async (uids: string[]) =>
+                new Map(uids.includes(uid) ? [[uid, app]] : []),
+        };
+        const folder = uid.replaceAll('ff', '\uFB00');
+        expect(
+            await closedAppDataOwners(
+                apps,
+                [`/alice/AppData/${folder}`],
+                'app-other',
+            ),
+        ).toEqual(new Set([uid]));
     });
 });
 
