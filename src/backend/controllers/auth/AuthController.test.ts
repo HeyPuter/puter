@@ -4254,6 +4254,36 @@ describe('AuthController.handleGetUserAppToken + handleCheckApp', () => {
         });
     });
 
+    it('check-app resolves an origin by uid, not by an app named after that uid', async () => {
+        const origin = `https://${uuidv4()}.example.test`;
+        const originUid = await server.services.auth.appUidFromOrigin(origin);
+        const namesake = await (
+            server.stores.app.create as unknown as (
+                fields: Record<string, unknown>,
+                opts: { ownerUserId: number },
+            ) => Promise<{ uid: string }>
+        )(
+            {
+                name: originUid,
+                title: 'Named after an origin uid',
+                index_url: `https://${uuidv4()}.example.test/index.html`,
+            },
+            { ownerUserId: user.id },
+        );
+        await inCtx(actor, () =>
+            controller.handleGetUserAppToken(
+                makeReq({ app_uid: namesake.uid }, { actor }),
+                makeRes(),
+            ),
+        );
+
+        const res = makeRes();
+        await inCtx(actor, () =>
+            controller.handleCheckApp(makeReq({ origin }, { actor }), res),
+        );
+        expect(res.body).toEqual({ app_uid: originUid, authenticated: false });
+    });
+
     it('check-app returns the {app_uid, authenticated} envelope shape', async () => {
         // Create a brand-new actor with no app-related history so the
         // permission scan can't cache-hit anything from prior tests, AND
@@ -11438,6 +11468,47 @@ describe('AuthController grant/revoke additional branches', () => {
                 ),
             ).rejects.toMatchObject({ statusCode: 400 });
         }
+    });
+
+    it('revoke-user-app: revokes the rest of a batch when one entry fails', async () => {
+        const { actor } = await makeUserAndActor();
+        const app = await server.stores.app.create(
+            {
+                name: `tr-batch-${uuidv4()}`,
+                title: 'TestRevokeBatchApp',
+                index_url: `https://tr-batch-${uuidv4()}.example.test/`,
+            },
+            { ownerUserId: actor.user.id },
+        );
+        const permission = 'events:background';
+        const post = (
+            handler: 'handleGrantUserApp' | 'handleRevokeUserApp',
+            permissions: string[],
+        ) =>
+            inCtx(actor, () =>
+                controller[handler](
+                    makeReq({ app_uid: app.uid, permissions }, { actor }),
+                    makeRes(),
+                ),
+            );
+        const granted = async () =>
+            (
+                (await server.clients.db.read(
+                    'SELECT `permission` FROM `user_to_app_permissions` ' +
+                        'WHERE `user_id` = ? AND `app_id` = ?',
+                    [actor.user.id, app.id],
+                )) as Array<{ permission: string }>
+            ).map((row) => row.permission);
+        await post('handleGrantUserApp', [permission]);
+        expect(await granted()).toEqual([permission]);
+
+        await expect(
+            post('handleRevokeUserApp', [
+                `fs:/${actor.user.username}/gone-${uuidv4()}.txt:write`,
+                permission,
+            ]),
+        ).rejects.toMatchObject({ statusCode: 404 });
+        expect(await granted()).toEqual([]);
     });
 
     it('revoke-user-app `*`: announces the uninstall, with `deleteData` as sent', async () => {
