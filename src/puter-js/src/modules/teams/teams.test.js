@@ -281,7 +281,7 @@ describe('list forms', () => {
 
 describe('members', () => {
     it('lists members with every field', async () => {
-        routes({ 'GET /teams/t-1/members': { items: [{ ...MEMBER_ROW, email: 'dropped' }] } });
+        routes({ 'GET /teams/t-1/members': { items: [{ ...MEMBER_ROW, extra: 'dropped' }] } });
         await expect(teams.listMembers('t-1')).resolves.toEqual({ items: [MEMBER_ROW] });
     });
 
@@ -299,6 +299,15 @@ describe('members', () => {
             passwordPending: false,
             createdAt: Date.parse('2026-01-02T00:00:00Z'),
         });
+    });
+
+    it('passes on the name and address the server sends, null included, and adds neither itself', async () => {
+        const ann = member('ann', { name: 'Ann Lee', email: 'ann@acme.example' });
+        const joined = member('joe', { name: null, email: null });
+        routes({ 'GET /teams/t-1/members': { items: [ann, joined, MEMBER_ROW] } });
+        const { items } = await teams.listMembers('t-1');
+        expect(items).toEqual([ann, joined, MEMBER_ROW]);
+        expect(items[2]).not.toHaveProperty('email');
     });
 
     it('gets one member by uuid', async () => {
@@ -981,13 +990,13 @@ describe('subteams', () => {
 
     it('lists members, with the manager-only fields where sent', async () => {
         routes({ 'GET /teams/t-1/subteams/s-1/members': { items: [
-            { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true },
+            { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true, name: 'Ann Lee', email: null },
             { uuid: 'u-2', username: 'bob', addedAt: 6, extra: 1 },
         ], cursor: 'c-2' } });
         await expect(teams.listSubteamMembers('t-1', 's-1', { cursor: null })).resolves.toEqual({
             cursor: 'c-2',
             items: [
-                { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true },
+                { uuid: 'u-1', username: 'ann', addedAt: 5, disabled: false, passwordPending: true, name: 'Ann Lee', email: null },
                 { uuid: 'u-2', username: 'bob', addedAt: 6 },
             ],
         });

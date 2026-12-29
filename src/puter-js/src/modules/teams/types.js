@@ -107,6 +107,10 @@
  * @typedef {Object} TeamMember
  * @property {string} uuid The account's identifier, stable across a username change.
  * @property {string} username The member's Puter username.
+ * @property {string | null} [name] The person's name as the team's directory sent it, `null` when
+ * it sent none or the team didn't provision the account. Left out for apps and workers.
+ * @property {string | null} [email] The address of an account the team provisioned, else `null`.
+ * Left out for apps and workers.
  * @property {TeamMemberRole} role What the account is in the team.
  * @property {boolean} orgOwned Whether the team provisioned and pays for this account, as opposed
  * to a pre-existing account that joined it.
@@ -297,6 +301,8 @@
  * @property {number} addedAt When it was added to the subteam, in epoch milliseconds.
  * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins, in their own session, only.
  * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins, in their own session, only.
+ * @property {string | null} [name] As on `TeamMember`; sent to the team's owner and admins, in their own session, only.
+ * @property {string | null} [email] As on `TeamMember`; sent to the team's owner and admins, in their own session, only.
  * @property {'admin' | null} [role] What the account is in the subteam. Sent in a session only.
  * @property {TeamMemberRole} [teamRole] What the account is in the team. Sent in a session only.
  */
