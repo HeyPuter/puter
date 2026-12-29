@@ -4110,7 +4110,7 @@ if (window.opener) {
             req.actor!,
             target_username,
             permission,
-            meta,
+            meta ?? undefined,
         );
         // The share index is what listings read, so it has to go with the
         // grant — otherwise the item keeps reporting itself as shared.
@@ -4489,8 +4489,8 @@ if (window.opener) {
             req.actor!,
             app_uid,
             permission,
-            extra,
-            meta,
+            extra ?? undefined,
+            meta ?? undefined,
         );
         res.json({});
     }
@@ -4522,14 +4522,14 @@ if (window.opener) {
             await this.services.permission.revokeDevAppAll(
                 req.actor!,
                 app_uid,
-                meta,
+                meta ?? undefined,
             );
         } else {
             await this.services.permission.revokeDevAppPermission(
                 req.actor!,
                 app_uid,
                 permission,
-                meta,
+                meta ?? undefined,
             );
         }
         res.json({});

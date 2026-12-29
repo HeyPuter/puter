@@ -9205,7 +9205,10 @@ describe('AuthController permission revokes', () => {
     });
 
     // Why the deprecated route exists: older grants stay withdrawable.
-    it('revoke-user-user: round-trips a grant + revoke without throwing', async () => {
+    it.each([
+        ['no `meta`', undefined],
+        ['a null `meta`', null],
+    ])('revoke-user-user: round-trips a grant + revoke with %s', async (_label, meta) => {
         const { actor: issuerActor, user: issuer } = await makeUserAndActor();
         const { user: target } = await makeUserAndActor();
         const permission = `service:test-revoke-${uuidv4()}:ii:read`;
@@ -9233,7 +9236,7 @@ describe('AuthController permission revokes', () => {
         await inCtx(issuerActor, () =>
             controller.handleRevokeUserUser(
                 makeReq(
-                    { target_username: target.username, permission },
+                    { target_username: target.username, permission, meta },
                     { actor: issuerActor },
                 ),
                 res,
@@ -10043,6 +10046,68 @@ describe('AuthController dev-app permission flows', () => {
             [user.id, app.id],
         )) as Array<{ permission: string }>;
         expect(rows.map((r) => r.permission)).toContain(permission);
+    });
+
+    it('grant/revoke-dev-app: a null `extra` or `meta` counts as absent', async () => {
+        const { user, actor } = await makeUserAndActor();
+        const appName = `dev-null-${uuidv4()}`;
+        const app = await server.stores.app.create(
+            {
+                name: appName,
+                title: 'DevNullApp',
+                index_url: `https://${appName}.example.test/index.html`,
+            },
+            { ownerUserId: user.id },
+        );
+        const permission = 'service:dev-null:ii:read';
+        await server.stores.permission.setFlatUserPerm(
+            user.id,
+            `manage:${permission}`,
+            {
+                permission: `manage:${permission}`,
+                deleted: false,
+                issuer_user_id: user.id,
+            } as never,
+        );
+        const granted = async () =>
+            (await server.clients.db.read(
+                'SELECT `permission` FROM `dev_to_app_permissions` ' +
+                    'WHERE `user_id` = ? AND `app_id` = ?',
+                [user.id, app.id],
+            )) as Array<{ permission: string }>;
+
+        for (const revoked of [permission, '*']) {
+            const grantRes = makeRes();
+            await inCtx(actor, () =>
+                controller.handleGrantDevApp(
+                    makeReq(
+                        {
+                            app_uid: app.uid,
+                            permission,
+                            extra: null,
+                            meta: null,
+                        },
+                        { actor },
+                    ),
+                    grantRes,
+                ),
+            );
+            expect(grantRes.body).toEqual({});
+            expect(await granted()).toHaveLength(1);
+
+            const revokeRes = makeRes();
+            await inCtx(actor, () =>
+                controller.handleRevokeDevApp(
+                    makeReq(
+                        { app_uid: app.uid, permission: revoked, meta: null },
+                        { actor },
+                    ),
+                    revokeRes,
+                ),
+            );
+            expect(revokeRes.body).toEqual({});
+            expect(await granted()).toEqual([]);
+        }
     });
 
     it('revoke-dev-app: `*` revokes everything exactly once', async () => {
