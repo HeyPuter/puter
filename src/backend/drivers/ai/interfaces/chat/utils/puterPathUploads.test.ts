@@ -26,8 +26,9 @@
  * the size gate are all the production ones.
  */
 
+import { Readable } from 'node:stream';
 import { v4 as uuidv4 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../../../../../core/actor.js';
 import { runWithContext } from '../../../../../core/context.js';
 import { PuterServer } from '../../../../../server.js';
@@ -151,6 +152,45 @@ describe('processPuterPathUploads media inlining', () => {
             expect(part.image_url).toEqual({
                 url: `data:${mime};base64,${body.toString('base64')}`,
             });
+        },
+    );
+
+    it.each([
+        ['clip.wav', 'input_audio', 'audio/wav'],
+        ['photo.gif', 'image_url', 'image/gif'],
+    ])(
+        'inlines %s by name when storage omits ContentType',
+        async (name, type, mime) => {
+            const { actor, userId } = await makeUser();
+            const path = `/${actor.user!.username!}/Documents/${name}`;
+            const body = Buffer.from('bytes');
+            const { fsEntry } = await writeFile(
+                actor,
+                userId,
+                path,
+                body,
+                mime,
+            );
+            const client = server.clients.s3.get(
+                server.stores.s3Object.resolveRegion(fsEntry.bucketRegion),
+            );
+            const spy = vi.spyOn(client, 'send').mockResolvedValueOnce({
+                Body: Readable.from([body]),
+                ContentLength: body.length,
+            } as never);
+            try {
+                const part: Record<string, unknown> = { puter_path: path };
+                await resolve([{ content: [part] }], actor);
+                expect(part.type).toBe(type);
+                const data = `data:${mime};base64,${body.toString('base64')}`;
+                expect(part[type]).toEqual(
+                    type === 'image_url'
+                        ? { url: data }
+                        : { data, format: 'wav' },
+                );
+            } finally {
+                spy.mockRestore();
+            }
         },
     );
 

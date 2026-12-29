@@ -351,7 +351,7 @@ describe('loadFileInput FS path', () => {
 
             const result = await callLoadFileInput(actor, path);
             expect(result.mimeType).toBe(expected);
-            expect(result.mimeTypeGuessed).toBe(true);
+            expect(result.mimeTypeWasGeneric).toBe(true);
         },
     );
 
@@ -364,7 +364,7 @@ describe('loadFileInput FS path', () => {
 
         const result = await callLoadFileInput(actor, path);
         expect(result.mimeType).toBe('image/jpeg');
-        expect(result.mimeTypeGuessed).toBe(false);
+        expect(result.mimeTypeWasGeneric).toBe(false);
     });
 
     it('returns empty bytes for an empty file with no backing S3 object', async () => {

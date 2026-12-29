@@ -72,14 +72,14 @@ export async function processPuterPathUploads(
 }
 
 /**
- * The type to send a file as. A model refuses the whole request over a part it
- * can't read, so a guessed type counts only for an image it is sure to read.
+ * Files with no ContentType already use the filename. Only promote a generic
+ * attachment from a text note when both the bytes and model support it.
  */
 function sendableMimeType(
     loaded: LoadedFile,
     modelReadsImages: boolean,
 ): string {
-    if (!loaded.mimeTypeGuessed) {
+    if (!loaded.mimeTypeWasGeneric) {
         return loaded.mimeType ?? 'application/octet-stream';
     }
     const sniffed = modelReadsImages ? sniffImageMime(loaded.buffer) : null;

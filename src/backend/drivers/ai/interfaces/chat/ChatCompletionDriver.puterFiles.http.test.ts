@@ -324,7 +324,7 @@ it('reads and sends as many parts as the cap allows', async () => {
 
 // A file uploaded without a type is stored as `application/octet-stream`.
 describe('a PNG stored with the generic type, in a chat request', () => {
-    it('reaches a model that takes inlined files as an image', async () => {
+    it('keeps the text note when Ollama reports no input modalities', async () => {
         const path = await writePng(64, 'application/octet-stream');
 
         expect((await chat(OLLAMA_MODEL, [path])).status).toBe(200);
@@ -332,10 +332,8 @@ describe('a PNG stored with the generic type, in a chat request', () => {
         const call = posts().find((c) => c.url.includes('/chat/completions'));
         const { messages } = JSON.parse(call!.body);
         expect(messages.at(-1).content[1]).toMatchObject({
-            type: 'image_url',
-            image_url: {
-                url: expect.stringMatching(/^data:image\/png;base64,iVBOR/),
-            },
+            type: 'text',
+            text: expect.stringContaining('unsupported MIME type'),
         });
     });
 

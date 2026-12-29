@@ -51,8 +51,8 @@ export interface LoadedFile {
     buffer: Buffer;
     filename: string;
     mimeType: string | null;
-    /** Set when nothing specific was declared, so `mimeType` is only a guess. */
-    mimeTypeGuessed?: boolean;
+    /** True for a generic or empty header, false for an absent one. */
+    mimeTypeWasGeneric?: boolean;
     // When the input was an FS reference (path/uid), carries the entry back
     // so drivers can do FS-specific things (e.g. S3 CopyObject for OCR) — null
     // for data-URL inputs.
@@ -92,7 +92,7 @@ export interface OpenedFileInput {
     contentLength: number | null;
     filename: string;
     mimeType: string;
-    mimeTypeGuessed: boolean;
+    mimeTypeWasGeneric: boolean;
     fsEntry: NonNullable<LoadedFile['fsEntry']>;
 }
 
@@ -112,14 +112,14 @@ const GENERIC_MIME_TYPES = new Set([
 function resolveMimeType(
     declared: string | null | undefined,
     filename: string,
-): { mimeType: string; mimeTypeGuessed: boolean } {
+): { mimeType: string; mimeTypeWasGeneric: boolean } {
     const essence = declared?.split(';')[0]!.trim().toLowerCase();
     if (declared && essence && !GENERIC_MIME_TYPES.has(essence)) {
-        return { mimeType: declared, mimeTypeGuessed: false };
+        return { mimeType: declared, mimeTypeWasGeneric: false };
     }
     return {
         mimeType: mimeFromName(filename) ?? 'application/octet-stream',
-        mimeTypeGuessed: true,
+        mimeTypeWasGeneric: declared != null,
     };
 }
 
@@ -220,7 +220,7 @@ export async function resolveFileInput(
                     buffer,
                     filename: opened.filename,
                     mimeType: opened.mimeType,
-                    mimeTypeGuessed: opened.mimeTypeGuessed,
+                    mimeTypeWasGeneric: opened.mimeTypeWasGeneric,
                     fsEntry: opened.fsEntry,
                 };
             })()),
