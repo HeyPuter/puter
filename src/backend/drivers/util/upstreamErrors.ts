@@ -80,10 +80,27 @@ const matches = (
     names.has(e.constructor?.name ?? '') ||
     (typeof e.code === 'string' && codes.has(e.code));
 
-const isLocalFault = (err: unknown): boolean => {
-    const code = asShape(asShape(err)?.cause)?.code ?? asShape(err)?.code;
-    return typeof code === 'string' && LOCAL_FAULT_CODES.has(code);
+const MAX_CAUSE_DEPTH = 5;
+
+// A multi-address connect reports its per-address errors inside an
+// AggregateError, several causes down.
+const someCause = (
+    err: unknown,
+    test: (e: ErrorShape) => boolean,
+    depth = 0,
+): boolean => {
+    const e = asShape(err);
+    if (!e || depth > MAX_CAUSE_DEPTH) return false;
+    if (test(e)) return true;
+    const nested = err instanceof AggregateError ? err.errors : [];
+    return [e.cause, ...nested].some((c) => someCause(c, test, depth + 1));
 };
+
+const isLocalFault = (err: unknown): boolean =>
+    someCause(
+        err,
+        ({ code }) => typeof code === 'string' && LOCAL_FAULT_CODES.has(code),
+    );
 
 const upstreamStatus = (e: ErrorShape): number | undefined => {
     const s = e.status ?? e.statusCode ?? e.response?.status;
@@ -148,17 +165,10 @@ export const isUpstreamConnectionError = (err: unknown): boolean => {
     );
 };
 
-const MAX_CAUSE_DEPTH = 5;
-
-// A multi-address connect reports its per-address timeouts inside an
-// AggregateError, several causes down.
-const hasTimeoutCause = (err: unknown, depth = 0): boolean => {
-    const e = asShape(err);
-    if (!e || depth > MAX_CAUSE_DEPTH) return false;
-    if (matches(e, TIMEOUT_ERROR_NAMES, TIMEOUT_ERROR_CODES)) return true;
-    const nested = err instanceof AggregateError ? err.errors : [];
-    return [e.cause, ...nested].some((c) => hasTimeoutCause(c, depth + 1));
-};
+const hasTimeoutCause = (err: unknown): boolean =>
+    someCause(err, (e) =>
+        matches(e, TIMEOUT_ERROR_NAMES, TIMEOUT_ERROR_CODES),
+    );
 
 /**
  * Runs one vendor call. A connection that drops or never opens, with no HTTP

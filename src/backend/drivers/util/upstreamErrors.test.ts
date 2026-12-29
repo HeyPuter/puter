@@ -702,6 +702,14 @@ describe('inputFetchError', () => {
             cause: Object.assign(new Error(), { code: 'EMFILE' }),
         });
         expect(inputFetchError(exhausted, 'URL', 50)).toBe(exhausted);
+        const nested = new TypeError('fetch failed', {
+            cause: new Error('connect', {
+                cause: new AggregateError([
+                    Object.assign(new Error(), { code: 'ENOBUFS' }),
+                ]),
+            }),
+        });
+        expect(inputFetchError(nested, 'URL', 50)).toBe(nested);
     });
 
     it("keeps the caller's own reason for giving up", () => {
