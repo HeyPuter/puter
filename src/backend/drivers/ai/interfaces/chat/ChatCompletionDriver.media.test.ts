@@ -342,6 +342,41 @@ describe('ChatCompletionDriver puter_path resolution', () => {
         );
     });
 
+    it.each([
+        [['text'], false],
+        [['text', 'image'], true],
+    ])(
+        'tells the resolver whether a model with input %j reads images',
+        async (input, readsImages) => {
+            vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValueOnce(
+                fakeCatalog({ input, output: ['text'] }),
+            );
+            const driver = await makeDriver();
+            vi.spyOn(
+                FakeChatProvider.prototype,
+                'complete',
+            ).mockResolvedValueOnce(okResult as never);
+
+            await withTestActor(() =>
+                driver.complete({
+                    model: 'fake',
+                    messages: [
+                        {
+                            role: 'user',
+                            content: [
+                                { puter_path: '/someone/Documents/pic.png' },
+                            ],
+                        },
+                    ],
+                }),
+            );
+
+            expect(processPuterPathUploadsMock.mock.calls[0]![4]).toBe(
+                readsImages,
+            );
+        },
+    );
+
     it('returns 400 when a resolved Puter file is audio the model cannot read', async () => {
         vi.spyOn(FakeChatProvider.prototype, 'models').mockResolvedValueOnce(
             fakeCatalog({ input: ['text', 'image'], output: ['text'] }),

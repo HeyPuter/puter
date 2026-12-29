@@ -93,12 +93,14 @@ const writeFile = async (
 const resolve = (
     messages: Array<{ content?: unknown }>,
     actor: Actor | undefined,
+    modelReadsImages?: boolean,
 ) =>
     processPuterPathUploads(
         messages,
         { fsEntry: server.stores.fsEntry, s3Object: server.stores.s3Object },
         server.services.fs,
         actor,
+        modelReadsImages,
     );
 
 const errorText = (reason: string) =>
@@ -124,6 +126,33 @@ describe('processPuterPathUploads media inlining', () => {
         // The reference is consumed so it never reaches the upstream API.
         expect('puter_path' in part).toBe(false);
     });
+
+    it.each([
+        ['photo.png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'image/png'],
+        ['photo.jpg', [0xff, 0xd8, 0xff, 0xe0], 'image/jpeg'],
+    ])(
+        'inlines %s stored with the generic type as an image',
+        async (name, bytes, mime) => {
+            const { actor, userId } = await makeUser();
+            const path = `/${actor.user!.username!}/Documents/${name}`;
+            const body = Buffer.from(bytes);
+            await writeFile(
+                actor,
+                userId,
+                path,
+                body,
+                'application/octet-stream',
+            );
+
+            const part: Record<string, unknown> = { puter_path: path };
+            await resolve([{ content: [part] }], actor);
+
+            expect(part.type).toBe('image_url');
+            expect(part.image_url).toEqual({
+                url: `data:${mime};base64,${body.toString('base64')}`,
+            });
+        },
+    );
 
     it('rewrites an audio reference into input_audio with the subtype as format', async () => {
         const { actor, userId } = await makeUser();
@@ -272,6 +301,51 @@ describe('processPuterPathUploads rejection paths', () => {
         expect(part.text).toBe(
             errorText('input file has unsupported MIME type'),
         );
+    });
+
+    // Models refuse the whole request over a part they can't read.
+    it.each([
+        ['an image format some models refuse', 'logo.svg', '<svg xmlns="x"/>'],
+        ['a name the bytes contradict', 'photo.png', 'not an image'],
+        ['audio', 'clip.mp3', 'ID3'],
+    ])(
+        'keeps the inline error for a file stored with the generic type: %s',
+        async (_case, name, body) => {
+            const { actor, userId } = await makeUser();
+            const path = `/${actor.user!.username!}/Documents/${name}`;
+            await writeFile(
+                actor,
+                userId,
+                path,
+                Buffer.from(body),
+                'application/octet-stream',
+            );
+
+            const part: Record<string, unknown> = { puter_path: path };
+            await resolve([{ content: [part] }], actor);
+
+            expect(part.type).toBe('text');
+            expect(part.text).toBe(
+                errorText('input file has unsupported MIME type'),
+            );
+        },
+    );
+
+    it('keeps the inline error for an untyped image when the model reads no images', async () => {
+        const { actor, userId } = await makeUser();
+        const path = `/${actor.user!.username!}/Documents/photo.jpg`;
+        await writeFile(
+            actor,
+            userId,
+            path,
+            Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+            'application/octet-stream',
+        );
+
+        const part: Record<string, unknown> = { puter_path: path };
+        await resolve([{ content: [part] }], actor, false);
+
+        expect(part.type).toBe('text');
     });
 
     it('reports the size cap when the file exceeds MAX_FILE_SIZE', async () => {

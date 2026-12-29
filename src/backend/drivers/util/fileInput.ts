@@ -51,6 +51,8 @@ export interface LoadedFile {
     buffer: Buffer;
     filename: string;
     mimeType: string | null;
+    /** Set when nothing specific was declared, so `mimeType` is only a guess. */
+    mimeTypeGuessed?: boolean;
     // When the input was an FS reference (path/uid), carries the entry back
     // so drivers can do FS-specific things (e.g. S3 CopyObject for OCR) — null
     // for data-URL inputs.
@@ -90,11 +92,36 @@ export interface OpenedFileInput {
     contentLength: number | null;
     filename: string;
     mimeType: string;
+    mimeTypeGuessed: boolean;
     fsEntry: NonNullable<LoadedFile['fsEntry']>;
 }
 
 /** How long a file input given as a web URL may take to download. */
 const WEB_FILE_INPUT_TIMEOUT_MS = 60_000;
+
+/**
+ * What storage and web servers send for a file nobody gave a type; S3's own
+ * default is the `binary/` spelling.
+ */
+const GENERIC_MIME_TYPES = new Set([
+    'application/octet-stream',
+    'binary/octet-stream',
+]);
+
+/** The declared type if it is a specific one, else what the name suggests. */
+function resolveMimeType(
+    declared: string | null | undefined,
+    filename: string,
+): { mimeType: string; mimeTypeGuessed: boolean } {
+    const essence = declared?.split(';')[0]!.trim().toLowerCase();
+    if (declared && essence && !GENERIC_MIME_TYPES.has(essence)) {
+        return { mimeType: declared, mimeTypeGuessed: false };
+    }
+    return {
+        mimeType: mimeFromName(filename) ?? 'application/octet-stream',
+        mimeTypeGuessed: true,
+    };
+}
 
 type FileInputStores = { fsEntry: FSEntryStore; s3Object: S3ObjectStore };
 
@@ -193,6 +220,7 @@ export async function resolveFileInput(
                     buffer,
                     filename: opened.filename,
                     mimeType: opened.mimeType,
+                    mimeTypeGuessed: opened.mimeTypeGuessed,
                     fsEntry: opened.fsEntry,
                 };
             })()),
@@ -223,15 +251,12 @@ async function fetchWebFileInput(
             );
         }
         const buffer = await readBoundedBody(response, maxBytes);
-        const contentType = response.headers.get('content-type');
-        const mime =
-            contentType?.split(';')[0]?.trim() ||
-            mimeFromName(url) ||
-            'application/octet-stream';
+        const filename = inferFilenameFromUrlOrPath(url);
+        const declared = response.headers.get('content-type')?.split(';')[0];
         return {
             buffer,
-            filename: inferFilenameFromUrlOrPath(url),
-            mimeType: mime,
+            filename,
+            ...resolveMimeType(declared?.trim(), filename),
             fsEntry: null,
         };
     } catch (err) {
@@ -339,7 +364,7 @@ async function openEntryStream(
             body: Readable.from([]),
             contentLength: 0,
             filename: entry.name,
-            mimeType: mimeFromName(entry.name) ?? 'application/octet-stream',
+            ...resolveMimeType(null, entry.name),
             fsEntry,
         };
     }
@@ -363,10 +388,7 @@ async function openEntryStream(
         body,
         contentLength: contentLength ?? null,
         filename: entry.name,
-        mimeType:
-            contentType ??
-            mimeFromName(entry.name) ??
-            'application/octet-stream',
+        ...resolveMimeType(contentType, entry.name),
         fsEntry,
     };
 }

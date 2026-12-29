@@ -3096,6 +3096,8 @@ export class ChatCompletionDriver extends PuterDriver {
             { fsEntry: this.stores.fsEntry, s3Object: this.stores.s3Object },
             this.services.fs,
             actor,
+            !Array.isArray(model.modalities?.input) ||
+                modelSupportsModality(model, 'image'),
         );
         // What a Puter file holds is only known once it's read.
         assertInputModalities(model, args.messages);
