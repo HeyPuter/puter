@@ -52,6 +52,8 @@ import type { FSService } from './FSService.js';
 import type { SignedWriteResponse } from './types.js';
 import {
     BATCH_OBJECT_REQUEST_CONCURRENCY,
+    MAX_COPY_ENTRIES,
+    MAX_ENTRY_METADATA_BYTES,
     SIZE_CHECK_DELAY_MS,
     UNLIMITED_STORAGE_ALLOWANCE,
 } from './FSService.js';
@@ -365,6 +367,27 @@ describe('FSService write input validation', () => {
             { metadata: JSON.stringify({ objectKey: 'nope', keep: 2 }) },
         );
         expect(JSON.parse(fromJson.metadata!)).toEqual({ keep: 2 });
+    });
+
+    it('refuses metadata over the size limit, counted in bytes', async () => {
+        const write = (name: string, metadata: string | { note: string }) =>
+            writeFile(user, `${user.home}/Documents/${name}`, 'a', {
+                metadata,
+            });
+        const fits = 'x'.repeat(MAX_ENTRY_METADATA_BYTES);
+        expect((await write('meta-fits.txt', fits)).metadata).toBe(fits);
+
+        await expect(write('meta-long.txt', `${fits}x`)).rejects.toMatchObject({
+            statusCode: 400,
+        });
+        await expect(
+            write('meta-wide.txt', {
+                note: 'é'.repeat(MAX_ENTRY_METADATA_BYTES / 2),
+            }),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        await expect(entryAt(user, '/Documents/meta-long.txt')).resolves.toBe(
+            null,
+        );
     });
 
     it('passes through metadata shapes that are not key/value objects', async () => {
@@ -6380,6 +6403,57 @@ describe('FSService copy', () => {
         expect(copy.bucket).toBeNull();
         expect(copyObject).not.toHaveBeenCalled();
         copyObject.mockRestore();
+    });
+
+    it('copies a file without metadata that is over the size limit', async () => {
+        const destination = (await entryAt(user, '/Desktop'))!;
+        const source = await writeFile(
+            user,
+            `${user.home}/Documents/cp-big-meta.txt`,
+            'x',
+            { metadata: '{"keep":1}' },
+        );
+        const kept = await fs.copy(user.userId, {
+            source,
+            destinationParent: destination,
+            newName: 'cp-kept-meta.txt',
+        });
+        expect(JSON.parse(kept.metadata!)).toMatchObject({ keep: 1 });
+
+        const copied = await fs.copy(user.userId, {
+            source: {
+                ...source,
+                metadata: 'x'.repeat(MAX_ENTRY_METADATA_BYTES + 1),
+            },
+            destinationParent: destination,
+        });
+        expect(copied.metadata).toBe(null);
+    });
+
+    it('refuses a folder with too many items before removing what it would replace', async () => {
+        const destination = (await entryAt(user, '/Desktop'))!;
+        await writeFile(user, `${user.home}/Documents/cp-many/a.txt`, 'a', {
+            createMissingParents: true,
+        });
+        await writeFile(user, `${user.home}/Desktop/cp-many/old.txt`, 'old', {
+            createMissingParents: true,
+        });
+        const source = (await entryAt(user, '/Documents/cp-many'))!;
+        const totals = vi
+            .spyOn(server.stores.fsEntry, 'getSubtreeTotals')
+            .mockResolvedValueOnce({ size: 1, entries: MAX_COPY_ENTRIES + 1 });
+        try {
+            await expect(
+                fs.copy(user.userId, {
+                    source,
+                    destinationParent: destination,
+                    overwrite: true,
+                }),
+            ).rejects.toMatchObject({ statusCode: 400 });
+        } finally {
+            totals.mockRestore();
+        }
+        expect(await entryAt(user, '/Desktop/cp-many/old.txt')).toBeTruthy();
     });
 
     it('clones shortcuts and symlinks as metadata only', async () => {
