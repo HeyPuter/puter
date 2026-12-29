@@ -22,7 +22,11 @@ import type { Actor } from '../../actor';
 import { PERIOD_ESCAPE } from '../../../services/metering/consts.js';
 import type { MeteringService } from '../../../services/metering/MeteringService.js';
 import type { UsageByType } from '../../../services/metering/types';
-import { setupPuterTestEnv, type PuterTestEnv } from '../../../testUtil.js';
+import {
+    flushUsage,
+    setupPuterTestEnv,
+    type PuterTestEnv,
+} from '../../../testUtil.js';
 
 /**
  * Egress metering over real HTTP. The unit tests drive the middleware with a
@@ -57,7 +61,7 @@ describe('egress metering over HTTP', () => {
         usageType.replace(/\./g, PERIOD_ESCAPE);
 
     const usageFor = async (actor: Actor): Promise<UsageByType> => {
-        await env.server.services.metering.flushBufferedUsages();
+        await flushUsage(env.server);
         const { usage } =
             await env.server.services.metering.getActorCurrentMonthUsageDetails(
                 actor,

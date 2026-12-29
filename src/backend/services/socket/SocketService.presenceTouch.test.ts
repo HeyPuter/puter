@@ -39,7 +39,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import type { PuterServer } from '../../server.js';
 import {
-    allocateEphemeralPort,
+    allocateTestPort,
     createTestUser,
     setupTestServer,
 } from '../../testUtil.js';
@@ -79,7 +79,7 @@ describe('the concurrency-slot renew timer touching presence', () => {
     const openSockets: ClientSocket[] = [];
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer({
             port,
             broadcast: broadcastConfig,
