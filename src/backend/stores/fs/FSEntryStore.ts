@@ -41,6 +41,7 @@ import {
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
+import { isMissingParentViolation } from '../../util/dbError.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
 import { fitsCharset } from '../../util/narrowCharset.js';
 import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
@@ -2974,6 +2975,26 @@ export class FSEntryStore extends PuterStore {
     // -- Non-file entry creation (dirs, shortcuts, symlinks, touch) ------
 
     /**
+     * A write whose row names others, such as its parent. A cached or replica
+     * copy can still show one the primary has deleted.
+     */
+    async #writeReferencing(
+        sql: string,
+        params: unknown[],
+    ): Promise<WriteResult> {
+        try {
+            return await this.clients.db.write(sql, params);
+        } catch (err) {
+            if (!isMissingParentViolation(err)) throw err;
+            throw new HttpError(
+                409,
+                'An item this write depends on was removed',
+                { legacyCode: 'conflict', cause: err },
+            );
+        }
+    }
+
+    /**
      * Create a single non-file entry: directory, shortcut, or symlink.
      *
      * Unlike `batchCreateEntries` (which is geared to S3-backed files), these
@@ -3025,7 +3046,7 @@ export class FSEntryStore extends PuterStore {
             Boolean(input.immutable),
         );
 
-        const written = await this.clients.db.write(
+        const written = await this.#writeReferencing(
             `INSERT INTO fsentries (
                 uuid,
                 user_id,
@@ -3818,7 +3839,7 @@ export class FSEntryStore extends PuterStore {
         const previous =
             patch.path !== undefined ? await this.getEntryByUuid(uuid) : null;
 
-        await this.clients.db.write(
+        await this.#writeReferencing(
             `UPDATE fsentries SET ${assignments.join(', ')} WHERE uuid = ?`,
             [...values, uuid],
         );
