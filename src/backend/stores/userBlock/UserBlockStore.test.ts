@@ -23,7 +23,7 @@
  * covers the second dialect's migration.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PuterServer } from '../../server.js';
 import { createTestUser, setupTestServer } from '../../testUtil.js';
 
@@ -62,6 +62,21 @@ describe('UserBlockStore', () => {
         expect(await store.deleteByPair(blocker.id, blocked.id)).toBe(true);
         expect(await store.deleteByPair(blocker.id, blocked.id)).toBe(false);
         expect(await store.isBlocked(blocker.id, blocked.id)).toBe(false);
+    });
+
+    it('is idempotent while the replica lacks the first block', async () => {
+        const blocker = await makeUser();
+        const blocked = await makeUser();
+        const store = server.stores.userBlock;
+        expect(await store.create(blocker.id, blocked.id)).toBe(true);
+
+        const read = vi.spyOn(server.clients.db, 'read').mockResolvedValue([]);
+        try {
+            expect(await store.create(blocker.id, blocked.id)).toBe(false);
+        } finally {
+            read.mockRestore();
+        }
+        expect(await store.listByBlocker(blocker.id)).toHaveLength(1);
     });
 
     it('says which of many users block one sender', async () => {
