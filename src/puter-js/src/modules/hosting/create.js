@@ -7,20 +7,21 @@ import { normalizeSubdomain } from './lib/args.js';
 /**
  * @overload
  * @param {string} subdomain
- * @param {string} dirPath
+ * @param {string} [dirPath]
  * @returns {Promise<Subdomain>}
  */
 /**
  * @overload
- * @param {{ subdomain: string, root_dir: string }} options
+ * @param {{ subdomain: string, root_dir?: string }} options
  * @returns {Promise<Subdomain>}
  */
 /**
  * Creates a new subdomain served from the given directory. Rejects if a
- * subdomain with that name already exists or the path does not exist.
+ * subdomain with that name already exists or the path does not exist. Without
+ * a directory it reserves the name, and `update()` connects one later.
  *
  * Accepts `create(subdomain, dirPath)` or the object form
- * `create({ subdomain, root_dir })`; both need the directory. A full
+ * `create({ subdomain, root_dir })`. A full
  * `sub.puter.site` or `sub.puter.com` host is accepted in place of a bare
  * subdomain in either form and stripped to its label.
  *

@@ -17,11 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { compareMigrationFilenames } from '../../clients/database/migrationFilenames.js';
+import { findMigrations } from '../../clients/database/migrationRunner.js';
 import { isHttpError } from '../../core/http/HttpError.js';
 import {
     assertColumnWidths,
@@ -146,7 +146,7 @@ describe('assertColumnWidths', () => {
 
 const MIGRATIONS_DIR = join(
     dirname(fileURLToPath(import.meta.url)),
-    '../../clients/database/migrations/mysql',
+    '../../clients/database/migrations',
 );
 
 /**
@@ -157,12 +157,12 @@ const MIGRATIONS_DIR = join(
 const declaredWidths = (table: string): Map<string, number> => {
     const widths = new Map<string, number>();
     const columnPattern = /`(\w+)`\s+(?:var)?char\((\d+)\)/gi;
-    const files = readdirSync(MIGRATIONS_DIR)
-        .filter((name) => name.endsWith('.sql'))
-        .sort(compareMigrationFilenames);
+    const files = findMigrations('mysql', {
+        database: { migrationPaths: [MIGRATIONS_DIR] },
+    } as never);
 
     for (const file of files) {
-        const sql = readFileSync(join(MIGRATIONS_DIR, file), 'utf8');
+        const sql = readFileSync(file.path, 'utf8');
 
         const create = new RegExp(
             `CREATE TABLE IF NOT EXISTS \`${table}\`[\\s\\S]*?\\)\\s*ENGINE=`,

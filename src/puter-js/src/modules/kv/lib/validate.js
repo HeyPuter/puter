@@ -33,6 +33,24 @@ export const assertKeySize = (key) => {
 };
 
 /**
+ * @param {unknown} ttl
+ * @returns {number | null | undefined}
+ */
+export const parseCounterTtl = (ttl) => {
+    if ( ttl === undefined || ttl === null ) {
+        return ttl;
+    }
+    if ( ttl === '' || ttl === false ) {
+        return undefined;
+    }
+    const seconds = typeof ttl === 'string' && ttl.trim() !== '' ? Number(ttl) : ttl;
+    if ( !Number.isInteger(seconds) || seconds <= 0 ) {
+        throw { message: 'ttl must be a whole number of seconds above 0', code: 'ttl_invalid' };
+    }
+    return seconds;
+};
+
+/**
  * Measured like the store does: UTF-8 bytes of the value's JSON encoding.
  *
  * @param {unknown} value

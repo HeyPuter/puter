@@ -19,12 +19,16 @@
 
 import UIWindow from './UIWindow.js';
 import UIWindowEmailConfirmationRequired from './UIWindowEmailConfirmationRequired.js';
+import { runVerificationGates } from '../helpers/verification_gates.js';
+import { deviceFingerprint } from './Auth/authFlow.js';
+import { mountTurnstile, turnstileHtml } from './Auth/authTurnstile.js';
 
 async function UIWindowSaveAccount (options) {
     const internal_id = window.uuidv4();
     options = options ?? {};
     options.reload_on_success = options.reload_on_success ?? false;
     options.send_confirmation_code = options.send_confirmation_code ?? false;
+    const turnstile_key = window.gui_params?.turnstileSiteKey;
 
     return new Promise(async (resolve) => {
         let h = '';
@@ -65,6 +69,8 @@ async function UIWindowSaveAccount (options) {
         h += '</div>';
         // bot trap - if this value is submitted server will ignore the request
         h += '<input type="text" name="p102xyzname" class="p102xyzname" value="">';
+        // captcha
+        if ( turnstile_key ) h += turnstileHtml(turnstile_key);
         // Create Account
         h += `<button class="signup-btn button button-primary button-block button-normal">${i18n('create_account')}</button>`;
         h += '</form>';
@@ -122,7 +128,22 @@ async function UIWindowSaveAccount (options) {
             return;
         }
 
-        $(el_window).find('.signup-btn').on('click', function (e) {
+        const isClosed = () => ! document.body.contains(el_window);
+        const turnstile = turnstile_key
+            ? mountTurnstile($(el_window).find('.signup-form'), turnstile_key, isClosed)
+            : null;
+
+        const setBusy = (busy) => {
+            $(el_window).find('.signup-btn').prop('disabled', busy);
+            $(el_window).find('input').prop('disabled', busy);
+        };
+        const fail = (text) => {
+            $(el_window).find('.signup-error-msg').html(html_encode(text));
+            $(el_window).find('.signup-error-msg').fadeIn();
+            setBusy(false);
+        };
+
+        $(el_window).find('.signup-btn').on('click', async function (e) {
             // todo do some basic validation client-side
 
             //Username
@@ -134,16 +155,23 @@ async function UIWindowSaveAccount (options) {
             //Password
             let password = $(el_window).find('.password').val();
 
-            // disable 'Create Account' button
-            $(el_window).find('.signup-btn').prop('disabled', true);
-
             // blur all inputs, blinking cursor is annoying when enter is pressed and form is submitted
             $(el_window).find('.username').blur();
             $(el_window).find('.email').blur();
             $(el_window).find('.password').blur();
 
-            // disable form inputs
-            $(el_window).find('input').prop('disabled', true);
+            setBusy(true);
+
+            let turnstile_token;
+            try {
+                turnstile_token = await turnstile?.waitForToken();
+            } catch ( reason ) {
+                fail(i18n(reason, [], false));
+                return;
+            }
+            const fingerprint = await deviceFingerprint();
+            // Closed while waiting, so there is nothing to save.
+            if ( isClosed() ) return;
 
             $.ajax({
                 url: `${window.api_origin }/save_account`,
@@ -156,6 +184,8 @@ async function UIWindowSaveAccount (options) {
                     password: password,
                     referrer: options.referrer,
                     send_confirmation_code: options.send_confirmation_code,
+                    ...(turnstile_token ? { 'cf-turnstile-response': turnstile_token } : {}),
+                    ...(fingerprint ? { fingerprint } : {}),
                 }),
                 headers: {
                     'Authorization': `Bearer ${window.auth_token}`,
@@ -168,15 +198,19 @@ async function UIWindowSaveAccount (options) {
                     window.dispatchEvent(new CustomEvent('account-saved', { detail: { data: data } }));
 
                     //close this window
-                    if ( data.user.requires_email_confirmation && !data.user.email_confirmed ) {
+                    const confirms_email = data.user.requires_email_confirmation && !data.user.email_confirmed;
+                    const owes_factor = data.user.requires_phone_verification || data.user.requires_card_verification;
+                    if ( confirms_email || owes_factor ) {
                         // The code window brings its own backdrop; this
                         // one under it would dim the page twice.
                         const $backdrop = $(el_window).closest('.window-backdrop');
                         $backdrop.css('visibility', 'hidden');
-                        let is_verified = await UIWindowEmailConfirmationRequired({
-                            stay_on_top: true,
-                            has_head: true,
-                        });
+                        const is_verified = owes_factor
+                            ? await runVerificationGates(data.user, confirms_email, false, false)
+                            : await UIWindowEmailConfirmationRequired({
+                                stay_on_top: true,
+                                has_head: true,
+                            });
                         $backdrop.css('visibility', '');
                         resolve(is_verified);
                     } else {
@@ -196,11 +230,9 @@ async function UIWindowSaveAccount (options) {
                         const errorJson = JSON.parse(errorText);
                         msg = errorJson.message || errorJson.error || errorText;
                     } catch (_) { /* not JSON, use responseText */ }
-                    $(el_window).find('.signup-error-msg').html(html_encode(msg));
-                    $(el_window).find('.signup-error-msg').fadeIn();
-                    // re-enable 'Create Account' button
-                    $(el_window).find('.signup-btn').prop('disabled', false);
-                    $(el_window).find('input').prop('disabled', false);
+                    fail(msg);
+                    // A captcha token answers one request.
+                    turnstile?.reset();
                 },
             });
         });

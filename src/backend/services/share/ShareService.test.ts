@@ -1315,17 +1315,66 @@ describe('ShareService', () => {
 
             // Only a missed cleanup writes one of these, and hiding it is how
             // the owner ends up unable to find the thing granting access.
-            await server.stores.share.upsertAnyone({
-                issuerUserId: other.user.id,
+            const link = await server.stores.share.upsertAnyone({
+                issuerUserId: owner.user.id,
                 fsentryId: file.id,
                 mode: 'write',
             });
+            await server.clients.db.write(
+                'UPDATE `share` SET `issuer_user_id` = ? WHERE `id` = ?',
+                [other.user.id, link!.id],
+            );
 
             expect(
                 (await server.services.share.listSharedByMe(owner.actor)).items,
             ).toContainEqual(
                 expect.objectContaining({ anyone: true, entryUid: file.uuid }),
             );
+        });
+
+        it('is refused, and nothing is written, when the file changes owner before the write', async () => {
+            const owner = await makeUser();
+            paid.add(owner.user.uuid);
+            const newOwner = await makeUser();
+            const stranger = await makeUser();
+            const file = await makeFile(owner.user);
+            const destination = await server.stores.fsEntry.getEntryByPath(
+                `/${newOwner.user.username}/Documents`,
+            );
+
+            // The move and its cleanup run whole between the owner check and
+            // the insert.
+            const upsert = server.stores.share.upsertAnyone.bind(
+                server.stores.share,
+            );
+            const interleaved = vi
+                .spyOn(server.stores.share, 'upsertAnyone')
+                .mockImplementationOnce(async (input) => {
+                    const moved = await server.services.fs.move(owner.user.id, {
+                        source: file,
+                        destinationParent: destination!,
+                    });
+                    await server.services.share.onEntryOwnerChanged(moved);
+                    return upsert(input);
+                });
+            try {
+                await expect(
+                    share(owner.actor, {
+                        uid: file.uuid,
+                        recipient: anyone,
+                        mode: 'read',
+                    }),
+                ).rejects.toMatchObject({
+                    statusCode: 403,
+                    legacyCode: 'forbidden',
+                });
+            } finally {
+                interleaved.mockRestore();
+            }
+            const moved = await server.stores.fsEntry.getEntryByUuid(file.uuid);
+            expect(moved!.userId).toBe(newOwner.user.id);
+            expect(await linkRows(file.id)).toEqual([]);
+            expect(await canRead(stranger.actor, moved!.path)).toBe(false);
         });
 
         it('goes with a file that changes owner, with its other grants, and nothing else is read', async () => {
@@ -4271,6 +4320,142 @@ describe('ShareService', () => {
             // The user can still share it.
             await share(owner.actor, input);
             expect(await canRead(recipient.actor, file.path)).toBe(true);
+        });
+
+        const makeClosedApp = async (ownerUserId) =>
+            server.stores.app.create(
+                {
+                    name: `share-app-${uuidv4()}`,
+                    title: 'Closed app',
+                    index_url: `https://share-${uuidv4()}.test/`,
+                    metadata: JSON.stringify({ share_app_data: false }),
+                },
+                { ownerUserId },
+            );
+
+        /** The app's own folder, made the way its first launch makes it. */
+        const provisionAppData = (owner, app) =>
+            server.services.fs.mkdir(owner.user.id, {
+                path: `/${owner.user.username}/AppData/${app.uid}`,
+                createMissingParents: true,
+                provisionsAppData: true,
+            });
+
+        const appDataOf = (owner) =>
+            server.stores.fsEntry.getEntryByPath(
+                `/${owner.user.username}/AppData`,
+            );
+
+        it("loses an invite to its user's AppData once a closed app has data there", async () => {
+            const owner = await makeUser();
+            const app = await makeApp(owner.user.id);
+            await provisionAppData(owner, app);
+            const appData = await appDataOf(owner);
+            const email = `invited-${Math.random()
+                .toString(36)
+                .slice(2, 9)}@test.local`;
+            const ownEmail = `own-${email}`;
+            await grantAppReach(owner, app, appData);
+            for (const [actor, address] of [
+                [asApp(owner, app), email],
+                [owner.actor, ownEmail],
+            ] as const) {
+                await share(actor, {
+                    uid: appData.uuid,
+                    recipient: { email: address },
+                    mode: 'read',
+                });
+            }
+
+            const closed = await makeClosedApp(owner.user.id);
+            const root = await provisionAppData(owner, closed);
+
+            const claim = async (address: string) => {
+                const claimer = await makeUser();
+                await server.stores.user.update(claimer.user.id, {
+                    email: address,
+                });
+                const claimed = await server.services.share.claimPendingShares(
+                    claimer.user.id,
+                    address,
+                );
+                return { claimer, claimed };
+            };
+
+            const byApp = await claim(email);
+            expect(byApp.claimed).toEqual([]);
+            expect(await canRead(byApp.claimer.actor, root.path)).toBe(false);
+            expect(
+                await server.stores.share.listPendingByEmail(email),
+            ).toEqual([]);
+
+            // The invite the user sent still stands.
+            const byUser = await claim(ownEmail);
+            expect(byUser.claimed).toHaveLength(1);
+            expect(await canRead(byUser.claimer.actor, root.path)).toBe(true);
+        });
+
+        it("loses its shares of its user's AppData when a closed app is set up there", async () => {
+            const owner = await makeUser();
+            const byApp = await makeUser();
+            const byUser = await makeUser();
+            const app = await makeApp(owner.user.id);
+            await provisionAppData(owner, app);
+            const appData = await appDataOf(owner);
+            await grantAppReach(owner, app, appData);
+            await share(asApp(owner, app), {
+                uid: appData.uuid,
+                recipient: { username: byApp.user.username },
+                mode: 'read',
+            });
+            await share(owner.actor, {
+                uid: appData.uuid,
+                recipient: { username: byUser.user.username },
+                mode: 'read',
+            });
+
+            // An app that shares its data changes nothing.
+            const open = await provisionAppData(
+                owner,
+                await makeApp(owner.user.id),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            for (const { actor } of [byApp, byUser])
+                expect(await canRead(actor, open.path)).toBe(true);
+
+            const closed = await provisionAppData(
+                owner,
+                await makeClosedApp(owner.user.id),
+            );
+            await vi.waitFor(async () =>
+                expect(await canRead(byApp.actor, closed.path)).toBe(false),
+            );
+            expect(await canRead(byUser.actor, closed.path)).toBe(true);
+            const left = await server.services.share.listSharesOf(owner.actor, {
+                uid: appData.uuid,
+            });
+            expect(left.map((s) => s.holder?.username)).toEqual([
+                byUser.user.username,
+            ]);
+        });
+
+        it("keeps its share of its user's AppData when its own folder is set up", async () => {
+            const owner = await makeUser();
+            const recipient = await makeUser();
+            const other = await makeApp(owner.user.id);
+            await provisionAppData(owner, other);
+            const appData = await appDataOf(owner);
+            const closed = await makeClosedApp(owner.user.id);
+            await grantAppReach(owner, closed, appData);
+            await share(asApp(owner, closed), {
+                uid: appData.uuid,
+                recipient: { username: recipient.user.username },
+                mode: 'read',
+            });
+
+            const root = await provisionAppData(owner, closed);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            expect(await canRead(recipient.actor, root.path)).toBe(true);
         });
 
         it("shares its user's AppData while every app there shares", async () => {

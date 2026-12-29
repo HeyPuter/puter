@@ -402,6 +402,7 @@ Per minute unless stated:
 | ----- | ----- | ----- |
 | Uploads in progress | 10,000 | Per user, all apps |
 | Path length | 4,096 characters | Per path |
+| File or folder name length | 767 characters | Per name |
 | Entries in one `readdir` response | 10,000 (1,000 per page by default when paginated or `recursive`) | Per request |
 | Levels a `recursive` `readdir` descends | 10 | Per request |
 | Files and folders in one `startBatchWrite`, `completeBatchWrite` or `batchWrite` | 500 | Per request |
@@ -565,7 +566,7 @@ On an account with two-factor authentication, the 6-digit code after the passwor
 
 A password sign-in on `dav` runs the same checks as the sign-in screen, at most once a day per account and IP address. If a check asks for a verification step, such as confirming a phone number, `dav` answers `403` until the step is done in the Puter desktop.
 
-A `LOCK` gets the `Timeout` the client asks for, up to 1 hour, and the response states the timeout granted. Refresh the lock before it runs out to keep it.
+A `LOCK` gets the `Timeout` the client asks for, up to 1 hour, and the response states the timeout granted. Refresh the lock before it runs out to keep it. A lock stops blocking others when the user who took it loses write access to the item. The item's owner can also clear a lock someone else took: `PROPFIND` on the item gives its owner the token to send with `UNLOCK`.
 
 For long-lived mounts, sign in with a `-token` username and an API token as the password. That skips the per-account sign-in limit, and the token can be revoked from the dashboard without changing the account password.
 
@@ -596,6 +597,8 @@ Only wrong passwords and wrong codes count toward the per-account limits; a righ
 
 | Limit                               | Paid | Free | Anonymous |
 | ----------------------------------- | ---- | ---- | --------- |
+| Sites per account                   | 500  | 50   | 5         |
+| Sites without a directory           | 50   | 5    | 1         |
 | Subdomain reads per 10 s            | 200  | 200  | 100       |
 | Subdomain `create` per minute       | 120  | 60   | 30        |
 | Concurrent subdomain calls          | 20   | 10   | 5         |
@@ -604,6 +607,8 @@ Only wrong passwords and wrong codes count toward the per-account limits; a righ
 | Worker `destroy` per minute         | 30   | 20   | 10        |
 | Concurrent worker calls             | 10   | 5    | 3         |
 | Concurrent deploys                  | 5    | 2    | 2         |
+
+Over either site limit, [`puter.hosting.create()`](/Hosting/create/) fails with `subdomain_limit_reached`. Sites without a directory count toward both limits, including the ones whose directory was deleted. Workers don't count as sites. An account that's already over a limit keeps its sites and can still update them.
 
 A worker's name may be up to 50 characters. A [`puter.workers.create()`](/Workers/create/) call with a longer name is rejected with `400 bad_request`.
 
@@ -626,6 +631,8 @@ A worker's name may be up to 50 characters. A [`puter.workers.create()`](/Worker
 | `filetypeAssociations`                                             | 200 entries, 60 characters each |             |
 
 An app's `name` and `title` may be up to 100 characters and its `description` up to 7,000. A create or update over any of these is rejected with `400 bad_request`; nothing is truncated.
+
+Resized copies of an app icon are made for images of up to 64,000,000 pixels. A larger one is still saved, and is served as it was uploaded.
 
 ### Profiles
 

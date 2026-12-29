@@ -18,6 +18,7 @@
  */
 
 import UIWindow from './UIWindow.js';
+import { removeAnonymousMarkup } from '../helpers/anonymousMarkup.js';
 
 function UIAlert (options) {
     // set sensible defaults
@@ -32,6 +33,10 @@ function UIAlert (options) {
             options.buttons = arguments[1];
         }
     }
+
+    // An alert is something the visitor has to read, so the marketing
+    // homepage's overlay must not cover it.
+    removeAnonymousMarkup();
 
     return new Promise(async (resolve) => {
         // provide an 'OK' button if no buttons are provided

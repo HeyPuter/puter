@@ -21,7 +21,7 @@ import { compare as bcryptCompare } from 'bcrypt';
 import type { Request, Response } from 'express';
 import { lookup as lookupMime } from 'mime-types';
 import { posix as pathPosix } from 'node:path';
-import type { Actor } from '../../core/actor.js';
+import { makeActor, type Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import { pipeToResponse } from '../../core/http/pipeToResponse.js';
 import {
@@ -69,11 +69,14 @@ import {
     createLock,
     deleteLock,
     extractLockToken,
+    getBlockingLocks,
     getFileLocks,
     getLockIfValid,
-    hasWritePermission,
+    getLocksAt,
     parseLockTimeout,
     refreshLock,
+    type ActiveLock,
+    type LockInfo,
 } from './locks.js';
 import { preconditionsHold } from './preconditions.js';
 import {
@@ -738,13 +741,21 @@ export class WebDAVController extends PuterController {
 
         if (!entry) throw davNotFound();
 
-        await this.#assertAccess(actor, entry.path, 'read');
+        const [activeLocks] = await Promise.all([
+            this.#lockDiscovery(actor, entry, davPath),
+            this.#assertAccess(actor, entry.path, 'read'),
+        ]);
 
         // `davPath` is the resolved real path; the href has to be the masked
         // one, like every child below it, or the self-entry names the owner's
         // real folder.
         const responses = [
-            propfindEntry(maskEntryPath(entry), entry, entry.isDir),
+            propfindEntry(
+                maskEntryPath(entry),
+                entry,
+                entry.isDir,
+                activeLocks,
+            ),
         ];
 
         if (depth === '0' || !entry.isDir) {
@@ -916,11 +927,7 @@ export class WebDAVController extends PuterController {
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
-        if (
-            !(await hasWritePermission(this.clients.redis, davPath, lockToken))
-        ) {
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
-        }
+        await this.#assertUnlocked(actor, [davPath], lockToken);
         const target = await this.stores.fsEntry.getEntryByPath(davPath);
         if (target) await this.#assertAccess(actor, target.path, 'write');
         else await this.#assertCreate(actor, davPath);
@@ -950,11 +957,7 @@ export class WebDAVController extends PuterController {
                 legacyCode: 'bad_request',
             });
         }
-        if (
-            !(await hasWritePermission(this.clients.redis, davPath, lockToken))
-        ) {
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
-        }
+        await this.#assertUnlocked(actor, [davPath], lockToken);
         const userId = actor.user!.id as number;
         await this.#assertCreate(actor, davPath);
 
@@ -1011,11 +1014,7 @@ export class WebDAVController extends PuterController {
             res.status(422).send('Ignored macOS metadata file');
             return;
         }
-        if (
-            !(await hasWritePermission(this.clients.redis, davPath, lockToken))
-        ) {
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
-        }
+        await this.#assertUnlocked(actor, [davPath], lockToken);
 
         const userId = actor.user!.id as number;
         // Overwriting takes write on what is there, as `/fs/write` does;
@@ -1102,11 +1101,7 @@ export class WebDAVController extends PuterController {
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
-        if (
-            !(await hasWritePermission(this.clients.redis, davPath, lockToken))
-        ) {
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
-        }
+        await this.#assertUnlocked(actor, [davPath], lockToken);
         const userId = actor.user!.id as number;
         const entry = await this.stores.fsEntry.getEntryByPath(davPath);
         if (!entry) throw davNotFound();
@@ -1127,14 +1122,12 @@ export class WebDAVController extends PuterController {
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
         const destPath = await this.#parseDestination(req);
-        const r = this.clients.redis;
         // A copy leaves the source in place, so only a move needs its lock.
-        const [sourceWritable, destWritable] = await Promise.all([
-            kind === 'move' ? hasWritePermission(r, davPath, lockToken) : true,
-            hasWritePermission(r, destPath, lockToken),
-        ]);
-        if (!sourceWritable || !destWritable)
-            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
+        await this.#assertUnlocked(
+            actor,
+            kind === 'move' ? [davPath, destPath] : [destPath],
+            lockToken,
+        );
 
         const userId = actor.user!.id as number;
         const source = await this.stores.fsEntry.getEntryByPath(davPath);
@@ -1252,16 +1245,23 @@ export class WebDAVController extends PuterController {
         }
 
         // Check for conflicts
-        const existingLocks = await getFileLocks(r, davPath);
-        for (const lock of existingLocks) {
-            if (lockScope === 'exclusive' || lock.lockScope === 'exclusive') {
-                throw new HttpError(423, 'Locked — conflicting lock exists', {
-                    legacyCode: 'conflict',
-                });
-            }
+        const conflicting = (await getFileLocks(r, davPath)).filter(
+            (lock) =>
+                lockScope === 'exclusive' || lock.lockScope === 'exclusive',
+        );
+        if (await this.#anyLockStands(actor, conflicting)) {
+            throw new HttpError(423, 'Locked — conflicting lock exists', {
+                legacyCode: 'conflict',
+            });
         }
 
-        const token = await createLock(r, davPath, lockScope, timeoutSeconds);
+        const token = await createLock(
+            r,
+            davPath,
+            lockScope,
+            timeoutSeconds,
+            actor.user.id,
+        );
         const status = 200;
 
         res.status(status)
@@ -1278,7 +1278,7 @@ export class WebDAVController extends PuterController {
     async #unlock(
         req: Request,
         res: Response,
-        { davPath }: DavContext,
+        { actor, davPath }: DavContext,
     ): Promise<void> {
         const r = this.clients.redis;
         const tokenHeader = req.headers['lock-token'] as string | undefined;
@@ -1299,8 +1299,86 @@ export class WebDAVController extends PuterController {
                 legacyCode: 'forbidden',
             });
 
+        if (
+            lock.holderUserId !== undefined &&
+            lock.holderUserId !== actor.user.id &&
+            !(await this.#canWriteAt(actor, davPath, { asOwner: true }))
+        ) {
+            throw new HttpError(403, 'Permission denied', {
+                legacyCode: 'permission_denied',
+            });
+        }
+
         await deleteLock(r, token);
         res.status(204).end();
+    }
+
+    /** 423 when a lock covering any of `paths` stands in the caller's way. */
+    async #assertUnlocked(
+        actor: Actor,
+        paths: string[],
+        lockToken: string | null,
+    ): Promise<void> {
+        const blocking = await Promise.all(
+            paths.map((path) =>
+                getBlockingLocks(this.clients.redis, path, lockToken),
+            ),
+        );
+        if (await this.#anyLockStands(actor, blocking.flat())) {
+            throw new HttpError(423, 'Locked', { legacyCode: 'conflict' });
+        }
+    }
+
+    /**
+     * Whether any of `locks` still holds: one doesn't while its holder can't
+     * write there. It's left to expire rather than deleted, since these reads
+     * can come from a replica that is behind.
+     */
+    async #anyLockStands(actor: Actor, locks: LockInfo[]): Promise<boolean> {
+        for (const lock of locks) {
+            const holderId = lock.holderUserId;
+            if (holderId === undefined || holderId === actor.user.id)
+                return true;
+            const holder = await this.stores.user.getById(holderId);
+            if (
+                holder &&
+                !holder.suspended &&
+                (await this.#canWriteAt(makeActor({ user: holder }), lock.path))
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * `<D:activelock>` elements for the locks taken on this entry. The token
+     * goes only to its holder and the entry's owner, and only while they can
+     * write here.
+     */
+    async #lockDiscovery(
+        actor: Actor,
+        entry: FSEntry,
+        davPath: string,
+    ): Promise<string> {
+        const locks = await getLocksAt(this.clients.redis, davPath);
+        if (locks.length === 0) return '';
+        const owns = isInHomeOf(actor, entry.path);
+        const canWrite = await this.#canAccess(actor, entry.path, 'write');
+        return locks
+            .map((lock) =>
+                activeLockXml({
+                    ...lock,
+                    lockToken:
+                        canWrite &&
+                        (owns || lock.holderUserId === actor.user.id)
+                            ? lock.lockToken
+                            : null,
+                    root: maskEntryPath(entry),
+                    timeoutSeconds: remainingSeconds(lock),
+                }),
+            )
+            .join('');
     }
 
     /**
@@ -1380,6 +1458,20 @@ export class WebDAVController extends PuterController {
         });
     }
 
+    /** Write on what is stored at `path`, or on its parent when nothing is. */
+    async #canWriteAt(
+        actor: Actor,
+        path: string,
+        { asOwner = false } = {},
+    ): Promise<boolean> {
+        const { fsEntry } = this.stores;
+        const entry =
+            (await fsEntry.getEntryByPath(path)) ??
+            (await fsEntry.getEntryByPath(pathPosix.dirname(path)));
+        if (!entry || (asOwner && !isInHomeOf(actor, entry.path))) return false;
+        return this.#canAccess(actor, entry.path, 'write');
+    }
+
     /** Write on the parent of a path about to be created at `targetPath`. */
     async #assertCreate(actor: Actor, targetPath: string): Promise<void> {
         const parentPath = pathPosix.dirname(targetPath);
@@ -1450,6 +1542,11 @@ export class WebDAVController extends PuterController {
  */
 function withoutTrailingSlash(path: string): string {
     return path.replace(/(?<=.)\/+$/u, '');
+}
+
+/** Whether `path` is in the actor's own tree, whoever else can write there. */
+function isInHomeOf(actor: Actor, path: string): boolean {
+    return path.split('/')[1] === actor.user.username;
 }
 
 // -- Middleware helpers -----------------------------------------------
@@ -1591,6 +1688,7 @@ function propfindEntry(
     href: string,
     entry: PropfindTarget | null,
     isDir: boolean,
+    activeLocks = '',
 ): string {
     const encodedHref =
         encodeURI(href) + (isDir && !href.endsWith('/') ? '/' : '');
@@ -1610,7 +1708,7 @@ function propfindEntry(
           <D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry>
           <D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry>
         </D:supportedlock>
-        <D:lockdiscovery/>
+        <D:lockdiscovery>${activeLocks}</D:lockdiscovery>
         <D:ishidden>0</D:ishidden>`;
 
     if (!isDir && entry) {
@@ -1629,24 +1727,41 @@ function propfindEntry(
   </D:response>`;
 }
 
+const remainingSeconds = ({ expiresAt }: ActiveLock): number =>
+    Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
+
+function activeLockXml(lock: {
+    /** Null leaves the token out. */
+    lockToken: string | null;
+    /** The locked path as the client addresses it. */
+    root: string;
+    lockScope: 'exclusive' | 'shared';
+    timeoutSeconds: number;
+}): string {
+    const token = lock.lockToken
+        ? `
+      <D:locktoken><D:href>${escapeXml(lock.lockToken)}</D:href></D:locktoken>`
+        : '';
+    return `
+    <D:activelock>
+      <D:locktype><D:write/></D:locktype>
+      <D:lockscope><D:${lock.lockScope}/></D:lockscope>
+      <D:depth>0</D:depth>
+      <D:owner><D:href>webdav-user</D:href></D:owner>
+      <D:timeout>Second-${lock.timeoutSeconds}</D:timeout>${token}
+      <D:lockroot><D:href>${escapeXml(encodePathSegments(lock.root))}</D:href></D:lockroot>
+    </D:activelock>`;
+}
+
 function lockResponseXml(
-    token: string,
+    lockToken: string,
     path: string,
-    scope: 'exclusive' | 'shared',
+    lockScope: 'exclusive' | 'shared',
     timeoutSeconds: number,
 ): string {
     return `<?xml version="1.0" encoding="utf-8"?>
 <D:prop xmlns:D="DAV:">
-  <D:lockdiscovery>
-    <D:activelock>
-      <D:locktype><D:write/></D:locktype>
-      <D:lockscope><D:${scope}/></D:lockscope>
-      <D:depth>0</D:depth>
-      <D:owner><D:href>webdav-user</D:href></D:owner>
-      <D:timeout>Second-${timeoutSeconds}</D:timeout>
-      <D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken>
-      <D:lockroot><D:href>${escapeXml(encodePathSegments(maskPathForRequest(path)))}</D:href></D:lockroot>
-    </D:activelock>
+  <D:lockdiscovery>${activeLockXml({ lockToken, root: maskPathForRequest(path), lockScope, timeoutSeconds })}
   </D:lockdiscovery>
 </D:prop>`;
 }

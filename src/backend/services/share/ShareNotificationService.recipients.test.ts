@@ -437,6 +437,79 @@ describe('ShareNotificationService email to account holders', () => {
         expect(await queuedFor(recipient.id)).toBe(0);
     });
 
+    /** A send error as the transport reports it for an SMTP reply. */
+    const smtpError = (responseCode: number) =>
+        Object.assign(new Error(`rejected: ${responseCode}`), {
+            code: 'EENVELOPE',
+            responseCode,
+        });
+
+    it('drops the entry when the address is refused for good', async () => {
+        const sender = await makeUser();
+        const recipient = await makeRecipient();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        send.mockRejectedValueOnce(smtpError(501));
+
+        await notify(actorFor(sender), [shareTo(recipient)]);
+
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(await queuedFor(recipient.id)).toBe(0);
+        const lines = warn.mock.calls.filter(([line]) =>
+            String(line).startsWith('[share-notify]'),
+        );
+        expect(lines).toEqual([
+            [
+                '[share-notify] digest email refused:',
+                expect.objectContaining({ dropped: 1 }),
+            ],
+        ]);
+    });
+
+    it('retries a temporary failure without extending its deadline', async () => {
+        const sender = await makeUser();
+        const recipient = await makeRecipient();
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const set = vi.spyOn(server.stores.kv, 'set');
+        const start = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+        send.mockRejectedValue(smtpError(451));
+
+        await notify(actorFor(sender), [shareTo(recipient)]);
+        clock.mockReturnValue(start + 60 * 60_000);
+        await notify(actorFor(await makeUser()), [shareTo(recipient)]);
+
+        const entryKey = set.mock.calls[0][0].key;
+        const writes = set.mock.calls
+            .map(([write]) => write)
+            .filter((write) => write.key === entryKey);
+        // Queued once, then put back by each failed send.
+        expect(writes.map((write) => write.expireAt)).toEqual(
+            Array(3).fill(Math.floor(start / 1000) + 24 * 60 * 60),
+        );
+        expect(await queuedFor(recipient.id)).toBe(2);
+    });
+
+    it('drops an entry whose deadline has passed when the send fails', async () => {
+        const sender = await makeUser();
+        const recipient = await makeRecipient();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const set = vi.spyOn(server.stores.kv, 'set');
+        const start = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+        send.mockImplementationOnce(async () => {
+            clock.mockReturnValue(start + 25 * 60 * 60_000);
+            throw smtpError(451);
+        });
+
+        await notify(actorFor(sender), [shareTo(recipient)]);
+
+        expect(set).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+            '[share-notify] digest entries expired unsent:',
+            expect.objectContaining({ dropped: 1 }),
+        );
+    });
+
     describe('issuing app', () => {
         const viaOf = async (appUid: string) => {
             const sender = await makeUser();

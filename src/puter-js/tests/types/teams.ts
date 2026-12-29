@@ -22,7 +22,7 @@ export const lists = async (puter: Puter): Promise<void> => {
 
 export const administration = async (puter: Puter, uid: string, userUuid: string): Promise<void> => {
     const created = await puter.teams.createMember(uid, { username: 'ann' });
-    const password: string = created.temporaryPassword;
+    const password: string | null = created.temporaryPassword;
     void password;
 
     const member: TeamMember = await puter.teams.updateMember(uid, userUuid, { role: 'admin', disabled: false });

@@ -111,6 +111,36 @@ const isListedOrigin = (url, origins) => {
 };
 
 /**
+ * What a redirect to one of `relayOrigins` names as its destination, or null.
+ *
+ * Taken as written, never re-parsed: the relay compares this exact string, so
+ * a value normalized here could differ from the one it accepts.
+ */
+const namedDestination = (redirectURL, relayOrigins) => {
+    if ( ! isDeliverableRedirect(redirectURL) ) return null;
+    if ( ! isListedOrigin(redirectURL, relayOrigins) ) return null;
+    return new URL(redirectURL).searchParams.get(FORWARDS_TO_PARAM)
+        ?.toLowerCase() || null;
+};
+
+// A URL's host has no whitespace, so a value with any names no real destination.
+const canShowDestination = (named) => named.length <= 255 && !/\s/.test(named);
+
+/**
+ * Does the redirect go to a configured relay that names a destination the
+ * dialog can't show? Such a request is refused, since the dialog would
+ * otherwise name only the relay.
+ *
+ * @param {string} redirectURL
+ * @param {string[]} [relayOrigins] - Exact origins of the configured relays.
+ * @returns {boolean}
+ */
+export const hidesDestination = (redirectURL, relayOrigins) => {
+    const named = namedDestination(redirectURL, relayOrigins);
+    return named !== null && ! canShowDestination(named);
+};
+
+/**
  * The host a relay passes the grant on to, or null when the redirect is the
  * final destination.
  *
@@ -125,16 +155,9 @@ const isListedOrigin = (url, origins) => {
  * @returns {string | null} A lowercased `host[:port]`.
  */
 export const forwardedDestination = (redirectURL, relayOrigins) => {
-    if ( ! isDeliverableRedirect(redirectURL) ) return null;
-    if ( ! isListedOrigin(redirectURL, relayOrigins) ) return null;
-    const url = new URL(redirectURL);
-
-    // Taken as written, never re-parsed: the relay compares this exact string,
-    // so a value normalized here could differ from the one it accepts. A URL's
-    // host has no whitespace, so a value with any names no real destination.
-    const named = url.searchParams.get(FORWARDS_TO_PARAM)?.toLowerCase();
-    if ( !named || named.length > 255 || /\s/.test(named) ) return null;
-    return named === url.host.toLowerCase() ? null : named;
+    const named = namedDestination(redirectURL, relayOrigins);
+    if ( named === null || ! canShowDestination(named) ) return null;
+    return named === new URL(redirectURL).host.toLowerCase() ? null : named;
 };
 
 const hostnameOf = (value) => {

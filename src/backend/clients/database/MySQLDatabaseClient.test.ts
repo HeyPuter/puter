@@ -22,7 +22,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
-import { compareMigrationFilenames } from './migrationFilenames.js';
 import { MySQLDatabaseClient } from './MySQLDatabaseClient.js';
 
 interface FakeConnection {
@@ -105,80 +104,6 @@ const { createPoolMock, createdPools } = vi.hoisted(() => {
 });
 
 vi.mock('mysql2', () => ({ createPool: createPoolMock }));
-
-describe('compareMigrationFilenames', () => {
-    it('orders numbered migrations numerically, not lexically', () => {
-        const input = [
-            'mysql_mig_10.sql',
-            'mysql_mig_2.sql',
-            'mysql_mig_1.sql',
-            'mysql_mig_9.sql',
-            'mysql_mig_3.sql',
-        ];
-        const sorted = [...input].sort(compareMigrationFilenames);
-        expect(sorted).toEqual([
-            'mysql_mig_1.sql',
-            'mysql_mig_2.sql',
-            'mysql_mig_3.sql',
-            'mysql_mig_9.sql',
-            'mysql_mig_10.sql',
-        ]);
-    });
-
-    it('keeps mig_10 after mig_9 when the real prod set is shuffled', () => {
-        // Reflects the current migrations/mysql/ listing — guards against
-        // a future "let's just rename to padded" suggestion accidentally
-        // re-introducing the lex bug if the rename is incomplete.
-        const real = [
-            'mysql_mig_9.sql',
-            'mysql_mig_3.sql',
-            'mysql_mig_10.sql',
-            'mysql_mig_1.sql',
-            'mysql_mig_7.sql',
-            'mysql_mig_5.sql',
-            'mysql_mig_2.sql',
-            'mysql_mig_4.sql',
-            'mysql_mig_8.sql',
-            'mysql_mig_6.sql',
-        ];
-        const sorted = [...real].sort(compareMigrationFilenames);
-        for (let i = 1; i <= sorted.length; i += 1) {
-            expect(sorted[i - 1]).toBe(`mysql_mig_${i}.sql`);
-        }
-    });
-
-    it('sorts non-numeric filenames after numbered ones, lexically among themselves', () => {
-        // Numbered files always run first (they're the canonical history);
-        // unmatched names follow in localeCompare order. Mixing the two
-        // sets prevents a vendor dump from accidentally wedging itself
-        // between mig_4 and mig_5 if it happened to lex-sort there.
-        const mixed = [
-            'mysql_mig_2.sql',
-            'mysql_vendor_dump.sql',
-            'mysql_mig_10.sql',
-            'mysql_bootstrap.sql',
-            'mysql_mig_1.sql',
-        ];
-        const sorted = [...mixed].sort(compareMigrationFilenames);
-        expect(sorted).toEqual([
-            'mysql_mig_1.sql',
-            'mysql_mig_2.sql',
-            'mysql_mig_10.sql',
-            'mysql_bootstrap.sql',
-            'mysql_vendor_dump.sql',
-        ]);
-    });
-
-    it('is stable for already-sorted input', () => {
-        const sorted = [
-            'mysql_mig_1.sql',
-            'mysql_mig_2.sql',
-            'mysql_mig_10.sql',
-            'mysql_mig_11.sql',
-        ];
-        expect([...sorted].sort(compareMigrationFilenames)).toEqual(sorted);
-    });
-});
 
 // ── Replica read failover ───────────────────────────────────────────
 //
@@ -369,6 +294,7 @@ describe('MySQLDatabaseClient — pool construction', () => {
         pool.connectionHandlers[0](conn);
         expect(conn.query).toHaveBeenCalledWith(
             'SET SESSION max_execution_time = 12000',
+            expect.any(Function),
         );
     });
 
@@ -1196,7 +1122,26 @@ describe('MySQLDatabaseClient — migrations', () => {
         rmSync(dir, { recursive: true, force: true });
     });
 
-    it('applies mysql migrations in numeric order, one statement at a time', async () => {
+    /** Answers the runner's own statements; `handle` gets the files'. */
+    const answerMigrations = (handle: (sql: string) => void = () => {}) => {
+        createPoolMock.mockImplementationOnce((poolConfig) => {
+            const pool = createPoolMock.getMockImplementation()!(poolConfig);
+            pool.respond = (sql: string) => {
+                if (sql.startsWith('SELECT name FROM schema_migrations'))
+                    throw codedError('ER_NO_SUCH_TABLE');
+                if (sql.startsWith('SELECT GET_LOCK')) return [[{ locked: 1 }]];
+                handle(sql);
+                return [[], undefined];
+            };
+            return pool;
+        });
+    };
+    const fromFiles = (pool: (typeof createdPools)[number]) =>
+        pool.calls
+            .map((c) => c.sql)
+            .filter((sql) => /^(CREATE TABLE \w+ \(id|INSERT INTO schema_)/.test(sql));
+
+    it('applies files in name order, recording each, on a session it then ends', async () => {
         writeFileSync(
             join(dir, 'mysql_mig_2.sql'),
             'CREATE TABLE b (id INT);\nCREATE TABLE c (id INT);\n',
@@ -1209,41 +1154,46 @@ describe('MySQLDatabaseClient — migrations', () => {
         writeFileSync(join(dir, 'postgres_mig_1.sql'), 'CREATE TABLE nope ();');
         writeFileSync(join(dir, 'mysql_notes.txt'), 'not sql');
 
+        answerMigrations();
         await startClient({ migrationPaths: [dir] });
 
         const pool = createdPools[0];
-        expect(pool.calls.map((c) => c.sql)).toEqual([
+        expect(fromFiles(pool)).toEqual([
             'CREATE TABLE b (id INT)',
             'CREATE TABLE c (id INT)',
+            "INSERT INTO schema_migrations (name) VALUES ('mysql_mig_2.sql')",
             'CREATE TABLE d (id INT)',
+            "INSERT INTO schema_migrations (name) VALUES ('mysql_mig_10.sql')",
         ]);
-        expect(pool.connections[0].release).toHaveBeenCalledTimes(1);
+        expect(pool.connections.at(-1)!.destroy).toHaveBeenCalledTimes(1);
     });
 
-    it('reports which file and statement index failed', async () => {
+    it('reports which file and statement index failed, and records nothing', async () => {
         writeFileSync(
             join(dir, 'mysql_mig_1.sql'),
             'CREATE TABLE ok (id INT);\nCREATE TABLE bad (id INT);',
         );
-
-        const client = new MySQLDatabaseClient(
-            mysqlConfig({ migrationPaths: [dir] }),
-        );
-        const cause = new Error('ER_PARSE_ERROR');
-        // The pool only exists once onServerStart runs, so arm the failure
-        // through the factory.
-        createPoolMock.mockImplementationOnce((poolConfig) => {
-            const pool = createPoolMock.getMockImplementation()!(poolConfig);
-            pool.respond = (sql: string) => {
-                if (sql.includes('bad')) throw cause;
-                return [[], undefined];
-            };
-            return pool;
+        answerMigrations((sql) => {
+            if (sql.includes('bad')) throw new Error('ER_PARSE_ERROR');
         });
 
-        await expect(client.onServerStart()).rejects.toThrow(
+        await expect(startClient({ migrationPaths: [dir] })).rejects.toThrow(
             '[mysql] failed to apply mysql_mig_1.sql at statement 1',
         );
+        expect(fromFiles(createdPools[0]).join()).not.toContain('INSERT');
+        expect(createdPools[0].connections.at(-1)!.destroy).toHaveBeenCalled();
+    });
+
+    it('tries a statement again when a busy table times it out', async () => {
+        writeFileSync(join(dir, 'mysql_mig_1.sql'), 'CREATE TABLE t (id INT);');
+        let tries = 0;
+        answerMigrations((sql) => {
+            if (sql.startsWith('CREATE TABLE t') && ++tries === 1)
+                throw codedError('ER_LOCK_WAIT_TIMEOUT');
+        });
+
+        await startClient({ migrationPaths: [dir] });
+        expect(tries).toBe(2);
     });
 
     it('fails loudly when a configured migration path is unreadable', async () => {
@@ -1252,10 +1202,12 @@ describe('MySQLDatabaseClient — migrations', () => {
         ).rejects.toThrow('[mysql] migration path is unreadable');
     });
 
-    it('skips a configured directory that holds no mysql migrations', async () => {
-        writeFileSync(join(dir, 'readme.md'), '# nothing here');
+    it('runs nothing without migrations, or with `migrations` off', async () => {
+        await startClient();
         await startClient({ migrationPaths: [dir] });
-        expect(createdPools[0].calls).toEqual([]);
+        writeFileSync(join(dir, 'mysql_mig_1.sql'), 'CREATE TABLE t (id INT);');
+        await startClient({ migrationPaths: [dir], migrations: 'off' });
+        expect(createdPools.flatMap((pool) => pool.calls)).toEqual([]);
     });
 });
 

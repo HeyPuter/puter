@@ -57,6 +57,8 @@ export interface IRedisConfig {
     commandTimeoutMs?: number;
     /** Ms commands reject unsent after a timeout, bar one probe. Default 5000. */
     failFastMs?: number;
+    /** Ms a connection owing a reply may stay silent. Default 5000; 0 off. */
+    socketTimeoutMs?: number;
 }
 
 /**
@@ -593,7 +595,6 @@ export interface IDatabaseConfig {
      * true` to run against pgmock.
      */
     inMemory?: boolean;
-    targetVersion?: number;
     // mysql
     host?: string;
     port?: number;
@@ -624,13 +625,26 @@ export interface IDatabaseConfig {
      */
     acquireTimeoutMs?: number;
     /**
-     * Ordered list of directories whose `.sql` files are run sequentially at
-     * server start (mysql/postgres engines). Numbered migration filenames sort
-     * numerically; directories are processed in array order. Files MUST be
-     * idempotent — there is no per-file applied-state tracking. Relative paths
+     * Directories of migrations, run in this order. Each holds a folder per
+     * engine (`mysql/`, `postgres/`, `sqlite/`); a directory without them
+     * supplies its files named `<engine>*`. Files run in name order, once each:
+     * the `schema_migrations` table records them. MySQL and Postgres run only
+     * what is listed here; SQLite always runs the bundled ones first.
+     * `PUTER_MIGRATION_PATHS` (separated like `PATH`) adds more. Relative paths
      * resolve from `process.cwd()`.
      */
     migrationPaths?: string[];
+    /**
+     * What this server does about missing migrations before it starts
+     * listening: `run` them (the default; servers starting together take
+     * turns), `wait` until another server has, or `off` to start regardless.
+     */
+    migrations?: 'run' | 'wait' | 'off';
+    /**
+     * A database with tables but no `schema_migrations` runs every file again,
+     * which files allow. `false` refuses to start on one instead.
+     */
+    adoptExistingSchema?: boolean;
 }
 
 /**
@@ -881,6 +895,11 @@ interface IConfigOptional {
      * cannot execute the TypeScript sources.
      */
     import_ts_extensions?: boolean;
+    /**
+     * Extensions to skip at boot, for debugging: the folder name, or the file
+     * name without its extension.
+     */
+    disabledExtensions?: string[];
     /** Optional dev-time frontend watcher overrides. */
     devwatch: IDevWatcherConfig;
 
@@ -1246,7 +1265,7 @@ interface IConfigOptional {
     support_email: string;
     /** Worker / subdomain names that cannot be allocated by users. */
     reserved_words: string[];
-    /** Max subdomains a single user may own. Default 10. */
+    /** Sites a single user may own on any plan. Unset, the plan decides. */
     max_subdomains_per_user: number;
     /** Health-check tuning. */
     server_health: IServerHealthConfig;

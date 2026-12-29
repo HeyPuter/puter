@@ -25,6 +25,10 @@ import type {
     EventMetadata,
 } from '../../clients/event/types.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import {
+    hasVerifiedCard,
+    hasVerifiedPhone,
+} from '../../core/http/middleware/gates.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import {
     fitsUserEmail,
@@ -112,6 +116,13 @@ export type SignupGateOutcome =
           requestCode?: string;
       };
 
+type SignupAllowed = Extract<SignupGateOutcome, { verdict: 'allowed' }>;
+
+type SignupRefusal = Extract<
+    SignupGateOutcome,
+    { verdict: 'blocked' | 'no_temp_user' }
+>;
+
 export interface SignupGateInput {
     req: Request;
     /** Set for signups that did not come through the signup form. */
@@ -146,6 +157,25 @@ export interface SignupResult {
 const OIDC_ONLY_MESSAGE =
     'New accounts can only be created with a sign-in provider right now.';
 
+const signupRefusedError = (refusal: SignupRefusal): HttpError => {
+    const { verdict, message, code, requestCode } = refusal;
+    if (verdict === 'no_temp_user') {
+        return new HttpError(
+            403,
+            message ?? 'Temporary accounts are disabled',
+            { legacyCode: (code ?? 'must_login_or_signup') as never },
+        );
+    }
+    // The trail id rides in the message so the existing signup-block UI
+    // surfaces it as the Request Code.
+    return new HttpError(
+        403,
+        (message ?? 'Signup blocked') +
+            (requestCode ? ` Request Code: ${requestCode}` : ''),
+        code ? { legacyCode: code as never } : {},
+    );
+};
+
 /**
  * Account creation for every signup route (form, temp, OIDC) and email
  * confirmation for every confirmation route. Callers parse requests and set
@@ -164,26 +194,7 @@ export class SignupService extends PuterService {
             user?: Pick<UserRow, 'id' | 'email'>;
         } = {},
     ): Promise<void> {
-        if (!fitsUserEmail(email)) {
-            throw new HttpError(400, 'Please enter a valid email address.', {
-                legacyCode: 'bad_request',
-                fields: { field: 'email' },
-            });
-        }
-        // A Puter mailbox can't be an account's own email: it is reached
-        // through an account in the first place.
-        if (isPuterEmailAddress(email.trim())) {
-            throw new HttpError(
-                400,
-                'A Puter email address cannot be used as your account email. Please use a different email address.',
-                { legacyCode: 'email_not_allowed' as never },
-            );
-        }
-        if (isBlockedEmail(email, this.config.blockedEmailDomains)) {
-            throw new HttpError(400, 'This email is not allowed.', {
-                legacyCode: 'email_not_allowed' as never,
-            });
-        }
+        this.#assertAddressAllowed(email);
 
         const validateEvent: EventMap['email.validate'] = {
             email: cleanEmail(email),
@@ -215,6 +226,30 @@ export class SignupService extends PuterService {
         }
     }
 
+    /** The address rules that need no lookup. */
+    #assertAddressAllowed(email: string): void {
+        if (!fitsUserEmail(email)) {
+            throw new HttpError(400, 'Please enter a valid email address.', {
+                legacyCode: 'bad_request',
+                fields: { field: 'email' },
+            });
+        }
+        // A Puter mailbox can't be an account's own email: it is reached
+        // through an account in the first place.
+        if (isPuterEmailAddress(email.trim())) {
+            throw new HttpError(
+                400,
+                'A Puter email address cannot be used as your account email. Please use a different email address.',
+                { legacyCode: 'email_not_allowed' as never },
+            );
+        }
+        if (isBlockedEmail(email, this.config.blockedEmailDomains)) {
+            throw new HttpError(400, 'This email is not allowed.', {
+                legacyCode: 'email_not_allowed' as never,
+            });
+        }
+    }
+
     /**
      * The signup methods extensions allow right now; a failing hook restricts
      * nothing.
@@ -240,6 +275,68 @@ export class SignupService extends PuterService {
     }
 
     /**
+     * What the signup policy refuses a form or temp signup with, or null while
+     * they are open.
+     */
+    async #policyRefusal(isTemp: boolean): Promise<SignupRefusal | null> {
+        const policy = await this.signupPolicy();
+        if (!policy.oidcOnly) return null;
+        // A refused temp signup sends the GUI to its signup window, which then
+        // offers only the providers.
+        return isTemp
+            ? { verdict: 'no_temp_user', message: null, code: null }
+            : {
+                  verdict: 'blocked',
+                  message: policy.message ?? OIDC_ONLY_MESSAGE,
+                  code: 'signup_oidc_only',
+              };
+    }
+
+    /**
+     * Whether a form or temp signup may go on to the lookups in `signup`: the
+     * signup policy, the address rules that need no lookup, then
+     * `puter.signup.attempt` listeners. Throws the 4xx a refused signup answers
+     * with.
+     */
+    async checkAttempt(
+        req: Request,
+        data: Record<string, unknown>,
+        isTemp: boolean,
+    ): Promise<void> {
+        const refusal = await this.#policyRefusal(isTemp);
+        if (refusal) throw signupRefusedError(refusal);
+        if (!isTemp) this.#assertAddressAllowed(data.email as string);
+
+        const event: EventMap['puter.signup.attempt'] = {
+            req,
+            ip: requestIp(req),
+            data,
+            allow: true,
+            message: null,
+            code: null,
+        };
+        // A check that could not run is not a check that passed.
+        const meta: EventMetadata = {};
+        try {
+            await this.clients.event?.emitAndWait(
+                'puter.signup.attempt',
+                event,
+                meta,
+            );
+        } catch (e) {
+            console.warn('[signup] attempt hook failed:', e);
+            meta.listener_failed = true;
+        }
+        if (meta.listener_failed || !event.allow) {
+            throw signupRefusedError({
+                verdict: 'blocked',
+                message: event.message,
+                code: event.code,
+            });
+        }
+    }
+
+    /**
      * The extension-owned verdict on a signup: a dead bonus code is refused
      * first (before `puter.signup.validate` records the attempt), then the
      * validate hook, then the bonus code's own requirements.
@@ -252,18 +349,8 @@ export class SignupService extends PuterService {
         // Only form and temp signups carry no source; OIDC and team
         // provisioning are never restricted by the policy.
         if (!input.source) {
-            const policy = await this.signupPolicy();
-            if (policy.oidcOnly) {
-                // A refused temp signup sends the GUI to its signup window,
-                // which then offers only the providers.
-                return isTemp
-                    ? { verdict: 'no_temp_user', message: null, code: null }
-                    : {
-                          verdict: 'blocked',
-                          message: policy.message ?? OIDC_ONLY_MESSAGE,
-                          code: 'signup_oidc_only',
-                      };
-            }
+            const refusal = await this.#policyRefusal(isTemp);
+            if (refusal) return refusal;
         }
 
         if (
@@ -385,6 +472,65 @@ export class SignupService extends PuterService {
         };
     }
 
+    /** `runSignupGate`, throwing the 4xx a refused signup answers with. */
+    async #passSignupGate(input: SignupGateInput): Promise<SignupAllowed> {
+        const gate = await this.runSignupGate(input);
+        if (gate.verdict === 'bonus_code_invalid') {
+            throw bonusCodeInvalidError();
+        }
+        if (gate.verdict !== 'allowed') throw signupRefusedError(gate);
+        return gate;
+    }
+
+    /**
+     * The signup gate for a temp account about to become permanent. Throws the
+     * 4xx a refused signup answers with; otherwise returns what to store with
+     * the promotion. What the account already owes or has verified stands: the
+     * gate only adds requirements, and only lowers its reputation.
+     */
+    async checkSaveAccount(
+        user: UserRow,
+        input: Pick<SignupGateInput, 'req' | 'data' | 'email' | 'fingerprint'>,
+    ): Promise<{
+        columns: Partial<UserRow>;
+        metadata: Record<string, unknown>;
+    }> {
+        const gate = await this.#passSignupGate({
+            ...input,
+            isTemp: false,
+            bonusCode: null,
+        });
+        const needsPhone =
+            gate.requiresPhoneVerification && !hasVerifiedPhone(user);
+        const needsCard =
+            gate.requiresCardVerification && !hasVerifiedCard(user);
+        const emailGateLast =
+            gate.emailGateLast &&
+            Boolean(
+                needsPhone ||
+                needsCard ||
+                user.requires_phone_verification ||
+                user.requires_card_verification,
+            );
+        return {
+            columns: {
+                ...(needsPhone ? { requires_phone_verification: true } : {}),
+                ...(needsCard ? { requires_card_verification: true } : {}),
+                ...(gate.reputation != null &&
+                gate.reputation < (user.reputation ?? 100)
+                    ? { reputation: gate.reputation }
+                    : {}),
+            },
+            metadata: {
+                // Cleared too: a save that failed may have left it set.
+                ...(emailGateLast !== isEmailGateLast(user)
+                    ? { emailGateLast }
+                    : {}),
+                ...(gate.emailStream ? { emailStream: gate.emailStream } : {}),
+            },
+        };
+    }
+
     /**
      * A form or temp signup. Returns the account to sign in; throws the 4xx a
      * refused signup answers with.
@@ -446,10 +592,13 @@ export class SignupService extends PuterService {
         }
         let pseudoUser = settled(emailClaim);
 
+        // After our own reads: listeners may pay for outside lookups.
+        if (!isTemp) await this.validateEmail(body.email, { source: 'signup' });
+
         const clientIp = requestIp(req);
         const proxyIpChain = req.headers['x-forwarded-for'];
 
-        const gate = await this.runSignupGate({
+        const gate = await this.#passSignupGate({
             req,
             data: body,
             email: body.email,
@@ -457,35 +606,6 @@ export class SignupService extends PuterService {
             fingerprint,
             bonusCode,
         });
-        if (gate.verdict === 'bonus_code_invalid') {
-            throw bonusCodeInvalidError();
-        }
-        if (gate.verdict !== 'allowed') {
-            // The trail id rides in the message so the existing signup-block
-            // UI surfaces it as the Request Code.
-            if (gate.verdict === 'blocked') {
-                throw new HttpError(
-                    403,
-                    (gate.message ?? 'Signup blocked') +
-                        (gate.requestCode
-                            ? ` Request Code: ${gate.requestCode}`
-                            : ''),
-                    {
-                        ...(gate.code
-                            ? { legacyCode: gate.code as never }
-                            : {}),
-                    },
-                );
-            }
-            throw new HttpError(
-                403,
-                gate.message ?? 'Temporary accounts are disabled',
-                {
-                    legacyCode: 'must_login_or_signup',
-                    ...(gate.code ? { legacyCode: gate.code as never } : {}),
-                },
-            );
-        }
 
         const userUuid = uuidv4();
         const emailConfirmCode = generateEmailConfirmCode();
@@ -534,6 +654,8 @@ export class SignupService extends PuterService {
                     release.ids,
                 );
             } catch (e) {
+                // Another account took the address since the check above.
+                if (isOwnedEmailConflict(e)) throw emailTaken();
                 if (
                     await isUsernameTaken(
                         this.stores.user,
@@ -700,6 +822,8 @@ export class SignupService extends PuterService {
             /** Omitted by sources that never collect one. */
             fingerprint?: string | null;
             isTemp?: boolean;
+            /** Omitted for form and temp signups. */
+            source?: 'oidc';
             /** The provider verified the address, so this is its confirmation. */
             emailConfirmed?: boolean;
             saveAccount: boolean;
@@ -720,6 +844,7 @@ export class SignupService extends PuterService {
                     ...(opts.isTemp !== undefined
                         ? { is_temp: opts.isTemp }
                         : {}),
+                    ...(opts.source ? { source: opts.source } : {}),
                     // Must match the validate event's address, or per-IP
                     // counters are written under one key and read under another.
                     ip: opts.ip,
@@ -768,9 +893,12 @@ export class SignupService extends PuterService {
                 : null;
         if (!code) {
             code = generateEmailConfirmCode();
-            await this.stores.user.update(user.id, {
-                email_confirm_code: code,
-            });
+            const stored = await this.stores.user.setConfirmCodeIfCurrent(
+                user.id,
+                user.email as string,
+                { email_confirm_code: code },
+            );
+            if (!stored) return;
         }
         await this.sendConfirmationEmail(user, 'deferred', { code });
     }

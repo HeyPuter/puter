@@ -121,11 +121,21 @@ AI drivers live in [src/backend/drivers/ai/](src/backend/drivers/ai/): `interfac
 
 [extensions/](extensions/) is for **non-crucial parts of the system**: Puter must still work with the extension removed. If core needs to call it, it belongs in core ([whoami](extensions/whoami.ts) is the cautionary example). Inside an extension, follow the same layered structure, unless it only needs a few route handlers, in which case the `extension.get/post/...` helpers are enough on their own. The `extension` API is in [doc/architecture.md](doc/architecture.md#extension-api).
 
+### Database migrations
+
+[migrations/](src/backend/clients/database/migrations/) has a folder per engine: `mysql/`, `postgres/`, `sqlite/`. To change the schema, add a file with the next number to **each** folder; there is nothing to register. Missing files run in name order before the server listens, once per database, and `schema_migrations` records them.
+
+- **A file never changes once merged.** Put a correction in a new file. CI checks this.
+- **MySQL and Postgres files can run twice**, after a failure partway: use `IF NOT EXISTS`, or look in `information_schema` before an `ALTER`. A file defines any procedure it calls.
+- **The version already running keeps working.** Add nullable or defaulted columns; drop or rename one only in a release after the code stopped using it. MySQL `ALTER`s name `ALGORITHM=INSTANT`, or `ALGORITHM=INPLACE, LOCK=NONE` for an index.
+- **Servers wait for migrations, so keep them quick.** Do a large backfill or index build apart from the release, and have the file skip what is already there.
+
 ### Backend tests
 
 - Vitest; test files sit next to the code they test (`*.test.ts` / `*.test.js`). Run with `npm run test:backend`.
 - **Mock data, not methods.** Stub inputs (fixtures, fake rows, payloads), not the function under test or the layer beneath it — over-mocking produces tests that pass while production breaks. If you must mock, mock at a real boundary (a client/external service).
 - **Prefer the test server over mocking deps.** `setupPuterTestEnv()` in [src/backend/testUtil.ts](src/backend/testUtil.ts) boots a fully in-memory backend; hit a real database/client shape where reasonable — integration shapes catch what mocked unit tests miss.
+- **Engine-specific SQL gets a `*.mysql.test.ts`**, skipped unless `PUTER_TEST_MYSQL_PORT` points at a MySQL 8 (root / `puter`). CI runs them.
 - **Test code, not docs.** Never write a test that reads a file under `src/docs/` and asserts on its wording or numbers. Docs are kept in step by the PR (see the limits rule above) and checked in review; a test that greps a markdown page fails on every rewording and verifies nothing about behavior.
 
 ### Benchmarks

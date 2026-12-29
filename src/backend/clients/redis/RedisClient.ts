@@ -31,6 +31,7 @@ const redisSlotsRefreshTimeoutMs = 5000;
 const redisConnectTimeoutMs = 10000;
 const defaultCommandTimeoutMs = 2000;
 const defaultFailFastMs = 5000;
+const defaultSocketTimeoutMs = 5000;
 const redisBootRetryRegex =
     /Cluster(All)?FailedError|None of startup nodes is available/i;
 const noop = (): void => {};
@@ -74,7 +75,7 @@ const attachClusterEventHandlers = (clusterClient: Cluster): void => {
     });
 };
 
-// A timed-out command is not withdrawn: queued or sent, it may still run.
+// A timed-out command, queued or sent, may still run, but is never sent again.
 class TimedCluster extends Redis.Cluster {
     commandTimeoutMs = 0;
     failFastMs = 0;
@@ -125,15 +126,19 @@ class TimedCluster extends Redis.Cluster {
         command.setTimeout(this.commandTimeoutMs);
         command.promise.then(
             () => this.#settled(probe, 'answered'),
-            (error: unknown) =>
+            (error: unknown) => {
+                const timedOut = isCommandTimeout(error);
+                // The cluster resends a closed connection's commands from here.
+                if (timedOut) command.reject = noop;
                 this.#settled(
                     probe,
                     error instanceof ReplyError
                         ? 'answered'
-                        : isCommandTimeout(error)
+                        : timedOut
                           ? 'timedOut'
                           : 'failed',
-                ),
+                );
+            },
         );
         return super.sendCommand(...args);
     }
@@ -206,6 +211,10 @@ const buildCluster = (config: IConfig): Cluster => {
             redisOptions: {
                 ...(tlsEnabled ? { tls: {} } : {}),
                 connectTimeout: redisConnectTimeoutMs,
+                // Drops a connection gone silent, so the cluster reconnects.
+                socketTimeout:
+                    (redisConfig.socketTimeoutMs ?? defaultSocketTimeoutMs) ||
+                    undefined,
                 maxRetriesPerRequest: 1,
             },
         },

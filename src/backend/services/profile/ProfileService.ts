@@ -23,7 +23,11 @@ import { makeActor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
-import { ensureSystemSite, PROFILES_SUBDOMAIN } from '../../util/systemSite.js';
+import {
+    ensureSystemSite,
+    PROFILES_SUBDOMAIN,
+    removeSystemFiles,
+} from '../../util/systemSite.js';
 import { UNLIMITED_STORAGE_ALLOWANCE } from '../fs/FSService.js';
 import { actorHasSubscription } from '../metering/enforcement.js';
 import { PuterService } from '../types.js';
@@ -190,6 +194,14 @@ export class ProfileService extends PuterService {
             data.result.allowed = await this.#hostedFileIsPublic(
                 data.entry.name,
             );
+        });
+
+        // A failure is left to reject, so the account's deletion retries it.
+        this.clients.event.on('user.delete', async (_key, data) => {
+            if (!data?.user_uuid) return;
+            await removeSystemFiles(this.stores.fsEntry, this.services.fs, [
+                profilePath(data.user_uuid),
+            ]);
         });
     }
 

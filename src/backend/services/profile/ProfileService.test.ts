@@ -421,6 +421,29 @@ describe('ProfileService', () => {
         }
     });
 
+    it('removes the profile file when the account is deleted', async () => {
+        const [user, other] = [await makeUser(), await makeUser()];
+        for (const owner of [user, other]) {
+            await service.updateProfile(owner, { displayName: 'Someone' });
+        }
+        const file = (owner: UserRow) =>
+            server.stores.fsEntry.getEntryByPath(
+                `${PROFILES_PATH_PREFIX}/${owner.uuid}.profile`,
+                { skipCache: true },
+            );
+        expect(await file(user)).not.toBeNull();
+
+        const meta: Record<string, unknown> = {};
+        await server.clients.event.emitAndWait(
+            'user.delete',
+            { user_id: user.id, user_uuid: user.uuid },
+            meta,
+        );
+        expect(meta.listener_failed).toBeUndefined();
+        expect(await file(user)).toBeNull();
+        expect(await file(other)).not.toBeNull();
+    });
+
     it('saves a profile past the system user’s storage allowance', async () => {
         const limited = await setupTestServer({
             is_storage_limited: true,

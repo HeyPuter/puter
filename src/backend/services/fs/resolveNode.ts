@@ -148,6 +148,19 @@ export function assertPathLength(path: string): string {
     return path;
 }
 
+// The `name` column's width in characters; no stored entry has a longer name.
+export const MAX_NAME_LENGTH = 767;
+
+/** Refuses an entry name longer than the `name` column holds. */
+export function assertNameLength(name: string): string {
+    if (name.length > MAX_NAME_LENGTH && [...name].length > MAX_NAME_LENGTH) {
+        throw new HttpError(400, 'Name is too long', {
+            legacyCode: 'bad_request',
+        });
+    }
+    return name;
+}
+
 export function assertNormalized(input: string): string {
     if (pathPosix.normalize(input) !== input) {
         throw new HttpError(400, 'Invalid path', {

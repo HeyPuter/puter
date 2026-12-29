@@ -319,6 +319,30 @@ describe('ShareStore', () => {
             expect(ttl).toBeGreaterThan(25);
         });
 
+        it('records and re-modes a link only while the issuer owns the node', async () => {
+            const entry = await makeEntry(issuer);
+            const link = (issuerUserId, mode) =>
+                store.upsertAnyone({ issuerUserId, fsentryId: entry.id, mode });
+            expect(await link(holder.id, 'read')).toBeNull();
+            expect(await store.getAnyone(entry.id)).toBeNull();
+
+            const row = await link(issuer.id, 'read');
+            expect(row).toMatchObject({
+                mode: 'read',
+                issuer_user_id: issuer.id,
+                entry_owner_user_id: issuer.id,
+            });
+            expect(await link(holder.id, 'write')).toBeNull();
+            expect(await link(issuer.id, 'write')).toMatchObject({
+                uid: row.uid,
+                mode: 'write',
+            });
+            // The same mode again changes nothing, and is still a success.
+            expect(await link(issuer.id, 'write')).toMatchObject({
+                uid: row.uid,
+            });
+        });
+
         it('marks the uuid too when the caller passes only the row id', async () => {
             const entry = await makeEntry(issuer);
             await store.upsertAnyone({

@@ -135,9 +135,10 @@
  */
 
 /**
- * What `Teams.createMember()` resolves to.
+ * What `Teams.createMember()` resolves to. The password is null for an address
+ * on a domain that requires single sign-on: the account has none.
  *
- * @typedef {TeamMember & TemporaryCredential} CreatedTeamMember
+ * @typedef {TeamMember & { temporaryPassword: string | null }} CreatedTeamMember
  */
 
 /**
@@ -370,7 +371,7 @@
  * @property {'team' | 'auth' | 'file' | 'share' | 'app' | 'usage'} [category]
  * @property {string} [action] One action, such as `file.opened`.
  * @property {string} [app] An app uid.
- * @property {string} [username] What that account did.
+ * @property {string} [username] What that account did, or what was done to it.
  * @property {string} [targetId] What it was done to.
  * @property {number} [since] Records at or after this time.
  * @property {number} [until] Records before this time.

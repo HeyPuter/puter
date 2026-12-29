@@ -180,6 +180,26 @@ import {
 } from './oidcLoginReturn.js';
 
 const FINGERPRINT_MAX_LENGTH = 128;
+
+/**
+ * The optional device signal (browser fingerprint hash) of a signup. Core only
+ * checks its shape and forwards it; policy built on it lives in extensions. An
+ * empty string means it wasn't collected.
+ */
+const signupFingerprint = (value: unknown): string | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'string')
+        throw new HttpError(400, 'fingerprint must be a string.', {
+            legacyCode: 'bad_request',
+        });
+    if (value.length > FINGERPRINT_MAX_LENGTH)
+        throw new HttpError(
+            400,
+            `fingerprint cannot be longer than ${FINGERPRINT_MAX_LENGTH} characters.`,
+            { legacyCode: 'bad_request' },
+        );
+    return value || null;
+};
 // One consent prompt covers a handful of scopes at most. The cap keeps a
 // crafted request from turning a single grant call into a bulk write.
 const MAX_PERMISSIONS_PER_REQUEST = 16;
@@ -1096,25 +1116,9 @@ if (window.opener) {
             return;
         }
 
-        // Optional device signal (browser fingerprint hash). Core only enforces
-        // shape and forwards the value verbatim — signup-abuse policy built on it
-        // lives in extensions. Checked before the reauth short-circuit so a
-        // malformed value is rejected on every /signup path.
-        if (body.fingerprint !== undefined && body.fingerprint !== null) {
-            if (typeof body.fingerprint !== 'string')
-                throw new HttpError(400, 'fingerprint must be a string.', {
-                    legacyCode: 'bad_request',
-                });
-            if (body.fingerprint.length > FINGERPRINT_MAX_LENGTH)
-                throw new HttpError(
-                    400,
-                    `fingerprint cannot be longer than ${FINGERPRINT_MAX_LENGTH} characters.`,
-                    { legacyCode: 'bad_request' },
-                );
-        }
-        // Empty strings are treated as absent — a signal that wasn't
-        // collected, not a malformed request.
-        const fingerprint: string | null = body.fingerprint || null;
+        // Checked before the reauth short-circuit so a malformed value is
+        // rejected on every /signup path.
+        const fingerprint = signupFingerprint(body.fingerprint);
 
         // Temp-user reauth short-circuit: when an existing temp user is
         // forced through the reauth flow, the GUI re-submits /signup with
@@ -1166,23 +1170,18 @@ if (window.opener) {
             return;
         }
 
-        // Fill in temp user defaults
-        if (is_temp) {
-            body.username ??= await this.#generateTempUsername();
-            body.email ??= `${body.username}@gmail.com`;
-            body.password ??= uuidv4();
+        // Validation. A temp signup that names no username gets one below.
+        if (!is_temp || (body.username ?? null) !== null) {
+            if (!body.username)
+                throw new HttpError(400, 'Username is required', {
+                    legacyCode: 'bad_request',
+                });
+            if (typeof body.username !== 'string')
+                throw new HttpError(400, 'username must be a string.', {
+                    legacyCode: 'bad_request',
+                });
+            assertValidUsername(body.username);
         }
-
-        // Validation
-        if (!body.username)
-            throw new HttpError(400, 'Username is required', {
-                legacyCode: 'bad_request',
-            });
-        if (typeof body.username !== 'string')
-            throw new HttpError(400, 'username must be a string.', {
-                legacyCode: 'bad_request',
-            });
-        assertValidUsername(body.username);
         if (!is_temp) {
             if (!body.email)
                 throw new HttpError(400, 'Email is required', {
@@ -1198,9 +1197,6 @@ if (window.opener) {
                     'Please enter a valid email address.',
                     { legacyCode: 'bad_request' },
                 );
-            await this.services.signup.validateEmail(body.email, {
-                source: 'signup',
-            });
             if (!body.password)
                 throw new HttpError(400, 'Password is required', {
                     legacyCode: 'bad_request',
@@ -1231,6 +1227,15 @@ if (window.opener) {
             if (!bonusCode) throw bonusCodeInvalidError();
         }
 
+        await this.services.signup.checkAttempt(req, body, is_temp);
+
+        // After the attempt is let through: finding a free username reads the
+        // database.
+        if (is_temp) {
+            body.username ??= await this.#generateTempUsername();
+            body.email ??= `${body.username}@gmail.com`;
+            body.password ??= uuidv4();
+        }
         const { user, confirmationEmailSent } =
             await this.services.signup.signup({
                 req,
@@ -1382,9 +1387,15 @@ if (window.opener) {
             });
 
         const code = generateEmailConfirmCode();
-        await this.stores.user.update(user.id, {
-            email_confirm_code: code,
-        });
+        const stored = await this.stores.user.setConfirmCodeIfCurrent(
+            user.id,
+            user.email,
+            { email_confirm_code: code },
+        );
+        if (!stored) {
+            res.json({ sent: false });
+            return;
+        }
 
         const sent = await this.services.signup.sendConfirmationEmail(
             user,
@@ -2783,17 +2794,29 @@ if (window.opener) {
         // Clearing the forced-change gate is what lets a team seat back
         // in; nothing else writes these two columns to their cleared state.
         // Only over the password this request was let in with.
-        const replaced = await this.stores.user.replacePassword(
-            user.id,
-            user.password ?? null,
-            {
-                password: password_hash,
-                pass_recovery_token: null,
-                change_email_confirm_token: null,
-                requires_password_change: 0,
-                temp_password_expires_at: null,
-            },
-        );
+        let replaced: boolean;
+        try {
+            replaced = await this.stores.user.replacePassword(
+                user.id,
+                user.password ?? null,
+                {
+                    password: password_hash,
+                    pass_recovery_token: null,
+                    change_email_confirm_token: null,
+                    requires_password_change: 0,
+                    temp_password_expires_at: null,
+                },
+            );
+        } catch (e) {
+            if (!isOwnedEmailConflict(e)) throw e;
+            // A first password on an account whose unconfirmed address belongs
+            // to another account.
+            throw new HttpError(
+                400,
+                'This email is already in use. Change the email on this account first.',
+                { legacyCode: 'email_already_in_use' as never },
+            );
+        }
         if (!replaced) {
             throw new HttpError(
                 409,
@@ -3387,6 +3410,7 @@ if (window.opener) {
     })
     async handleSaveAccount(req: Request, res: Response): Promise<void> {
         const { username, email, password } = req.body ?? {};
+        const fingerprint = signupFingerprint(req.body?.fingerprint);
 
         const user = await this.stores.user.getById(req.actor!.user.id!, {
             force: true,
@@ -3395,11 +3419,11 @@ if (window.opener) {
             throw new HttpError(404, 'User not found', {
                 legacyCode: 'not_found',
             });
-        if (user.password !== null || user.email !== null) {
-            throw new HttpError(400, 'This is not a temporary account.', {
+        const notTemporary = () =>
+            new HttpError(400, 'This is not a temporary account.', {
                 legacyCode: 'temporary_accounts_not_allowed' as never,
             });
-        }
+        if (user.password !== null || user.email !== null) throw notTemporary();
 
         // Validation
         if (
@@ -3461,6 +3485,14 @@ if (window.opener) {
             });
         }
 
+        // A permanent account answers to the same gate as a new signup.
+        const gate = await this.services.signup.checkSaveAccount(user, {
+            req,
+            data: req.body,
+            email,
+            fingerprint,
+        });
+
         // Promote: set username/email/password on the existing row
         const password_hash = await hashPassword(password);
         const email_confirm_code = generateEmailConfirmCode();
@@ -3482,8 +3514,12 @@ if (window.opener) {
             });
         }
 
+        // Before the promotion, so a failure leaves an account that can retry.
+        await this.stores.user.updateMetadata(user.id, gate.metadata);
+
+        let promoted: boolean;
         try {
-            await this.stores.user.takeEmail(
+            promoted = await this.stores.user.takeEmail(
                 email,
                 release.map(({ id }) => id),
                 user.id,
@@ -3496,7 +3532,9 @@ if (window.opener) {
                     email_confirm_token,
                     email_confirmed: 0,
                     requires_email_confirmation: 1,
+                    ...gate.columns,
                 },
+                { onlyIfTemporary: true },
             );
         } catch (e) {
             if (isOwnedEmailConflict(e)) {
@@ -3511,6 +3549,8 @@ if (window.opener) {
             }
             throw e;
         }
+        // A parallel save promoted it since the check above.
+        if (!promoted) throw notTemporary();
 
         // Rename the user's FS home so `/<temp>/Desktop` etc.
         // become `/<new>/Desktop`. Without this cascade, any
@@ -3529,11 +3569,15 @@ if (window.opener) {
             username,
         });
 
-        await this.services.signup.sendConfirmationEmail(
-            { ...user, username, email },
-            'save-account',
-            { code: email_confirm_code },
-        );
+        // Otherwise sent once the card and phone are cleared.
+        const metadata = { ...user.metadata, ...gate.metadata };
+        if (!isEmailGateLast({ metadata })) {
+            await this.services.signup.sendConfirmationEmail(
+                { ...user, username, email, metadata },
+                'save-account',
+                { code: email_confirm_code },
+            );
+        }
 
         try {
             this.clients.event?.emit(
@@ -3561,6 +3605,11 @@ if (window.opener) {
                 email_confirmed: updatedUser!.email_confirmed,
                 requires_email_confirmation:
                     updatedUser!.requires_email_confirmation,
+                requires_phone_verification:
+                    updatedUser!.requires_phone_verification,
+                requires_card_verification:
+                    updatedUser!.requires_card_verification,
+                email_gate_last: isEmailGateLast(updatedUser),
                 is_temp: false,
             },
         });
@@ -4117,14 +4166,22 @@ if (window.opener) {
                 meta: meta ?? undefined,
             });
         } else {
+            // One entry that can't be revoked, such as a path whose file is
+            // gone, doesn't keep the rest granted.
+            const failures: unknown[] = [];
             for (const entry of list) {
-                await this.services.permission.revokeUserAppPermission(
-                    req.actor!,
-                    app_uid,
-                    entry,
-                    meta ?? undefined,
-                );
+                try {
+                    await this.services.permission.revokeUserAppPermission(
+                        req.actor!,
+                        app_uid,
+                        entry,
+                        meta ?? undefined,
+                    );
+                } catch (error) {
+                    failures.push(error);
+                }
             }
+            if (failures.length > 0) throw failures[0];
         }
         res.json({});
     }
@@ -4680,7 +4737,8 @@ if (window.opener) {
     async handleCheckApp(req: Request, res: Response): Promise<void> {
         let { app_uid } = req.body ?? {};
         const { origin } = req.body ?? {};
-        if (!app_uid && origin) {
+        const resolvedFromOrigin = !app_uid && !!origin;
+        if (resolvedFromOrigin) {
             app_uid = await this.services.auth.appUidFromOrigin(origin);
         }
         if (!app_uid)
@@ -4688,8 +4746,12 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
 
+        // An origin's uid may have no row yet, and another app can be named
+        // after it, so only a caller's own identifier falls back to the name.
+        const app = resolvedFromOrigin
+            ? await this.stores.app.getByUid(app_uid)
+            : await this.stores.app.resolveApp(app_uid);
         // The exact row, not a scan: a `service:`-shaped check falls open on the `service` root.
-        const app = await this.stores.app.resolveApp(app_uid);
         const userId = req.actor!.user?.id;
         const authenticated =
             !!app?.id &&

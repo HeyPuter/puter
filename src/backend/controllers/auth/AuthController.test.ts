@@ -1108,6 +1108,151 @@ describe('AuthController.handleSignup', () => {
 
 // -- Signup device signal (fingerprint) --
 
+describe('AuthController.handleSignup checks the attempt before the address', () => {
+    const HOOKS = [
+        'puter.signup.policy',
+        'puter.signup.attempt',
+        'email.validate',
+        'puter.signup.validate',
+    ] as const;
+    type Hook = (typeof HOOKS)[number];
+
+    /** The hooks a signup reached, in order; `on` acts as one's listener. */
+    const signUp = async (
+        on: Partial<Record<Hook, (event: Record<string, unknown>) => void>>,
+        body: Record<string, unknown> = {},
+    ) => {
+        const reached: Hook[] = [];
+        const listeners = HOOKS.map((hook) => {
+            const listener = (_k: string, event: unknown) => {
+                if (!reached.includes(hook)) reached.push(hook);
+                on[hook]?.(event as Record<string, unknown>);
+            };
+            eventClient.on(hook, listener);
+            return () => eventClient.off(hook, listener);
+        });
+        const username = `at_${Math.random().toString(36).slice(2, 10)}`;
+        const refusal = await controller
+            .handleSignup(
+                makeReq({
+                    username,
+                    email: `${username}@test.local`,
+                    password: 'correct-horse-battery',
+                    ...body,
+                }),
+                makeRes(),
+            )
+            .then(
+                () => null,
+                (e: unknown) => e,
+            )
+            .finally(() => listeners.forEach((off) => off()));
+        return { reached, refusal };
+    };
+
+    it('asks the policy, the attempt hook, then the address hook', async () => {
+        const { reached, refusal } = await signUp({});
+        expect(refusal).toBeNull();
+        expect(reached).toEqual([...HOOKS]);
+    });
+
+    it('never looks at the address while signups are OIDC-only', async () => {
+        const { reached, refusal } = await signUp({
+            'puter.signup.policy': (e) => (e.oidcOnly = true),
+        });
+        expect(refusal).toMatchObject({
+            statusCode: 403,
+            legacyCode: 'signup_oidc_only',
+        });
+        expect(reached).toEqual(['puter.signup.policy']);
+    });
+
+    it('never looks at the address of an attempt a listener refuses', async () => {
+        const { reached, refusal } = await signUp({
+            'puter.signup.attempt': (e) =>
+                Object.assign(e, { allow: false, message: 'No captcha.' }),
+        });
+        expect(refusal).toMatchObject({
+            statusCode: 403,
+            message: 'No captcha.',
+        });
+        expect(reached).toEqual([
+            'puter.signup.policy',
+            'puter.signup.attempt',
+        ]);
+    });
+
+    it('refuses the attempt when a listener fails', async () => {
+        const { reached, refusal } = await signUp({
+            'puter.signup.attempt': () => {
+                throw new Error('listener down');
+            },
+        });
+        expect(refusal).toMatchObject({ statusCode: 403 });
+        expect(reached).not.toContain('email.validate');
+    });
+
+    it('asks about a temp signup too', async () => {
+        const { reached, refusal } = await signUp(
+            { 'puter.signup.attempt': (e) => (e.allow = false) },
+            { is_temp: true },
+        );
+        expect(refusal).toMatchObject({ statusCode: 403 });
+        expect(reached).toEqual([
+            'puter.signup.policy',
+            'puter.signup.attempt',
+        ]);
+    });
+
+    it('never asks about the address when the username is taken', async () => {
+        const username = `tk_${Math.random().toString(36).slice(2, 10)}`;
+        const first = await signUp({}, { username });
+        expect(first.refusal).toBeNull();
+        const { reached, refusal } = await signUp({}, { username });
+        expect(refusal).toMatchObject({ statusCode: 400 });
+        expect(reached).toEqual([
+            'puter.signup.policy',
+            'puter.signup.attempt',
+        ]);
+    });
+
+    it('never asks about an address that already has an account', async () => {
+        const email = `tk_${Math.random().toString(36).slice(2, 10)}@test.local`;
+        const first = await signUp({}, { email });
+        expect(first.refusal).toBeNull();
+        await server.stores.user.update(
+            (await server.stores.user.getByEmail(email))!.id,
+            { email_confirmed: 1 },
+        );
+        const { reached, refusal } = await signUp({}, { email });
+        expect(refusal).toMatchObject({ statusCode: 400 });
+        expect(reached).not.toContain('email.validate');
+    });
+
+    it('looks for a temp username only once the attempt is let through', async () => {
+        const lookup = vi.spyOn(server.stores.user, 'getByUsername');
+        try {
+            const body = { is_temp: true, username: undefined };
+            const { refusal } = await signUp(
+                { 'puter.signup.policy': (e) => (e.oidcOnly = true) },
+                body,
+            );
+            expect(refusal).toMatchObject({ statusCode: 403 });
+            expect(lookup).not.toHaveBeenCalled();
+            await signUp({}, body);
+            expect(lookup).toHaveBeenCalled();
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
+    it('spends no attempt on a malformed request', async () => {
+        const { reached, refusal } = await signUp({}, { password: 'x' });
+        expect(refusal).toMatchObject({ statusCode: 400 });
+        expect(reached).toEqual([]);
+    });
+});
+
 describe('AuthController.handleSignup device signals', () => {
     const uniq = () => Math.random().toString(36).slice(2, 10);
 
@@ -4109,6 +4254,36 @@ describe('AuthController.handleGetUserAppToken + handleCheckApp', () => {
         });
     });
 
+    it('check-app resolves an origin by uid, not by an app named after that uid', async () => {
+        const origin = `https://${uuidv4()}.example.test`;
+        const originUid = await server.services.auth.appUidFromOrigin(origin);
+        const namesake = await (
+            server.stores.app.create as unknown as (
+                fields: Record<string, unknown>,
+                opts: { ownerUserId: number },
+            ) => Promise<{ uid: string }>
+        )(
+            {
+                name: originUid,
+                title: 'Named after an origin uid',
+                index_url: `https://${uuidv4()}.example.test/index.html`,
+            },
+            { ownerUserId: user.id },
+        );
+        await inCtx(actor, () =>
+            controller.handleGetUserAppToken(
+                makeReq({ app_uid: namesake.uid }, { actor }),
+                makeRes(),
+            ),
+        );
+
+        const res = makeRes();
+        await inCtx(actor, () =>
+            controller.handleCheckApp(makeReq({ origin }, { actor }), res),
+        );
+        expect(res.body).toEqual({ app_uid: originUid, authenticated: false });
+    });
+
     it('check-app returns the {app_uid, authenticated} envelope shape', async () => {
         // Create a brand-new actor with no app-related history so the
         // permission scan can't cache-hit anything from prior tests, AND
@@ -4811,6 +4986,40 @@ describe('AuthController.handleSendConfirmEmail', () => {
         });
         expect(after!.email_confirm_code).not.toBe(before!.email_confirm_code);
         expect(String(after!.email_confirm_code).length).toBe(6);
+    });
+
+    it('stores no code and sends nothing when the address changed meanwhile', async () => {
+        const { user, actor } = await makeUserAndActor();
+        const before = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        const users = server.stores.user;
+        const store = users.setConfirmCodeIfCurrent.bind(users);
+        const interleaved = vi
+            .spyOn(users, 'setConfirmCodeIfCurrent')
+            .mockImplementationOnce(async (...args) => {
+                await users.update(user.id, {
+                    email: `moved-${uuidv4()}@test.local`,
+                });
+                return store(...args);
+            });
+        const send = vi
+            .spyOn(server.clients.email, 'send')
+            .mockResolvedValue({ messageId: 'm' } as never);
+        const res = makeRes();
+        try {
+            await controller.handleSendConfirmEmail(
+                makeReq({}, { actor }),
+                res,
+            );
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            send.mockRestore();
+            interleaved.mockRestore();
+        }
+        expect(res.body).toEqual({ sent: false });
+        const after = await users.getById(user.id, { force: true });
+        expect(after!.email_confirm_code).toBe(before!.email_confirm_code);
     });
 
     // The resend is the recovery path for a lost code, so it must not fail
@@ -7205,6 +7414,59 @@ describe('AuthController.handleSaveAccount address conflicts', () => {
         ).toBe(email);
     });
 
+    it('promotes a temp account once when two saves overlap', async () => {
+        const tempRes = makeRes();
+        await controller.handleSignup(makeReq({ is_temp: true }), tempRes);
+        const temp = (await server.stores.user.getByUuid(
+            (tempRes.body as { user: { uuid: string } }).user.uuid,
+        ))!;
+        const actor = {
+            user: {
+                id: temp.id,
+                uuid: temp.uuid,
+                username: temp.username,
+                email: null,
+                email_confirmed: false,
+            },
+        } as Actor;
+        const save = (name: string) =>
+            controller.handleSaveAccount(
+                makeReq(
+                    {
+                        username: name,
+                        email: `${name}@test.local`,
+                        password: 'correct-horse-battery',
+                    },
+                    { actor },
+                ),
+                makeRes(),
+            );
+        const [first, second] = [`save_a_${uniq()}`, `save_b_${uniq()}`];
+        const take = server.stores.user.takeEmail.bind(server.stores.user);
+        const rename = vi.spyOn(server.stores.fsEntry, 'renameUserHome');
+        // The second save runs whole between the first one's check and write.
+        vi.spyOn(server.stores.user, 'takeEmail').mockImplementationOnce(
+            async (...args) => {
+                await save(second);
+                return take(...args);
+            },
+        );
+        try {
+            await expect(save(first)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'temporary_accounts_not_allowed',
+            });
+            expect(rename.mock.calls).toEqual([[temp.id, second]]);
+        } finally {
+            vi.restoreAllMocks();
+        }
+        const row = await server.stores.user.getById(temp.id, { force: true });
+        expect(row).toMatchObject({
+            username: second,
+            email: `${second}@test.local`,
+        });
+    });
+
     it('refuses to promote a temp account onto a taken address', async () => {
         const email = `save-${Math.random().toString(36).slice(2, 10)}@test.local`;
         await controller.handleSignup(
@@ -8544,6 +8806,196 @@ describe('AuthController.handleSaveAccount', () => {
             send.mockRestore();
             alarm.mockRestore();
         }
+    });
+
+    const saveBody = () => {
+        const username = `s_${uniq()}`;
+        return {
+            username,
+            email: `${username}@test.local`,
+            password: 'correct-horse-battery',
+        };
+    };
+
+    it('leaves the account temporary when the signup gate refuses it', async () => {
+        const { user, actor } = await makeTempActor();
+        await withSignupValidateOverride(
+            (event) => {
+                event.allow = false;
+                event.message = 'Not now.';
+                event.code = 'signup_blocked';
+            },
+            async () => {
+                await expect(
+                    controller.handleSaveAccount(
+                        makeReq(saveBody(), { actor }),
+                        makeRes(),
+                    ),
+                ).rejects.toMatchObject({
+                    statusCode: 403,
+                    legacyCode: 'signup_blocked',
+                });
+            },
+        );
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after).toMatchObject({
+            username: user.username,
+            email: null,
+            password: null,
+        });
+    });
+
+    it('gives the signup gate the new address and the fingerprint', async () => {
+        const { actor } = await makeTempActor();
+        const body = saveBody();
+        const heard: Array<Record<string, unknown>> = [];
+        await withSignupValidateOverride(
+            (event) => heard.push(event as unknown as Record<string, unknown>),
+            () =>
+                controller.handleSaveAccount(
+                    makeReq({ ...body, fingerprint: 'fp-save' }, { actor }),
+                    makeRes(),
+                ),
+        );
+        expect(heard).toHaveLength(1);
+        expect(heard[0]).toMatchObject({
+            email: body.email,
+            is_temp: false,
+            fingerprint: 'fp-save',
+            data: { username: body.username },
+        });
+    });
+
+    it('stores what the signup gate requires, and mails the code once that is cleared', async () => {
+        const { user, actor } = await makeTempActor();
+        const send = vi
+            .spyOn(server.clients.email, 'send')
+            .mockResolvedValue(null);
+        const res = makeRes();
+        try {
+            await withSignupValidateOverride(
+                (event) =>
+                    Object.assign(event, {
+                        requires_phone_verification: true,
+                        email_gate_last: true,
+                        reputation: 40,
+                    }),
+                () =>
+                    controller.handleSaveAccount(
+                        makeReq(saveBody(), { actor }),
+                        res,
+                    ),
+            );
+            expect(send).not.toHaveBeenCalled();
+            await server.stores.user.update(user.id, {
+                requires_phone_verification: 0,
+            });
+            await server.services.signup.sendDeferredConfirmationEmail(user.id);
+            expect(send).toHaveBeenCalledTimes(1);
+        } finally {
+            send.mockRestore();
+        }
+        const saved = (res.body as { user: Record<string, unknown> }).user;
+        expect(saved.requires_phone_verification).toBeTruthy();
+        expect(saved.requires_card_verification).toBeFalsy();
+        expect(saved.email_gate_last).toBe(true);
+
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.reputation).toBe(40);
+        expect(after!.metadata).toMatchObject({ emailGateLast: true });
+    });
+
+    it('holds the email back for a check the account already owed', async () => {
+        const { user, actor } = await makeTempActor();
+        await server.stores.user.update(user.id, {
+            phone: `+1556${String(Date.now()).slice(-7)}`,
+            requires_card_verification: 1,
+        });
+        const send = vi
+            .spyOn(server.clients.email, 'send')
+            .mockResolvedValue(null);
+        try {
+            await withSignupValidateOverride(
+                (event) =>
+                    Object.assign(event, {
+                        requires_phone_verification: true,
+                        email_gate_last: true,
+                    }),
+                () =>
+                    controller.handleSaveAccount(
+                        makeReq(saveBody(), { actor }),
+                        makeRes(),
+                    ),
+            );
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            send.mockRestore();
+        }
+    });
+
+    it('stays temporary, and can be saved again, when storing the gate result fails', async () => {
+        const { user, actor } = await makeTempActor();
+        const save = (emailLast: boolean) => {
+            const res = makeRes();
+            return withSignupValidateOverride(
+                (event) =>
+                    Object.assign(event, {
+                        requires_phone_verification: emailLast,
+                        email_gate_last: emailLast,
+                    }),
+                () =>
+                    controller.handleSaveAccount(
+                        makeReq(saveBody(), { actor }),
+                        res,
+                    ),
+            ).then(() => res.body as { user: Record<string, unknown> });
+        };
+        const updateMetadata = vi
+            .spyOn(server.stores.user, 'updateMetadata')
+            .mockRejectedValueOnce(new Error('db down'));
+        await expect(save(true)).rejects.toThrow('db down');
+        updateMetadata.mockRestore();
+        const between = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(between!.password).toBeNull();
+
+        // What an earlier try stored doesn't decide this one.
+        await server.stores.user.updateMetadata(user.id, {
+            emailGateLast: true,
+        });
+        expect((await save(false)).user.email_gate_last).toBe(false);
+    });
+
+    it('keeps what the account already owes or has verified', async () => {
+        const { user, actor } = await makeTempActor();
+        await server.stores.user.update(user.id, {
+            phone: `+1555${String(Date.now()).slice(-7)}`,
+            requires_card_verification: 1,
+            reputation: 30,
+        });
+        await withSignupValidateOverride(
+            (event) =>
+                Object.assign(event, {
+                    requires_phone_verification: true,
+                    reputation: 90,
+                }),
+            () =>
+                controller.handleSaveAccount(
+                    makeReq(saveBody(), { actor }),
+                    makeRes(),
+                ),
+        );
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.requires_phone_verification).toBeFalsy();
+        expect(after!.requires_card_verification).toBeTruthy();
+        expect(after!.reputation).toBe(30);
     });
 
     it('rejects non-temp accounts with 400', async () => {
@@ -11018,6 +11470,47 @@ describe('AuthController grant/revoke additional branches', () => {
         }
     });
 
+    it('revoke-user-app: revokes the rest of a batch when one entry fails', async () => {
+        const { actor } = await makeUserAndActor();
+        const app = await server.stores.app.create(
+            {
+                name: `tr-batch-${uuidv4()}`,
+                title: 'TestRevokeBatchApp',
+                index_url: `https://tr-batch-${uuidv4()}.example.test/`,
+            },
+            { ownerUserId: actor.user.id },
+        );
+        const permission = 'events:background';
+        const post = (
+            handler: 'handleGrantUserApp' | 'handleRevokeUserApp',
+            permissions: string[],
+        ) =>
+            inCtx(actor, () =>
+                controller[handler](
+                    makeReq({ app_uid: app.uid, permissions }, { actor }),
+                    makeRes(),
+                ),
+            );
+        const granted = async () =>
+            (
+                (await server.clients.db.read(
+                    'SELECT `permission` FROM `user_to_app_permissions` ' +
+                        'WHERE `user_id` = ? AND `app_id` = ?',
+                    [actor.user.id, app.id],
+                )) as Array<{ permission: string }>
+            ).map((row) => row.permission);
+        await post('handleGrantUserApp', [permission]);
+        expect(await granted()).toEqual([permission]);
+
+        await expect(
+            post('handleRevokeUserApp', [
+                `fs:/${actor.user.username}/gone-${uuidv4()}.txt:write`,
+                permission,
+            ]),
+        ).rejects.toMatchObject({ statusCode: 404 });
+        expect(await granted()).toEqual([]);
+    });
+
     it('revoke-user-app `*`: announces the uninstall, with `deleteData` as sent', async () => {
         const { actor } = await makeUserAndActor();
         const app = await server.stores.app.create(
@@ -13213,6 +13706,37 @@ describe('AuthController password replaced during a sign-in', () => {
         await expect(
             controller.handleChangePassword(req, makeRes()),
         ).rejects.toMatchObject({ statusCode: 409 });
+        const after = await server.stores.user.getById(user.id, {
+            force: true,
+        });
+        expect(after!.password).toBeNull();
+    });
+
+    it('change-password refuses a first password while another account owns the address', async () => {
+        const email = `first-pass-${uuidv4().slice(0, 8)}@test.local`;
+        const { user, actor } = await makeUserAndActor();
+        await server.stores.user.update(user.id, {
+            email,
+            clean_email: email,
+            email_confirmed: 0,
+            password: null,
+        });
+        const { user: owner } = await makeUserAndActor();
+        await server.stores.user.update(owner.id, {
+            email,
+            clean_email: email,
+            email_confirmed: 1,
+        });
+        const req = makeReq({ new_pass: 'a-first-password' }, { actor });
+        (req as unknown as { userProtected: unknown }).userProtected = {
+            user: { ...user, password: null },
+        };
+        await expect(
+            controller.handleChangePassword(req, makeRes()),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'email_already_in_use',
+        });
         const after = await server.stores.user.getById(user.id, {
             force: true,
         });

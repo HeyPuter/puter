@@ -27,6 +27,8 @@ import {
     DEFAULT_FREE_SUBSCRIPTION,
     DEFAULT_TEMP_SUBSCRIPTION,
 } from '../../services/metering/consts.js';
+import { actorPlanId } from '../../services/metering/enforcement.js';
+import { limitFor, tiered } from '../../services/events/limits.js';
 import { PuterDriver } from '../types.js';
 import {
     actorOwnsRow,
@@ -59,7 +61,12 @@ import {
 
 const SUBDOMAIN_MAX_LEN = 64;
 const SUBDOMAIN_REGEX = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-const DEFAULT_MAX_SUBDOMAINS = 500;
+
+// Published in `rate-limits-and-quotas.md`. Only creating a site is refused;
+// an account already over a cap keeps what it has. Workers have their own cap.
+const SITES_PER_USER = tiered(500, 50, 5);
+/** The part of that an account may hold as names with nothing to serve. */
+const FOLDERLESS_SITES_PER_USER = tiered(50, 5, 1);
 
 // Reserved words. Extend via config if needed.
 const RESERVED_SUBDOMAINS = new Set([
@@ -151,19 +158,21 @@ export class SubdomainDriver extends PuterDriver {
         assertActorEmailVerified(actor, this.config);
 
         const subdomain = this.#validateSubdomain(object.subdomain);
-        const rootDirPath = expandTildePath(
-            String(object.root_dir ?? ''),
-            actor.user.username,
-        );
 
         // Independent reads, started together and checked in order so the
         // errors keep their precedence.
-        const pendingCount = awaitLater(
-            this.stores.subdomain.count({ userId: actor.user.id }),
+        const pendingQuota = awaitLater(
+            Promise.all([
+                this.stores.subdomain.countSitesByUserId(actor.user.id),
+                this.#siteLimits(actor),
+            ]),
         );
-        const pendingEntry = awaitLater(
-            this.stores.fsEntry.getEntryByPath(rootDirPath),
-        );
+        // Without a folder the name is only reserved: the site 404s until
+        // `update` gives it one.
+        const pendingEntry =
+            object.root_dir === undefined || object.root_dir === null
+                ? null
+                : awaitLater(this.#rootDirEntry(object.root_dir, actor));
 
         // Uniqueness
         if (await this.stores.subdomain.existsBySubdomain(subdomain)) {
@@ -175,25 +184,30 @@ export class SubdomainDriver extends PuterDriver {
         }
 
         // Quota
-        const maxSubdomains =
-            ((actor.user as unknown as Record<string, unknown>)
-                .max_subdomains as number | undefined) ??
-            this.#configMaxSubdomains();
-        const currentCount = (await pendingCount) as number;
-        if (currentCount >= maxSubdomains) {
-            throw new HttpError(403, 'Subdomain limit reached', {
-                legacyCode: 'subdomain_limit_reached',
-            });
+        const [held, limits] = await pendingQuota;
+        if (held.total >= limits.total) {
+            throw new HttpError(
+                403,
+                `This account has reached its limit of ${limits.total} sites`,
+                {
+                    legacyCode: 'subdomain_limit_reached',
+                    fields: { limit: limits.total },
+                },
+            );
+        }
+        if (!pendingEntry && held.folderless >= limits.folderless) {
+            throw new HttpError(
+                403,
+                `This account has reached its limit of sites without a folder (${limits.folderless}). Pass \`root_dir\` to create this one with a folder`,
+                {
+                    legacyCode: 'subdomain_limit_reached',
+                    fields: { limit: limits.folderless },
+                },
+            );
         }
 
         const entry = await pendingEntry;
-        const rootDirId = entry?.id;
-        if (!rootDirId) {
-            throw new HttpError(400, 'root_dir_id does not exist', {
-                legacyCode: 'bad_request',
-            });
-        }
-        await this.#checkPublishAccess(entry, actor);
+        if (entry) await this.#checkPublishAccess(entry, actor);
 
         // A name an app still points at is not free either. Deleting a hosted
         // subdomain leaves the app row's `index_url` intact, and the GUI
@@ -239,7 +253,7 @@ export class SubdomainDriver extends PuterDriver {
             created = await this.stores.subdomain.create({
                 userId: actor.user.id,
                 subdomain,
-                rootDirId,
+                rootDirId: entry?.id ?? null,
                 associatedAppId: null,
                 appOwner: actor.effectiveApp?.id ?? null,
             });
@@ -382,21 +396,11 @@ export class SubdomainDriver extends PuterDriver {
         if (object.root_dir === null) {
             patch.root_dir_id = null;
         } else if (object.root_dir !== undefined) {
-            const rootDirPath = expandTildePath(
-                String(object.root_dir),
-                actor.user.username,
-            );
-            const entry = await this.stores.fsEntry.getEntryByPath(rootDirPath);
-            const rootDirId = entry?.id;
-            if (!rootDirId) {
-                throw new HttpError(400, 'root_dir_id does not exist', {
-                    legacyCode: 'bad_request',
-                });
-            }
-            if (rootDirId !== (row.root_dir_id ?? null)) {
+            const entry = await this.#rootDirEntry(object.root_dir, actor);
+            if (entry.id !== (row.root_dir_id ?? null)) {
                 await this.#checkPublishAccess(entry, actor);
             }
-            patch.root_dir_id = rootDirId;
+            patch.root_dir_id = entry.id;
         }
         // `associated_app_uid` is silently ignored on update — the field is
         // derived at read time (see `#hydrateRows`). Same rationale as
@@ -548,6 +552,23 @@ export class SubdomainDriver extends PuterDriver {
         return s;
     }
 
+    /** The entry a client's `root_dir` names. Access is checked separately. */
+    async #rootDirEntry(raw: unknown, actor: Actor): Promise<FSEntry> {
+        const path = expandTildePath(String(raw), actor.user?.username);
+        if (path.trim().length === 0) {
+            throw new HttpError(400, 'The `root_dir` folder path is empty', {
+                legacyCode: 'bad_request',
+            });
+        }
+        const entry = await this.stores.fsEntry.getEntryByPath(path);
+        if (!entry?.id) {
+            throw new HttpError(400, 'The `root_dir` folder does not exist', {
+                legacyCode: 'bad_request',
+            });
+        }
+        return entry;
+    }
+
     // -- Permissions -------------------------------------------------
 
     async #hasPermission(actor: Actor, permission: string): Promise<boolean> {
@@ -670,11 +691,20 @@ export class SubdomainDriver extends PuterDriver {
 
     // -- Config ------------------------------------------------------
 
-    #configMaxSubdomains(): number {
-        const n = Number(
-            this.config.max_subdomains_per_user ?? DEFAULT_MAX_SUBDOMAINS,
-        );
-        return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_SUBDOMAINS;
+    /** The account's own cap, else the deployment's, else its plan's. */
+    async #siteLimits(
+        actor: Actor,
+    ): Promise<{ total: number; folderless: number }> {
+        const plan = await actorPlanId(this.services.metering, actor);
+        const own = (actor.user as { max_subdomains?: number | null })
+            .max_subdomains;
+        const configured = Number(this.config.max_subdomains_per_user);
+        return {
+            total:
+                own ??
+                (configured > 0 ? configured : limitFor(SITES_PER_USER, plan)),
+            folderless: limitFor(FOLDERLESS_SITES_PER_USER, plan),
+        };
     }
 
     // -- Serialization -----------------------------------------------

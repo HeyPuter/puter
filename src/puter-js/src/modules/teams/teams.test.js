@@ -324,6 +324,12 @@ describe('members', () => {
             .resolves.toEqual({ username: 'bob', temporaryPassword: 'hunter2' });
     });
 
+    it('resolves a null password for an account that signs in through its provider', async () => {
+        routes({ 'POST /teams/t-1/members': { ...MEMBER_ROW, temporaryPassword: null, temporary_password: null } });
+        await expect(teams.createMember('t-1', { username: 'bob', email: 'bob@acme.example' }))
+            .resolves.toEqual({ ...MEMBER_ROW, temporaryPassword: null });
+    });
+
     it('provisions with no email, omitting the key rather than sending empty', async () => {
         routes({ 'POST /teams/t-1/members': { ...MEMBER_ROW, temporaryPassword: 'x' } });
         await teams.createMember('t-1', { username: 'bob', email: '   ' });

@@ -20,6 +20,7 @@
 import { statfs } from 'node:fs/promises';
 import { posix as pathPosix } from 'node:path';
 import {
+    assertNameLength,
     assertNormalized,
     assertPathLength,
 } from '../../services/fs/resolveNode.js';
@@ -41,6 +42,7 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
+import { fitsCharset } from '../../util/narrowCharset.js';
 import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
 import { escapeLike } from '../../util/sqlLike.js';
 import {
@@ -64,7 +66,7 @@ import {
     normalizePendingUploadSession,
     PendingUploadSessionStatus,
     toPendingUploadSession,
-    toPendingUploadSessionExpiresAtSeconds,
+    toPendingUploadSessionRecordExpirySeconds,
     toPendingUploadSessionKey,
     withPendingUploadSessionStatus,
 } from './pendingUploadSessionHelpers.js';
@@ -217,10 +219,12 @@ const REBASED_INVALIDATION_MAX = 100_000;
  * path, which may be spelled differently (and be longer) than the path a
  * request used.
  */
-const storedChildPath = (parent: FSEntry, name: string): string =>
-    assertPathLength(
+const storedChildPath = (parent: FSEntry, name: string): string => {
+    assertNameLength(name);
+    return assertPathLength(
         parent.path === '/' ? `/${name}` : `${parent.path}/${name}`,
     );
+};
 
 /**
  * Store backing the `fsentries` table. Owns DB CRUD over filesystem entries,
@@ -643,7 +647,7 @@ export class FSEntryStore extends PuterStore {
                                 ),
                                 value: session,
                                 expireAt:
-                                    toPendingUploadSessionExpiresAtSeconds(
+                                    toPendingUploadSessionRecordExpirySeconds(
                                         session.expiresAt,
                                     ),
                             })),
@@ -1118,6 +1122,10 @@ export class FSEntryStore extends PuterStore {
                 ? null
                 : await this.#ensureDirectoryPath(parentPath, userId, true);
         const dirName = pathPosix.basename(normalizedPath);
+        // Outside the try below, which reads any failure as a lost race.
+        const storedPath = parentEntry
+            ? storedChildPath(parentEntry, dirName)
+            : normalizedPath;
         const now = Math.floor(Date.now() / 1000);
         const trueLiteral = this.clients.db.booleanLiteral(true);
         const falseLiteral = this.clients.db.booleanLiteral(false);
@@ -1145,9 +1153,7 @@ export class FSEntryStore extends PuterStore {
                     parentEntry ? parentEntry.id : null,
                     parentEntry ? parentEntry.uuid : null,
                     dirName,
-                    parentEntry
-                        ? storedChildPath(parentEntry, dirName)
-                        : normalizedPath,
+                    storedPath,
                     now,
                     now,
                     now,
@@ -1688,13 +1694,25 @@ export class FSEntryStore extends PuterStore {
     }
 
     async getEntryByUuid(uuid: string): Promise<FSEntry | null> {
-        if (typeof uuid !== 'string') return null;
+        if (!this.#matchableUuid(uuid)) return null;
         return this.#getEntryBy('uuid', uuid);
+    }
+
+    /**
+     * Whether `uuid` can match a row. On MySQL the `uuid` column is latin1, and
+     * comparing it with a value latin1 can't hold fails the statement.
+     */
+    #matchableUuid(uuid: unknown): uuid is string {
+        if (typeof uuid !== 'string') return false;
+        return (
+            this.clients.db.engineName !== 'mysql' ||
+            fitsCharset(uuid, 'latin1')
+        );
     }
 
     /** Uncached primary read, for decisions a stale row must not make. */
     async getEntryByUuidFromPrimary(uuid: string): Promise<FSEntry | null> {
-        if (typeof uuid !== 'string') return null;
+        if (!this.#matchableUuid(uuid)) return null;
         const rows = (await this.clients.db.pread(
             `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE uuid = ? LIMIT 1`,
             [uuid],
@@ -2878,19 +2896,6 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
-    /** False when the session is missing or already completed. */
-    async markPendingEntryFailed(
-        sessionId: string,
-        reason: string,
-    ): Promise<boolean> {
-        const marked = await this.#markPendingSessionsWithStatus(
-            [sessionId],
-            'failed',
-            reason,
-        );
-        return marked.has(sessionId);
-    }
-
     /** The ids it marked; missing and completed sessions are left out. */
     async markPendingEntriesFailed(
         sessionIds: string[],
@@ -2950,10 +2955,10 @@ export class FSEntryStore extends PuterStore {
         );
 
         const now = Date.now();
-        // An expired session reads as missing; leave it to the sweep.
+        // One whose record is due to go reads as missing; leave it to that.
         const live = entries.filter(
             ({ session }) =>
-                toPendingUploadSessionExpiresAtSeconds(session.expiresAt) >
+                toPendingUploadSessionRecordExpirySeconds(session.expiresAt) >
                 now / 1000,
         );
         await this.#writePendingUploadSessions(
@@ -2997,10 +3002,12 @@ export class FSEntryStore extends PuterStore {
         const uuid = uuidv4();
         const now = Math.floor(Date.now() / 1000);
         const parentPath = this.#normalizePath(input.parent.path);
-        const path =
+        assertNameLength(input.name);
+        const path = assertPathLength(
             parentPath === '/'
                 ? `/${input.name}`
-                : `${parentPath}/${input.name}`;
+                : `${parentPath}/${input.name}`,
+        );
 
         const isDir = this.clients.db.booleanValue(input.kind === 'directory');
         const isShortcut = this.clients.db.booleanValue(
@@ -3662,6 +3669,14 @@ export class FSEntryStore extends PuterStore {
     // NOTE: linear scan under the path prefix index; optimize later if it
     // becomes hot (e.g., incremental size counters or materialized totals).
     async getSubtreeSize(userId: number, pathPrefix: string): Promise<number> {
+        return (await this.getSubtreeTotals(userId, pathPrefix)).size;
+    }
+
+    /** Bytes and entries at and under `pathPrefix`. */
+    async getSubtreeTotals(
+        userId: number,
+        pathPrefix: string,
+    ): Promise<{ size: number; entries: number }> {
         const normalizedPrefix = this.#normalizePath(pathPrefix);
         const likePattern =
             normalizedPrefix === '/'
@@ -3672,10 +3687,16 @@ export class FSEntryStore extends PuterStore {
             likePattern,
         );
         const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS total FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
+            `SELECT COALESCE(SUM(size), 0) AS total, COUNT(*) AS entries FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
             [userId, normalizedPrefix, ...patterns],
-        )) as unknown as { total: number | string }[];
-        return Number(rows[0]?.total ?? 0);
+        )) as unknown as {
+            total: number | string;
+            entries: number | string;
+        }[];
+        return {
+            size: Number(rows[0]?.total ?? 0),
+            entries: Number(rows[0]?.entries ?? 0),
+        };
     }
 
     // Simple case-insensitive substring search on name, scoped to one user.
@@ -3750,7 +3771,8 @@ export class FSEntryStore extends PuterStore {
             values.push(value);
         };
 
-        if (patch.name !== undefined) push('name', patch.name);
+        if (patch.name !== undefined)
+            push('name', assertNameLength(patch.name));
         if (patch.path !== undefined) push('path', patch.path);
         if (patch.userId !== undefined) push('user_id', patch.userId);
         if (patch.parentId !== undefined) push('parent_id', patch.parentId);

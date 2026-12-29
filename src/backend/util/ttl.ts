@@ -17,26 +17,22 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-const insert = async (tbl, subject) => {
-    const keys = Object.keys(subject);
+import { HttpError } from '../core/http';
 
-    await write(
-        `INSERT INTO \`${tbl}\` ` +
-            `(${keys.map((key) => key).join(', ')}) ` +
-            `VALUES (${keys.map(() => '?').join(', ')})`,
-        keys.map((key) => subject[key]),
-    );
+/**
+ * A ttl in seconds from a request: `null` clears it; omitted, `''` or `false`
+ * keep it (`undefined`).
+ */
+export const coerceTtlSeconds = (value: unknown): number | null | undefined => {
+    if (value === null) return null;
+    if (value === undefined || value === '' || value === false)
+        return undefined;
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim() !== '') {
+        const n = Number(value);
+        if (Number.isFinite(n)) return n;
+    }
+    throw new HttpError(400, 'kv: ttl must be a number', {
+        code: 'ttl_invalid',
+    });
 };
-
-await insert('apps', {
-    uid: 'app-fbbdb72b-ad08-4cb4-86a1-de0f27cf2e1e',
-    owner_user_id: 1,
-    name: 'puter-linux',
-    index_url: 'https://builtins.namespaces.puter.com/emulator',
-    title: 'Puter Linux',
-    description: 'Linux emulator for Puter',
-    approved_for_listing: 1,
-    approved_for_opening_items: 1,
-    approved_for_incentive_program: 0,
-    timestamp: '2020-01-01 00:00:00',
-});

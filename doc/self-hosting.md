@@ -60,6 +60,11 @@ State lives under `./puter/data/<service>/`.
 > ⚠️ **Run this whole block in one shell session.** It generates secrets once and writes them into both `.env` (read by docker compose) and `config.json` (read by Puter). The two files **must** agree on the MariaDB password and the S3 secret — if they drift, MariaDB initialises with one password and Puter tries to log in with another, and you get `ER_ACCESS_DENIED_ERROR`.
 
 ```bash
+mkdir -p puter/config puter/data puter/data/caddy puter/tls
+# Both files hold secrets: keep other users of the host out.
+touch .env && chmod 600 .env
+chmod 700 puter
+
 MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)
 MARIADB_PASSWORD=$(openssl rand -hex 32)
 S3_SECRET_KEY=$(openssl rand -hex 32)
@@ -80,7 +85,6 @@ S3_SECRET_KEY=$S3_SECRET_KEY
 S3_BUCKET=puter-local
 EOF
 
-mkdir -p puter/config puter/data puter/data/caddy puter/tls
 cat > puter/config/config.json <<EOF
 {
     "domain": "puter.localhost",
@@ -145,7 +149,10 @@ cat > puter/config/config.json <<EOF
     "trust_proxy": 1
 }
 EOF
+chmod 755 puter/config && chmod 644 puter/config/config.json
 ```
+
+`config.json` itself has to stay readable by UID 1000, the user the puter container runs as. The `chmod 700 puter` closes it to other users on the host.
 
 Replace `puter.localhost`, `site.puter.localhost`, `host.puter.localhost`, `dev.puter.localhost` and `app.puter.localhost` with your actual domain (or leave it for a localhost-only trial).
 
@@ -153,7 +160,7 @@ Why these knobs:
 
 - `jwt_secret_v2` — the HMAC secret Puter signs and verifies auth tokens with (`kid: 'v2'` JWT header). The pre-v2 token format is retired: a token signed with the old `jwt_secret` no longer verifies, and holders are asked to sign in again. If you are upgrading from a release that had `jwt_secret`, drop it from your config — it is ignored.
 - `env: "prod"` — the bundled `config.default.json` ships with `env: "dev"` (matches the source-tree `npm run start:gui` workflow, which expects webpack-dev-server emitting a CSS manifest). Self-host runs against pre-built static bundles, so `env: "prod"` makes the homepage emit the `/dist/bundle.min.css` `<link>` tag instead of waiting on a manifest that doesn't exist.
-- `database.migrationPaths` — Puter applies the bundled MySQL/MariaDB schema on boot. The migration files are idempotent, so it is safe to leave this configured across restarts.
+- `database.migrationPaths` — Puter applies the bundled MySQL/MariaDB schema on boot, and what each update adds to it. Leave it set: the `schema_migrations` table records which files ran. The first boot after upgrading from a version without that table runs every file once more, which is safe.
 - `dynamo.bootstrapTables: true` — Puter creates its KV table on boot. **Only set against a local emulator**, never real AWS.
 - `dynamo.aws` keys are dummies; DynamoDB-local doesn't validate them but the AWS SDK requires _something_. **Note:** DynamoDB uses `access_key` / `secret_key` (snake_case); S3 below uses `accessKeyId` / `secretAccessKey` (camelCase). Not interchangeable.
 - `meteringEnforcement.subscriptions: false` — a few surfaces (the OpenAI/Anthropic-compatible AI endpoints) are declared paid-plan-only. A self-hosted install has no paid plans, so every account sits on the free policy and those routes would answer `402 subscription_required` for everyone. Turning the plan gates off opens them; nothing else about metering changes.
@@ -273,7 +280,7 @@ Healthy startup:
 
 ```
 [config] override from /etc/puter/config.json
-[mysql] running migrations from /opt/puter/dist/src/backend/clients/database/migrations/mysql: <n> file(s)
+[mysql] running <n> migration(s)
 [mysql] applied mysql_mig_1.sql (...)
 ...
 ```
@@ -714,7 +721,7 @@ docker compose down
 rm -rf puter/data
 ```
 
-Migrations re-apply idempotently across pulls. Volumes are preserved.
+New migrations run on the next boot. Volumes are preserved.
 
 ## Troubleshooting
 

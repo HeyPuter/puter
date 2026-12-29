@@ -34,7 +34,8 @@ import type { FSEntry, FSEntryCreateInput } from './FSEntry.js';
 import { ENTRY_BROADCAST_CAP, FSEntryStore } from './FSEntryStore.js';
 import {
     toPendingUploadSession,
-    toPendingUploadSessionExpiresAtSeconds,
+    PENDING_UPLOAD_SESSION_RETENTION_SECONDS,
+    toPendingUploadSessionRecordExpirySeconds,
     toPendingUploadSessionKey,
     toPendingUploadSessionPartition,
 } from './pendingUploadSessionHelpers.js';
@@ -2822,6 +2823,9 @@ describe('FSEntryStore listing and pagination', () => {
         await expect(
             store.getSubtreeSize(user.userId, '/'),
         ).resolves.toBeGreaterThanOrEqual(65);
+        await expect(
+            store.getSubtreeTotals(user.userId, parent.path),
+        ).resolves.toEqual({ size: 65, entries: 6 });
     });
 });
 
@@ -3343,6 +3347,21 @@ describe('FSEntryStore subtree patterns on MySQL', () => {
         return { db, store: fixtureStore };
     };
 
+    it('answers no entry for a uid the latin1 uuid column cannot hold, without querying', async () => {
+        const { db, store: mysqlStore } = storeOver([]);
+
+        for (const uid of ['\uff41lice', '\u200b', 'e\u0301', '\ufeffa', '\u{1f525}']) {
+            expect(await mysqlStore.getEntryByUuid(uid)).toBeNull();
+            expect(await mysqlStore.getEntryByUuidFromPrimary(uid)).toBeNull();
+        }
+        expect(db.statements).toEqual([]);
+
+        expect(
+            await mysqlStore.getEntryByUuidFromPrimary('caf\u00e9'),
+        ).toBeNull();
+        expect(db.statements).toHaveLength(1);
+    });
+
     it('ORs a pattern for each missed child onto the prefix, recursing into directories', async () => {
         const { db, store: mysqlStore } = storeOver(tree);
 
@@ -3575,8 +3594,8 @@ describe('FSEntryStore pending upload sessions', () => {
         await store.batchCreatePendingEntries([failed, aborted]);
 
         await expect(
-            store.markPendingEntryFailed(failed.sessionId, 'upload broke'),
-        ).resolves.toBe(true);
+            store.markPendingEntriesFailed([failed.sessionId], 'upload broke'),
+        ).resolves.toEqual(new Set([failed.sessionId]));
         await expect(
             store.abortPendingEntry(aborted.sessionId, 'caller aborted'),
         ).resolves.toBe(true);
@@ -3599,9 +3618,9 @@ describe('FSEntryStore pending upload sessions', () => {
         await expect(
             store.markPendingEntriesFailed([], 'x'),
         ).resolves.toEqual(new Set());
-        await expect(store.markPendingEntryFailed(uuidv4(), 'x')).resolves.toBe(
-            false,
-        );
+        await expect(
+            store.markPendingEntriesFailed([uuidv4()], 'x'),
+        ).resolves.toEqual(new Set());
     });
 
     it('leaves a completed session completed and reports only what it marked', async () => {
@@ -3728,7 +3747,7 @@ describe('FSEntryStore pending upload sessions', () => {
         );
         // Written in between: the completion still rewrites every field a
         // status change touches.
-        await store.markPendingEntryFailed(session.sessionId, 'flaky');
+        await store.markPendingEntriesFailed([session.sessionId], 'flaky');
 
         const get = vi.spyOn(server.stores.kv, 'get');
         try {
@@ -3754,12 +3773,15 @@ describe('FSEntryStore pending upload sessions', () => {
         });
     });
 
-    it('leaves an expired session for the sweep instead of rewriting it', async () => {
+    it('does not rewrite a session whose record is already gone', async () => {
         const user = await makeUser();
         const session = await store.createPendingEntry(
             makeSession(user, {
                 targetPath: `${user.home}/Documents/lapsed.txt`,
-                expiresAt: Date.now() - 1_000,
+                expiresAt:
+                    Date.now() -
+                    PENDING_UPLOAD_SESSION_RETENTION_SECONDS * 1000 -
+                    1_000,
             }),
         );
         await expect(
@@ -3802,7 +3824,7 @@ describe('FSEntryStore pending upload sessions', () => {
                     {
                         key: toPendingUploadSessionKey(input.sessionId),
                         value: toPendingUploadSession(input, Date.now()),
-                        expireAt: toPendingUploadSessionExpiresAtSeconds(
+                        expireAt: toPendingUploadSessionRecordExpirySeconds(
                             input.expiresAt,
                         ),
                     },
@@ -3838,7 +3860,7 @@ describe('FSEntryStore pending upload sessions', () => {
             const session = makeSession(user);
             await store.createPendingEntry(session);
 
-            await store.markPendingEntryFailed(session.sessionId, 'broke');
+            await store.markPendingEntriesFailed([session.sessionId], 'broke');
 
             await expect(
                 readStored(session.sessionId, true),
@@ -3881,7 +3903,7 @@ describe('FSEntryStore pending upload sessions', () => {
             const legacy = makeSession(user);
             await seedUnpartitioned(legacy);
 
-            await store.markPendingEntryFailed(legacy.sessionId, 'broke');
+            await store.markPendingEntriesFailed([legacy.sessionId], 'broke');
 
             await expect(
                 readStored(legacy.sessionId, true),

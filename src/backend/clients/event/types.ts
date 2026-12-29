@@ -222,6 +222,8 @@ export type EventMap = {
         action: string;
         app?: unknown;
         old_app?: unknown;
+        /** On `deleted`, the uid of the app that took this one over. */
+        merged_into?: string;
     };
     'app.new-icon': { app_uid: string; data_url: string };
     'app.opened': { app_uid: string; user_id: number; ts: number };
@@ -289,6 +291,21 @@ export type EventMap = {
         oidcOnly: boolean;
         message: string | null;
     };
+    /**
+     * A form or temp signup, via `emitAndWait` after its request is
+     * shape-checked and before anything looks at the address, so checks on the
+     * request itself (a captcha) come ahead of `email.validate`. A listener
+     * refuses with `allow = false`; one that throws refuses too.
+     */
+    'puter.signup.attempt': {
+        req: unknown;
+        ip: string | null;
+        /** The signup request body. */
+        data: Record<string, unknown>;
+        allow: boolean;
+        message: string | null;
+        code: string | null;
+    };
     'puter.signup.validate': {
         allow: boolean;
         email?: string;
@@ -345,6 +362,8 @@ export type EventMap = {
         fingerprint?: string | null;
         /** True when the created account is a temp user (no email/password). */
         is_temp?: boolean;
+        /** Set for accounts that did not come through the signup form. */
+        source?: 'oidc';
         /** The bonus code `puter.signup-bonus.validate` accepted, if any. */
         bonus_code?: string;
         [key: string]: unknown;
@@ -1404,8 +1423,14 @@ export type EventMap = {
             email?: string;
             app_name?: string;
         };
-        /** False for an app actor: add only `subscribed` / `paid_storage` then. */
+        /** False for an app actor, sent only the keys in `app.visibleKeys`. */
         isUser: boolean;
+        /**
+         * The app asking; unset for a user actor. Any other key a listener adds
+         * to `details` is dropped unless the listener, having decided this app
+         * may have it, adds its name to `visibleKeys`.
+         */
+        app?: { uid: string; visibleKeys: Set<string> };
         /** What the account is in its teams; undefined when not known. */
         standing?: TeamStanding | null;
     };

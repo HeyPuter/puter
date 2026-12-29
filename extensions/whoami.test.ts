@@ -618,10 +618,11 @@ describe('whoami extension — handleWhoami', () => {
     });
 
     describe('fields added by whoami.details listeners', () => {
-        const addAccountDetails = (
-            _key: unknown,
-            event: { details: Record<string, unknown> },
-        ) => {
+        type DetailsEvent = {
+            details: Record<string, unknown>;
+            app?: { uid: string; visibleKeys: Set<string> };
+        };
+        const addAccountDetails = (_key: unknown, event: DetailsEvent) => {
             Object.assign(event.details, {
                 subscribed: true,
                 paid_storage: 1024,
@@ -664,6 +665,31 @@ describe('whoami extension — handleWhoami', () => {
             expect(body.app_name).toBe('app-test-actor');
         });
 
+        it('reach the one app a listener names them for, and no other', async () => {
+            const user = await seedUser();
+            const showToOne = (key: unknown, event: DetailsEvent) => {
+                addAccountDetails(key, event);
+                if (event.app?.uid === 'app-chosen') {
+                    event.app.visibleKeys.add('accountEligible');
+                }
+            };
+            const as = (uid: string) =>
+                whoamiWithListener(
+                    makeActor({
+                        user: { uuid: user.uuid, id: user.id as number },
+                        app: { uid },
+                    }),
+                    showToOne,
+                );
+
+            const chosen = await as('app-chosen');
+            expect(chosen.accountEligible).toBe(true);
+            expect(chosen.subscribed).toBe(true);
+            expect(chosen).not.toHaveProperty('subscription');
+            // Naming a key for one request leaves the next one's alone.
+            expect(await as('app-other')).not.toHaveProperty('accountEligible');
+        });
+
         it('are withheld from an app reached through an access token it issued', async () => {
             const user = await seedUser();
             const owner = { uuid: user.uuid, id: user.id as number };
@@ -687,10 +713,16 @@ describe('whoami extension — handleWhoami', () => {
 
         it('all reach a user actor', async () => {
             const user = await seedUser();
+            const apps: unknown[] = [];
             const body = await whoamiWithListener(
                 makeActor({ user: { uuid: user.uuid, id: user.id as number } }),
+                (key, event) => {
+                    apps.push(event.app);
+                    addAccountDetails(key, event);
+                },
             );
 
+            expect(apps).toEqual([undefined]);
             expect(body).toMatchObject({
                 subscribed: true,
                 paid_storage: 1024,

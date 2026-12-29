@@ -537,6 +537,23 @@ export class SubdomainStore extends PuterStore {
         return Number(rows[0]?.n ?? 0);
     }
 
+    /** The user's sites, workers aside, and how many have no folder to serve. */
+    async countSitesByUserId(
+        userId: number,
+    ): Promise<{ total: number; folderless: number }> {
+        const rows = await this.clients.db.read(
+            `SELECT COUNT(*) AS total,
+                    COUNT(CASE WHEN \`root_dir_id\` IS NULL THEN 1 END) AS folderless
+             FROM \`subdomains\`
+             WHERE \`user_id\` = ? AND \`subdomain\` NOT LIKE ? ESCAPE '!'`,
+            [userId, `${escapeLike(WORKER_SUBDOMAIN_PREFIX)}%`],
+        );
+        return {
+            total: Number(rows[0]?.total ?? 0),
+            folderless: Number(rows[0]?.folderless ?? 0),
+        };
+    }
+
     async existsBySubdomain(subdomain: string) {
         // Reuse the positive/negative cache populated by getBySubdomain —
         // creation uniqueness checks and the Workers quota path would

@@ -52,6 +52,7 @@ export const startSilentRedis = async (
     { moved = 0 } = {},
 ) => {
     const sockets = new Set<Socket>();
+    const hung = new Set<Socket>();
     const seen: string[] = [];
     const unanswered: Array<{ socket: Socket; name: string }> = [];
     let answering = false;
@@ -84,7 +85,8 @@ export const startSilentRedis = async (
                     if (moved > 0) {
                         moved--;
                         socket.write(`-MOVED 0 127.0.0.1:${port}\r\n`);
-                    } else if (answering) socket.write(replyTo(name));
+                    } else if (answering && !hung.has(socket))
+                        socket.write(replyTo(name));
                     else unanswered.push({ socket, name });
                 }
             }
@@ -106,5 +108,10 @@ export const startSilentRedis = async (
     const stall = () => {
         answering = false;
     };
-    return { port, close, seen, answer, stall };
+    /** Open connections never answer again; new ones do. */
+    const hangOpen = () => {
+        for (const socket of sockets) hung.add(socket);
+        answering = true;
+    };
+    return { port, close, seen, answer, stall, hangOpen };
 };

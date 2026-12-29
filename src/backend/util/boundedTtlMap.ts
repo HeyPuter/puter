@@ -106,7 +106,11 @@ export class BoundedTtlMap<K, V> {
         if (this.#ttlMs === undefined) return;
         const now = Date.now();
         for (const [key, entry] of this.#entries) {
-            if (entry.expiresAt > now) return;
+            // `#live` moves a read entry to the end without refreshing its
+            // `expiresAt`, so LRU order is not expiry order. Scan every entry:
+            // stopping at the first live one would strand expired entries and
+            // could evict a live entry instead.
+            if (entry.expiresAt > now) continue;
             this.#entries.delete(key);
         }
     }

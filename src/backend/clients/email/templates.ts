@@ -384,15 +384,16 @@ page.</p>
 <p>Hi there,</p>
 <p>{{team_name}} has created a Puter account for you.</p>
 <p>Username: <b>{{username}}</b></p>
-<p>{{team_name}} will give you a temporary password. You will be asked to choose
+{{#if sign_in_with}}<p>Sign in with {{sign_in_with}}, using this email address. You don't need a
+password.</p>{{else}}<p>{{team_name}} will give you a temporary password. You will be asked to choose
 your own the first time you sign in. The temporary one stops working then, and it
-expires on its own if unused.</p>
+expires on its own if unused.</p>{{/if}}
 <p>What this means:</p>
 <ul>
 <li>This account belongs to {{team_name}}. They pay for it and can close it.</li>
 <li>{{team_name}} <b>cannot</b> see your files, apps or data.</li>
-<li>{{team_name}} <b>can</b> reset your password, which would let them sign in
-as you. Choose your own password promptly.</li>
+{{#unless sign_in_with}}<li>{{team_name}} <b>can</b> reset your password, which would let them sign in
+as you. Choose your own password promptly.</li>{{/unless}}
 </ul>
 <p>Sincerely,</p>
 <p>Puter</p>

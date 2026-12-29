@@ -846,22 +846,43 @@ export class UserStore extends PuterStore {
      * and writes `patch` to `userId`, in one transaction: a write the database
      * refuses (the owned-email index, a taken username) takes the address off
      * nobody. With `onlyIfNoEmail`, nothing is written unless `userId` has no
-     * address; false then.
+     * address, and with `onlyIfTemporary`, unless it has no password either;
+     * false then.
      */
     async takeEmail(
         email: string,
         releaseIds: number[],
         userId: number,
         patch: Record<string, unknown>,
-        { onlyIfNoEmail = false }: { onlyIfNoEmail?: boolean } = {},
+        {
+            onlyIfNoEmail = false,
+            onlyIfTemporary = false,
+        }: { onlyIfNoEmail?: boolean; onlyIfTemporary?: boolean } = {},
     ): Promise<boolean> {
+        const guards = [
+            ...(onlyIfNoEmail || onlyIfTemporary ? ['`email` IS NULL'] : []),
+            ...(onlyIfTemporary ? ['`password` IS NULL'] : []),
+        ];
         return this.#takeEmail(
             email,
             releaseIds,
             userId,
             patch,
-            onlyIfNoEmail ? '`email` IS NULL' : undefined,
+            guards.join(' AND ') || undefined,
         );
+    }
+
+    /**
+     * Writes `patch`, which holds a new confirmation code, only while `email`
+     * is still the account's address: a code confirms whatever address the
+     * account has. False when the address changed.
+     */
+    async setConfirmCodeIfCurrent(
+        userId: number,
+        email: string,
+        patch: { email_confirm_code: string } & Record<string, unknown>,
+    ): Promise<boolean> {
+        return this.#write(userId, patch, '`email` = ?', [email]);
     }
 
     /**

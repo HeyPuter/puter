@@ -220,6 +220,7 @@ export type {
 // -- puter.kv --
 export type {
     KVAddPath,
+    KVIncrementObject,
     KVIncrementPath,
     KVListOptions,
     KVListPage,

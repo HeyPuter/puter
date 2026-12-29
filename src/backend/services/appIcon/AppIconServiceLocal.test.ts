@@ -334,6 +334,65 @@ describe('AppIconService', () => {
             server.clients.event.off('app.changed', onChanged);
         });
 
+        it.each([
+            // [width, height, original, 512 px variant]
+            [3000, 1500, [1024, 512], [512, 256]],
+            [10, 3000, [3, 1024], [2, 512]],
+            [48, 48, [48, 48], [512, 512]],
+        ])(
+            'bounds the stored icons for a %sx%s image',
+            async (width, height, original, sized) => {
+                const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="red"/></svg>`;
+                const app = await makeApp();
+                await server.clients.event.emitAndWait(
+                    'app.new-icon',
+                    {
+                        appUid: app.uid,
+                        dataUrl: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+                    },
+                    {},
+                );
+
+                const dimensions = async (filename: string) => {
+                    const entry = await server.stores.fsEntry.getEntryByPath(
+                        `${ICONS_PATH}/${filename}`,
+                    );
+                    const { body } = await server.services.fs.readContent(
+                        entry!,
+                    );
+                    const png = Buffer.concat(await body.toArray());
+                    // IHDR holds the size right after the PNG signature.
+                    return [png.readUInt32BE(16), png.readUInt32BE(20)];
+                };
+                expect(await dimensions(`${app.uid}.png`)).toEqual(original);
+                expect(await dimensions(`${app.uid}-512.png`)).toEqual(sized);
+            },
+        );
+
+        it('stores nothing for an image over the pixel limit', async () => {
+            const svg =
+                '<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000"/>';
+            const app = await makeApp();
+            const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined);
+            try {
+                await server.clients.event.emitAndWait(
+                    'app.new-icon',
+                    {
+                        appUid: app.uid,
+                        dataUrl: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+                    },
+                    {},
+                );
+            } finally {
+                warn.mockRestore();
+            }
+            expect(
+                await server.stores.fsEntry.getEntryByPath(
+                    `${ICONS_PATH}/${app.uid}.png`,
+                ),
+            ).toBeNull();
+        });
+
         it('lazily migrates an app whose icon was written as a data URL elsewhere', async () => {
             const app = await makeApp(PNG_DATA_URL);
             await server.clients.event.emitAndWait(
@@ -671,6 +730,78 @@ describe('AppIconService', () => {
                 writeSpy.mockRestore();
                 warn.mockRestore();
             }
+        });
+    });
+
+    describe('removal', () => {
+        const iconFiles = async (uid: string) => {
+            const dir = await server.stores.fsEntry.getEntryByPath(ICONS_PATH);
+            const files = await server.stores.fsEntry.listChildren(dir!.uuid);
+            return files.filter((entry) => entry.name.startsWith(uid));
+        };
+
+        const appWithIcons = async () => {
+            const app = await makeApp();
+            await server.clients.event.emitAndWait(
+                'app.new-icon',
+                { app_uid: app.uid, data_url: PNG_DATA_URL },
+                {},
+            );
+            expect((await iconFiles(app.uid)).length).toBeGreaterThan(1);
+            return app;
+        };
+
+        it("removes a deleted app's original and sized icons, and no other app's", async () => {
+            const [app, other] = [await appWithIcons(), await appWithIcons()];
+            await server.clients.event.emitAndWait(
+                'app.changed',
+                { app_uid: app.uid, action: 'deleted', old_app: app },
+                {},
+            );
+            expect(await iconFiles(app.uid)).toEqual([]);
+            expect((await iconFiles(other.uid)).length).toBeGreaterThan(1);
+        });
+
+        it('waits for icons still being written', async () => {
+            const app = await makeApp();
+            const written = server.clients.event.emitAndWait(
+                'app.new-icon',
+                { app_uid: app.uid, data_url: PNG_DATA_URL },
+                {},
+            );
+            await server.clients.event.emitAndWait(
+                'app.changed',
+                { app_uid: app.uid, action: 'deleted', old_app: app },
+                {},
+            );
+            await written;
+            expect(await iconFiles(app.uid)).toEqual([]);
+        });
+
+        it('keeps the icons of an app merged into another', async () => {
+            const app = await appWithIcons();
+            await server.clients.event.emitAndWait(
+                'app.changed',
+                {
+                    app_uid: app.uid,
+                    action: 'deleted',
+                    old_app: app,
+                    merged_into: `app-${uuidv4()}`,
+                },
+                {},
+            );
+            expect((await iconFiles(app.uid)).length).toBeGreaterThan(1);
+        });
+
+        it("removes the icons of a deleted account's apps", async () => {
+            const [a, b] = [await appWithIcons(), await appWithIcons()];
+            await server.clients.event.emitAndWait(
+                'user.delete',
+                { user_id: 1, appUids: [a.uid, b.uid] },
+                {},
+            );
+            expect(await iconFiles(a.uid)).toEqual([]);
+            expect(await iconFiles(b.uid)).toEqual([]);
         });
     });
 });

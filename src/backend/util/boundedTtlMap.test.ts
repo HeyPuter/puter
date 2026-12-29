@@ -65,6 +65,26 @@ describe('BoundedTtlMap', () => {
         expect(map.get('c')).toBe(3);
     });
 
+    it('drops expired entries even when a live entry precedes them in LRU order', () => {
+        const map = new BoundedTtlMap<string, number>({
+            maxEntries: 2,
+            ttlMs: 1000,
+        });
+        map.set('a', 1);
+        vi.advanceTimersByTime(500);
+        map.set('b', 2);
+        // Reading `a` makes it most-recently-used, but its expiry (t=1000) is
+        // still earlier than `b`'s (t=1500). LRU order and expiry order now differ.
+        expect(map.get('a')).toBe(1);
+        vi.advanceTimersByTime(500);
+        map.set('c', 3);
+        // `a` is expired and must be dropped; `b` is still live and must be
+        // kept. The old `return` stopped at `b` and evicted it instead.
+        expect(map.has('a')).toBe(false);
+        expect(map.has('b')).toBe(true);
+        expect(map.has('c')).toBe(true);
+    });
+
     it('keeps entries without a TTL until evicted', () => {
         const map = new BoundedTtlMap<string, number>({ maxEntries: 10 });
         map.set('a', 1);

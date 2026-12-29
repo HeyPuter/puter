@@ -135,6 +135,10 @@ const COPY_LOCK_TTL_MS = 5 * 60_000;
 /** It waits 5 seconds for another one onto the same destination. */
 const COPY_LOCK_ATTEMPTS = 21;
 const COPY_LOCK_RETRY_MS = 250;
+/** Entries one directory copy may create, the directory itself included. */
+export const MAX_COPY_ENTRIES = 50_000;
+/** Bytes of metadata a write may set. It isn't counted as stored bytes. */
+export const MAX_ENTRY_METADATA_BYTES = 2048;
 
 /**
  * Storage-allowance sentinel meaning "don't enforce a quota on this write".
@@ -181,7 +185,7 @@ const foreignAppDataOwner = (
     ownAppUid: string,
 ): string | null => {
     if (path.split('/')[1] !== username) return null;
-    const appUid = appDataOwnerOf(path)?.toLowerCase();
+    const appUid = appDataOwnerOf(path);
     if (!appUid || appUid === ownAppUid.toLowerCase()) return null;
     return appUid;
 };
@@ -238,6 +242,16 @@ const drawKnownLength = (
     }
     storageBudget.remaining -= extra;
 };
+
+/** Bytes `metadata` takes up once stored. */
+const metadataBytes = (metadata: FSEntryWriteInput['metadata']): number =>
+    metadata === null || metadata === undefined
+        ? 0
+        : Buffer.byteLength(
+              typeof metadata === 'string'
+                  ? metadata
+                  : JSON.stringify(metadata),
+          );
 
 /** `name` under `parentPath` as stored: no trimming or normalizing. */
 const childPath = (parentPath: string, name: string): string =>
@@ -834,7 +848,7 @@ export class FSService extends PuterService {
             size,
             contentType: metadata.contentType ?? DEFAULT_CONTENT_TYPE,
             checksumSha256: metadata.checksumSha256,
-            metadata: this.#sanitizeClientMetadata(metadata.metadata),
+            metadata: this.#writableMetadata(metadata.metadata),
             thumbnail: metadata.thumbnail,
             associatedAppId: metadata.associatedAppId,
             overwrite: Boolean(metadata.overwrite),
@@ -845,6 +859,21 @@ export class FSService extends PuterService {
             multipartPartSize: metadata.multipartPartSize,
             ...this.#resolvePlacement(homeRegion),
         };
+    }
+
+    /** Sanitized metadata for a write, refused when it is too large. */
+    #writableMetadata(
+        metadata: FSEntryWriteInput['metadata'],
+    ): FSEntryWriteInput['metadata'] {
+        const sanitized = this.#sanitizeClientMetadata(metadata);
+        if (metadataBytes(sanitized) > MAX_ENTRY_METADATA_BYTES) {
+            throw new HttpError(
+                400,
+                `File metadata is limited to ${MAX_ENTRY_METADATA_BYTES} bytes`,
+                { legacyCode: 'bad_request' },
+            );
+        }
+        return sanitized;
     }
 
     #sanitizeClientMetadata(
@@ -881,9 +910,14 @@ export class FSService extends PuterService {
         return metadata;
     }
 
-    // Narrows the type for `createNonFileEntry`, which only takes a string.
-    #sanitizeStoredMetadata(metadata: string | null): string | null {
-        return this.#sanitizeClientMetadata(metadata) as string | null;
+    /** An entry's metadata for its copy: sanitized, or null when too large. */
+    #copiedMetadata(metadata: string | null): string | null {
+        const sanitized = this.#sanitizeClientMetadata(metadata) as
+            | string
+            | null;
+        return metadataBytes(sanitized) > MAX_ENTRY_METADATA_BYTES
+            ? null
+            : sanitized;
     }
 
     // Nothing legitimate sets trash keys through a write — the GUI only ever
@@ -3199,18 +3233,7 @@ export class FSService extends PuterService {
             );
         }
         if (session.expiresAt < Date.now()) {
-            this.#discardSessionThumbnails([session]);
-            try {
-                await this.stores.fsEntry.markPendingEntryFailed(
-                    session.sessionId,
-                    'Upload session expired',
-                );
-            } finally {
-                await this.#releaseSessionUploadReservations([session]);
-            }
-            throw new HttpError(400, 'Upload session expired', {
-                legacyCode: 'session_required',
-            });
+            await this.#refuseExpiredSessions([session]);
         }
         if (session.uploadMode !== 'multipart') {
             throw new HttpError(400, 'Upload session is not multipart', {
@@ -3679,18 +3702,7 @@ export class FSService extends PuterService {
         }
         assertSessionCompletable(session);
         if (session.expiresAt < Date.now()) {
-            this.#discardSessionThumbnails([session]);
-            try {
-                await this.stores.fsEntry.markPendingEntryFailed(
-                    session.sessionId,
-                    'Upload session expired',
-                );
-            } finally {
-                await this.#releaseSessionUploadReservations([session]);
-            }
-            throw new HttpError(400, 'Upload session expired', {
-                legacyCode: 'session_required',
-            });
+            await this.#refuseExpiredSessions([session]);
         }
 
         const createInput = this.#parseSessionMetadata(session);
@@ -3860,18 +3872,7 @@ export class FSService extends PuterService {
         }
 
         if (expiredSessions.length > 0) {
-            this.#discardSessionThumbnails(expiredSessions);
-            try {
-                await this.stores.fsEntry.markPendingEntriesFailed(
-                    expiredSessions.map((session) => session.sessionId),
-                    'Upload session expired',
-                );
-            } finally {
-                await this.#releaseSessionUploadReservations(expiredSessions);
-            }
-            throw new HttpError(400, 'Upload session expired', {
-                legacyCode: 'session_required',
-            });
+            await this.#refuseExpiredSessions(expiredSessions);
         }
 
         const uploadedSizes = new Map<string, number | null>();
@@ -4080,6 +4081,70 @@ export class FSService extends PuterService {
         return response;
     }
 
+    /** Drops whatever a session that will never complete has uploaded. */
+    async #discardSessionUpload(session: PendingUploadSession): Promise<void> {
+        const { bucket, bucketRegion } = session;
+        if (!bucket || !bucketRegion) return;
+        if (session.uploadMode === 'multipart' && session.multipartUploadId) {
+            await this.stores.s3Object.abortMutipartUpload(
+                session.multipartUploadId,
+                bucketRegion,
+                bucket,
+                session.objectKey,
+            );
+        } else if (
+            session.objectKey !== session.overwriteTargetUid &&
+            !(await this.stores.fsEntry.getEntryByUuidFromPrimary(
+                session.objectKey,
+            ))
+        ) {
+            // Never the live key, unless the session predates staging.
+            await this.stores.s3Object.deleteObject(
+                bucket,
+                session.objectKey,
+                bucketRegion,
+            );
+        }
+    }
+
+    /**
+     * Marks expired sessions failed, drops their uploads and reservations, and
+     * refuses the request. A failed cleanup is logged: the answer is the same.
+     */
+    async #refuseExpiredSessions(
+        sessions: PendingUploadSession[],
+    ): Promise<never> {
+        let refused = sessions;
+        try {
+            const marked = await this.#failSessions(
+                sessions,
+                'Upload session expired',
+            );
+            // One a concurrent completion got to first keeps its object, and
+            // that completion settles its reservation.
+            refused = sessions.filter(({ sessionId }) => marked.has(sessionId));
+            await runWithConcurrencyLimit(
+                refused,
+                BATCH_OBJECT_REQUEST_CONCURRENCY,
+                async (session) => {
+                    try {
+                        await this.#discardSessionUpload(session);
+                    } catch (error) {
+                        console.error(
+                            '[fs] expired upload left in storage',
+                            error,
+                        );
+                    }
+                },
+            );
+        } finally {
+            await this.#releaseSessionUploadReservations(refused);
+        }
+        throw new HttpError(400, 'Upload session expired', {
+            legacyCode: 'session_required',
+        });
+    }
+
     async abortUrlWrite(userId: number, uploadId: string): Promise<void> {
         assertUploadId(uploadId);
         const session =
@@ -4097,33 +4162,7 @@ export class FSService extends PuterService {
         if (session.status === 'completed') return;
 
         try {
-            const bucket = session.bucket;
-            const bucketRegion = session.bucketRegion;
-            if (bucket && bucketRegion) {
-                if (
-                    session.uploadMode === 'multipart' &&
-                    session.multipartUploadId
-                ) {
-                    await this.stores.s3Object.abortMutipartUpload(
-                        session.multipartUploadId,
-                        bucketRegion,
-                        bucket,
-                        session.objectKey,
-                    );
-                } else if (
-                    session.objectKey !== session.overwriteTargetUid &&
-                    !(await this.stores.fsEntry.getEntryByUuidFromPrimary(
-                        session.objectKey,
-                    ))
-                ) {
-                    // Never the live key, unless the session predates staging.
-                    await this.stores.s3Object.deleteObject(
-                        bucket,
-                        session.objectKey,
-                        bucketRegion,
-                    );
-                }
-            }
+            await this.#discardSessionUpload(session);
         } finally {
             try {
                 // A completion landing since the read keeps its thumbnail.
@@ -4497,8 +4536,7 @@ export class FSService extends PuterService {
         );
         if (closed.size === 0) return entries;
         return entries.filter(
-            (entry) =>
-                !closed.has(appDataOwnerOf(entry.path)?.toLowerCase() ?? ''),
+            (entry) => !closed.has(appDataOwnerOf(entry.path) ?? ''),
         );
     }
 
@@ -5329,6 +5367,35 @@ export class FSService extends PuterService {
     }
 
     /**
+     * An app moves its user's entry by `write` on the folder it leaves, not on
+     * the entry alone. Trashing is exempt: it is a delete, which an app may do
+     * to an entry it was granted.
+     */
+    async #assertAppCanMoveOut(
+        source: FSEntry,
+        destinationParent: FSEntry,
+        userId: number,
+    ): Promise<void> {
+        // Another user's entry went by the parent in `#assertCanRestructure`.
+        if (source.userId !== userId) return;
+        const actor = Context.get('actor') as Actor | undefined;
+        if (!actor?.effectiveApp || isOwnersTrash(source, destinationParent)) {
+            return;
+        }
+        const allowed = await this.services.acl.check(
+            actor,
+            this.services.acl.fsDescriptor(pathPosix.dirname(source.path)),
+            'write',
+        );
+        if (allowed) return;
+        throw new HttpError(
+            403,
+            'Moving an item requires write access to the folder it is in',
+            { legacyCode: 'forbidden' },
+        );
+    }
+
+    /**
      * Remove an entry. For directories, descendants are walked and removed
      * (both DB rows and S3 objects). Emits `fs.remove.node` once per removed
      * entry, after its row is deleted, so listeners can clean up side state,
@@ -6026,11 +6093,14 @@ export class FSService extends PuterService {
         }
     }
 
-    /** Marks the sessions failed and discards the thumbnails of those it marked. */
+    /**
+     * Marks the sessions failed and discards the thumbnails of those it marked.
+     * Returns their ids; completed sessions are left alone.
+     */
     async #failSessions(
         sessions: PendingUploadSession[],
         reason: string,
-    ): Promise<void> {
+    ): Promise<Set<string>> {
         const marked = await this.stores.fsEntry.markPendingEntriesFailed(
             sessions.map((session) => session.sessionId),
             reason,
@@ -6038,6 +6108,7 @@ export class FSService extends PuterService {
         this.#discardSessionThumbnails(
             sessions.filter((session) => marked.has(session.sessionId)),
         );
+        return marked;
     }
 
     /**
@@ -6158,6 +6229,7 @@ export class FSService extends PuterService {
         // ACL plus the fs:write class already cover that.
         await this.#assertCrossAppDeleteAllowed(source, 'move');
         await this.#assertCanRestructure(source, userId);
+        await this.#assertAppCanMoveOut(source, destinationParent, userId);
         // Write inside a shared folder reorganizes it, it does not empty it.
         if (
             source.userId !== userId &&
@@ -6548,6 +6620,20 @@ export class FSService extends PuterService {
             !replacesSource &&
             !holdsFoldedName(collision, targetPath);
 
+        const sourceTotals = source.isDir
+            ? await this.stores.fsEntry.getSubtreeTotals(
+                  source.userId,
+                  source.path,
+              )
+            : { size: source.size ?? 0, entries: 1 };
+        if (sourceTotals.entries > MAX_COPY_ENTRIES) {
+            throw new HttpError(
+                400,
+                `A folder with more than ${MAX_COPY_ENTRIES} items can't be copied at once`,
+                { legacyCode: 'bad_request' },
+            );
+        }
+
         // A copy duplicates the bytes for real, so it costs the same against
         // the allowance as writing them. Check before the overwrite below
         // removes anything, and credit what that removal frees.
@@ -6561,7 +6647,7 @@ export class FSService extends PuterService {
         };
         await this.#assertStorageAllowance(
             allowance.ownerId,
-            await this.#entryStorageSize(source),
+            sourceTotals.size,
             collision && replacesCollision
                 ? await this.#entryStorageSize(collision)
                 : 0,
@@ -6772,7 +6858,7 @@ export class FSService extends PuterService {
                         path: childPath(parent.path, name),
                         size: copiedSizes.get(key) ?? source.size ?? 0,
                         contentType: undefined,
-                        metadata: this.#sanitizeClientMetadata(source.metadata),
+                        metadata: this.#copiedMetadata(source.metadata),
                         thumbnail: source.thumbnail,
                         associatedAppId: source.associatedAppId,
                         immutable: source.immutable,
@@ -6879,7 +6965,7 @@ export class FSService extends PuterService {
         parent,
         name,
     }: CopyItem): Parameters<FSEntryStore['createNonFileEntry']>[0] | null {
-        const metadata = this.#sanitizeStoredMetadata(source.metadata);
+        const metadata = this.#copiedMetadata(source.metadata);
         const associatedAppId = source.associatedAppId;
         if (source.isDir) {
             return {

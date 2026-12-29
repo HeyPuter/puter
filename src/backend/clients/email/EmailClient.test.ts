@@ -17,10 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { createServer, type AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
 import { digestLines } from '../../services/share/shareNotifyTitle';
-import { EmailClient } from './EmailClient';
+import { EmailClient, isPermanentRejection } from './EmailClient';
 
 const FROM = '"Puter" <no-reply@puter.test>';
 
@@ -165,6 +166,73 @@ describe('EmailClient — sending', () => {
                 text: 't',
             }),
         ).rejects.toThrow();
+    });
+});
+
+describe('isPermanentRejection', () => {
+    /** The error of a send to a server giving `replies` instead of accepting. */
+    const sendError = async (
+        replies: Record<string, string>,
+        email: Record<string, unknown> = {},
+    ): Promise<unknown> => {
+        const smtp = createServer((socket) => {
+            socket.on('error', () => {});
+            socket.write('220 test\r\n');
+            socket.on('data', (chunk) => {
+                for (const line of chunk.toString().split('\r\n')) {
+                    const verb = line.slice(0, 4).toUpperCase();
+                    if (!verb) continue;
+                    const accept =
+                        verb === 'EHLO'
+                            ? '250-test\r\n250 AUTH PLAIN'
+                            : '250 OK';
+                    socket.write(`${replies[verb] ?? accept}\r\n`);
+                }
+            });
+        });
+        await new Promise<void>((resolve) =>
+            smtp.listen(0, '127.0.0.1', resolve),
+        );
+        const client = startClient({
+            email: {
+                host: '127.0.0.1',
+                port: (smtp.address() as AddressInfo).port,
+                ignoreTLS: true,
+                from: FROM,
+                ...email,
+            },
+        } as unknown as Partial<IConfig>);
+        try {
+            await client.sendRaw({ to: 'a@puter.test', subject: 's' });
+        } catch (err) {
+            return err;
+        } finally {
+            client.onServerShutdown();
+            smtp.close();
+        }
+        throw new Error('the send was accepted');
+    };
+
+    it.each([
+        ['a refused recipient', { RCPT: '501 Invalid address' }, true],
+        ['a refused message', { DATA: '554 Message rejected' }, true],
+        ['a deferred recipient', { RCPT: '451 Try again later' }, false],
+        ['a bad command sequence', { RCPT: '503 Bad sequence' }, false],
+    ])('reads %s', async (_what, replies, permanent) => {
+        const err = await sendError(replies);
+        expect(err).toMatchObject({ responseCode: expect.any(Number) });
+        expect(isPermanentRejection(err)).toBe(permanent);
+    });
+
+    it('does not count a failed login or a lost connection', async () => {
+        const login = await sendError(
+            { AUTH: '535 Authentication failed' },
+            { auth: { user: 'test', pass: 'test' } },
+        );
+        expect(login).toMatchObject({ responseCode: 535 });
+        expect(isPermanentRejection(login)).toBe(false);
+        expect(isPermanentRejection(new Error('socket hang up'))).toBe(false);
+        expect(isPermanentRejection(undefined)).toBe(false);
     });
 });
 

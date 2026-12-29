@@ -46,10 +46,11 @@ const backend = changed.filter((file) =>
 const sdk = changed.filter((file) => file.startsWith('src/puter-js/'));
 
 const results = [];
-const step = (name, command, commandArgs) => {
+const step = (name, command, commandArgs, env = process.env) => {
     console.log(`\n── ${name} ──`);
     const { status } = spawnSync(command, commandArgs, {
         cwd: repoRoot,
+        env,
         stdio: 'inherit',
         shell: process.platform === 'win32',
     });
@@ -69,15 +70,20 @@ if (backend.length) {
     npx('lint', 'eslint', '--no-warn-ignored', ...backend);
     npm('type check', 'typecheck');
     if (built) {
-        npx(
+        // As CI runs them: its timeouts, and without the pgmock-only files.
+        step(
             'backend tests that import the changed files',
-            'vitest',
-            'related',
-            ...backend,
-            '--run',
-            '--passWithNoTests',
-            '--config',
-            'src/backend/vitest.config.ts',
+            'npx',
+            [
+                'vitest',
+                'related',
+                ...backend,
+                '--run',
+                '--passWithNoTests',
+                '--config',
+                'src/backend/vitest.config.ts',
+            ],
+            { ...process.env, CI: 'true' },
         );
         if (!skipBench) {
             step('benchmarks against the base commit', process.execPath, [

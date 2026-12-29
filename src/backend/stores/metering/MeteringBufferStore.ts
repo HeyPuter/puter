@@ -30,7 +30,10 @@ import {
     isRedisUnavailable,
     sendAsUndo,
 } from '../../clients/redis/commandTimeout.js';
-import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
+import {
+    runWithConcurrencyLimit,
+    runWithConcurrencyLimitSettled,
+} from '../../util/concurrency.js';
 import { PuterStore } from '../types';
 import {
     meteringRecordExpiresAt,
@@ -1009,22 +1012,27 @@ export class MeteringBufferStore extends PuterStore {
      *
      * An array read batches the keys this deployment has no cached base for (or
      * couldn't answer from the cache) into a single `stores.kv.get` rather than
-     * one per key.
+     * one per key. Aggregates bypass bases so their cache lifetime starts with
+     * a fresh store read while still including pending increments.
      */
     async get({
         key,
+        bypassBase = false,
     }: {
         key: string | string[];
+        bypassBase?: boolean;
     }): Promise<{ res: unknown | null | (unknown | null)[] }> {
         if (!Array.isArray(key)) {
-            const value = await this.#readThrough(key).catch((e: Error) => {
-                console.warn(
-                    `[metering] buffered read failed, reading through: ${e.message}`,
-                );
-                return this.stores.kv
-                    .get({ key })
-                    .then(({ res }) => res ?? null);
-            });
+            const value = await this.#readThrough(key, bypassBase).catch(
+                (e: Error) => {
+                    console.warn(
+                        `[metering] buffered read failed, reading through: ${e.message}`,
+                    );
+                    return this.stores.kv
+                        .get({ key })
+                        .then(({ res }) => res ?? null);
+                },
+            );
             return { res: value };
         }
 
@@ -1043,7 +1051,7 @@ export class MeteringBufferStore extends PuterStore {
         reads.forEach((read, i) => {
             if (read.status === 'fulfilled') {
                 const { delta, base } = read.value;
-                if (Object.keys(base).length > 0) {
+                if (!bypassBase && Object.keys(base).length > 0) {
                     results[i] = mergedOrNull(base, delta);
                     return;
                 }
@@ -1061,10 +1069,17 @@ export class MeteringBufferStore extends PuterStore {
                 misses.map((i) => keys[i]!),
                 misses.map((i) => snapshots[i]!),
             );
-            misses.forEach((i, idx) => {
-                const { stored, buffered } = fetched[idx]!;
-                results[i] = mergedOrNull(flattenAmounts(stored), buffered);
-            });
+            await runWithConcurrencyLimit(
+                misses,
+                BUFFER_IO_CONCURRENCY,
+                async (i, idx) => {
+                    const read = fetched[idx]!;
+                    const persisted = bypassBase
+                        ? flattenAmounts(read.stored)
+                        : await this.#cacheBase(keys[i]!, read);
+                    results[i] = mergedOrNull(persisted, read.buffered);
+                },
+            );
         }
 
         return { res: results };
@@ -1184,7 +1199,7 @@ export class MeteringBufferStore extends PuterStore {
             cacheKey,
             maxAgeMs,
             compute: async () => {
-                const { res } = await this.get({ key: keys });
+                const { res } = await this.get({ key: keys, bypassBase: true });
                 return sumResults(res as (unknown | null)[]);
             },
         });
@@ -1444,11 +1459,23 @@ export class MeteringBufferStore extends PuterStore {
         key: string,
         snapshot: BufferedRead,
     ): Promise<{ persisted: FlatAmounts; buffered: FlatAmounts }> {
-        const [{ stored, buffered, seedToken }] =
-            await this.#readStoreAndBuffer(key, [snapshot]);
+        const [read] = await this.#readStoreAndBuffer(key, [snapshot]);
+        return {
+            persisted: await this.#cacheBase(key, read!),
+            buffered: read!.buffered,
+        };
+    }
+
+    async #cacheBase(
+        key: string,
+        { stored, seedToken }: StoreAndBufferRead,
+    ): Promise<FlatAmounts> {
         const persisted = flattenAmounts(stored);
-        if (seedToken !== null && Object.keys(persisted).length > 0) {
-            const tag = bucketTag(key);
+        if (seedToken === null || Object.keys(persisted).length === 0)
+            return persisted;
+
+        const tag = bucketTag(key);
+        try {
             await this.#redis.meterSeed(
                 baseKey(tag, key),
                 tokenKey(tag),
@@ -1456,8 +1483,14 @@ export class MeteringBufferStore extends PuterStore {
                 seedToken,
                 ...toScriptArgs(persisted),
             );
+        } catch (e) {
+            // A flush may already have persisted the increment. Retrying it
+            // through the write-through fallback would charge it twice.
+            console.warn(
+                `[metering] could not cache the base of ${key}: ${(e as Error).message}`,
+            );
         }
-        return { persisted, buffered };
+        return persisted;
     }
 
     // -- Internals: reads ---------------------------------------------
@@ -1480,10 +1513,14 @@ export class MeteringBufferStore extends PuterStore {
         );
     }
 
-    async #readThrough(key: string): Promise<unknown | null> {
+    async #readThrough(
+        key: string,
+        bypassBase = false,
+    ): Promise<unknown | null> {
         const snapshot = await this.#readBuffered(key);
         const { delta, base } = snapshot;
-        if (Object.keys(base).length > 0) return mergedOrNull(base, delta);
+        if (!bypassBase && Object.keys(base).length > 0)
+            return mergedOrNull(base, delta);
         // Seeded, or every read of a counter this node never increments would
         // reach the store.
         const { persisted, buffered } = await this.#seedBase(key, snapshot);

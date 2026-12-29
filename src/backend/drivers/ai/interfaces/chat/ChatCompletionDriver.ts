@@ -647,14 +647,6 @@ const classifyAttempts = (
         return new HttpError(400, message, {
             legacyCode: 'upstream_bad_request',
             fields: { ...fields, upstreamStatus: 404 },
-            // Our provider account lost access to the model; low alarm so
-            // someone notices.
-            ...(accessDenied
-                ? {
-                      alarmSeverity: 'info' as const,
-                      alarmChannel: 'ai_providers',
-                  }
-                : {}),
         });
     }
     if (
@@ -2384,7 +2376,7 @@ export class ChatCompletionDriver extends PuterDriver {
         const readHeadroom = () =>
             metering.getUsageHeadroom(actor, { versioned: true });
         let headroom = await readHeadroom();
-        for (let relieved = false; ; ) {
+        for (let relieved = false; ;) {
             const available = Math.max(
                 0,
                 headroom.balance + (headroom.overdraft ?? 0) - headroom.held,

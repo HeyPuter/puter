@@ -30,6 +30,7 @@ import UIWindowPasswordChangeRequired from './UI/UIWindowPasswordChangeRequired.
 import UIWindowPhoneVerificationRequired from './UI/UIWindowPhoneVerificationRequired.js';
 import UIWindowCardVerificationRequired from './UI/UIWindowCardVerificationRequired.js';
 import { openVerificationGateWindow } from './helpers/verification_gates.js';
+import UIAuthConfirmOpener from './UI/Auth/UIAuthConfirmOpener.js';
 import UIAuthLogin from './UI/Auth/UIAuthLogin.js';
 import UIAuth2FA from './UI/Auth/UIAuth2FA.js';
 import { authErrorDisplayMessage, takeOidcLoginChallenge } from './helpers/authRedirect.js';
@@ -72,6 +73,7 @@ import {
     authmeRequestUrl,
     authmeReturnUrl,
     forwardedDestination,
+    hidesDestination,
     fullTokenAllowed,
     isDeliverableRedirect,
     isDeploymentRedirect,
@@ -125,6 +127,7 @@ import {
 import { verifyOidcPopupReturn } from './util/popupOidcReturn.js';
 import { syncSessionCookie } from './util/sessionAuth.js';
 import { appLinkFile, bootsDashboard } from './helpers/bootsDashboard.js';
+import { bootShowsDesktopUi, removeAnonymousMarkup } from './helpers/anonymousMarkup.js';
 import { urlLaunchApp } from './helpers/urlLaunchApp.js';
 import { LINKED_ACCOUNT_PARAM, linkedAccountToOpen } from './helpers/linkedAccount.js';
 import { forgetSavedAccount, readSavedAccount } from './helpers/savedAccounts.js';
@@ -234,6 +237,9 @@ const exchangeUserAppTokenEarly = async () => {
     early_token_exchange = { origin, authToken, data };
 };
 
+// Whether the user confirmed the site this popup relays a token to.
+let relay_opener_confirmed = false;
+
 // How long a switched page waits for its account's preferences before it renders.
 const PREFERENCES_WAIT_MS = 2000;
 
@@ -260,7 +266,11 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
         // `javascript:` and `data:` targets execute in *this* document when
         // assigned to `location`, which would be script execution on the
         // account origin rather than a redirect. See `isDeliverableRedirect`.
-        if ( redirectURL && ! isDeliverableRedirect(redirectURL) ) {
+        // A relay naming a destination the dialog can't show is refused too.
+        if ( redirectURL && (
+            ! isDeliverableRedirect(redirectURL)
+            || hidesDestination(redirectURL, window.gui_params?.authmeRelayOrigins)
+        ) ) {
             await UIAlert({ message: i18n('authme_bad_redirect_url') });
             return;
         }
@@ -435,6 +445,12 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
         }
 
         if (isolated) {
+            if (!relay_opener_confirmed) {
+                console.error('popup sign-in was not confirmed; not relaying a token');
+                window.close();
+                window.open('', '_self').close();
+                return;
+            }
             try {
                 const origin = new URL(window.openerOrigin).origin;
                 const data =
@@ -1391,9 +1407,7 @@ function reveal_anonymous_markup(reveal) {
         document.documentElement.classList.remove('has-stored-session');
         return;
     }
-    document
-        .querySelectorAll('.hide-if-logged-in')
-        .forEach((el) => el.remove());
+    removeAnonymousMarkup();
 }
 
 /**
@@ -1645,6 +1659,17 @@ window.initgui = async function (options) {
     // action. See util/popupAuth.js.
     window.gui_action = action;
 
+    if (
+        bootShowsDesktopUi({
+            action,
+            params: window.url_query_params,
+            signedIn: window.is_auth(),
+            savedAccounts: window.logged_in_users.length,
+        })
+    ) {
+        removeAnonymousMarkup();
+    }
+
     if (window.embedded_in_frame && action === 'sign-in') closeAccountChecksOnEscape(window);
     // Closing the window answers the frame, after any code it already sent.
     if (window.embedded_in_frame && action === 'request-email-confirmation') {
@@ -1781,6 +1806,11 @@ window.initgui = async function (options) {
     if (window.embedded_in_popup) {
         $('body').addClass('embedded-in-popup');
 
+        const relays_token = relaysTokenAtBoot(
+            action,
+            window.url_query_params.get('cross_origin_isolated') === 'true',
+        );
+
         // Determine the origin of the opener. This is the one assignment that
         // matters: the token exchange, `checkUserSiteRelationship`,
         // `getAppUIDFromOrigin` and both `postMessage` targets all read
@@ -1804,11 +1834,7 @@ window.initgui = async function (options) {
             // A framed popup's opener is the page the server read from the
             // referrer and pinned with frame-ancestors.
             window.openerOrigin = window.embedded_in_frame ? window.gui_params.embed_host_origin : await resolveOpenerOrigin({
-                relaysToken: relaysTokenAtBoot(
-                    action,
-                    window.url_query_params.get('cross_origin_isolated') ===
-                        'true',
-                ),
+                relaysToken: relays_token,
                 oidcOpenerOrigin: window.oidcPopupReturn?.opener_origin,
                 referrer: document.referrer,
                 askOpener: requestOpenerOrigin,
@@ -1855,6 +1881,18 @@ window.initgui = async function (options) {
             window.close();
             window.open('', '_self').close();
             return;
+        }
+
+        // The browser doesn't bind the relay to the opener as it does
+        // postMessage, so the user confirms the site first, before anything
+        // below exchanges a token.
+        if (relays_token) {
+            relay_opener_confirmed = await UIAuthConfirmOpener();
+            if (!relay_opener_confirmed) {
+                window.close();
+                window.open('', '_self').close();
+                return;
+            }
         }
 
         // this is the referrer in terms of user acquisition
@@ -2351,9 +2389,8 @@ window.initgui = async function (options) {
             window.tell_popup_frame('unavailable');
             return;
         }
-        // The <head> gate hid the anonymous markup on the strength of a stored
-        // token that has just turned out to be dead. Put it back, so the alert
-        // below isn't sitting on an empty page.
+        // The stored token is dead, so stand the <head> gate down. The alert
+        // below removes the anonymous markup; the reload brings it back.
         reveal_anonymous_markup(true);
         try {
             // TODO: i18n
