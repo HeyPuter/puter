@@ -51,7 +51,7 @@
     "lorem-ipsum": "^2.0.8",
     "mime-types": "^2.1.35",
     "murmurhash": "^2.0.1",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.25.0",
     "nodemailer": "^10.1.7",
     "openai": "^6.34.0",
     "otpauth": "^9.5.2",
