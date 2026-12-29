@@ -149,6 +149,9 @@ export const allocateTestPort = async (): Promise<number> => {
     throw new Error('No free test port in the range 20000–29999');
 };
 
+/** The earlier name of {@link allocateTestPort}, still imported outside core. */
+export const allocateEphemeralPort = allocateTestPort;
+
 // The JSON module's payload lives on `.default` — merging the namespace
 // itself would bury every value under a stray `default` key.
 const loadDefaultConfig = async (): Promise<IConfig> => {
