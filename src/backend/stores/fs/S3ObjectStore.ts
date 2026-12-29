@@ -270,10 +270,14 @@ export class S3ObjectStore extends PuterStore {
         return this.clients.s3.partSize;
     }
 
+    // The client can ask for a part size. One that isn't a finite number would
+    // leave the part URLs without a length to bind, so the default is used.
     #resolveMultipartPartSize(requestedPartSize?: number): number {
         return Math.max(
             this.getMaxSingleUploadSize(),
-            requestedPartSize ?? this.getMultipartPartSize(),
+            Number.isFinite(requestedPartSize)
+                ? (requestedPartSize as number)
+                : this.getMultipartPartSize(),
         );
     }
 

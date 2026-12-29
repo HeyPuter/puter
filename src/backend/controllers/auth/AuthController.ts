@@ -4166,14 +4166,22 @@ if (window.opener) {
                 meta: meta ?? undefined,
             });
         } else {
+            // One entry that can't be revoked, such as a path whose file is
+            // gone, doesn't keep the rest granted.
+            const failures: unknown[] = [];
             for (const entry of list) {
-                await this.services.permission.revokeUserAppPermission(
-                    req.actor!,
-                    app_uid,
-                    entry,
-                    meta ?? undefined,
-                );
+                try {
+                    await this.services.permission.revokeUserAppPermission(
+                        req.actor!,
+                        app_uid,
+                        entry,
+                        meta ?? undefined,
+                    );
+                } catch (error) {
+                    failures.push(error);
+                }
             }
+            if (failures.length > 0) throw failures[0];
         }
         res.json({});
     }
@@ -4729,7 +4737,8 @@ if (window.opener) {
     async handleCheckApp(req: Request, res: Response): Promise<void> {
         let { app_uid } = req.body ?? {};
         const { origin } = req.body ?? {};
-        if (!app_uid && origin) {
+        const resolvedFromOrigin = !app_uid && !!origin;
+        if (resolvedFromOrigin) {
             app_uid = await this.services.auth.appUidFromOrigin(origin);
         }
         if (!app_uid)
@@ -4737,8 +4746,12 @@ if (window.opener) {
                 legacyCode: 'bad_request',
             });
 
+        // An origin's uid may have no row yet, and another app can be named
+        // after it, so only a caller's own identifier falls back to the name.
+        const app = resolvedFromOrigin
+            ? await this.stores.app.getByUid(app_uid)
+            : await this.stores.app.resolveApp(app_uid);
         // The exact row, not a scan: a `service:`-shaped check falls open on the `service` root.
-        const app = await this.stores.app.resolveApp(app_uid);
         const userId = req.actor!.user?.id;
         const authenticated =
             !!app?.id &&

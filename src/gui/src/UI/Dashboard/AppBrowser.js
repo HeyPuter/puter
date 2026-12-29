@@ -567,29 +567,32 @@ export function createAppBrowser ({ editable = true, onLaunch, actions = {}, gue
                 finishRemoval();
             }
 
-            puter.perms.revokeApp(appUid, '*', { deleteData }).then(async (result) => {
+            // The revoke clears the app's grants, not its sign-in, so uninstall
+            // asks for both. The sign-in ends first: a copy of the app still
+            // open elsewhere could otherwise deploy a worker or write data
+            // right after the uninstall removed them. It ends again after, for
+            // a launch that signed the app in while its grants still stood.
+            const endSessions = async () => {
+                try {
+                    await revokeAppSessions(appUid);
+                    return null;
+                } catch ( e ) {
+                    return e;
+                }
+            };
+            endSessions().then(async () => {
+                const result = await puter.perms.revokeApp(appUid, '*', { deleteData });
                 // revokeApp resolves (never rejects) with `error` set on failure.
                 if ( result?.error ) throw result;
                 // Loads started before now may have read the app as installed.
                 self._invalidateInFlightLoads();
                 self._pendingUninstalls.delete(appName);
-                // Clearing the grants is only half of it. An app the user already
-                // opened holds a token that authenticates against a session row,
-                // and that row outlives the permission rows — so without this an
-                // uninstalled app keeps calling with the credential it has. The
-                // revoke endpoint deliberately doesn't do this itself: dropping
-                // grants without ending the app's sign-in is a valid thing to ask
-                // for on its own, so uninstall asks for both.
-                //
-                // The grants are already gone at this point, so the app is
-                // uninstalled either way and the tile stays removed. A failure here
-                // is worth saying out loud rather than swallowing — it's the
-                // difference between "revoked" and "revoked but still signed in",
-                // and Manage Sessions is where the user can finish the job.
-                try {
-                    await revokeAppSessions(appUid);
-                } catch ( e ) {
-                    console.error('Uninstalled the app but could not end its sessions:', e);
+                const sessionsError = await endSessions();
+                // The app is uninstalled either way and its tile stays removed,
+                // but it is still signed in; Manage Sessions is where the user
+                // can finish the job.
+                if ( sessionsError ) {
+                    console.error('Uninstalled the app but could not end its sessions:', sessionsError);
                     showAlert(i18n('uninstall_sessions_failed', [displayName]), $el_window);
                 }
             }).catch(async err => {

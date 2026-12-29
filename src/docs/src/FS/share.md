@@ -259,7 +259,11 @@ they bound what it can undo: the shares you made yourself, the ones another app
 made, and the ones a `manage` delegate made are not an app's to list, change or
 take back, and none of them is an app's to open to anyone with the link. An
 invite an app sent that nobody has claimed yet is dropped when you remove the
-app, or when the app can no longer reach the item.
+app, when the app can no longer reach the item, or when the item has come to
+hold the AppData of another app that
+[keeps its data private](/Perms/appData/#keeping-your-own-data-private). A
+share an app made of your home or AppData folder is withdrawn when such an app
+is first set up there; one you made yourself stands.
 
 **A link is a bearer credential, with a sign-in.** An item open to anyone with
 the link is open to any account that can name it, including a temporary one
