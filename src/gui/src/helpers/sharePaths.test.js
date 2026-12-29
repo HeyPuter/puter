@@ -144,7 +144,7 @@ describe('share_link_for', () => {
     it('addresses the item by owner and uid on the shared param', () => {
         const link = share_link_for(
             { owner: 'ann', uid: UID, name: 'Q3 report.txt' },
-            'https://puter.com/',
+            'https://puter.com',
         );
         expect(link).toBe(
             `https://puter.com/?shared=${encodeURIComponent(`/ann/${UID}/Q3 report.txt`)}`,
