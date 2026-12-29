@@ -19,6 +19,14 @@ The member's Puter username.
 
 When the member was added to the subteam, in milliseconds since the epoch.
 
+#### `name` (String | null)
+
+The person's name, as in [`TeamMember`](/Objects/teammember/). Sent to the team's owner and admins, in their own session only.
+
+#### `email` (String | null)
+
+The account's email address, as in [`TeamMember`](/Objects/teammember/). Sent to the team's owner and admins, in their own session only.
+
 #### `role` (String)
 
 `'admin'` if the account is an admin of the subteam, otherwise `null`. Sent in a user's own session only.

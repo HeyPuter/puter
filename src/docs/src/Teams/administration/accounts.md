@@ -87,14 +87,14 @@ Per account, [List accounts](#list-accounts) shows its state: `disabled` and `pa
 
 ## List accounts
 
-`GET /teams/:uid/members`, owner or admin, or a managing app acting for one. Query: `limit`, `cursor`, `includeTotal`, and `search` for usernames that contain a string. It lists every account, including disabled ones:
+`GET /teams/:uid/members`, owner or admin, or a managing app acting for one. Query: `limit`, `cursor`, `includeTotal`, and `search` for usernames that contain a string, or in a session names and emails too. It lists every account, including disabled ones:
 
 ```json
 {
   "items": [
     {
-      "uuid": "…", "username": "alice", "role": "member", "orgOwned": true,
-      "disabled": false, "passwordPending": true, "twoFactor": false,
+      "uuid": "…", "username": "alice", "name": "Alice Martin", "email": "alice@acme.example",
+      "role": "member", "orgOwned": true, "disabled": false, "passwordPending": true, "twoFactor": false,
       "createdAt": 1795946400000
     }
   ],
@@ -106,6 +106,8 @@ Per account, [List accounts](#list-accounts) shows its state: `disabled` and `pa
 
 | Field | Meaning |
 | -- | -- |
+| `name` | The person's name as [directory sync](/Teams/administration/scim/) sent it, otherwise `null`. Session only. |
+| `email` | A seat's email address, `null` for a member whose account the team didn't create. Session only. |
 | `role` | `owner`, `admin` or `member`. |
 | `orgOwned` | `true` for a seat the team created. |
 | `disabled` | The account is suspended. |
@@ -123,7 +125,7 @@ curl -X POST https://api.puter.com/teams/$TEAM/members \
 ```
 
 ```json
-{ "uuid": "…", "username": "alice", "role": "member", "orgOwned": true, "disabled": false, "passwordPending": true, "twoFactor": false, "createdAt": 1795946400000, "temporaryPassword": "…" }
+{ "uuid": "…", "username": "alice", "name": null, "email": "alice@acme.example", "role": "member", "orgOwned": true, "disabled": false, "passwordPending": true, "twoFactor": false, "createdAt": 1795946400000, "temporaryPassword": "…" }
 ```
 
 `POST /teams/:uid/members`, owner or admin, session only. `username` is required and `email` is optional. The account starts as an ordinary member. The temporary password is shown once, so deliver it to the person yourself. They must choose their own password at first sign-in.
