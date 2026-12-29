@@ -111,6 +111,9 @@ describe('jsonCheckedFetch', () => {
             new Response('data: {', {
                 headers: { 'content-type': 'text/event-stream' },
             }),
+            new Response('{"a":1}\n{"a":2}', {
+                headers: { 'content-type': 'application/json-seq' },
+            }),
             new Response('RIFF', { headers: { 'content-type': 'audio/wav' } }),
             new Response('{', {
                 status: 400,
