@@ -88,7 +88,7 @@ A rejection carries the error body exactly as the backend sent it, or `{ message
 | `upstream_timeout` | The provider did not finish the clip within the 14 minutes Puter waits for it, or stopped answering. Arrives as HTTP 504. The request itself was fine; retry it, ideally with a shorter clip or a faster model. |
 | `errorCode: moderation_flagged` | The provider's content filter refused the prompt or removed the generated video. Arrives as HTTP 400, with `code: bad_request`. Change the prompt rather than retrying it as-is. |
 | `upstream_bad_request` | The provider rejected the request itself, for example a duration the model does not support. Arrives as HTTP 400; `message` and `upstreamCode` carry the provider's reason. |
-| `upstream_failed` | Generation failed on the provider's side, or the connection to the provider was lost. Arrives as HTTP 502 and is safe to retry. |
+| `upstream_failed` | Generation failed or the connection to the provider dropped. The call returns HTTP 502. If the provider finished the clip before the connection dropped, you may already have been charged. Retrying can incur another charge. |
 | `insufficient_funds` | Your balance cannot cover even the shortest clip the model offers (or, for a per-clip Together AI model, the clip). Arrives as HTTP 402; `message` states the shortfall. |
 
 Other `upstream_*` codes mean the provider rejected the request or was unavailable before a job started; `message` carries the provider's reason.
