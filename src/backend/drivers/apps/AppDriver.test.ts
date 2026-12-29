@@ -3723,6 +3723,37 @@ describe('AppDriver update merging into a bootstrap row', () => {
         }
     });
 
+    it("keeps the joined row's name when the source is named after its uid, so the source origin can sign in again", async () => {
+        const { actor, userId } = await makeUser();
+        const [from, to] = [uniqueName('from'), uniqueName('to')];
+        const bootstrap = async (sub: string) => {
+            await server.stores.subdomain.create({ userId, subdomain: sub });
+            const origin = `https://${sub}.site.puter.localhost`;
+            const uid = await server.services.auth.appUidFromOrigin(origin);
+            await server.services.app.ensureOriginApp(uid, origin, {
+                ownerUserId: userId,
+            });
+            return { origin, uid };
+        };
+        const source = await bootstrap(from);
+        const target = await bootstrap(to);
+
+        const merged = await withActor(actor, () =>
+            driver.update({
+                uid: source.uid,
+                object: { index_url: `${target.origin}/`, name: source.uid },
+            }),
+        );
+        expect(merged).toMatchObject({ uid: target.uid, name: target.uid });
+
+        const again = await server.services.app.ensureOriginApp(
+            source.uid,
+            source.origin,
+            { ownerUserId: userId },
+        );
+        expect(again.uid).toBe(source.uid);
+    });
+
     it('joins a create under a suffixed name when `dedupe_name` meets a reserved one', async () => {
         const { actor } = await makeUser();
         const host = `alias-d-${Math.random().toString(36).slice(2, 10)}.test`;

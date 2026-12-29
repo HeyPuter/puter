@@ -17,6 +17,8 @@ vi.mock('./lib/polyfills/xhrshim.js', () => ({ default: class {} }));
 const LAUNCH = '?puter.app_instance_id=i&puter.auth.token=';
 const STORAGE_KEY = 'puter.auth.token.v2';
 const ORIGIN_KEY = 'puter.auth.token.origin.v2';
+// Where a framed app launched as instance `i` keeps a session token.
+const FRAMED_KEY = `${STORAGE_KEY}:i`;
 
 const b64url = (value) => Buffer.from(value).toString('base64url');
 const jwt = (payload) =>
@@ -143,7 +145,7 @@ describe('app-mode launch token', () => {
         expect(puter.authToken).toBe(GUI_TOKEN);
         expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
         expect(localStorage.getItem(ORIGIN_KEY)).toBeNull();
-        expect(sessionStorage.getItem(STORAGE_KEY)).toBe(GUI_TOKEN);
+        expect(sessionStorage.getItem(FRAMED_KEY)).toBe(GUI_TOKEN);
     });
 
     it('keeps a godmode app signed in across a frame reload', async () => {
@@ -159,19 +161,36 @@ describe('app-mode launch token', () => {
     it('drops the sessionStorage copy when an app token takes over', async () => {
         const puter = await bootApp(`${LAUNCH}${GUI_TOKEN}`);
         puter.setAuthToken(APP_TOKEN);
-        expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+        expect(sessionStorage.getItem(FRAMED_KEY)).toBeNull();
         expect(localStorage.getItem(STORAGE_KEY)).toBe(APP_TOKEN);
     });
 
     it('drops the sessionStorage copy on sign-out', async () => {
         const puter = await bootApp(`${LAUNCH}${GUI_TOKEN}`);
         puter.resetAuthToken();
-        expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+        expect(sessionStorage.getItem(FRAMED_KEY)).toBeNull();
+    });
+
+    it('does not hand a stored godmode token to another launch', async () => {
+        await bootApp(`${LAUNCH}${GUI_TOKEN}`);
+
+        const other = await bootApp('?puter.app_instance_id=other');
+        expect(other.authToken).toBeNull();
+    });
+
+    it('keeps two windows of a godmode app signed in across their reloads', async () => {
+        await bootApp(`${LAUNCH}${GUI_TOKEN}`);
+        await bootApp(`${LAUNCH.replace('=i&', '=other&')}${GODMODE_TOKEN}`);
+
+        const first = await bootApp('?puter.app_instance_id=i');
+        expect(first.authToken).toBe(GUI_TOKEN);
+        const second = await bootApp('?puter.app_instance_id=other');
+        expect(second.authToken).toBe(GODMODE_TOKEN);
     });
 
     it('does not replay a stored godmode token to another API origin', async () => {
-        sessionStorage.setItem(STORAGE_KEY, GUI_TOKEN);
-        sessionStorage.setItem(ORIGIN_KEY, 'https://api.puter.com');
+        sessionStorage.setItem(FRAMED_KEY, GUI_TOKEN);
+        sessionStorage.setItem(`${ORIGIN_KEY}:i`, 'https://api.puter.com');
 
         const puter = await bootApp(
             '?puter.app_instance_id=i&puter.api_origin=https://api.evil.example',
@@ -193,7 +212,7 @@ describe('app-mode launch token', () => {
         const puter = await bootApp(`${LAUNCH}${GODMODE_TOKEN}`);
         expect(puter.authToken).toBe(GODMODE_TOKEN);
         expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
-        expect(sessionStorage.getItem(STORAGE_KEY)).toBe(GODMODE_TOKEN);
+        expect(sessionStorage.getItem(FRAMED_KEY)).toBe(GODMODE_TOKEN);
 
         await afterLoad();
         const reloaded = await bootApp(location.search);
@@ -398,9 +417,29 @@ describe('godmode app in a tab the GUI opened', () => {
         return puter;
     };
 
+    /** Boots the tab again, with the browser reporting the load as `type`. */
+    const loadAgain = (type, search = TAB) => {
+        performance.getEntriesByType = () => [{ type }];
+        return bootWeb(search);
+    };
+
+    const { getEntriesByType } = performance;
     afterEach(() => {
         globalThis.opener = null;
+        performance.getEntriesByType = getEntriesByType;
     });
+
+    it.each(['navigate', 'back_forward'])(
+        'drops the token when a link loads the app again (%s)',
+        async (type) => {
+            await bootTab(GODMODE_TOKEN);
+
+            const linked = await loadAgain(type, '?puter.args={}');
+            expect(linked.authToken).toBeNull();
+            expect(sessionStorage.length).toBe(0);
+            expect((await loadAgain('reload')).authToken).toBeNull();
+        },
+    );
 
     it('keeps the handed-over token in sessionStorage, so a reload has it', async () => {
         const puter = await bootTab(GODMODE_TOKEN);
@@ -411,7 +450,7 @@ describe('godmode app in a tab the GUI opened', () => {
 
         // The opener was cut off, so the reload has only what it stored.
         expect(globalThis.opener).toBeNull();
-        const reloaded = await bootWeb(TAB);
+        const reloaded = await loadAgain('reload');
         expect(reloaded.authToken).toBe(GODMODE_TOKEN);
         expect(sessionStorage.getItem(STORAGE_KEY)).toBe(GODMODE_TOKEN);
     });
@@ -421,7 +460,7 @@ describe('godmode app in a tab the GUI opened', () => {
         localStorage.setItem(ORIGIN_KEY, 'https://api.puter.com');
         await bootTab(GODMODE_TOKEN);
 
-        const reloaded = await bootWeb(TAB);
+        const reloaded = await loadAgain('reload');
         expect(reloaded.authToken).toBe(GODMODE_TOKEN);
     });
 
