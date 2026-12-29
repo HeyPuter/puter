@@ -54,10 +54,9 @@ export const appSessionUuids = (sessions, appUid) => {
  * because revoking grants without ending the app's sign-in is a real use case.
  * Uninstall is the case that wants both, so it asks for both.
  *
- * Best-effort per row: a 404 means the row already went away, which is the
- * outcome we wanted, and one failed row shouldn't strand the others. Returns
- * the count actually revoked so a caller can tell "nothing to do" from "we
- * tried and the server said no".
+ * Every row is tried: a 404 means the row already went away, which is the
+ * outcome we wanted, and one failed row shouldn't strand the others. Throws
+ * once they have all been tried if any is still there.
  *
  * @param {string} appUid
  * @param {object} [deps] Injectable seams for tests.
@@ -105,6 +104,11 @@ export const revokeAppSessions = async (
                 body: JSON.stringify({ uuid, anti_csrf }),
             });
             if (resp.ok || resp.status === 404) revoked++;
+        }
+        if (revoked < uuids.length) {
+            throw new Error(
+                `Failed to revoke ${uuids.length - revoked} of ${uuids.length} sessions`,
+            );
         }
         return revoked;
     } finally {

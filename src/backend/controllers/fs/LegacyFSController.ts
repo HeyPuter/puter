@@ -524,8 +524,10 @@ export class LegacyFSController extends PuterController {
 
                 let recent: unknown[] = [];
                 const userId = req.actor?.user?.id;
-                // `recent=0`: a caller that only shows `recommended`.
-                const wantsRecent = req.query.recent !== '0';
+                // `recent=0`: a caller that only shows `recommended`. What else
+                // the user opens is not for an app to read.
+                const wantsRecent =
+                    req.query.recent !== '0' && !req.actor?.effectiveApp;
                 if (userId && wantsRecent) {
                     const recentUids = await this.stores.app.getRecentAppOpens(
                         userId,

@@ -20,6 +20,7 @@
 import { validate as validateUuid } from 'uuid';
 import type { FSEntry } from '../../stores/fs/FSEntry';
 import type { FSEntryStore } from '../../stores/fs/FSEntryStore';
+import { foldCase } from '../../util/entryNames.js';
 import { PermissionUtil } from './permissionUtil';
 
 /** Root of the cross-app application-data permission namespace. */
@@ -150,15 +151,16 @@ export const parseAppDataPermission = (
 
 /**
  * The app whose `/<username>/AppData/<appUid>` subtree `path` sits in, under
- * any user, or null. `AppData` matches case-insensitively, like the column.
- * Only an `app-<uuid>` name counts: any other folder there belongs to no app,
- * and looking it up would only miss (or, outside latin1, fail the query).
+ * any user, or null. Names match case-folded, as path lookups match them, and
+ * the uid comes back folded. Only an `app-<uuid>` name counts: any other folder
+ * there belongs to no app, and looking it up would only miss (or, outside
+ * latin1, fail the query).
  */
 export const appDataOwnerOf = (path: string): string | null => {
     const segments = path.split('/');
     if (segments[2]?.toLowerCase() !== 'appdata') return null;
-    const appUid = segments[3] ?? '';
-    return /^app-/i.test(appUid) && validateUuid(appUid.slice(4))
+    const appUid = foldCase(segments[3] ?? '');
+    return appUid.startsWith('app-') && validateUuid(appUid.slice(4))
         ? appUid
         : null;
 };
@@ -221,7 +223,7 @@ export const closedAppDataOwners = async (
     const own = ownAppUid.toLowerCase();
     const owners = new Set<string>();
     for (const path of paths) {
-        const uid = appDataOwnerOf(path)?.toLowerCase();
+        const uid = appDataOwnerOf(path);
         if (uid && uid !== own) owners.add(uid);
     }
     if (owners.size === 0) return owners;

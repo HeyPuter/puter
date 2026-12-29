@@ -79,7 +79,7 @@ describe('shared app browser', () => {
         browser._setReorderMode($root, true);
         $('.myapps-tile[data-app-name="editor"] .myapps-tile-remove').trigger('click');
         $('.myapps-modal-confirm').trigger('click');
-        expect(puter.perms.revokeApp).toHaveBeenCalled();
+        await vi.waitFor(() => expect(puter.perms.revokeApp).toHaveBeenCalled());
 
         // A refresh before the revoke lands still lists the app as installed.
         await browser.loadApps($root);
@@ -91,6 +91,38 @@ describe('shared app browser', () => {
         await browser.loadApps($root);
         expect(browser._apps.map(app => app.name)).not.toContain('editor');
         expect(actions.showAlert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['ends', null],
+        ['fails to end', new Error('offline')],
+    ])('uninstalls once the app\'s sign-in %s, then ends any new one', async (_what, failure) => {
+        const calls = [];
+        const actions = {
+            showAlert: vi.fn(),
+            revokeAppSessions: vi.fn(async () => {
+                calls.push('sessions:start');
+                await new Promise(resolve => setTimeout(resolve, 0));
+                calls.push('sessions:end');
+                if ( failure ) throw failure;
+            }),
+        };
+        vi.spyOn(console, 'error').mockReturnValue(undefined);
+        await mount({ editable: true, actions });
+        puter.perms = { revokeApp: vi.fn(async () => { calls.push('uninstall'); return {}; }) };
+        $.fn.close ??= function () { return this; };
+        window.matchMedia = () => ({ matches: true });
+        browser._setReorderMode($root, true);
+        $('.myapps-tile[data-app-name="editor"] .myapps-tile-remove').trigger('click');
+        $('.myapps-modal-confirm').trigger('click');
+        await vi.waitFor(() => expect(calls).toEqual([
+            'sessions:start', 'sessions:end', 'uninstall', 'sessions:start', 'sessions:end',
+        ]));
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(browser._pendingUninstalls.size).toBe(0);
+        expect(browser._apps.map(app => app.name)).not.toContain('editor');
+        expect(actions.showAlert).toHaveBeenCalledTimes(failure ? 1 : 0);
     });
 
     it('takes the saved layout from the boot batch on the first load only', async () => {

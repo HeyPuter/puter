@@ -105,13 +105,13 @@ describe('revokeAppSessions', () => {
         expect(await revokeAppSessions(APP, deps({ fetchImpl }))).toBe(3);
     });
 
-    it('keeps going after one row fails, and reports the shortfall', async () => {
+    it('keeps going after one row fails, then throws', async () => {
         // First revoke 500s, second succeeds.
         let n = 0;
         const { fetchImpl, calls } = makeFetch({ revokeStatus: () => (++n === 1 ? 500 : 200) });
-        const revoked = await revokeAppSessions(APP, deps({ fetchImpl }));
-
-        expect(revoked).toBe(2);
+        await expect(revokeAppSessions(APP, deps({ fetchImpl }))).rejects.toThrow(
+            'Failed to revoke 1 of 3 sessions',
+        );
         expect(calls.filter(c => c.url.endsWith('/auth/revoke-session'))).toHaveLength(3);
     });
 

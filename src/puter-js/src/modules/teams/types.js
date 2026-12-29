@@ -371,7 +371,7 @@
  * @property {'team' | 'auth' | 'file' | 'share' | 'app' | 'usage'} [category]
  * @property {string} [action] One action, such as `file.opened`.
  * @property {string} [app] An app uid.
- * @property {string} [username] What that account did.
+ * @property {string} [username] What that account did, or what was done to it.
  * @property {string} [targetId] What it was done to.
  * @property {number} [since] Records at or after this time.
  * @property {number} [until] Records before this time.

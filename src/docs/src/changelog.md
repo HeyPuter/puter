@@ -2,10 +2,16 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
-## December 25, 2026
+## December 29, 2026
 
 - Changed the `kimi` model name in [`puter.ai.chat()`](/AI/chat/#moonshot-kimi-models), and the default model for `provider: 'moonshotai'`, to Kimi K3.1 Pro instead of Kimi K2.6. Both ignore unsupported `reasoning_effort` values. Moonshot is retiring Kimi K2.6 and Kimi K2.7 Code, so move calls that name them to `kimi-k3.1-pro` or `kimi-k3`.
 - Fixed [`puter.ai.chat()`](/AI/chat/) failing or ignoring `toolChoice` when it names a tool on Kimi K3.1 Pro.
+
+## December 28, 2026
+
+- Changed [`puter.hosting.create()`](/Hosting/create/) so the directory is optional. Without one it reserves the subdomain, and the [`Subdomain`](/Objects/subdomain/) it resolves to has a `root_dir` of `null` until you connect a directory with [`puter.hosting.update()`](/Hosting/update/).
+- Changed invites an app sends with [`puter.fs.share()`](/FS/share/) so one to a home or AppData folder is dropped, instead of claimed, when another app that sets `share_app_data` to `false` has data there by then.
+- Changed shares an app makes of a home or AppData folder with [`puter.fs.share()`](/FS/share/) so they are withdrawn when another app that sets `share_app_data` to `false` is first set up there. Shares the user makes are kept.
 
 ## December 24, 2026
 

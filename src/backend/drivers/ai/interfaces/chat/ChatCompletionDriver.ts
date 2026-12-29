@@ -647,14 +647,6 @@ const classifyAttempts = (
         return new HttpError(400, message, {
             legacyCode: 'upstream_bad_request',
             fields: { ...fields, upstreamStatus: 404 },
-            // Our provider account lost access to the model; low alarm so
-            // someone notices.
-            ...(accessDenied
-                ? {
-                      alarmSeverity: 'info' as const,
-                      alarmChannel: 'ai_providers',
-                  }
-                : {}),
         });
     }
     if (

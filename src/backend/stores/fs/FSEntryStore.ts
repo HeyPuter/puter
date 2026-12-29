@@ -162,15 +162,6 @@ export const writeTargetChanged = () =>
         legacyCode: 'conflict',
     });
 
-/** A cached or replica copy can still show a folder the primary has deleted. */
-const rethrowMissingReference = (err: unknown): never => {
-    if (!isMissingParentViolation(err)) throw err;
-    throw new HttpError(409, 'An item this write depends on was removed', {
-        legacyCode: 'conflict',
-        cause: err,
-    });
-};
-
 const ENTRY_CACHE_TTL_SECONDS = 60;
 const entryCacheKey = (
     by: 'id' | 'uuid' | 'path',
@@ -2984,6 +2975,26 @@ export class FSEntryStore extends PuterStore {
     // -- Non-file entry creation (dirs, shortcuts, symlinks, touch) ------
 
     /**
+     * A write whose row names others, such as its parent. A cached or replica
+     * copy can still show one the primary has deleted.
+     */
+    async #writeReferencing(
+        sql: string,
+        params: unknown[],
+    ): Promise<WriteResult> {
+        try {
+            return await this.clients.db.write(sql, params);
+        } catch (err) {
+            if (!isMissingParentViolation(err)) throw err;
+            throw new HttpError(
+                409,
+                'An item this write depends on was removed',
+                { legacyCode: 'conflict', cause: err },
+            );
+        }
+    }
+
+    /**
      * Create a single non-file entry: directory, shortcut, or symlink.
      *
      * Unlike `batchCreateEntries` (which is geared to S3-backed files), these
@@ -3035,9 +3046,8 @@ export class FSEntryStore extends PuterStore {
             Boolean(input.immutable),
         );
 
-        const written = await this.clients.db
-            .write(
-                `INSERT INTO fsentries (
+        const written = await this.#writeReferencing(
+            `INSERT INTO fsentries (
                 uuid,
                 user_id,
                 parent_id,
@@ -3059,30 +3069,29 @@ export class FSEntryStore extends PuterStore {
                 accessed,
                 size
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                    uuid,
-                    input.parent.userId,
-                    input.parent.id,
-                    input.parent.uuid,
-                    input.name,
-                    path,
-                    isDir,
-                    isShortcut,
-                    input.shortcutTo ?? null,
-                    isSymlink,
-                    input.symlinkPath ?? null,
-                    input.associatedAppId ?? null,
-                    input.metadata ?? null,
-                    input.thumbnail ?? null,
-                    immutable,
-                    isPublic,
-                    now,
-                    now,
-                    now,
-                    0,
-                ],
-            )
-            .catch(rethrowMissingReference);
+            [
+                uuid,
+                input.parent.userId,
+                input.parent.id,
+                input.parent.uuid,
+                input.name,
+                path,
+                isDir,
+                isShortcut,
+                input.shortcutTo ?? null,
+                isSymlink,
+                input.symlinkPath ?? null,
+                input.associatedAppId ?? null,
+                input.metadata ?? null,
+                input.thumbnail ?? null,
+                immutable,
+                isPublic,
+                now,
+                now,
+                now,
+                0,
+            ],
+        );
 
         // The insert supplied every column; the rest take their schema default
         // and a row this new has no subdomains. Reading it back would only
@@ -3681,6 +3690,14 @@ export class FSEntryStore extends PuterStore {
     // NOTE: linear scan under the path prefix index; optimize later if it
     // becomes hot (e.g., incremental size counters or materialized totals).
     async getSubtreeSize(userId: number, pathPrefix: string): Promise<number> {
+        return (await this.getSubtreeTotals(userId, pathPrefix)).size;
+    }
+
+    /** Bytes and entries at and under `pathPrefix`. */
+    async getSubtreeTotals(
+        userId: number,
+        pathPrefix: string,
+    ): Promise<{ size: number; entries: number }> {
         const normalizedPrefix = this.#normalizePath(pathPrefix);
         const likePattern =
             normalizedPrefix === '/'
@@ -3691,10 +3708,16 @@ export class FSEntryStore extends PuterStore {
             likePattern,
         );
         const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS total FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
+            `SELECT COALESCE(SUM(size), 0) AS total, COUNT(*) AS entries FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
             [userId, normalizedPrefix, ...patterns],
-        )) as unknown as { total: number | string }[];
-        return Number(rows[0]?.total ?? 0);
+        )) as unknown as {
+            total: number | string;
+            entries: number | string;
+        }[];
+        return {
+            size: Number(rows[0]?.total ?? 0),
+            entries: Number(rows[0]?.entries ?? 0),
+        };
     }
 
     // Simple case-insensitive substring search on name, scoped to one user.
@@ -3816,12 +3839,10 @@ export class FSEntryStore extends PuterStore {
         const previous =
             patch.path !== undefined ? await this.getEntryByUuid(uuid) : null;
 
-        await this.clients.db
-            .write(
-                `UPDATE fsentries SET ${assignments.join(', ')} WHERE uuid = ?`,
-                [...values, uuid],
-            )
-            .catch(rethrowMissingReference);
+        await this.#writeReferencing(
+            `UPDATE fsentries SET ${assignments.join(', ')} WHERE uuid = ?`,
+            [...values, uuid],
+        );
 
         // Read back from the primary: a lagging replica still holds the pre-update
         // row, so tryHardRead would return it (and cache it).
