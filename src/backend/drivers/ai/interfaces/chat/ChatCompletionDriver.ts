@@ -916,6 +916,7 @@ export class ChatCompletionDriver extends PuterDriver {
         // AI charges recorded in this request before the current attempt.
         let priorCharges = requestAiCosts().length;
 
+        const requestedModel = args.model || '';
         const requested = await this.#resolveRequestedModel(args);
         let intendedProvider = requested.intendedProvider;
         const initialModel = requested.model;
@@ -1154,6 +1155,7 @@ export class ChatCompletionDriver extends PuterDriver {
                 const attemptModel = selection.model;
                 const requestArgs = {
                     ...selection.args,
+                    requestedModel,
                     model: attemptModel.id,
                     provider: attemptModel.provider,
                 };
