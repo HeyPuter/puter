@@ -39,6 +39,11 @@ const ICON_RETRY_COOLDOWN_MS = 10 * 60_000;
 const ICON_ATTEMPTS_MAX_KEYS = 10_000;
 const SHUTDOWN_WAIT_MS = 5_000;
 
+// A small icon file can decode to a very large raster.
+const MAX_ICON_INPUT_PIXELS = 64e6;
+// Longest side of the stored original. The sized icons stop at 512 px.
+const ORIGINAL_ICON_MAX_SIDE = 1024;
+
 const ORIGINAL_ICON_FILENAME = (uid: string) => `${uid}.png`;
 const SIZED_ICON_FILENAME = (uid: string, size: number) => `${uid}-${size}.png`;
 
@@ -290,15 +295,24 @@ export class AppIconService extends PuterService {
         // Write the original alongside the sized variants so the CDN-backed
         // subdomain serves everything through the same path.
         const writes: Array<Promise<unknown>> = [];
+        const input = { limitInputPixels: MAX_ICON_INPUT_PIXELS };
 
-        const originalPng = await this.#sharp(inputBuffer).png().toBuffer();
+        const originalPng = await this.#sharp(inputBuffer, input)
+            .resize(ORIGINAL_ICON_MAX_SIDE, ORIGINAL_ICON_MAX_SIDE, {
+                fit: 'inside',
+                withoutEnlargement: true,
+            })
+            .png()
+            .toBuffer();
         writes.push(
             this.#writeIcon(ORIGINAL_ICON_FILENAME(appUid), originalPng),
         );
 
         for (const size of APP_ICON_SIZES) {
-            const sizedPng = await this.#sharp(inputBuffer)
-                .resize(size)
+            // `inside` bounds the height too: a width alone scales a narrow,
+            // tall icon to any height.
+            const sizedPng = await this.#sharp(inputBuffer, input)
+                .resize(size, size, { fit: 'inside' })
                 .png()
                 .toBuffer();
             writes.push(

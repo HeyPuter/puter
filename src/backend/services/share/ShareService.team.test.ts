@@ -27,7 +27,7 @@ import {
     it,
     vi,
 } from 'vitest';
-import type { Actor } from '../../core/actor.js';
+import { makeActor, type Actor } from '../../core/actor.js';
 import { runWithContext } from '../../core/context.js';
 import type { TeamRow, TeamStoreContract } from '../../core/teams.js';
 import { PuterServer } from '../../server.js';
@@ -485,6 +485,62 @@ describe('ShareService: sharing with a team', () => {
         expect(result.revoked).toBeGreaterThan(0);
         expect(await canRead(member.actor, file.path)).toBe(false);
         expect(await server.stores.share.getByUid(shared.uid)).toBeFalsy();
+    });
+
+    it("withdraws an app's share of an AppData folder when a closed app is set up there", async () => {
+        const { owner, member, team } = await scene();
+        const makeApp = (metadata?: object) =>
+            server.stores.app.create(
+                {
+                    name: `team-share-app-${uuidv4()}`,
+                    title: 'App',
+                    index_url: `https://team-share-${uuidv4()}.test/`,
+                    ...(metadata ? { metadata: JSON.stringify(metadata) } : {}),
+                },
+                { ownerUserId: owner.user.id },
+            );
+        const provisionAppData = (app: { uid: string }) =>
+            server.services.fs.mkdir(owner.user.id, {
+                path: `/${owner.user.username}/AppData/${app.uid}`,
+                createMissingParents: true,
+                provisionsAppData: true,
+            });
+
+        const app = (await makeApp())!;
+        await provisionAppData(app);
+        const appData = await server.stores.fsEntry.getEntryByPath(
+            `/${owner.user.username}/AppData`,
+        );
+        if (!appData) throw new Error('AppData missing');
+        await runWithContext({ actor: owner.actor }, () =>
+            server.services.permission.grantUserAppPermission(
+                owner.actor,
+                app.uid,
+                `fs:${appData.uuid}:read`,
+            ),
+        );
+        await share(
+            makeActor({
+                user: owner.actor.user,
+                app: { uid: app.uid, id: app.id },
+            }),
+            {
+                uid: appData.uuid,
+                recipient: { team: team.uid },
+                mode: 'read',
+            },
+        );
+        expect(await canRead(member.actor, appData.path)).toBe(true);
+
+        const root = await provisionAppData(
+            (await makeApp({ share_app_data: false }))!,
+        );
+        await vi.waitFor(async () =>
+            expect(await canRead(member.actor, root.path)).toBe(false),
+        );
+        expect(
+            await server.stores.share.listGroupSharesByFsentry(appData.id),
+        ).toEqual([]);
     });
 
     it('answers not-found for a team share whose team can no longer be resolved', async () => {

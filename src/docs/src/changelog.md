@@ -2,6 +2,12 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 28, 2026
+
+- Changed [`puter.hosting.create()`](/Hosting/create/) so the directory is optional. Without one it reserves the subdomain, and the [`Subdomain`](/Objects/subdomain/) it resolves to has a `root_dir` of `null` until you connect a directory with [`puter.hosting.update()`](/Hosting/update/).
+- Changed invites an app sends with [`puter.fs.share()`](/FS/share/) so one to a home or AppData folder is dropped, instead of claimed, when another app that sets `share_app_data` to `false` has data there by then.
+- Changed shares an app makes of a home or AppData folder with [`puter.fs.share()`](/FS/share/) so they are withdrawn when another app that sets `share_app_data` to `false` is first set up there. Shares the user makes are kept.
+
 ## December 24, 2026
 
 - Changed [`puter.apps.create()`](/Apps/create/) and [`puter.apps.update()`](/Apps/update/) to reject `code`, `editor`, `viewer`, `pdf` and `player` as new app names. An app that already has one keeps it. With `dedupeName`, a reserved name now gets a suffix like a taken one.

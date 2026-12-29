@@ -30,6 +30,7 @@ import UIWindowPasswordChangeRequired from './UI/UIWindowPasswordChangeRequired.
 import UIWindowPhoneVerificationRequired from './UI/UIWindowPhoneVerificationRequired.js';
 import UIWindowCardVerificationRequired from './UI/UIWindowCardVerificationRequired.js';
 import { openVerificationGateWindow } from './helpers/verification_gates.js';
+import UIAuthConfirmOpener from './UI/Auth/UIAuthConfirmOpener.js';
 import UIAuthLogin from './UI/Auth/UIAuthLogin.js';
 import UIAuth2FA from './UI/Auth/UIAuth2FA.js';
 import { authErrorDisplayMessage, takeOidcLoginChallenge } from './helpers/authRedirect.js';
@@ -236,6 +237,9 @@ const exchangeUserAppTokenEarly = async () => {
     early_token_exchange = { origin, authToken, data };
 };
 
+// Whether the user confirmed the site this popup relays a token to.
+let relay_opener_confirmed = false;
+
 // How long a switched page waits for its account's preferences before it renders.
 const PREFERENCES_WAIT_MS = 2000;
 
@@ -441,6 +445,12 @@ const postAuthActions = async (action, { switchedAccount = false } = {}) => {
         }
 
         if (isolated) {
+            if (!relay_opener_confirmed) {
+                console.error('popup sign-in was not confirmed; not relaying a token');
+                window.close();
+                window.open('', '_self').close();
+                return;
+            }
             try {
                 const origin = new URL(window.openerOrigin).origin;
                 const data =
@@ -1796,6 +1806,11 @@ window.initgui = async function (options) {
     if (window.embedded_in_popup) {
         $('body').addClass('embedded-in-popup');
 
+        const relays_token = relaysTokenAtBoot(
+            action,
+            window.url_query_params.get('cross_origin_isolated') === 'true',
+        );
+
         // Determine the origin of the opener. This is the one assignment that
         // matters: the token exchange, `checkUserSiteRelationship`,
         // `getAppUIDFromOrigin` and both `postMessage` targets all read
@@ -1819,11 +1834,7 @@ window.initgui = async function (options) {
             // A framed popup's opener is the page the server read from the
             // referrer and pinned with frame-ancestors.
             window.openerOrigin = window.embedded_in_frame ? window.gui_params.embed_host_origin : await resolveOpenerOrigin({
-                relaysToken: relaysTokenAtBoot(
-                    action,
-                    window.url_query_params.get('cross_origin_isolated') ===
-                        'true',
-                ),
+                relaysToken: relays_token,
                 oidcOpenerOrigin: window.oidcPopupReturn?.opener_origin,
                 referrer: document.referrer,
                 askOpener: requestOpenerOrigin,
@@ -1870,6 +1881,18 @@ window.initgui = async function (options) {
             window.close();
             window.open('', '_self').close();
             return;
+        }
+
+        // The browser doesn't bind the relay to the opener as it does
+        // postMessage, so the user confirms the site first, before anything
+        // below exchanges a token.
+        if (relays_token) {
+            relay_opener_confirmed = await UIAuthConfirmOpener();
+            if (!relay_opener_confirmed) {
+                window.close();
+                window.open('', '_self').close();
+                return;
+            }
         }
 
         // this is the referrer in terms of user acquisition
