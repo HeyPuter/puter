@@ -138,10 +138,11 @@ export class MoonshotProvider extends OpenAICompatProvider {
         if (!isK31(model)) return params;
         let effort = args.reasoning_effort ?? args.reasoning?.effort;
         if (effort !== undefined && !K31_REASONING_EFFORTS.includes(effort)) {
-            // K2.6 ignored effort on the unversioned alias and provider default.
+            // K2.6 ignored effort on the unversioned alias, with or without a
+            // service prefix, and on the provider default.
             const requested = normalizeModelKey(
                 args.requestedModel ?? args.model,
-            );
+            ).replace(/^[^/:]*:/, '');
             if (requested && requested !== 'kimi') {
                 throw new HttpError(
                     400,

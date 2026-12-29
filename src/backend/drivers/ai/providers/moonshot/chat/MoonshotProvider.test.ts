@@ -853,6 +853,7 @@ describe('Kimi K3.1 Pro', () => {
     it.each([
         { model: 'kimi', options: { reasoning_effort: 'medium' } },
         { model: 'KIMI', options: { reasoning: { effort: 'none' } } },
+        { model: 'moonshotai:kimi', options: { reasoning_effort: 'medium' } },
         { model: undefined, options: { reasoning_effort: 'medium' } },
     ])(
         'ignores unsupported effort on the Moonshot default or alias: $model',
