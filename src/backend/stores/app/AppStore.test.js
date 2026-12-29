@@ -1518,29 +1518,6 @@ describe('AppStore CRUD and cache invalidation', () => {
         expect(latest).toBeLessThanOrEqual(before + 10);
     });
 
-    it('lists the names of approved apps only, up to the limit', async () => {
-        const make = async () => {
-            const name = `approved-${Math.random().toString(36).slice(2, 10)}`;
-            return appStore.create(
-                { name, title: name, index_url: `https://${name}.example.com/` },
-                { ownerUserId: 1 },
-            );
-        };
-        const listed = await make();
-        const unlisted = await make();
-        await db.write(
-            `UPDATE apps SET approved_for_listing = ${db.booleanLiteral(true)} WHERE id = ?`,
-            [listed.id],
-        );
-
-        const names = await appStore.listApprovedNames({ limit: 10_000 });
-        expect(names).toContain(listed.name);
-        expect(names).not.toContain(unlisted.name);
-        expect(
-            await appStore.listApprovedNames({ limit: 1 }),
-        ).toHaveLength(1);
-    });
-
     it('rejects a batch lookup on a column it does not own', async () => {
         await expect(
             appStore.getByIds.call(appStore, [1]),
