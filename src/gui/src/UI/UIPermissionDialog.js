@@ -44,7 +44,7 @@ let dialog_queue = Promise.resolve();
 // Buttons stay disabled until the dialog has been visible and focused this long
 // without a break, so a click aimed at whatever covered it can't land on
 // "Allow". See `guard_input`.
-export const INPUT_PROTECTION_MS = 350;
+export const INPUT_PROTECTION_MS = 600;
 
 // How long the grant request may take before it is aborted and the dialog
 // re-enables its buttons for a retry.
@@ -410,6 +410,7 @@ async function show_permission_dialog (options) {
         input_guard = guard_input({
             win: window,
             doc: document,
+            dialog: el_dialog,
             ms: INPUT_PROTECTION_MS,
             on_change: (ready) => {
                 sync_buttons();
@@ -425,22 +426,30 @@ async function show_permission_dialog (options) {
 /**
  * Reports `ready` only once the page has been visible and focused for `ms`
  * without a break. Losing visibility or focus resets it, and the wait starts
- * over when both come back or anything enters or leaves fullscreen. A delay
- * counted from opening alone can run out while the dialog is covered by a
- * popup, another tab or a fullscreen element, leaving it live for a click the
- * user aimed at whatever covered it.
+ * over when both come back, on a press before it ends, or when anything enters
+ * or leaves fullscreen. It stays off for as long as an element that went
+ * fullscreen after the dialog opened covers it. A delay counted from opening
+ * alone can run out while the dialog is covered by a popup, another tab or a
+ * fullscreen element, leaving it live for a click the user aimed at whatever
+ * covered it.
  *
  * @param {Object} opts
  * @param {Window} opts.win
  * @param {Document} opts.doc
+ * @param {HTMLElement} opts.dialog - The dialog to guard, already open.
  * @param {number} opts.ms
  * @param {(ready: boolean) => void} opts.on_change - Called when `ready` flips.
  * @returns {{ readonly ready: boolean, stop: () => void }}
  */
-export function guard_input ({ win, doc, ms, on_change }) {
+export function guard_input ({ win, doc, dialog, ms, on_change }) {
     let ready = false;
     let timer = null;
     let seen = false;
+    // An element already fullscreen when the dialog opens sits below it; one that
+    // goes fullscreen later is drawn on top.
+    let covered = false;
+    const is_seen = () =>
+        ! covered && doc.visibilityState === 'visible' && doc.hasFocus();
     const set_ready = (value) => {
         if ( ready === value ) return;
         ready = value;
@@ -450,7 +459,7 @@ export function guard_input ({ win, doc, ms, on_change }) {
         clearTimeout(timer);
         timer = null;
         set_ready(false);
-        seen = doc.visibilityState === 'visible' && doc.hasFocus();
+        seen = is_seen();
         if ( ! seen ) return;
         timer = setTimeout(() => {
             timer = null;
@@ -462,17 +471,28 @@ export function guard_input ({ win, doc, ms, on_change }) {
     // or the click that pulls focus out of an iframe would reset the wait and be
     // swallowed.
     const on_focus_change = () => {
-        if ( seen !== (doc.visibilityState === 'visible' && doc.hasFocus()) ) {
+        if ( seen !== is_seen() ) {
             restart();
         }
+    };
+    const on_fullscreen_change = () => {
+        const el = doc.fullscreenElement;
+        covered = !! el && ! el.contains(dialog);
+        restart();
     };
     const listeners = [
         [win, 'focus', on_focus_change],
         [win, 'blur', on_focus_change],
         [doc, 'visibilitychange', on_focus_change],
-        [doc, 'fullscreenchange', restart],
+        [doc, 'fullscreenchange', on_fullscreen_change],
     ];
+    // A press this early was aimed at whatever was here before the dialog, and
+    // another may follow.
+    const on_press = () => {
+        if ( ! ready ) restart();
+    };
     for ( const [target, name, fn] of listeners ) target.addEventListener(name, fn);
+    win.addEventListener('pointerdown', on_press, true);
     restart();
     return {
         get ready () {
@@ -482,6 +502,7 @@ export function guard_input ({ win, doc, ms, on_change }) {
             clearTimeout(timer);
             timer = null;
             for ( const [target, name, fn] of listeners ) target.removeEventListener(name, fn);
+            win.removeEventListener('pointerdown', on_press, true);
         },
     };
 }

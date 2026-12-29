@@ -32,7 +32,7 @@ Teams where neither the owner nor a seat is on a paid plan or has a confirmed co
 | `category` | One of the categories above. |
 | `action` | One action, such as `file.opened`. |
 | `app` | An app uid. |
-| `username` | What that account did. |
+| `username` | What that account did, or what was done to it. |
 | `targetId` | What it was done to. |
 | `since`, `until` | Epoch milliseconds, `since` inclusive and `until` exclusive. |
 | `held` | `true` for records on hold, `false` for the rest. |

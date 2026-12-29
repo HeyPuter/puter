@@ -718,6 +718,7 @@ describe('UIPermissionDialog push notification description', () => {
 
 describe('UIPermissionDialog input guard', () => {
     const MS = 350;
+    const dialog = {};
     let win;
     let doc;
     let guard;
@@ -738,6 +739,7 @@ describe('UIPermissionDialog input guard', () => {
         guard = guard_input({
             win,
             doc,
+            dialog,
             ms: MS,
             on_change: (ready) => changes.push(ready),
         });
@@ -822,6 +824,59 @@ describe('UIPermissionDialog input guard', () => {
         expect(guard.ready).toBe(false);
         vi.advanceTimersByTime(MS);
         expect(guard.ready).toBe(true);
+    });
+
+    it('stays disabled while an element that went fullscreen covers the dialog', () => {
+        start();
+        vi.advanceTimersByTime(MS);
+        doc.fullscreenElement = { contains: () => false };
+        doc.dispatchEvent(new Event('fullscreenchange'));
+        vi.advanceTimersByTime(MS * 10);
+        expect(guard.ready).toBe(false);
+
+        // Focus moving into the covering element must not start the wait.
+        win.dispatchEvent(new Event('blur'));
+        win.dispatchEvent(new Event('focus'));
+        vi.advanceTimersByTime(MS * 10);
+        expect(guard.ready).toBe(false);
+
+        doc.fullscreenElement = null;
+        doc.dispatchEvent(new Event('fullscreenchange'));
+        vi.advanceTimersByTime(MS - 1);
+        expect(guard.ready).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(guard.ready).toBe(true);
+        expect(changes).toEqual([true, false, true]);
+    });
+
+    it('becomes ready over an element that was already fullscreen', () => {
+        page();
+        doc.fullscreenElement = { contains: () => false };
+        changes = [];
+        guard = guard_input({ win, doc, dialog, ms: MS, on_change: (ready) => changes.push(ready) });
+        vi.advanceTimersByTime(MS);
+        expect(guard.ready).toBe(true);
+    });
+
+    it('becomes ready when the fullscreen element holds the dialog', () => {
+        start();
+        doc.fullscreenElement = { contains: (el) => el === dialog };
+        doc.dispatchEvent(new Event('fullscreenchange'));
+        vi.advanceTimersByTime(MS);
+        expect(guard.ready).toBe(true);
+    });
+
+    it('starts the wait over on a press before it ends, and ignores one after', () => {
+        start();
+        vi.advanceTimersByTime(MS - 1);
+        win.dispatchEvent(new Event('pointerdown'));
+        vi.advanceTimersByTime(MS - 1);
+        expect(guard.ready).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(guard.ready).toBe(true);
+        win.dispatchEvent(new Event('pointerdown'));
+        expect(guard.ready).toBe(true);
+        expect(changes).toEqual([true]);
     });
 
     it('stops listening once stopped', () => {

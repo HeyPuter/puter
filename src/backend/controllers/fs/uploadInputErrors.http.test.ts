@@ -226,6 +226,36 @@ describe('content types', () => {
         expect(await contentOf(added)).toBe('hello');
     });
 
+    it('replaces no file of a batch when one of its overwrites is refused', async () => {
+        const [good, bad] = [newPath(), newPath()];
+        await writeText(good, 'good');
+        await writeText(bad, 'good');
+        const started = await post('/fs/startBatchWrite', [
+            start(good, 'text/plain', { overwrite: true }),
+            start(bad, 'a/😀', { overwrite: true }),
+        ]);
+        const sessions = (await started.json()) as Array<
+            Record<string, string>
+        >;
+        for (const { url } of sessions) {
+            await fetch(url!, { method: 'PUT', body: 'hello' });
+        }
+        const items = sessions.map(({ sessionId }) => ({
+            uploadId: sessionId,
+        }));
+
+        await expectBadRequest(
+            await post('/fs/completeBatchWrite', items),
+            /Invalid `contentType`/,
+        );
+        expect(await contentOf(good)).toBe('good');
+        expect(await contentOf(bad)).toBe('good');
+
+        const retried = await post('/fs/completeBatchWrite', [items[0]]);
+        expect(retried.status).toBe(200);
+        expect(await contentOf(good)).toBe('hello');
+    });
+
     it('leaves a new single signed upload alone', async () => {
         const response = await post('/fs/startWrite', start(newPath(), 'a/😀'));
         expect(response.status).toBe(200);

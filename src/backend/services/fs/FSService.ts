@@ -135,6 +135,10 @@ const COPY_LOCK_TTL_MS = 5 * 60_000;
 /** It waits 5 seconds for another one onto the same destination. */
 const COPY_LOCK_ATTEMPTS = 21;
 const COPY_LOCK_RETRY_MS = 250;
+/** Entries one directory copy may create, the directory itself included. */
+export const MAX_COPY_ENTRIES = 50_000;
+/** Bytes of metadata a write may set. It isn't counted as stored bytes. */
+export const MAX_ENTRY_METADATA_BYTES = 2048;
 
 /**
  * Storage-allowance sentinel meaning "don't enforce a quota on this write".
@@ -181,7 +185,7 @@ const foreignAppDataOwner = (
     ownAppUid: string,
 ): string | null => {
     if (path.split('/')[1] !== username) return null;
-    const appUid = appDataOwnerOf(path)?.toLowerCase();
+    const appUid = appDataOwnerOf(path);
     if (!appUid || appUid === ownAppUid.toLowerCase()) return null;
     return appUid;
 };
@@ -252,6 +256,16 @@ const drawKnownLength = (
     }
     storageBudget.remaining -= extra;
 };
+
+/** Bytes `metadata` takes up once stored. */
+const metadataBytes = (metadata: FSEntryWriteInput['metadata']): number =>
+    metadata === null || metadata === undefined
+        ? 0
+        : Buffer.byteLength(
+              typeof metadata === 'string'
+                  ? metadata
+                  : JSON.stringify(metadata),
+          );
 
 /** `name` under `parentPath` as stored: no trimming or normalizing. */
 const childPath = (parentPath: string, name: string): string =>
@@ -848,7 +862,7 @@ export class FSService extends PuterService {
             size,
             contentType: metadata.contentType ?? DEFAULT_CONTENT_TYPE,
             checksumSha256: metadata.checksumSha256,
-            metadata: this.#sanitizeClientMetadata(metadata.metadata),
+            metadata: this.#writableMetadata(metadata.metadata),
             thumbnail: metadata.thumbnail,
             associatedAppId: metadata.associatedAppId,
             overwrite: Boolean(metadata.overwrite),
@@ -859,6 +873,21 @@ export class FSService extends PuterService {
             multipartPartSize: metadata.multipartPartSize,
             ...this.#resolvePlacement(homeRegion),
         };
+    }
+
+    /** Sanitized metadata for a write, refused when it is too large. */
+    #writableMetadata(
+        metadata: FSEntryWriteInput['metadata'],
+    ): FSEntryWriteInput['metadata'] {
+        const sanitized = this.#sanitizeClientMetadata(metadata);
+        if (metadataBytes(sanitized) > MAX_ENTRY_METADATA_BYTES) {
+            throw new HttpError(
+                400,
+                `File metadata is limited to ${MAX_ENTRY_METADATA_BYTES} bytes`,
+                { legacyCode: 'bad_request' },
+            );
+        }
+        return sanitized;
     }
 
     #sanitizeClientMetadata(
@@ -895,9 +924,14 @@ export class FSService extends PuterService {
         return metadata;
     }
 
-    // Narrows the type for `createNonFileEntry`, which only takes a string.
-    #sanitizeStoredMetadata(metadata: string | null): string | null {
-        return this.#sanitizeClientMetadata(metadata) as string | null;
+    /** An entry's metadata for its copy: sanitized, or null when too large. */
+    #copiedMetadata(metadata: string | null): string | null {
+        const sanitized = this.#sanitizeClientMetadata(metadata) as
+            | string
+            | null;
+        return metadataBytes(sanitized) > MAX_ENTRY_METADATA_BYTES
+            ? null
+            : sanitized;
     }
 
     // Nothing legitimate sets trash keys through a write — the GUI only ever
@@ -3910,17 +3944,22 @@ export class FSService extends PuterService {
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
         );
-        // Every part list is checked before any completion, for the same reason.
-        const partLists = await Promise.allSettled(
-            multipartItems.map(async (item) =>
-                this.#requireEveryPart(item.session, item.request.parts),
-            ),
+        // Part lists, and the types an overwrite stores, are checked before any
+        // completion for the same reason.
+        const checks = await Promise.allSettled(
+            completionItems.map(async ({ session, request }) => {
+                if (session.uploadMode === 'multipart') {
+                    this.#requireEveryPart(session, request.parts);
+                }
+                if (session.overwriteTargetUid) {
+                    assertStorableContentType(session.contentType);
+                }
+            }),
         );
-        const multipartCompletions = partLists.some(
-            (list) => list.status === 'rejected',
-        )
-            ? partLists
-            : await runWithConcurrencyLimitSettled(
+        const allValid = checks.every((check) => check.status === 'fulfilled');
+        const attempted = allValid ? multipartItems : completionItems;
+        const outcomes = allValid
+            ? await runWithConcurrencyLimitSettled(
                   multipartItems,
                   BATCH_OBJECT_REQUEST_CONCURRENCY,
                   (item) =>
@@ -3929,29 +3968,20 @@ export class FSService extends PuterService {
                           item.finalData,
                           item.request.parts,
                       ),
-              );
+              )
+            : checks;
 
-        const failedMultipartItems: Array<{
-            sessionId: string;
-            session: PendingUploadSession;
-            reason: unknown;
-        }> = [];
-        for (let index = 0; index < multipartCompletions.length; index++) {
-            const completion = multipartCompletions[index];
-            const multipartItem = multipartItems[index];
-            if (completion?.status === 'rejected' && multipartItem) {
-                failedMultipartItems.push({
-                    sessionId: multipartItem.session.sessionId,
-                    session: multipartItem.session,
-                    reason: completion.reason,
-                });
-            }
-        }
+        const failedItems = attempted.flatMap(({ session }, index) => {
+            const outcome = outcomes[index];
+            return outcome?.status === 'rejected'
+                ? [{ session, reason: outcome.reason as unknown }]
+                : [];
+        });
 
-        if (failedMultipartItems.length > 0) {
+        if (failedItems.length > 0) {
             try {
                 await Promise.all(
-                    failedMultipartItems.map((item) =>
+                    failedItems.map((item) =>
                         this.#failSessions(
                             [item.session],
                             this.#toErrorMessage(item.reason),
@@ -3960,18 +3990,14 @@ export class FSService extends PuterService {
                 );
             } finally {
                 await this.#releaseSessionUploadReservations(
-                    failedMultipartItems.map((item) => item.session),
+                    failedItems.map((item) => item.session),
                 );
             }
 
-            const firstReason = failedMultipartItems[0]?.reason;
-            if (firstReason instanceof HttpError) {
-                throw firstReason;
-            }
-            if (firstReason instanceof Error) {
-                throw firstReason;
-            }
-            throw new Error('Failed to complete multipart upload');
+            throw this.#toError(
+                failedItems[0]!.reason,
+                'Failed to complete multipart upload',
+            );
         }
 
         // Also records the multipart sizes.
@@ -4444,17 +4470,18 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map((update): PromiseSettledResult<FSEntry> =>
-            isValid(update)
-                ? stored[next++]
-                : {
-                      status: 'rejected',
-                      reason: new HttpError(
-                          400,
-                          'Invalid file entry identifier for thumbnail update',
-                          { legacyCode: 'bad_request' },
-                      ),
-                  },
+        return updates.map(
+            (update): PromiseSettledResult<FSEntry> =>
+                isValid(update)
+                    ? stored[next++]
+                    : {
+                          status: 'rejected',
+                          reason: new HttpError(
+                              400,
+                              'Invalid file entry identifier for thumbnail update',
+                              { legacyCode: 'bad_request' },
+                          ),
+                      },
         );
     }
 
@@ -4570,8 +4597,7 @@ export class FSService extends PuterService {
         );
         if (closed.size === 0) return entries;
         return entries.filter(
-            (entry) =>
-                !closed.has(appDataOwnerOf(entry.path)?.toLowerCase() ?? ''),
+            (entry) => !closed.has(appDataOwnerOf(entry.path) ?? ''),
         );
     }
 
@@ -6659,6 +6685,20 @@ export class FSService extends PuterService {
             !replacesSource &&
             !holdsFoldedName(collision, targetPath);
 
+        const sourceTotals = source.isDir
+            ? await this.stores.fsEntry.getSubtreeTotals(
+                  source.userId,
+                  source.path,
+              )
+            : { size: source.size ?? 0, entries: 1 };
+        if (sourceTotals.entries > MAX_COPY_ENTRIES) {
+            throw new HttpError(
+                400,
+                `A folder with more than ${MAX_COPY_ENTRIES} items can't be copied at once`,
+                { legacyCode: 'bad_request' },
+            );
+        }
+
         // A copy duplicates the bytes for real, so it costs the same against
         // the allowance as writing them. Check before the overwrite below
         // removes anything, and credit what that removal frees.
@@ -6672,7 +6712,7 @@ export class FSService extends PuterService {
         };
         await this.#assertStorageAllowance(
             allowance.ownerId,
-            await this.#entryStorageSize(source),
+            sourceTotals.size,
             collision && replacesCollision
                 ? await this.#entryStorageSize(collision)
                 : 0,
@@ -6883,7 +6923,7 @@ export class FSService extends PuterService {
                         path: childPath(parent.path, name),
                         size: copiedSizes.get(key) ?? source.size ?? 0,
                         contentType: undefined,
-                        metadata: this.#sanitizeClientMetadata(source.metadata),
+                        metadata: this.#copiedMetadata(source.metadata),
                         thumbnail: source.thumbnail,
                         associatedAppId: source.associatedAppId,
                         immutable: source.immutable,
@@ -6990,7 +7030,7 @@ export class FSService extends PuterService {
         parent,
         name,
     }: CopyItem): Parameters<FSEntryStore['createNonFileEntry']>[0] | null {
-        const metadata = this.#sanitizeStoredMetadata(source.metadata);
+        const metadata = this.#copiedMetadata(source.metadata);
         const associatedAppId = source.associatedAppId;
         if (source.isDir) {
             return {

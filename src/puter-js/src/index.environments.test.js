@@ -582,10 +582,44 @@ describe('a tab the desktop opened for an app', () => {
         await flush();
         expect(location.search).toBe('');
 
-        const reloaded = await bootWeb();
+        const { getEntriesByType } = performance;
+        performance.getEntriesByType = () => [{ type: 'reload' }];
+        const reloaded = await bootWeb().finally(() => {
+            performance.getEntriesByType = getEntriesByType;
+        });
         expect(reloaded.authToken).toBe(godmodeToken);
         expect(reloaded.appID).toBe('app-1');
         expect(reloaded.appDataPath).toBe('~/AppData/app-1');
+    });
+
+    it('takes only the default API on the hosts Puter serves its own apps from', async () => {
+        const home = location.href;
+        const launchedAt = async (params) => {
+            const { APIOrigin, authToken } = await bootApp(
+                `${LAUNCH}&puter.auth.token=${APP_TOKEN}&${new URLSearchParams(params)}`,
+            );
+            return { APIOrigin, authToken };
+        };
+        globalThis.jsdom.reconfigure({ url: 'https://console.puter.com/' });
+        try {
+            for (const params of [
+                { 'puter.api_origin': 'https://api.other.test' },
+                { 'puter.api_origin': `${API_ORIGIN}@other.test` },
+                { 'puter.domain': 'other.test' },
+            ]) {
+                expect(await launchedAt(params)).toEqual({ APIOrigin: API_ORIGIN, authToken: null });
+            }
+            for (const params of [
+                {},
+                { 'puter.api_origin': API_ORIGIN },
+                { 'puter.api_origin': `${API_ORIGIN}/some/file#` },
+                { 'puter.domain': 'puter.com' },
+            ]) {
+                expect(await launchedAt(params)).toEqual({ APIOrigin: API_ORIGIN, authToken: APP_TOKEN });
+            }
+        } finally {
+            globalThis.jsdom.reconfigure({ url: home });
+        }
     });
 
     it('hands the opened item to the next page of the launch when one keeps it', async () => {

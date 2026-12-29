@@ -216,7 +216,7 @@ $('.jip-submit-btn').on('click', async function (e) {
         },
         error: function (err) {
             $('#jip-error').show();
-            $('#jip-error').html(err.message);
+            $('#jip-error').text(err.message ?? '');
             // scroll to top so that user sees error message
             document.body.scrollTop = document.documentElement.scrollTop = 0;
             // enable submit button
