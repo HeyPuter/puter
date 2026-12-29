@@ -30,11 +30,8 @@ import type {
     MetadataValue,
     MetadataWrite,
 } from '../../stores/fileMetadata/types.js';
-import type { puterStores } from '../../stores/index.js';
-import type { LayerInstances } from '../../types.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor } from '../../util/fileLibrary.js';
-import type { puterServices } from '../index.js';
 import { PuterService } from '../types.js';
 import { effectiveMetadata } from './effectiveMetadata.js';
 import {
@@ -111,9 +108,6 @@ const bareETag = (etag: string): string =>
  * folder's is its own, and says nothing about what is inside it.
  */
 export class FileMetadataService extends PuterService {
-    declare protected stores: LayerInstances<typeof puterStores>;
-    declare protected services: LayerInstances<typeof puterServices>;
-
     override onServerStart(): void {
         this.services.events.limitHolders(
             'fs.metadata.updated',

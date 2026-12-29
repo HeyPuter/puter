@@ -31,15 +31,11 @@ import {
     type SearchScope,
 } from '../../stores/fileSearch/FileSearchQueryStore.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
-import type { puterStores } from '../../stores/index.js';
-import type { IExtensionStoreInstances } from '../../stores/types.js';
-import type { LayerInstances } from '../../types.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor } from '../../util/fileLibrary.js';
 import { isTrashedPath } from '../../util/hostedAppBacking.js';
 import { openCursor, sealCursor } from '../../util/pagination.js';
 import { learnShareRoots } from '../fs/sharePathMask.js';
-import type { puterServices } from '../index.js';
 import { PuterService } from '../types.js';
 import { matchesInside } from './normalise.js';
 import {
@@ -139,10 +135,6 @@ const outside = (entries: FSEntry[], roots: FSEntry[]): FSEntry[] => {
  * permissions first, and items, totals and other counts all come from that.
  */
 export class FileSearchQueryService extends PuterService {
-    declare protected stores: LayerInstances<typeof puterStores> &
-        IExtensionStoreInstances;
-    declare protected services: LayerInstances<typeof puterServices>;
-
     /**
      * Search below `folder`, which the caller has checked the actor can read;
      * or without one, everything of the account's own and shared with it. An
