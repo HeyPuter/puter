@@ -20,7 +20,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAuthGlobals, tick } from './authTestSetup.js';
 
-const { default: openAuthFlow, activeAuthFlow, authFlowOptions, authHeadHtml, joinAuthFlow, navigateAfterSignIn } = await import('./authFlow.js');
+const { default: openAuthFlow, activeAuthFlow, authFlowOptions, authHeadHtml, authRefusalText, joinAuthFlow, navigateAfterSignIn } = await import('./authFlow.js');
 
 const key = (target, k) => target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
 const backdropClick = () => {
@@ -309,6 +309,14 @@ describe('authHeadHtml', () => {
         expect($notice).toHaveLength(1);
         expect($notice.text()).toContain('builder.puter.com');
         expect($(authHeadHtml(flow, 'Log in', { openerNotice: false })).find('.auth-opener-notice')).toHaveLength(0);
+    });
+});
+
+describe('authRefusalText', () => {
+    it('words the refusals it knows and leaves the rest to the server', () => {
+        expect(authRefusalText({ code: 'password_mismatch', message: 'Incorrect password.' })).toBe('incorrect_password');
+        expect(authRefusalText({ code: 'account_suspended' })).toBe('account_suspended_message');
+        expect(authRefusalText({ code: 'something_else', message: 'No.' })).toBeNull();
     });
 });
 
