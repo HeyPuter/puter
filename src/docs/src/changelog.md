@@ -2,10 +2,13 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 29, 2026
+
+- Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/), [`puter.ai.txt2img()`](/AI/txt2img/) and [`puter.ai.txt2vid()`](/AI/txt2vid/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
+
 ## December 28, 2026
 
 - Changed [`puter.hosting.create()`](/Hosting/create/) so the directory is optional. Without one it reserves the subdomain, and the [`Subdomain`](/Objects/subdomain/) it resolves to has a `root_dir` of `null` until you connect a directory with [`puter.hosting.update()`](/Hosting/update/).
-- Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/), [`puter.ai.txt2img()`](/AI/txt2img/) and [`puter.ai.txt2vid()`](/AI/txt2vid/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
 - Changed invites an app sends with [`puter.fs.share()`](/FS/share/) so one to a home or AppData folder is dropped, instead of claimed, when another app that sets `share_app_data` to `false` has data there by then.
 - Changed shares an app makes of a home or AppData folder with [`puter.fs.share()`](/FS/share/) so they are withdrawn when another app that sets `share_app_data` to `false` is first set up there. Shares the user makes are kept.
 

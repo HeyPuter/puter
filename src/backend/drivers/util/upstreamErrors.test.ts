@@ -697,6 +697,13 @@ describe('inputFetchError', () => {
         expect(inputFetchError(unavailable, 'URL', 50)).toBe(unavailable);
     });
 
+    it('passes on a fault of this machine', () => {
+        const exhausted = new TypeError('fetch failed', {
+            cause: Object.assign(new Error(), { code: 'EMFILE' }),
+        });
+        expect(inputFetchError(exhausted, 'URL', 50)).toBe(exhausted);
+    });
+
     it("keeps the caller's own reason for giving up", () => {
         const reason = new HttpError(499, 'Request aborted');
         const signal = AbortSignal.abort(reason);

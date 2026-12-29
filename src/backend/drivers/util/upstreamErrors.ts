@@ -54,6 +54,8 @@ const CONNECTION_ERROR_CODES = new Set([
     'EAI_AGAIN',
     'UND_ERR_SOCKET',
 ]);
+// This machine is out of file handles or memory, whatever the URL was.
+const LOCAL_FAULT_CODES = new Set(['EMFILE', 'ENFILE', 'ENOBUFS', 'ENOMEM']);
 const TRANSIENT_STATUSES = new Set([408, 429]);
 
 interface ErrorShape {
@@ -78,6 +80,11 @@ const matches = (
     names.has(e.constructor?.name ?? '') ||
     (typeof e.code === 'string' && codes.has(e.code));
 
+const isLocalFault = (err: unknown): boolean => {
+    const code = asShape(asShape(err)?.cause)?.code ?? asShape(err)?.code;
+    return typeof code === 'string' && LOCAL_FAULT_CODES.has(code);
+};
+
 const upstreamStatus = (e: ErrorShape): number | undefined => {
     const s = e.status ?? e.statusCode ?? e.response?.status;
     return typeof s === 'number' ? s : undefined;
@@ -86,7 +93,8 @@ const upstreamStatus = (e: ErrorShape): number | undefined => {
 /**
  * What fetching a URL the caller sent throws, as the caller's to fix: a host
  * that can't be resolved or reached is a bad input, not a fault of ours. A
- * request the caller gave up on keeps its own reason.
+ * request the caller gave up on keeps its own reason, and a fault of this
+ * machine is passed on as it is.
  */
 export const inputFetchError = (
     err: unknown,
@@ -95,7 +103,7 @@ export const inputFetchError = (
     callerSignal?: AbortSignal,
 ): unknown => {
     if (callerSignal?.aborted) return callerSignal.reason;
-    if (err instanceof HttpError) return err;
+    if (err instanceof HttpError || isLocalFault(err)) return err;
     return new HttpError(
         400,
         isUpstreamTimeoutError(err)
