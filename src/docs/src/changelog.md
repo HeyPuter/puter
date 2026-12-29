@@ -8,6 +8,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 - Fixed [`puter.ai.chat()`](/AI/chat/) failing or ignoring `toolChoice` when it names a tool on Kimi K3.1 Pro.
 - Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/), [`puter.ai.txt2img()`](/AI/txt2img/) and [`puter.ai.txt2vid()`](/AI/txt2vid/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
 - Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with `internal_error` when an AI provider answers with a reply that can't be read. It rejects with `upstream_provider_unavailable`.
+- Fixed [`puter.ai.txt2vid()`](/AI/txt2vid/) rejecting with `internal_error` when the connection to the provider drops while the job is being created. It rejects with `upstream_failed`.
 
 ## December 28, 2026
 

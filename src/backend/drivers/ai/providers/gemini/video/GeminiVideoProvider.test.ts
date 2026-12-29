@@ -1486,6 +1486,39 @@ describe('GeminiVideoProvider response', () => {
         expect(batchSpy).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['token count', 0],
+        ['generation', 1],
+    ])(
+        'answers 502 uncharged when the %s connection drops',
+        async (_label, answered) => {
+            const { actor } = await makeUser();
+            const { held, released } = trackHolds();
+            for (const [message, code] of [
+                ['fetch failed', 'ECONNREFUSED'],
+                ['terminated', 'UND_ERR_SOCKET'],
+            ]) {
+                fetchSpy.mockClear();
+                if (answered) {
+                    fetchSpy.mockResolvedValueOnce(
+                        Response.json({ totalTokens: 18 }),
+                    );
+                }
+                fetchSpy.mockRejectedValueOnce(
+                    new TypeError(message, {
+                        cause: Object.assign(new Error('socket'), { code }),
+                    }),
+                );
+                expect(await callerError(() => generate(), actor)).toMatchObject(
+                    { statusCode: 502, legacyCode: 'upstream_failed' },
+                );
+                expect(fetchSpy).toHaveBeenCalledTimes(answered + 1);
+            }
+            expect(released).toHaveBeenCalledTimes(held.length);
+            expect(batchSpy).not.toHaveBeenCalled();
+        },
+    );
+
     it('aborts the generation when the caller disconnects, and releases the hold', async () => {
         const { actor } = await makeUser();
         const { released } = trackHolds();

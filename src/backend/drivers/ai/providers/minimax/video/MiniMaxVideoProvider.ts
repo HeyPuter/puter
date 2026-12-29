@@ -29,6 +29,7 @@ import {
     isTransientUpstreamError,
     malformedUpstreamResponse,
     sanitizeUpstreamMessage,
+    withUpstreamConnection,
 } from '../../../../util/upstreamErrors.js';
 import { capSecondsToRemainingCredits } from '../../../interfaces/video/creditCap.js';
 import { snapAspectRatio } from '../../../interfaces/video/videoParams.js';
@@ -376,14 +377,7 @@ export class MiniMaxVideoProvider extends VideoProvider {
                 body.ratio = input.aspectRatio ?? DEFAULT_ASPECT_RATIO;
             }
 
-            const created = await this.#request<{ task_id?: string }>(
-                'POST',
-                '/v2/video_generation',
-                body,
-            );
-            if (typeof created.task_id !== 'string' || !created.task_id) {
-                throw malformedUpstreamResponse(PROVIDER, 'MiniMax');
-            }
+            const taskId = await this.#createTask('/v2/video_generation', body);
             const task = await pollUntilSettled<H3Task>({
                 provider: PROVIDER,
                 providerLabel: 'MiniMax',
@@ -391,7 +385,7 @@ export class MiniMaxVideoProvider extends VideoProvider {
                 fetch: async () => {
                     const { task } = await this.#request<{ task?: H3Task }>(
                         'GET',
-                        `/v2/query/video_generation/${encodeURIComponent(created.task_id!)}`,
+                        `/v2/query/video_generation/${encodeURIComponent(taskId)}`,
                     );
                     // Read as a missed poll, like any other 5xx.
                     if (!task || typeof task !== 'object') {
@@ -492,14 +486,7 @@ export class MiniMaxVideoProvider extends VideoProvider {
             if (input.firstFrame) body.first_frame_image = input.firstFrame;
             if (input.endFrame) body.last_frame_image = input.endFrame;
 
-            const created = await this.#request<{ task_id?: string }>(
-                'POST',
-                '/v1/video_generation',
-                body,
-            );
-            if (typeof created.task_id !== 'string' || !created.task_id) {
-                throw malformedUpstreamResponse(PROVIDER, 'MiniMax');
-            }
+            const taskId = await this.#createTask('/v1/video_generation', body);
             const task = await pollUntilSettled<HailuoTask>({
                 provider: PROVIDER,
                 providerLabel: 'MiniMax',
@@ -507,7 +494,7 @@ export class MiniMaxVideoProvider extends VideoProvider {
                 fetch: () =>
                     this.#request<HailuoTask>(
                         'GET',
-                        `/v1/query/video_generation?task_id=${encodeURIComponent(created.task_id!)}`,
+                        `/v1/query/video_generation?task_id=${encodeURIComponent(taskId)}`,
                     ),
                 isPending: (task) =>
                     task.status === 'Preparing' ||
@@ -534,7 +521,12 @@ export class MiniMaxVideoProvider extends VideoProvider {
             // The clip is a file in MiniMax's store; its download link is
             // minted on request and works for an hour. The clip is already
             // billed, so a blip here is retried rather than failing it.
-            const { file } = await this.#retrieveFile(task.file_id);
+            const fileId = task.file_id;
+            const { file } = await withUpstreamConnection(
+                PROVIDER,
+                'MiniMax',
+                () => this.#retrieveFile(fileId),
+            );
             const url = file?.download_url;
             if (typeof url !== 'string' || !url.trim()) {
                 throw malformedUpstreamResponse(PROVIDER, 'MiniMax');
@@ -597,6 +589,22 @@ export class MiniMaxVideoProvider extends VideoProvider {
                 `${model.id} renders ${resolutionKey} only from an input_reference image without last_frame`,
             );
         }
+    }
+
+    /** Starts a job and returns its task id. */
+    async #createTask(
+        path: string,
+        body: Record<string, unknown>,
+    ): Promise<string> {
+        const { task_id: taskId } = await withUpstreamConnection(
+            PROVIDER,
+            'MiniMax',
+            () => this.#request<{ task_id?: string }>('POST', path, body),
+        );
+        if (typeof taskId !== 'string' || !taskId) {
+            throw malformedUpstreamResponse(PROVIDER, 'MiniMax');
+        }
+        return taskId;
     }
 
     async #retrieveFile(

@@ -21,7 +21,10 @@ import type { Actor } from '../../../../../core/actor.js';
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
 import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
-import { malformedUpstreamResponse } from '../../../../util/upstreamErrors.js';
+import {
+    malformedUpstreamResponse,
+    withUpstreamConnection,
+} from '../../../../util/upstreamErrors.js';
 import { isHttpUrl } from '../../../shared/imageInput.js';
 import { klingImageInput, klingRequest } from '../kling.js';
 import {
@@ -265,11 +268,11 @@ export class KlingVideoProvider extends VideoProvider {
                 sourceVideo,
             });
 
-            const created = await klingRequest<KlingTask>(
-                this.#apiKey,
-                'POST',
-                path,
-                { body, baseUrl: this.#baseUrl },
+            const created = await withUpstreamConnection('kling', 'Kling', () =>
+                klingRequest<KlingTask>(this.#apiKey, 'POST', path, {
+                    body,
+                    baseUrl: this.#baseUrl,
+                }),
             );
             // Kling bills whole seconds of the clip it returns: an edit's
             // length comes from its source, everything else from the

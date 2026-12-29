@@ -892,6 +892,31 @@ describe('MiniMaxVideoProvider failures', () => {
         );
         expect(incrementUsageSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('answers 502, still metered, when every Hailuo file lookup drops', async () => {
+        fetchSpy.mockResolvedValueOnce(
+            jsonResponse({ task_id: 'task-1', base_resp: ok }),
+        );
+        fetchSpy.mockResolvedValueOnce(jsonResponse(hailuoTask('Success')));
+        fetchSpy.mockRejectedValue(
+            new TypeError('terminated', {
+                cause: Object.assign(new Error('other side closed'), {
+                    name: 'SocketError',
+                    code: 'UND_ERR_SOCKET',
+                }),
+            }),
+        );
+        await expect(
+            generate({ model: 'minimax-hailuo-2.3' }),
+        ).rejects.toMatchObject({
+            statusCode: 502,
+            legacyCode: 'upstream_failed',
+        });
+        // The create, one poll, and three tries at the file.
+        expect(fetchSpy).toHaveBeenCalledTimes(5);
+        expect(incrementUsageSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('retries a Hailuo file lookup that hits a transient error', async () => {
         fetchSpy.mockResolvedValueOnce(
             jsonResponse({ task_id: 'task-1', base_resp: ok }),

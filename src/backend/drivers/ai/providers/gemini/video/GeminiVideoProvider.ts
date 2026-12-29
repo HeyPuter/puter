@@ -33,6 +33,7 @@ import {
     withAiCreditHold,
 } from '../../../../../util/aiCostFactor.js';
 import { loadFileInput } from '../../../../util/fileInput.js';
+import { withUpstreamConnection } from '../../../../util/upstreamErrors.js';
 import {
     countGeminiTokens,
     geminiUpstreamFailure,
@@ -196,8 +197,7 @@ interface Interaction {
 }
 
 type CountTokensPart =
-    | { text: string }
-    | { inlineData: { mimeType: string; data: string } };
+    { text: string } | { inlineData: { mimeType: string; data: string } };
 
 interface CountTokensRequest {
     contents: { parts: CountTokensPart[] }[];
@@ -617,13 +617,20 @@ export class GeminiVideoProvider extends VideoProvider {
         signal: AbortSignal | undefined,
     ): Promise<Interaction> {
         const post = (media?: StreamedBase64) =>
-            postGeminiJson<Interaction>(this.#apiKey, 'interactions', body, {
-                label: 'Gemini video generation',
-                maxBytes: GEMINI_OMNI_MAX_RESPONSE_BYTES,
-                timeoutMs: GEMINI_OMNI_TIMEOUT_MS,
-                signal,
-                media,
-            });
+            withUpstreamConnection('gemini', 'Gemini', () =>
+                postGeminiJson<Interaction>(
+                    this.#apiKey,
+                    'interactions',
+                    body,
+                    {
+                        label: 'Gemini video generation',
+                        maxBytes: GEMINI_OMNI_MAX_RESPONSE_BYTES,
+                        timeoutMs: GEMINI_OMNI_TIMEOUT_MS,
+                        signal,
+                        media,
+                    },
+                ),
+            );
         if (!video) return post();
 
         let sourceFailed = false;
@@ -658,7 +665,9 @@ export class GeminiVideoProvider extends VideoProvider {
             ? [{ inlineData: image }, { text: prompt }]
             : [{ text: prompt }];
         const request: CountTokensRequest = { contents: [{ parts }] };
-        return countGeminiTokens(this.#apiKey, model, request, signal);
+        return withUpstreamConnection('gemini', 'Gemini', () =>
+            countGeminiTokens(this.#apiKey, model, request, signal),
+        );
     }
 
     #interactionRequest(

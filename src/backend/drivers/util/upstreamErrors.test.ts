@@ -374,6 +374,11 @@ describe('upstreamFetch', () => {
     beforeAll(async () => {
         server = createServer((req, res) => {
             if (req.url === '/hang') return;
+            if (req.url === '/cut') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.write('{"id":', () => res.destroy());
+                return;
+            }
             if (req.url === '/trickle') {
                 res.writeHead(200, { 'content-type': 'audio/mpeg' });
                 let sent = 0;
@@ -581,6 +586,14 @@ describe('upstreamFetch', () => {
 
     describe('fetchBoundedJson', () => {
         const tooLarge = (max: number) => new Error(`over ${max}`);
+        /** A port nothing listens on any more. */
+        let closedBase: string;
+        beforeAll(async () => {
+            const closed = createServer();
+            await new Promise<void>((resolve) => closed.listen(0, resolve));
+            closedBase = `http://127.0.0.1:${(closed.address() as AddressInfo).port}`;
+            await new Promise((resolve) => closed.close(resolve));
+        });
         const post = (status: number, body: string, maxBytes = 1024) =>
             fetchBoundedJson<{ error?: { message?: string } }>(
                 `${base}/status/${status}`,
@@ -608,6 +621,24 @@ describe('upstreamFetch', () => {
             await expect(post(200, 'x'.repeat(64), 16)).rejects.toThrow(
                 'over 16',
             );
+        });
+
+        it.each([
+            ['drops mid-body', () => `${base}/cut`],
+            ['never opens', () => closedBase],
+        ])('gives a 502 when the connection %s', async (_label, url) => {
+            await expect(
+                withUpstreamConnection('vendor', 'Vendor', () =>
+                    fetchBoundedJson(url(), {}, {
+                        timeoutMs: 5000,
+                        maxBytes: 1024,
+                        tooLarge,
+                    }),
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 502,
+                legacyCode: 'upstream_failed',
+            });
         });
 
         it('rejects with a TimeoutError when the provider never answers', async () => {

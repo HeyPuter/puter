@@ -23,6 +23,7 @@ import type { AiMeteringService } from '../../../../../util/aiCostFactor.js';
 import {
     fetchBoundedJson,
     malformedUpstreamResponse,
+    withUpstreamConnection,
 } from '../../../../util/upstreamErrors.js';
 import type {
     IGenerateVideoParams,
@@ -376,9 +377,9 @@ export class BytePlusVideoProvider extends VideoProvider {
     }
 
     async #createTask(body: Record<string, unknown>): Promise<ArkVideoTask> {
-        return (await this.#request('POST', '/contents/generations/tasks', {
-            body,
-        })) as ArkVideoTask;
+        return (await withUpstreamConnection('byteplus', 'BytePlus', () =>
+            this.#request('POST', '/contents/generations/tasks', { body }),
+        )) as ArkVideoTask;
     }
 
     async #pollUntilComplete(
