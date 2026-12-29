@@ -202,6 +202,20 @@ const storageLimitError = () =>
         legacyCode: 'storage_limit_reached',
     });
 
+/** The store sends the type as a header; one that can't be sent is refused. */
+const assertStorableContentType = (contentType: unknown): void => {
+    if (contentType === undefined || contentType === null) return;
+    if (
+        typeof contentType === 'string' &&
+        /^[\t\x20-\x7e\x80-\xff]*$/.test(contentType)
+    ) {
+        return;
+    }
+    throw new HttpError(400, 'Invalid `contentType`', {
+        legacyCode: 'bad_request',
+    });
+};
+
 /**
  * What a streamed body may take: its declared size when it has one, else the
  * owner's free storage. A size of 0 is how streamed writes say "unknown".
@@ -1609,6 +1623,36 @@ export class FSService extends PuterService {
         });
     }
 
+    /** The part list a completion was given, which must hold every part. */
+    #requireEveryPart(
+        session: PendingUploadSession,
+        parts: unknown,
+    ): MultipartCompletePart[] {
+        const completeParts = this.#toMultipartParts(
+            parts,
+            session.multipartPartCount,
+        );
+        if (completeParts.length === 0) {
+            throw new HttpError(
+                400,
+                'Multipart upload completion requires parts',
+                { legacyCode: 'bad_request' },
+            );
+        }
+        // The store would join whichever parts it is given.
+        if (
+            session.multipartPartCount !== null &&
+            completeParts.length !== session.multipartPartCount
+        ) {
+            throw new HttpError(
+                400,
+                'Multipart upload completion requires every part',
+                { legacyCode: 'bad_request' },
+            );
+        }
+        return completeParts;
+    }
+
     async #completeMultipartObject(
         session: PendingUploadSession,
         createInput: FSEntryCreateInput,
@@ -1622,17 +1666,7 @@ export class FSService extends PuterService {
             );
         }
 
-        const completeParts = this.#toMultipartParts(
-            parts,
-            session.multipartPartCount,
-        );
-        if (completeParts.length === 0) {
-            throw new HttpError(
-                400,
-                'Multipart upload completion requires parts',
-                { legacyCode: 'bad_request' },
-            );
-        }
+        const completeParts = this.#requireEveryPart(session, parts);
 
         try {
             await this.stores.s3Object.completeMultipartUpload(
@@ -1854,6 +1888,15 @@ export class FSService extends PuterService {
                     contentHashSha256: hash.digest('hex'),
                 };
             }
+            if (
+                typeof encoding === 'string' &&
+                encoding &&
+                !Buffer.isEncoding(encoding)
+            ) {
+                throw new HttpError(400, 'Unknown `encoding`', {
+                    legacyCode: 'bad_request',
+                });
+            }
             const buffer = Buffer.from(content, encoding ?? 'utf8');
             const hash = createHash('sha256');
             hash.update(buffer);
@@ -1982,7 +2025,10 @@ export class FSService extends PuterService {
         uploadBody: UploadPayload,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.uploadFromServer(input, region);
+            await this.stores.s3Object.uploadFromServer(
+                { ...input, streamedSize: uploadBody.uploadedSize },
+                region,
+            );
         } catch (error) {
             // Nothing reads the body any more, and a source left piped into it
             // would never finish its request.
@@ -2245,6 +2291,7 @@ export class FSService extends PuterService {
                 userId,
                 writeRequest.fileMetadata,
             );
+            assertStorableContentType(normalizedInput.contentType);
             const requestedThumbnail =
                 writeRequest.thumbnailData ?? normalizedInput.thumbnail ?? null;
             normalizedInput.thumbnail = null;
@@ -2633,6 +2680,10 @@ export class FSService extends PuterService {
                 signedWriteRequest.uploadMode,
                 normalizedInput.size,
             );
+            // On a single upload the client sends its own type.
+            if (uploadMode === 'multipart') {
+                assertStorableContentType(normalizedInput.contentType);
+            }
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
 
             const signedUploadResult =
@@ -2905,10 +2956,16 @@ export class FSService extends PuterService {
                 // Staged, as the single path.
                 const objectKeys = resolvedFileItems.map(() => uuidv4());
                 const uploadModes = resolvedFileItems.map((item) => {
-                    return this.#determineUploadMode(
+                    const uploadMode = this.#determineUploadMode(
                         item.request.uploadMode,
                         item.normalizedInput.size,
                     );
+                    if (uploadMode === 'multipart') {
+                        assertStorableContentType(
+                            item.normalizedInput.contentType,
+                        );
+                    }
+                    return uploadMode;
                 });
 
                 const signedResultsByIndex = new Map<
@@ -3444,6 +3501,7 @@ export class FSService extends PuterService {
         at: { bucket: string; region: string; size: number },
         contentType?: string | null,
     ): Promise<void> {
+        if (contentType) assertStorableContentType(contentType);
         await this.stores.s3Object.copyObjectOfAnySize(
             {
                 sourceBucket: at.bucket,
@@ -3886,38 +3944,44 @@ export class FSService extends PuterService {
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
         );
-        const multipartCompletions = await runWithConcurrencyLimitSettled(
-            multipartItems,
-            BATCH_OBJECT_REQUEST_CONCURRENCY,
-            (item) =>
-                this.#completeMultipartObject(
-                    item.session,
-                    item.finalData,
-                    item.request.parts,
-                ),
+        // Part lists, and the types an overwrite stores, are checked before any
+        // completion for the same reason.
+        const checks = await Promise.allSettled(
+            completionItems.map(async ({ session, request }) => {
+                if (session.uploadMode === 'multipart') {
+                    this.#requireEveryPart(session, request.parts);
+                }
+                if (session.overwriteTargetUid) {
+                    assertStorableContentType(session.contentType);
+                }
+            }),
         );
+        const allValid = checks.every((check) => check.status === 'fulfilled');
+        const attempted = allValid ? multipartItems : completionItems;
+        const outcomes = allValid
+            ? await runWithConcurrencyLimitSettled(
+                  multipartItems,
+                  BATCH_OBJECT_REQUEST_CONCURRENCY,
+                  (item) =>
+                      this.#completeMultipartObject(
+                          item.session,
+                          item.finalData,
+                          item.request.parts,
+                      ),
+              )
+            : checks;
 
-        const failedMultipartItems: Array<{
-            sessionId: string;
-            session: PendingUploadSession;
-            reason: unknown;
-        }> = [];
-        for (let index = 0; index < multipartCompletions.length; index++) {
-            const completion = multipartCompletions[index];
-            const multipartItem = multipartItems[index];
-            if (completion?.status === 'rejected' && multipartItem) {
-                failedMultipartItems.push({
-                    sessionId: multipartItem.session.sessionId,
-                    session: multipartItem.session,
-                    reason: completion.reason,
-                });
-            }
-        }
+        const failedItems = attempted.flatMap(({ session }, index) => {
+            const outcome = outcomes[index];
+            return outcome?.status === 'rejected'
+                ? [{ session, reason: outcome.reason as unknown }]
+                : [];
+        });
 
-        if (failedMultipartItems.length > 0) {
+        if (failedItems.length > 0) {
             try {
                 await Promise.all(
-                    failedMultipartItems.map((item) =>
+                    failedItems.map((item) =>
                         this.#failSessions(
                             [item.session],
                             this.#toErrorMessage(item.reason),
@@ -3926,18 +3990,14 @@ export class FSService extends PuterService {
                 );
             } finally {
                 await this.#releaseSessionUploadReservations(
-                    failedMultipartItems.map((item) => item.session),
+                    failedItems.map((item) => item.session),
                 );
             }
 
-            const firstReason = failedMultipartItems[0]?.reason;
-            if (firstReason instanceof HttpError) {
-                throw firstReason;
-            }
-            if (firstReason instanceof Error) {
-                throw firstReason;
-            }
-            throw new Error('Failed to complete multipart upload');
+            throw this.#toError(
+                failedItems[0]!.reason,
+                'Failed to complete multipart upload',
+            );
         }
 
         // Also records the multipart sizes.
@@ -4192,6 +4252,7 @@ export class FSService extends PuterService {
             writeRequest.fileMetadata,
             homeRegion,
         );
+        assertStorableContentType(normalizedInput.contentType);
         // The owner is read off the home segment, which deduping never changes.
         const [[resolvedTarget], storageOwner] = await Promise.all([
             this.#resolveWriteTargets(userId, [
@@ -5231,7 +5292,11 @@ export class FSService extends PuterService {
     async #assertCreatesNoForeignAppData(...paths: string[]): Promise<void> {
         const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
         if (!app) return this.#assertAppDataRootsStay(...paths);
-        const closed = await closedAppDataOwners(this.stores.app, paths, app.uid);
+        const closed = await closedAppDataOwners(
+            this.stores.app,
+            paths,
+            app.uid,
+        );
         if (closed.size === 0) return;
         throw new HttpError(
             403,

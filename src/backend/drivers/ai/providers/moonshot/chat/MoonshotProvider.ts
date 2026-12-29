@@ -26,6 +26,7 @@ import type {
     PuterMessage,
 } from '../../../interfaces/chat/types.js';
 import { openAICompatParams } from '../../../protocols/openaiCompatible/openaiParams.js';
+import { normalizeModelKey } from '../../../interfaces/chat/utils/modelRouting.js';
 import { sdkClientOptions } from '../../../interfaces/chat/utils/sdkClient.js';
 import { estimateTextTokens } from '../../../interfaces/chat/utils/usageEstimate.js';
 import {
@@ -51,6 +52,22 @@ const replayedReasoning = (message: PuterMessage): string | undefined => {
     return typeof reasoning === 'string' ? reasoning : undefined;
 };
 
+/**
+ * Moonshot refuses a `tool_choice` that names a tool while a model thinks, but
+ * takes `required`, so a named tool is sent as the only one.
+ */
+const forceByRequired = (params: Record<string, unknown>) => {
+    type Named = { function?: { name?: string } };
+    const name = (params.tool_choice as Named | undefined)?.function?.name;
+    if (name === undefined) return params;
+    const tools = (params.tools as Named[]).filter(
+        (tool) => tool.function?.name === name,
+    );
+    return tools.length > 0
+        ? { ...params, tools, tool_choice: 'required' }
+        : params;
+};
+
 export class MoonshotProvider extends OpenAICompatProvider {
     constructor(config: ChatProviderConfig, meteringService: MeteringService) {
         super(meteringService, {
@@ -59,7 +76,7 @@ export class MoonshotProvider extends OpenAICompatProvider {
                 baseURL: config.apiBaseUrl ?? 'https://api.moonshot.ai/v1',
                 ...sdkClientOptions(),
             }),
-            defaultModel: 'kimi-k2.6',
+            defaultModel: 'kimi-k3.1-pro',
             models: () => MOONSHOT_MODELS,
             meteringPrefix: 'moonshotai',
             usageFields: new Set([
@@ -119,17 +136,25 @@ export class MoonshotProvider extends OpenAICompatProvider {
         model: IChatModel,
     ) {
         if (!isK31(model)) return params;
-        const effort = args.reasoning_effort ?? args.reasoning?.effort;
+        let effort = args.reasoning_effort ?? args.reasoning?.effort;
         if (effort !== undefined && !K31_REASONING_EFFORTS.includes(effort)) {
-            throw new HttpError(
-                400,
-                `reasoning_effort must be one of ${K31_REASONING_EFFORTS.join(', ')} for ${model.id}`,
-                { legacyCode: 'bad_request' },
-            );
+            // K2.6 ignored effort on the unversioned alias, with or without a
+            // service prefix, and on the provider default.
+            const requested = normalizeModelKey(
+                args.requestedModel ?? args.model,
+            ).replace(/^[^/:]*:/, '');
+            if (requested && requested !== 'kimi') {
+                throw new HttpError(
+                    400,
+                    `reasoning_effort must be one of ${K31_REASONING_EFFORTS.join(', ')} for ${model.id}`,
+                    { legacyCode: 'bad_request' },
+                );
+            }
+            effort = undefined;
         }
         // The K3 series deprecates `max_tokens` in favour of `max_completion_tokens`.
         const { max_tokens, ...rest } = params;
-        return {
+        return forceByRequired({
             ...rest,
             ...openAICompatParams(
                 // The tools actually sent, so `tool_choice` follows them.
@@ -149,6 +174,6 @@ export class MoonshotProvider extends OpenAICompatProvider {
             ),
             max_completion_tokens:
                 max_tokens ?? K31_DEFAULT_MAX_COMPLETION_TOKENS,
-        };
+        });
     }
 }

@@ -30,7 +30,7 @@
     "@opentelemetry/semantic-conventions": "^1.28.0",
     "@smithy/node-http-handler": "^2.5.0",
     "@socket.io/redis-streams-adapter": "^0.3.1",
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^12.6.0",
     "busboy": "^1.6.0",
@@ -51,7 +51,7 @@
     "lorem-ipsum": "^2.0.8",
     "mime-types": "^2.1.35",
     "murmurhash": "^2.0.1",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.25.0",
     "nodemailer": "^10.1.7",
     "openai": "^6.34.0",
     "otpauth": "^9.5.2",
@@ -67,7 +67,7 @@
     "undici": "^7.30.5",
     "uuid": "^14.0.3",
     "validator": "^13.15.35",
-    "ws": "^8.23.3"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
