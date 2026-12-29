@@ -255,10 +255,22 @@ async function secureFetchOnce(
     const { skipProxy: _skip, ...rest } = init;
     // lib.dom and undici fetch types are structurally equivalent here but
     // nominally distinct; cast across the boundary.
-    return (await undiciFetch(finalUrl, {
-        ...rest,
-        headers,
-        redirect: 'manual',
-        dispatcher: proxied ? proxyDispatcher : ssrfGuardDispatcher,
-    } as unknown as Parameters<typeof undiciFetch>[1])) as unknown as Response;
+    try {
+        return (await undiciFetch(finalUrl, {
+            ...rest,
+            headers,
+            redirect: 'manual',
+            dispatcher: proxied ? proxyDispatcher : ssrfGuardDispatcher,
+        } as unknown as Parameters<
+            typeof undiciFetch
+        >[1])) as unknown as Response;
+    } catch (err) {
+        // The only host a proxied request connects to is the proxy, so failing
+        // to is a fault of this deployment and not of the URL.
+        if (!proxied || init.signal?.aborted) throw err;
+        throw new HttpError(502, 'Fetching URLs is unavailable', {
+            legacyCode: 'internal_error',
+            cause: err,
+        });
+    }
 }

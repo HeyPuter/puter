@@ -23,6 +23,7 @@ import { kvNamespace } from '../../stores/systemKv/SystemKVStore.ts';
 import {
     actorMonthRecord,
     createTestUser,
+    flushUsage,
     setupTestServer,
     spendAllowance,
 } from '../../testUtil.ts';
@@ -274,6 +275,25 @@ describe('KVStoreDriver', () => {
                 inCtx(() => target.batchPut({ items: [] })),
             ).rejects.toMatchObject({ statusCode: 400 });
         });
+
+        it.each([null, undefined, 'x', 5, []])(
+            'rejects a batch holding %j, and writes none of it',
+            async (item) => {
+                await expect(
+                    inCtx(() =>
+                        target.batchPut({
+                            items: [
+                                { key: 'bp-beside-bad', value: 1 },
+                                item as unknown as { key: string; value: 1 },
+                            ],
+                        }),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 400 });
+                expect(
+                    await inCtx(() => target.get({ key: 'bp-beside-bad' })),
+                ).toBeNull();
+            },
+        );
 
         it('rejects when any item has an empty key', async () => {
             await expect(
@@ -1395,13 +1415,7 @@ describe('KVStoreDriver', () => {
 
         it('buffers a call’s usage and writes it on the next flush, one count per call', async () => {
             const metering = server.services.metering;
-            // A flush joins one already running, which may not cover the latest
-            // calls; the next one does.
-            const flush = async () => {
-                await metering.flushBufferedUsages();
-                await metering.flushBufferedUsages();
-            };
-            await flush();
+            await flushUsage(server);
             const writes = async () =>
                 (await metering.getActorCurrentMonthUsageDetails(actor)).usage[
                     'kv:write'
@@ -1415,7 +1429,7 @@ describe('KVStoreDriver', () => {
             } finally {
                 direct.mockRestore();
             }
-            await flush();
+            await flushUsage(server);
             expect(await writes()).toBe(before + 2);
         });
     });
@@ -2465,6 +2479,9 @@ describe('KVStoreDriver', () => {
                 )!.monthUsageAllowance * DEFAULT_STORAGE_RESERVE_SHARE,
             );
 
+        // Buffered usage settles on a one-second timer, `waitFor`'s own limit.
+        const SETTLED = { timeout: 4000 };
+
         // Spend the actor's whole monthly allowance and, unless told not to,
         // the storage reserve after it, so the next call is the first one it
         // can't afford.
@@ -2539,12 +2556,14 @@ describe('KVStoreDriver', () => {
                 () => target.set({ key: 'k', value: 'v' }),
                 fakeResponse().res,
             );
-            await vi.waitFor(async () => {
-                await server.services.metering.flushBufferedUsages();
-                expect(
-                    (await actorMonthRecord(server, actor))?.storageReserveUsed,
-                ).toBeGreaterThan(0);
-            });
+            await vi.waitFor(
+                async () =>
+                    expect(
+                        (await actorMonthRecord(server, actor))
+                            ?.storageReserveUsed,
+                    ).toBeGreaterThan(0),
+                SETTLED,
+            );
         });
 
         it('leaves a worker session off the reserve', async () => {
@@ -2560,12 +2579,13 @@ describe('KVStoreDriver', () => {
             // The worker's write has settled, past its spent allowance.
             const { monthUsageAllowance } =
                 await server.services.metering.getActorSubscription(worker);
-            await vi.waitFor(async () => {
-                await server.services.metering.flushBufferedUsages();
-                expect(
-                    (await actorMonthRecord(server, worker))?.total,
-                ).toBeGreaterThan(monthUsageAllowance);
-            });
+            await vi.waitFor(
+                async () =>
+                    expect(
+                        (await actorMonthRecord(server, worker))?.total,
+                    ).toBeGreaterThan(monthUsageAllowance),
+                SETTLED,
+            );
             expect(
                 (await actorMonthRecord(server, worker))?.storageReserveUsed,
             ).toBeUndefined();

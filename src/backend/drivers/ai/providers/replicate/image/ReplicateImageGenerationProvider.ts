@@ -118,6 +118,19 @@ function hasUpstreamStatus(err: unknown): boolean {
     );
 }
 
+/**
+ * How long a canceled run ran, or 0 for one that never started. Replicate can
+ * leave `metrics` empty on these, so its start and end times stand in.
+ */
+const canceledRunSeconds = (prediction: Prediction): number => {
+    const reported = prediction.metrics?.predict_time;
+    if (typeof reported === 'number') return reported;
+    if (!prediction.started_at || !prediction.completed_at) return 0;
+    const ms =
+        Date.parse(prediction.completed_at) - Date.parse(prediction.started_at);
+    return Number.isFinite(ms) ? Math.max(ms / 1000, 0) : 0;
+};
+
 export class ReplicateImageGenerationProvider implements IImageProvider {
     static readonly #CORE_PARAMS: readonly string[] = [
         'prompt',
@@ -443,9 +456,8 @@ export class ReplicateImageGenerationProvider implements IImageProvider {
             };
             // Replicate bills a canceled run for the time it ran.
             const billCanceled = (prediction: Prediction) => {
-                const ran = prediction.metrics?.predict_time;
-                if (!catalogInput || typeof ran !== 'number' || !(ran > 0))
-                    return;
+                const ran = canceledRunSeconds(prediction);
+                if (!catalogInput || !(ran > 0)) return;
                 const runtime = catalogCostComponents(
                     selectedModel,
                     catalogInput,

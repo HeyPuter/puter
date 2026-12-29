@@ -21,6 +21,7 @@ const createPostgresUniqueError = (): Error & { code: string } => {
 
 const createStore = (rows: readonly OidcRow[]) => {
     const db = {
+        booleanLiteral: String,
         write: vi.fn(
             async (
                 _sql: string,
@@ -43,7 +44,9 @@ const createStore = (rows: readonly OidcRow[]) => {
 
 describe('OIDCStore', () => {
     it('links a numeric sub as a string', async () => {
-        const { db, store } = createStore([]);
+        const { db, store } = createStore([
+            { user_id: 1, provider: 'p', provider_sub: '42' },
+        ]);
         await store.link(1, 'p', 42);
         expect(db.write).toHaveBeenLastCalledWith(expect.any(String), [
             1,
@@ -72,6 +75,25 @@ describe('OIDCStore', () => {
             ).resolves.toBeNull();
         }
         expect(db.pread).not.toHaveBeenCalled();
+    });
+
+    // What MySQL's case- and accent-insensitive collation answers.
+    it('takes a link under another spelling of the sub for no link', async () => {
+        const { store } = createStore([
+            { user_id: 1, provider: 'p', provider_sub: 'AbC' },
+        ]);
+        await expect(
+            store.getByProviderSub('p', 'abc', { primary: true }),
+        ).resolves.toBeNull();
+        await expect(
+            store.getLinkHoldingAddress('p', 'abc', 'a@test.local'),
+        ).resolves.toBeNull();
+        await expect(
+            store.linkWhileAddress(1, 'p', 'abc', 'a@test.local'),
+        ).resolves.toBe(false);
+        await expect(store.link(1, 'p', 'abc')).rejects.toMatchObject({
+            statusCode: 409,
+        });
     });
 
     it('treats a Postgres unique violation as idempotent for an existing same-user link', async () => {

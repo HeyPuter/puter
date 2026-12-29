@@ -72,6 +72,8 @@ export function toMember (row) {
     const member = {
         uuid: row.uuid,
         username: row.username,
+        name: row.name,
+        email: row.email,
         role: row.role,
         orgOwned: field(row, 'orgOwned', 'org_owned'),
         disabled: row.disabled,
@@ -79,7 +81,7 @@ export function toMember (row) {
         twoFactor: row.twoFactor,
         createdAt: toMs(field(row, 'createdAt', 'created_at')) ?? undefined,
     };
-    // An older server leaves some of these out.
+    // An older server leaves some of these out, and every server an app's `name` and `email`.
     for ( const key of Object.keys(member) ) {
         if ( member[key] === undefined ) delete member[key];
     }
@@ -157,6 +159,8 @@ export function toSubteamMember (row) {
         // Managers only.
         ...(typeof row.disabled === 'boolean' ? { disabled: row.disabled } : {}),
         ...(typeof row.passwordPending === 'boolean' ? { passwordPending: row.passwordPending } : {}),
+        ...(row.name !== undefined ? { name: /** @type {string | null} */ (row.name) } : {}),
+        ...(row.email !== undefined ? { email: /** @type {string | null} */ (row.email) } : {}),
         // Sessions only.
         ...(row.role !== undefined ? { role: /** @type {'admin' | null} */ (row.role) } : {}),
         ...(row.teamRole !== undefined ? { teamRole: /** @type {import('../types.js').TeamMemberRole} */ (row.teamRole) } : {}),

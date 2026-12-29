@@ -34,7 +34,7 @@ import { runWithContext } from '../../core/context.js';
 import { FULL_API_ACCESS } from '../permission/consts.js';
 import type { PuterServer } from '../../server.js';
 import {
-    allocateEphemeralPort,
+    allocateTestPort,
     createTestUser,
     setupTestServer,
     type TestUserCredentials,
@@ -362,7 +362,7 @@ describe('SocketService (live socket.io)', () => {
     const openSockets: ClientSocket[] = [];
 
     beforeAll(async () => {
-        port = await allocateEphemeralPort();
+        port = await allocateTestPort();
         server = await setupTestServer({ port } as never, { listen: true });
         socketService = server.services.socket as unknown as SocketService;
         origin = `http://puter.localhost:${port}`;
@@ -1619,7 +1619,7 @@ describe('SocketService.askWithAck through the cluster adapter', () => {
         });
 
     beforeAll(async () => {
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         server = await setupTestServer({ port } as never, { listen: true });
         socketService = server.services.socket as unknown as SocketService;
         origin = `http://puter.localhost:${port}`;
@@ -2061,7 +2061,7 @@ describe('SocketService.askWithAck while the server count is unsettled', () => {
     beforeAll(async () => {
         retryMs = SocketService.COUNT_RETRY_MS;
         SocketService.COUNT_RETRY_MS = 0;
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         server = await setupTestServer({ port } as never, { listen: true });
         socketService = server.services.socket as unknown as SocketService;
         origin = `http://puter.localhost:${port}`;
@@ -2153,7 +2153,7 @@ describe('SocketService server count warnings before any count succeeded', () =>
     beforeAll(async () => {
         retryMs = SocketService.COUNT_RETRY_MS;
         SocketService.COUNT_RETRY_MS = 0;
-        const port = await allocateEphemeralPort();
+        const port = await allocateTestPort();
         server = await setupTestServer({ port } as never, { listen: true });
     }, 60_000);
 

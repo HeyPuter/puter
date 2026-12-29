@@ -400,6 +400,30 @@ describe('secureFetch transport behaviour', () => {
             );
         });
 
+        it('answers 502 when the proxy cannot be reached, unless the caller gave up', async () => {
+            configContainer.secureCorsProxy = {
+                url: 'http://127.0.0.1:1/?url=',
+                secret: 'proxy-secret',
+            };
+            try {
+                await expect(
+                    secureFetch('https://upstream.test/thing'),
+                ).rejects.toMatchObject({
+                    statusCode: 502,
+                    message: 'Fetching URLs is unavailable',
+                    cause: expect.any(TypeError),
+                });
+                const reason = new Error('gave up');
+                await expect(
+                    secureFetch('https://upstream.test/thing', {
+                        signal: AbortSignal.abort(reason),
+                    }),
+                ).rejects.toBe(reason);
+            } finally {
+                delete configContainer.secureCorsProxy;
+            }
+        });
+
         it('honours skipProxy so internal calls stay direct', async () => {
             // With the proxy bypassed the original host is resolved locally
             // again, so an unresolvable host fails at DNS rather than

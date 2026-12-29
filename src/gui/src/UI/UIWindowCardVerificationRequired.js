@@ -80,9 +80,9 @@ function UIWindowCardVerificationRequired(options) {
             '<svg style="width:20px; margin-top: 5px;" xmlns="http://www.w3.org/2000/svg" height="24" width="24" viewBox="0 0 24 24"><title>circle anim</title><g fill="#fff" class="nc-icon-wrapper"><g class="nc-loop-circle-24-icon-f"><path d="M12 24a12 12 0 1 1 12-12 12.013 12.013 0 0 1-12 12zm0-22a10 10 0 1 0 10 10A10.011 10.011 0 0 0 12 2z" fill="#eee" opacity=".4"></path><path d="M24 12h-2A10.011 10.011 0 0 0 12 2V0a12.013 12.013 0 0 1 12 12z" data-color="color-2"></path></g><style>.nc-loop-circle-24-icon-f{--animation-duration:0.5s;transform-origin:12px 12px;animation:nc-loop-circle-anim var(--animation-duration) infinite linear}@keyframes nc-loop-circle-anim{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}</style></g></svg>';
         const dark_spinner =
             '<svg style="width:24px;" xmlns="http://www.w3.org/2000/svg" height="24" width="24" viewBox="0 0 24 24"><title>circle anim</title><g fill="#212121" class="nc-icon-wrapper"><g class="nc-loop-circle-24-icon-f"><path d="M12 24a12 12 0 1 1 12-12 12.013 12.013 0 0 1-12 12zm0-22a10 10 0 1 0 10 10A10.011 10.011 0 0 0 12 2z" fill="#212121" opacity=".4"></path><path d="M24 12h-2A10.011 10.011 0 0 0 12 2V0a12.013 12.013 0 0 1 12 12z" data-color="color-2"></path></g><style>.nc-loop-circle-24-icon-f{--animation-duration:0.5s;transform-origin:12px 12px;animation:nc-loop-circle-anim var(--animation-duration) infinite linear}@keyframes nc-loop-circle-anim{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}</style></g></svg>';
-        const verify_btn_txt = 'Verify Card';
-        const retry_btn_txt = 'Try Again';
-        const back_to_phone_txt = 'Verify by phone instead';
+        const verify_btn_txt = i18n('card_verify_btn');
+        const retry_btn_txt = i18n('card_verify_retry');
+        const back_to_phone_txt = i18n('card_verify_by_phone');
 
         let h = '';
         if (options.show_close_button !== false) {
@@ -93,7 +93,7 @@ function UIWindowCardVerificationRequired(options) {
             '<div style="-webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; color: #3e5362; max-width: 350px; margin: 0 auto;">';
         h += `<img src="${html_encode(window.icons['card.svg'] ?? window.icons['shield.svg'])}" style="display:block; margin:10px auto 10px; width:50px;">`;
         h +=
-            '<h3 style="text-align:center; font-weight: 500; font-size: 20px;">Verify Your Card</h3>';
+            `<h3 style="text-align:center; font-weight: 500; font-size: 20px;">${i18n('card_verify_title')}</h3>`;
         h += '<div class="error"></div>';
 
         // -- Loading: setup call in flight, Stripe.js loading --
@@ -101,12 +101,10 @@ function UIWindowCardVerificationRequired(options) {
 
         // -- Card entry: Stripe Payment Element (hidden until setup succeeds) --
         h += '<form class="card-step card-step-form" style="display:none;">';
-        h += options.phone_fallback
-            ? '<p style="text-align:center; padding: 0 20px; font-size:13px;">Verify a card instead of your phone number. You will <b><i>not</i></b> be charged.</p>'
-            : '<p style="text-align:center; padding: 0 20px; font-size:13px;">Verify a card to continue. You will <b><i>not</i></b> be charged.</p>';
+        h += `<p style="text-align:center; padding: 0 20px; font-size:13px;">${i18n(options.phone_fallback ? 'card_verify_intro_phone_fallback' : 'card_verify_intro', [], false)}</p>`;
         // Offer a friendly human fallback so verification is never a dead end —
         // worded as help, not as an accusation.
-        h += `<p style="text-align:center; font-size:12px; line-height:1.4; color:#8a99a8; margin:6px auto 14px; max-width:320px;">Need help? Email <a href="mailto:support@puter.com" style="color:#3b82f6; text-decoration:none;">support@puter.com</a> and we'll assist you creating your account.</p>`;
+        h += `<p style="text-align:center; font-size:12px; line-height:1.4; color:#8a99a8; margin:6px auto 14px; max-width:320px;">${i18n('verification_need_help', { email: '<a href="mailto:support@puter.com" style="color:#3b82f6; text-decoration:none;">support@puter.com</a>' }, false)}</p>`;
         h += '<div class="card-payment-element"></div>';
         h += `<button type="submit" class="button button-block button-primary card-verify-btn" style="margin-top:15px;">${verify_btn_txt}</button>`;
         h += '</form>';
@@ -115,7 +113,7 @@ function UIWindowCardVerificationRequired(options) {
         h +=
             '<div class="card-step card-step-unavailable" style="display:none;">';
         h +=
-            '<p style="text-align:center; padding: 0 20px;">Card verification is temporarily unavailable. Please try again in a few minutes.</p>';
+            `<p style="text-align:center; padding: 0 20px;">${i18n('card_unavailable')}</p>`;
         h += `<button type="button" class="button button-block button-primary card-retry-btn" style="margin-top:10px;">${retry_btn_txt}</button>`;
         if (options.phone_fallback) {
             h +=
@@ -334,7 +332,7 @@ function UIWindowCardVerificationRequired(options) {
                     // outage, so message it specifically.
                     if (xhr.responseJSON?.reason === 'device_unverifiable') {
                         showError(
-                            "We couldn't verify your device. Please email support@puter.com for help.",
+                            i18n('verification_device_unverifiable', [], false),
                         );
                     } else if (xhr.responseJSON?.error) {
                         showError(xhr.responseJSON.error);
@@ -383,7 +381,7 @@ function UIWindowCardVerificationRequired(options) {
                     if (result.error) {
                         showError(
                             result.error.message ??
-                                'Could not verify your card.',
+                                i18n('card_could_not_verify', [], false),
                         );
                         $(el_window)
                             .find('.card-verify-btn')
@@ -419,16 +417,14 @@ function UIWindowCardVerificationRequired(options) {
                         confirmed_setup_intent_id = null;
                         if (res.reason === 'card_already_used') {
                             showError(
-                                'This card has already been used to verify other accounts. Please try a different card.',
+                                i18n('card_already_used', [], false),
                             );
                         } else if (res.reason === 'card_not_on_file') {
-                            showError(i18n('card_not_on_file'));
+                            showError(i18n('card_not_on_file', [], false));
                         } else if (res.reason === 'card_not_accepted') {
-                            showError(i18n('card_not_accepted'));
+                            showError(i18n('card_not_accepted', [], false));
                         } else {
-                            showError(
-                                "We couldn't verify this card. Please try a different card.",
-                            );
+                            showError(i18n('card_declined', [], false));
                         }
                         startSetup({ keep_error: true });
                     },
@@ -438,7 +434,7 @@ function UIWindowCardVerificationRequired(options) {
                         // server confirmation.
                         showError(
                             xhr.responseJSON?.error ??
-                                'Could not verify your card. Please try again.',
+                                i18n('card_could_not_verify_retry', [], false),
                         );
                         $(el_window)
                             .find('.card-verify-btn')
