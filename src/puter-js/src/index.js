@@ -4,7 +4,8 @@ import { hasOpaqueOrigin } from './lib/auth-popup.js';
 import { dropsUnfinishedWork, fetchUrl } from './lib/networkUtils.js';
 import { handleToolRequest } from './lib/toolBridge.js';
 import { isStoredTokenUsableForOrigin } from './lib/authTokenOrigin.js';
-import { isFramedDocument } from './lib/appModeGate.js';
+import { isFramedDocument, isReloadedTab } from './lib/appModeGate.js';
+import { isSameOrigin, usesDefaultAPIOnly } from './lib/launchAPIOrigin.js';
 import {
     isGodmodeTokenPayload,
     isUserSessionTokenPayload,
@@ -691,12 +692,25 @@ export class Puter {
         // is constructed as `https://api.<puter.domain>`.
         // This should only be done when the SDK is running in 'app' mode.
         this.APIOrigin = this.defaultAPIOrigin;
+        let launchAPIOrigin = null;
         if (URLParams.has('puter.api_origin') && this.env === 'app') {
-            this.APIOrigin = parseLaunchOrigin(
+            launchAPIOrigin = parseLaunchOrigin(
                 URLParams.get('puter.api_origin'),
             );
         } else if (URLParams.has('puter.domain') && this.env === 'app') {
-            this.APIOrigin = `https://api.${URLParams.get('puter.domain')}`;
+            launchAPIOrigin = `https://api.${URLParams.get('puter.domain')}`;
+        }
+        // Hosts limited to the default API never take the launch's value, and
+        // a token issued by another API is no use to them.
+        const defaultAPIOnly = usesDefaultAPIOnly(
+            globalThis.location?.hostname,
+        );
+        const launchIsForAnotherAPI =
+            defaultAPIOnly &&
+            launchAPIOrigin !== null &&
+            !isSameOrigin(launchAPIOrigin, this.defaultAPIOrigin);
+        if (launchAPIOrigin !== null && !defaultAPIOnly) {
+            this.APIOrigin = launchAPIOrigin;
         }
 
         // An app launched by a first-party desktop other than puter.com
@@ -755,9 +769,11 @@ export class Puter {
             const urlTokenParam = URLParams.has('puter.auth.token')
                 ? 'puter.auth.token'
                 : 'auth_token';
-            const bootstrapAuthToken = this.normalizeAuthTokenCandidate(
-                URLParams.get(urlTokenParam),
-            );
+            const bootstrapAuthToken = launchIsForAnotherAPI
+                ? null
+                : this.normalizeAuthTokenCandidate(
+                    URLParams.get(urlTokenParam),
+                );
             if (bootstrapAuthToken) {
                 this.stripParamsFromUrlAfterLoad_(
                     (name) => name === urlTokenParam,
@@ -838,9 +854,15 @@ export class Puter {
         // the SDK needs to show a dialog to the user to ask for permission to access their Puter account.
         else if (this.env === 'web') {
             try {
-                // A godmode app reloading in the tab the GUI opened it in;
-                // only that handoff stores a session token on this origin.
-                const godmodeToken = this.readStoredSessionToken_();
+                // A godmode app reloading in the tab the GUI opened it in. Any
+                // other load came from a link, which doesn't get the token.
+                const reloaded = isReloadedTab();
+                const godmodeToken = reloaded
+                    ? this.readStoredSessionToken_()
+                    : null;
+                if (!reloaded && !isFramedDocument()) {
+                    this.storeSessionToken_(null);
+                }
                 const storedToken = this.normalizeAuthTokenCandidate(
                     localStorage.getItem(STORAGE_KEY_V2),
                 );
@@ -1605,19 +1627,35 @@ export class Puter {
 
     /**
      * @internal
+     * The sessionStorage key a godmode app keeps `key` under. A framed app has
+     * one per launch: windows of the same app share the tab's sessionStorage,
+     * and the token is only for the launch it was issued to. Its instance id
+     * stays in the URL across reloads.
+     *
+     * @param {string} key
+     * @returns {string}
+     */
+    sessionStorageKey_ = function (key) {
+        return this.env === 'app' ? `${key}:${this.appInstanceID}` : key;
+    };
+
+    /**
+     * @internal
      * Keep a godmode app's session token in sessionStorage, bound to the API
      * origin like the localStorage copy, or clear it with `null`.
      *
      * @param {string | null} token
      */
     storeSessionToken_ = function (token) {
+        const tokenKey = this.sessionStorageKey_(STORAGE_KEY_V2);
+        const originKey = this.sessionStorageKey_(STORAGE_KEY_ORIGIN_V2);
         try {
             if (token) {
-                sessionStorage.setItem(STORAGE_KEY_V2, token);
-                sessionStorage.setItem(STORAGE_KEY_ORIGIN_V2, this.APIOrigin);
+                sessionStorage.setItem(tokenKey, token);
+                sessionStorage.setItem(originKey, this.APIOrigin);
             } else {
-                sessionStorage.removeItem(STORAGE_KEY_V2);
-                sessionStorage.removeItem(STORAGE_KEY_ORIGIN_V2);
+                sessionStorage.removeItem(tokenKey);
+                sessionStorage.removeItem(originKey);
             }
         } catch (e) {
             // No sessionStorage here.
@@ -1627,17 +1665,22 @@ export class Puter {
     /**
      * @internal
      * The session token a godmode app stored earlier in this tab, if it is one
-     * and is bound to the current API origin.
+     * and is bound to the current API origin. In a tab, the caller checks that
+     * the page was reloaded.
      *
      * @returns {string | null}
      */
     readStoredSessionToken_ = function () {
         try {
             const token = this.normalizeAuthTokenCandidate(
-                sessionStorage.getItem(STORAGE_KEY_V2),
+                sessionStorage.getItem(
+                    this.sessionStorageKey_(STORAGE_KEY_V2),
+                ),
             );
             const boundOrigin = this.normalizeStringCandidate(
-                sessionStorage.getItem(STORAGE_KEY_ORIGIN_V2),
+                sessionStorage.getItem(
+                    this.sessionStorageKey_(STORAGE_KEY_ORIGIN_V2),
+                ),
             );
             if (
                 token &&
