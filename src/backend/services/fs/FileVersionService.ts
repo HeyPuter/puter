@@ -26,12 +26,10 @@ import {
     isMissingVersionError,
 } from '../../stores/fs/S3ObjectStore.js';
 import type { StoredVersion } from '../../stores/fs/FileVersionStore.js';
-import type { puterStores } from '../../stores/index.js';
 import type {
     GetObjectResult,
     ObjectVersion,
 } from '../../stores/fs/s3Types.js';
-import type { LayerInstances } from '../../types.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
 import {
@@ -41,7 +39,6 @@ import {
     unsealCursor,
     type PageResult,
 } from '../../util/pagination.js';
-import type { puterServices } from '../index.js';
 import { PuterService } from '../types.js';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -97,9 +94,6 @@ interface ListPosition {
  * takes a missing object to mean the file is gone.
  */
 export class FileVersionService extends PuterService {
-    declare protected stores: LayerInstances<typeof puterStores>;
-    declare protected services: LayerInstances<typeof puterServices>;
-
     /** On for some account at least. */
     get enabled(): boolean {
         return fileLibrarySwitches(this.config).versions;

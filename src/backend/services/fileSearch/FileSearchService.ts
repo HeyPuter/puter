@@ -26,8 +26,6 @@ import type {
     SearchDoc,
     SearchLibraryState,
 } from '../../stores/fileSearch/types.js';
-import type { puterStores } from '../../stores/index.js';
-import type { LayerInstances } from '../../types.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import {
     runWithConcurrencyLimit,
@@ -40,7 +38,6 @@ import {
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
 import { isPurgedPath } from '../../util/purgeRoot.js';
 import { effectiveMetadata } from '../fileMetadata/effectiveMetadata.js';
-import type { puterServices } from '../index.js';
 import {
     postponeRun,
     type PostponedState,
@@ -108,9 +105,6 @@ interface LibraryTaskState extends PostponedState {
 export class FileSearchService extends PuterService {
     /** Overridable so tests can cross a page boundary. */
     static COMPARE_PAGE = COMPARE_PAGE;
-
-    declare protected stores: LayerInstances<typeof puterStores>;
-    declare protected services: LayerInstances<typeof puterServices>;
 
     readonly #withLibrary = new BoundedTtlMap<number, true>({
         maxEntries: LIBRARY_CACHE_ENTRIES,
