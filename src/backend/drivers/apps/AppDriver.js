@@ -1337,8 +1337,12 @@ export class AppDriver extends PuterDriver {
             (typeof joinedObject.name === 'string'
                 ? joinedObject.name.trim()
                 : '') || null;
+        // A bootstrap row is named after its uid. That name stays with the uid:
+        // the source origin's next sign-in creates the row again.
         const shouldReapplyRequestedNameAfterMerge =
-            !!sourceAppUid && !!requestedJoinedName;
+            !!sourceAppUid &&
+            !!requestedJoinedName &&
+            requestedJoinedName !== sourceAppUid;
         // When called from update, defer the rename until after the
         // source row is deleted — otherwise the rename would collide
         // with the still-existing source app's name.
