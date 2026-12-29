@@ -32,7 +32,11 @@ vi.mock('./UIWindow.js', () => ({
 
 globalThis.def = globalThis.def ?? (value => value);
 
+// jsdom reports the document unfocused.
+document.hasFocus = () => true;
+
 const { default: UIWindowAuthMe } = await import('./UIWindowAuthMe.js');
+const { INPUT_PROTECTION_MS } = await import('./UIPermissionDialog.js');
 
 const RELAY = 'https://mcp.puter.test/oauth/callback?flow=x&forwards_to=client.example';
 
@@ -75,12 +79,36 @@ describe('UIWindowAuthMe destination', () => {
         expect(detail).toBe('https://app.example/cb');
     });
 
-    it('approves on click and resolves true', async () => {
+    it('approves on a click once the dialog has been in view, and resolves true', async () => {
         const { result } = await openDialog({
             redirect_url: RELAY,
             forwards_to: 'client.example',
         });
-        jQuery('.authme-approve').trigger('click');
+        const $approve = jQuery('.authme-approve');
+        expect($approve.prop('disabled')).toBe(true);
+        $approve.trigger('click');
+        expect(jQuery('.window-authme')).toHaveLength(1);
+
+        await vi.waitFor(() => expect($approve.prop('disabled')).toBe(false), { timeout: INPUT_PROTECTION_MS * 4 });
+        $approve.trigger('click');
+        expect(await result).toBe(true);
+    });
+
+    it('needs both the wait and the phrase for a full session', async () => {
+        const { result } = await openDialog({ redirect_url: RELAY, full_token: true });
+        const $approve = jQuery('.authme-approve');
+        const type = (value) => jQuery('.authme-confirm-input').val(value).trigger('input');
+        type('authme_full_token_confirm_phrase');
+        expect($approve.prop('disabled')).toBe(true);
+
+        await vi.waitFor(() => expect($approve.prop('disabled')).toBe(false), { timeout: INPUT_PROTECTION_MS * 4 });
+        type('something else');
+        expect($approve.prop('disabled')).toBe(true);
+        $approve.trigger('click');
+        expect(jQuery('.window-authme')).toHaveLength(1);
+
+        type('authme_full_token_confirm_phrase');
+        $approve.trigger('click');
         expect(await result).toBe(true);
     });
 });
