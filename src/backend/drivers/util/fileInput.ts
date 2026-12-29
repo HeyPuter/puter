@@ -31,7 +31,7 @@ import type { S3ObjectStore } from '../../stores/fs/S3ObjectStore.js';
 import { mimeFromName } from '../../util/fileSigning.js';
 import { secureFetch } from '../../util/secureHttp.js';
 import { dataUriBytes, parseDataUri } from './dataUri.js';
-import { isUpstreamTimeoutError } from './upstreamErrors.js';
+import { inputFetchError } from './upstreamErrors.js';
 
 /**
  * Resolve a file-like input sent through the drivers API into a Buffer.
@@ -235,14 +235,12 @@ async function fetchWebFileInput(
             fsEntry: null,
         };
     } catch (err) {
-        if (isUpstreamTimeoutError(err)) {
-            throw new HttpError(
-                400,
-                `Timed out fetching URL after ${WEB_FILE_INPUT_TIMEOUT_MS} ms`,
-                { legacyCode: 'bad_request' },
-            );
-        }
-        throw err;
+        throw inputFetchError(
+            err,
+            'URL',
+            WEB_FILE_INPUT_TIMEOUT_MS,
+            requestSignal,
+        );
     }
 }
 

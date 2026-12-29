@@ -103,6 +103,20 @@ describe('image downloads', () => {
         // Readable.fromWeb reads ahead by a few chunks before the cap trips.
         expect(pulled).toBeLessThanOrEqual(6);
     });
+    it('answers 400 when the host cannot be reached', async () => {
+        secureFetchMock.mockRejectedValueOnce(
+            new TypeError('fetch failed', {
+                cause: Object.assign(new Error(), { code: 'ENOTFOUND' }),
+            }),
+        );
+        await expect(
+            fetchImageBytes('https://nowhere.example/image'),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            message: 'Failed to fetch input image',
+        });
+    });
     it('gives up on a slow host with a 400 rather than waiting it out', async () => {
         secureFetchMock.mockImplementationOnce(
             (_url: string, init: { signal: AbortSignal }) =>

@@ -6,6 +6,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 
 - Changed the `kimi` model name in [`puter.ai.chat()`](/AI/chat/#moonshot-kimi-models), and the default model for `provider: 'moonshotai'`, to Kimi K3.1 Pro instead of Kimi K2.6. Both ignore unsupported `reasoning_effort` values. Moonshot is retiring Kimi K2.6 and Kimi K2.7 Code, so move calls that name them to `kimi-k3.1-pro` or `kimi-k3`.
 - Fixed [`puter.ai.chat()`](/AI/chat/) failing or ignoring `toolChoice` when it names a tool on Kimi K3.1 Pro.
+- Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/), [`puter.ai.txt2img()`](/AI/txt2img/) and [`puter.ai.txt2vid()`](/AI/txt2vid/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
 
 ## December 28, 2026
 
