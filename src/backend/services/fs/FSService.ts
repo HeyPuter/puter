@@ -3944,17 +3944,22 @@ export class FSService extends PuterService {
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
         );
-        // Every part list is checked before any completion, for the same reason.
-        const partLists = await Promise.allSettled(
-            multipartItems.map(async (item) =>
-                this.#requireEveryPart(item.session, item.request.parts),
-            ),
+        // Part lists, and the types an overwrite stores, are checked before any
+        // completion for the same reason.
+        const checks = await Promise.allSettled(
+            completionItems.map(async ({ session, request }) => {
+                if (session.uploadMode === 'multipart') {
+                    this.#requireEveryPart(session, request.parts);
+                }
+                if (session.overwriteTargetUid) {
+                    assertStorableContentType(session.contentType);
+                }
+            }),
         );
-        const multipartCompletions = partLists.some(
-            (list) => list.status === 'rejected',
-        )
-            ? partLists
-            : await runWithConcurrencyLimitSettled(
+        const allValid = checks.every((check) => check.status === 'fulfilled');
+        const attempted = allValid ? multipartItems : completionItems;
+        const outcomes = allValid
+            ? await runWithConcurrencyLimitSettled(
                   multipartItems,
                   BATCH_OBJECT_REQUEST_CONCURRENCY,
                   (item) =>
@@ -3963,29 +3968,20 @@ export class FSService extends PuterService {
                           item.finalData,
                           item.request.parts,
                       ),
-              );
+              )
+            : checks;
 
-        const failedMultipartItems: Array<{
-            sessionId: string;
-            session: PendingUploadSession;
-            reason: unknown;
-        }> = [];
-        for (let index = 0; index < multipartCompletions.length; index++) {
-            const completion = multipartCompletions[index];
-            const multipartItem = multipartItems[index];
-            if (completion?.status === 'rejected' && multipartItem) {
-                failedMultipartItems.push({
-                    sessionId: multipartItem.session.sessionId,
-                    session: multipartItem.session,
-                    reason: completion.reason,
-                });
-            }
-        }
+        const failedItems = attempted.flatMap(({ session }, index) => {
+            const outcome = outcomes[index];
+            return outcome?.status === 'rejected'
+                ? [{ session, reason: outcome.reason as unknown }]
+                : [];
+        });
 
-        if (failedMultipartItems.length > 0) {
+        if (failedItems.length > 0) {
             try {
                 await Promise.all(
-                    failedMultipartItems.map((item) =>
+                    failedItems.map((item) =>
                         this.#failSessions(
                             [item.session],
                             this.#toErrorMessage(item.reason),
@@ -3994,18 +3990,14 @@ export class FSService extends PuterService {
                 );
             } finally {
                 await this.#releaseSessionUploadReservations(
-                    failedMultipartItems.map((item) => item.session),
+                    failedItems.map((item) => item.session),
                 );
             }
 
-            const firstReason = failedMultipartItems[0]?.reason;
-            if (firstReason instanceof HttpError) {
-                throw firstReason;
-            }
-            if (firstReason instanceof Error) {
-                throw firstReason;
-            }
-            throw new Error('Failed to complete multipart upload');
+            throw this.#toError(
+                failedItems[0]!.reason,
+                'Failed to complete multipart upload',
+            );
         }
 
         // Also records the multipart sizes.
@@ -4478,17 +4470,18 @@ export class FSService extends PuterService {
                 updates.filter(isValid),
             );
         let next = 0;
-        return updates.map((update): PromiseSettledResult<FSEntry> =>
-            isValid(update)
-                ? stored[next++]
-                : {
-                      status: 'rejected',
-                      reason: new HttpError(
-                          400,
-                          'Invalid file entry identifier for thumbnail update',
-                          { legacyCode: 'bad_request' },
-                      ),
-                  },
+        return updates.map(
+            (update): PromiseSettledResult<FSEntry> =>
+                isValid(update)
+                    ? stored[next++]
+                    : {
+                          status: 'rejected',
+                          reason: new HttpError(
+                              400,
+                              'Invalid file entry identifier for thumbnail update',
+                              { legacyCode: 'bad_request' },
+                          ),
+                      },
         );
     }
 
