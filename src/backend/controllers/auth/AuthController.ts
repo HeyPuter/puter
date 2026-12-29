@@ -4098,9 +4098,19 @@ if (window.opener) {
                 { legacyCode: 'bad_request' },
             );
         }
+        if (
+            typeof target_username !== 'string' ||
+            typeof permission !== 'string'
+        ) {
+            throw new HttpError(
+                400,
+                '`target_username` and `permission` must be strings',
+                { legacyCode: 'bad_request' },
+            );
+        }
         // Only unsharing retires the handle along with its grant; withdrawing
         // the grant alone would leave the share listed and dead.
-        if (typeof permission === 'string' && isKvSharePermission(permission))
+        if (isKvSharePermission(permission))
             throw new HttpError(
                 400,
                 'Stop a key-value share with `puter.kv.unshare()` (`DELETE /kv/shares/:handle`)',

@@ -9177,6 +9177,27 @@ describe('AuthController permission revokes', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
+    it.each([
+        ['an object `permission`', { permission: { value: 'x' } }],
+        ['a `permission` list', { permission: ['fs:read'] }],
+        ['an object `target_username`', { target_username: { a: 1 } }],
+    ])('revoke-user-user: 400 on %s', async (_label, patch) => {
+        const { actor, user } = await makeUserAndActor();
+        await expect(
+            controller.handleRevokeUserUser(
+                makeReq(
+                    {
+                        target_username: user.username,
+                        permission: 'fs:read',
+                        ...patch,
+                    },
+                    { actor },
+                ),
+                makeRes(),
+            ),
+        ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
     it('revoke-user-app: 400 on missing app_uid/permission', async () => {
         const { actor } = await makeUserAndActor();
         await expect(
