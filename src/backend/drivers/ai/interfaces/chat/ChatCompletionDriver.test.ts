@@ -3593,17 +3593,23 @@ describe('ChatCompletionDriver provider replies over the real SDKs', () => {
         ['byteplus', 'byteplus', 'seed-2-0-lite-260428'],
         ['openai-completion', 'openai-completion', 'gpt-6.1-sol'],
         ['openai-completion', 'openai-responses', 'gpt-6.1-sol'],
+        [
+            'openai-completion',
+            'openai-responses',
+            'gpt-6.1-sol',
+            'application/vnd.api+json; charset=utf-8',
+        ],
         ['claude', 'claude', 'claude-opus-5-5'],
         ['groq', 'groq', 'openai/gpt-oss-20b'],
         ['gemini', 'gemini', 'gemini-2.5-flash'],
         ['gemini', 'gemini', 'gemini-4-hydrogen'],
     ])(
         'reports a 200 whose JSON body cannot be parsed as an unavailable provider (%s config, %s, %s)',
-        async (configKey, provider, model) => {
+        async (configKey, provider, model, contentType = 'application/json') => {
             const upstream = vi.fn(
                 async () =>
                     new Response('<html>Bad gateway</html>', {
-                        headers: { 'content-type': 'application/json' },
+                        headers: { 'content-type': contentType },
                     }),
             );
             const d = await makeVendorDriver(configKey, upstream);
