@@ -17,11 +17,11 @@ The account's Puter username.
 
 #### `name` (String | null)
 
-The person's name, as the team's directory sync sent it. `null` when it sent none, or when the team didn't create the account. Apps and workers don't receive it.
+The person's name, as the team's directory sync sent it. `null` when it sent none, or when the team didn't create the account. Sent in the owner's or an admin's own session only.
 
 #### `email` (String | null)
 
-The email address of an account the team created, otherwise `null`. Apps and workers don't receive it.
+The email address of an account the team created, otherwise `null`. Sent in the owner's or an admin's own session only.
 
 #### `role` (String)
 

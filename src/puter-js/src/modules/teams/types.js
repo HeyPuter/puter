@@ -108,9 +108,9 @@
  * @property {string} uuid The account's identifier, stable across a username change.
  * @property {string} username The member's Puter username.
  * @property {string | null} [name] The person's name as the team's directory sent it, `null` when
- * it sent none or the team didn't provision the account. Left out for apps and workers.
+ * it sent none or the team didn't provision the account. Sent in a session only.
  * @property {string | null} [email] The address of an account the team provisioned, else `null`.
- * Left out for apps and workers.
+ * Sent in a session only.
  * @property {TeamMemberRole} role What the account is in the team.
  * @property {boolean} orgOwned Whether the team provisioned and pays for this account, as opposed
  * to a pre-existing account that joined it.
