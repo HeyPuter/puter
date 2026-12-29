@@ -26,3 +26,20 @@ export const isFramedDocument = (scope = globalThis) => {
         return true;
     }
 };
+
+/**
+ * Whether this is a tab showing a page it already had open, rather than one a
+ * link sent here. A framed page never is: some browsers report its reload when
+ * the page around it reloads, whatever address it was given.
+ *
+ * @param {typeof globalThis} [scope] - Global to inspect; injectable for tests.
+ * @returns {boolean}
+ */
+export const isReloadedTab = (scope = globalThis) => {
+    if (isFramedDocument(scope)) return false;
+    const [entry] = scope.performance?.getEntriesByType?.('navigation') ?? [];
+    return (
+        /** @type {PerformanceNavigationTiming | undefined} */ (entry)?.type ===
+        'reload'
+    );
+};

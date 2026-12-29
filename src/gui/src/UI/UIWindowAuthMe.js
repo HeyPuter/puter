@@ -19,6 +19,7 @@
 
 import UIWindow from './UIWindow.js';
 import { confirmationSatisfied } from '../util/authmeGrant.js';
+import { guard_input, INPUT_PROTECTION_MS } from './UIPermissionDialog.js';
 
 /**
  * UIWindowAuthMe - Authorization dialog for redirecting with auth token
@@ -198,7 +199,7 @@ async function UIWindowAuthMe (options = {}) {
         // Buttons
         h += '<div style="display: flex; gap: 10px;">';
         h += `<button type="button" class="authme-cancel button button-default" style="flex: 1;">${i18n('cancel')}</button>`;
-        h += `<button type="button" class="authme-approve button ${fullToken ? 'button-danger' : 'button-primary'}" style="flex: 1;"${fullToken ? ' disabled' : ''}>${i18n('approve')}</button>`;
+        h += `<button type="button" class="authme-approve button ${fullToken ? 'button-danger' : 'button-primary'}" style="flex: 1;" disabled>${i18n('approve')}</button>`;
         h += '</div>';
 
         h += '</div>';
@@ -234,30 +235,37 @@ async function UIWindowAuthMe (options = {}) {
             ...options.window_options,
         });
 
-        // Approve stays disabled until the confirmation phrase matches. The
-        // click handler re-checks rather than trusting the button state — the
-        // `disabled` attribute is a UI affordance, and this is the grant.
+        // Approve stays disabled until the dialog has been in view long enough to
+        // read and the confirmation phrase matches. The click handler re-checks
+        // rather than trusting the button state — the `disabled` attribute is a
+        // UI affordance, and this is the grant.
         const el_confirm_input = $(el_window).find('.authme-confirm-input');
-        const approvalAllowed = () => !fullToken
-            || confirmationSatisfied(el_confirm_input.val(), confirmPhrase);
+        const $approve = $(el_window).find('.authme-approve');
+        let input_guard = null;
+        const approvalAllowed = () => !!input_guard?.ready && (!fullToken
+            || confirmationSatisfied(el_confirm_input.val(), confirmPhrase));
+        const syncApprove = () => $approve.prop('disabled', !approvalAllowed());
+        input_guard = guard_input({
+            win: window,
+            doc: document,
+            dialog: el_window,
+            ms: INPUT_PROTECTION_MS,
+            on_change: syncApprove,
+        });
+        el_confirm_input.on('input', syncApprove);
 
-        if ( fullToken ) {
-            el_confirm_input.on('input', () => {
-                $(el_window).find('.authme-approve')
-                    .prop('disabled', !approvalAllowed());
-            });
-        }
-
-        $(el_window).find('.authme-approve').on('click', function () {
+        $approve.on('click', function () {
             if ( ! approvalAllowed() ) return;
+            input_guard.stop();
             $(this).addClass('disabled');
             $(el_window).close();
             resolve(true);
         });
 
         $(el_window).find('.authme-cancel').on('click', function () {
+            input_guard.stop();
             $(this).addClass('disabled');
-            $(el_window).find('.authme-approve').addClass('disabled');
+            $approve.addClass('disabled');
 
             // Show cancelled state
             let cancelledHtml = '';
@@ -300,6 +308,7 @@ async function UIWindowAuthMe (options = {}) {
         });
 
         $(el_window).on('close', () => {
+            input_guard.stop();
             resolve(false);
         });
     });

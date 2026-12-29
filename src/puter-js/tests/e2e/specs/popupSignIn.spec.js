@@ -6,6 +6,14 @@ const FIXTURE = FIXTURE_URL.replace(
     'request-permission.html',
 );
 
+/** Confirms the site in a relay popup, which asks before anything else. */
+const confirmOpener = async (popup) => {
+    const screen = popup.locator('.auth-dialog [data-screen="confirm-opener"]');
+    await expect(screen).toBeVisible({ timeout: 60_000 });
+    await expect(screen.locator('.auth-title')).toContainText(new URL(FIXTURE_URL).host);
+    await screen.locator('.auth-confirm-opener-continue').click();
+};
+
 /**
  * A sign-in popup ends by handing the opener a user-app token. On a
  * cross-origin-isolated opener that hand-off goes through `/login/set`, which
@@ -85,6 +93,7 @@ test.describe('popup sign-in cannot be driven from a link', () => {
         );
 
         // The user is asked, rather than the popup deciding for them.
+        await confirmOpener(popup);
         await expect(popup.locator('.auth-dialog [data-screen="accounts"]')).toBeVisible({
             timeout: 60_000,
         });
@@ -106,6 +115,7 @@ test.describe('popup sign-in cannot be driven from a link', () => {
                 '&opener_origin=https%3A%2F%2Fconsole.puter.com',
         );
 
+        await confirmOpener(popup);
         await expect(popup.locator('.auth-dialog [data-screen="accounts"]')).toBeVisible({
             timeout: 60_000,
         });
@@ -129,6 +139,7 @@ test.describe('popup sign-in cannot be driven from a link', () => {
                 `&signin_session=${session}&msg_id=90`,
         );
 
+        await confirmOpener(popup);
         await expect(popup.locator('.auth-dialog [data-screen="accounts"]')).toBeVisible({
             timeout: 60_000,
         });
@@ -149,9 +160,29 @@ test.describe('popup sign-in cannot be driven from a link', () => {
                 `&signin_session=${session}&msg_id=92`,
         );
 
+        await confirmOpener(popup);
         await expect(popup.locator('.auth-dialog [data-screen="accounts"]')).toBeVisible({
             timeout: 60_000,
         });
+        expect(await page.evaluate(() => window.__leaked)).toBe('waiting');
+    });
+
+    test('cancelling the site confirmation closes the popup with no token', async ({
+        page,
+    }) => {
+        const session = '11111111-2222-4333-8444-bbbbbbbbbbbb';
+        const popup = await probe(
+            page,
+            session,
+            '__GUI__/action/sign-in?embedded_in_popup=true' +
+                '&cross_origin_isolated=true' +
+                `&signin_session=${session}&msg_id=95`,
+        );
+
+        const cancel = popup.locator('.auth-confirm-opener-cancel');
+        await expect(cancel).toBeVisible({ timeout: 60_000 });
+        await Promise.all([popup.waitForEvent('close'), cancel.click()]);
+        await page.waitForTimeout(5000);
         expect(await page.evaluate(() => window.__leaked)).toBe('waiting');
     });
 
@@ -170,6 +201,7 @@ test.describe('popup sign-in cannot be driven from a link', () => {
                 `&signin_session=${session}&msg_id=91`,
         );
 
+        await confirmOpener(popup);
         await expect(popup.locator('.auth-dialog [data-screen="accounts"]')).toBeVisible({
             timeout: 60_000,
         });
@@ -230,6 +262,7 @@ test.describe('popup sign-in after an account is picked', () => {
             }, { query: popupQuery, relaySession: session }),
         ]);
 
+        if ( session ) await confirmOpener(popup);
         const accounts = popup.locator('.auth-dialog [data-screen="accounts"] .auth-account');
         await expect(accounts).toHaveCount(other ? 2 : 1, { timeout: 60_000 });
         const account = other ? accounts.and(popup.locator(`[data-uuid="${other.user.uuid}"]`)) : accounts;

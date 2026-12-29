@@ -474,6 +474,45 @@ describe('S3ObjectStore object round trips', () => {
         );
     });
 
+    it.each([Infinity, NaN, 'abc'])(
+        'binds part URLs when the requested part size is %s',
+        async (requestedPartSize) => {
+            const key = uuidv4();
+            const defaultPartSize = Math.max(
+                store().getMaxSingleUploadSize(),
+                store().getMultipartPartSize(),
+            );
+            const result = await store().createSignedUploadUrl(
+                {
+                    bucket,
+                    objectKey: key,
+                    size: defaultPartSize * 2 + 1,
+                    contentType: 'application/octet-stream',
+                    uploadMode: 'multipart',
+                    expiresInSeconds: 900,
+                    multipartPartSize: requestedPartSize as number,
+                },
+                region,
+            );
+
+            expect(result.multipartPartSize).toBe(defaultPartSize);
+            expect(result.multipartPartCount).toBe(3);
+            expect(result.multipartPartUrls).toHaveLength(3);
+            expect(
+                new URL(
+                    result.multipartPartUrls?.[0]?.url as string,
+                ).searchParams.get('X-Amz-SignedHeaders'),
+            ).toContain('content-length');
+
+            await store().abortMutipartUpload(
+                result.multipartUploadId as string,
+                region,
+                bucket,
+                key,
+            );
+        },
+    );
+
     it('leaves part URLs unbound when the declared sizes are not supplied', async () => {
         const key = uuidv4();
         const opened = await store().createSignedUploadUrl(

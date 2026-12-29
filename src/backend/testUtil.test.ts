@@ -46,15 +46,26 @@ describe('allocateTestPort', () => {
         const ports = await Promise.all(
             Array.from({ length: 50 }, () => allocateTestPort()),
         );
+        expect(new Set(ports).size).toBe(ports.length);
         for (const port of ports) {
             expect(port).toBeGreaterThanOrEqual(20_000);
             expect(port).toBeLessThan(30_000);
         }
     });
 
+    it('does not reuse a port while listeners are still starting', async () => {
+        const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        try {
+            const first = await allocateTestPort();
+            expect(await allocateTestPort()).not.toBe(first);
+        } finally {
+            random.mockRestore();
+        }
+    });
+
     it('passes over a port that is taken', async () => {
-        const taken = 20_001;
-        const random = vi.spyOn(Math, 'random');
+        const first = await allocateTestPort();
+        const taken = first === 29_999 ? 20_000 : first + 1;
         const holder = createServer();
         try {
             await new Promise<void>((resolve) => {
@@ -62,11 +73,8 @@ describe('allocateTestPort', () => {
                 holder.once('error', () => resolve());
                 holder.listen(taken, () => resolve());
             });
-            random.mockReturnValueOnce(0.0001);
             expect(await allocateTestPort()).not.toBe(taken);
-            expect(random.mock.calls.length).toBeGreaterThan(1);
         } finally {
-            random.mockRestore();
             holder.close();
         }
     });
