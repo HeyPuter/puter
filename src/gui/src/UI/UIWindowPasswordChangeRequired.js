@@ -107,18 +107,18 @@ function UIWindowPasswordChangeRequired (options) {
 
             $err.hide();
             if ( !current_password || !new_password || !confirm_new_password ) {
-                return fail(i18n('all_fields_required'));
+                return fail(i18n('all_fields_required', [], false));
             }
             if ( new_password !== confirm_new_password ) {
-                return fail(i18n('passwords_do_not_match'));
+                return fail(i18n('passwords_do_not_match', [], false));
             }
             // Otherwise the account is still on the credential its admin holds.
             if ( new_password === current_password ) {
-                return fail(i18n('password_change_required_same'));
+                return fail(i18n('password_change_required_same', [], false));
             }
             const strength = check_password_strength(new_password);
             if ( !strength.overallPass ) {
-                return fail(i18n('password_strength_error'));
+                return fail(i18n('password_strength_error', [], false));
             }
 
             $(el_window).find('.pcr-btn').addClass('disabled');
@@ -142,7 +142,7 @@ function UIWindowPasswordChangeRequired (options) {
                     authToken: options.auth_token ?? window.auth_token,
                 });
             } catch (err) {
-                return fail(err?.message || 'Request failed');
+                return fail(err?.message || i18n('error_unknown_cause', [], false));
             }
 
             if ( res.ok ) {
@@ -152,7 +152,7 @@ function UIWindowPasswordChangeRequired (options) {
                 return;
             }
             const data = await res.json().catch(() => ({}));
-            fail(data.message || res.statusText || 'Request failed');
+            fail(data.message || res.statusText || i18n('error_unknown_cause', [], false));
         });
     });
 }
