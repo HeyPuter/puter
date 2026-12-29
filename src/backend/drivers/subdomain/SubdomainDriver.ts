@@ -374,6 +374,13 @@ export class SubdomainDriver extends PuterDriver {
     }
 
     async update(args: Record<string, unknown>): Promise<unknown> {
+        return this.#update(args);
+    }
+
+    async #update(
+        args: Record<string, unknown>,
+        found?: Record<string, unknown>,
+    ): Promise<unknown> {
         const object = args.object as Record<string, unknown> | undefined;
         if (!object || typeof object !== 'object') {
             throw new HttpError(400, 'Missing or invalid `object`', {
@@ -383,7 +390,7 @@ export class SubdomainDriver extends PuterDriver {
         const actor = requireContextUserActor();
         assertActorEmailVerified(actor, this.config);
 
-        const row = await this.#resolve(args);
+        const row = found ?? (await this.#resolve(args));
         if (!row)
             throw new HttpError(404, 'Subdomain not found', {
                 legacyCode: 'not_found',
@@ -434,11 +441,8 @@ export class SubdomainDriver extends PuterDriver {
 
     async upsert(args: Record<string, unknown>): Promise<unknown> {
         const existing = await this.#resolve(args);
-        if (existing)
-            return this.update({
-                uid: existing.uuid,
-                object: args.object as Record<string, unknown>,
-            });
+        // The row itself: a site found in the cache may not be on the replica yet.
+        if (existing) return this.#update(args, existing);
         return this.create(args);
     }
 

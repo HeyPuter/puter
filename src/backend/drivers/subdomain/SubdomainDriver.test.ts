@@ -1035,6 +1035,43 @@ describe('SubdomainDriver.upsert', () => {
         const rootDir = result!.root_dir as Record<string, unknown> | null;
         expect(rootDir?.path).toBe(`/${username}/Documents`);
     });
+
+    it('updates a site the replica does not have yet', async () => {
+        const { actor } = await makeUser();
+        const username = actor.user!.username!;
+        const sub = uniqueSubdomain('ups-lag');
+        await withActor(actor, () =>
+            driver.create({
+                object: { subdomain: sub, root_dir: `/${username}/Public` },
+            }),
+        );
+
+        const db = server.clients.db;
+        const realRead = db.read.bind(db);
+        const read = vi
+            .spyOn(db, 'read')
+            .mockImplementation(async (sql, ...rest) =>
+                /FROM `subdomains` WHERE/.test(String(sql))
+                    ? []
+                    : realRead(sql, ...rest),
+            );
+        const primaryRead = vi
+            .spyOn(db, 'pread')
+            .mockImplementation(realRead);
+        try {
+            const result = (await withActor(actor, () =>
+                driver.upsert({
+                    id: { subdomain: sub },
+                    object: { root_dir: `/${username}/Documents` },
+                }),
+            )) as Record<string, unknown> | null;
+            const rootDir = result!.root_dir as Record<string, unknown> | null;
+            expect(rootDir?.path).toBe(`/${username}/Documents`);
+        } finally {
+            read.mockRestore();
+            primaryRead.mockRestore();
+        }
+    });
 });
 
 // ── delete ──────────────────────────────────────────────────────────
