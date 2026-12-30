@@ -22,7 +22,7 @@ import UIDashboardDialog from './UIDashboardDialog.js';
 import forget_parent_listing from '../../helpers/forgetParentListing.js';
 import { isOverlayOnTop } from './dashboardOverlay.js';
 import { formatRelativeTime } from '../../i18n/formatTime.js';
-import { owner_of_path } from '../../helpers/pathOwner.js';
+import { is_owned_by_me, owner_of_path } from '../../helpers/pathOwner.js';
 import { avatarHue, avatarInitial } from '../../helpers/shareAvatar.js';
 import { avatarUserAttr, paintAvatars } from '../../helpers/profilePictures.js';
 import { canWrite } from './library/access.js';
@@ -253,12 +253,21 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab
                 $overlay.find('.item-props-tab-versions').remove();
                 return;
             }
+            // Only the owner's account has a say in what is kept.
+            const $account = $root.find('.dashboard-sidebar-item[data-section="account"]');
+            const has_settings = $account.length > 0 && is_owned_by_me(fsentry.path ?? item_path);
             versions_tab = createVersionsTab({
                 panel: $versions[0],
                 file,
                 person: username => $(person_html(username))[0],
                 $container: $root,
                 onLateError: show_late_error,
+                onSettings: has_settings
+                    ? () => {
+                        close();
+                        $account.trigger('click');
+                    }
+                    : undefined,
                 onRestored: (entry) => {
                     showChangedFile(entry);
                     if ( ! closed ) show_restored(fsentry, entry);

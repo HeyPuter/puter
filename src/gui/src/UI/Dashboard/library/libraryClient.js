@@ -181,13 +181,13 @@ export const listVersions = async (uid, { cursor, limit = 50 } = {}) => {
     }
 };
 
-/** Answers by uid, the last ones; where a file is stored doesn't change. */
+/** Answers by uid, the last ones, until the account's own setting changes. */
 const versionsKept = new Map();
 const MOST_ANSWERS_KEPT = 500;
 
 /**
  * Whether a file's contents are kept as a version when they are replaced,
- * which depends on where it is stored.
+ * which depends on its owner and where it is stored.
  *
  * @param {string} uid
  * @returns {Promise<boolean>}
@@ -205,4 +205,34 @@ export const keepsVersions = async (uid) => {
         versionsKept.set(uid, kept);
     }
     return versionsKept.get(uid);
+};
+
+const versionSettings = async (init) => {
+    const response = await fetch(`${window.api_origin}/fs/versions/settings`, {
+        ...init,
+        headers: {
+            'Authorization': `Bearer ${window.auth_token}`,
+            ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+    });
+    if ( ! response.ok ) throw { status: response.status };
+    return await response.json();
+};
+
+/**
+ * How many earlier versions of each file the account keeps, and may keep: null
+ * for all. `keptUntil` is set while there are more, in seconds.
+ *
+ * @returns {Promise<{ keep: number|null, maxKeep: number|null, keptUntil?: number }>}
+ */
+export const getVersionSettings = () => versionSettings();
+
+/**
+ * @param {number|null} keep - 0 for none, null for all
+ * @returns {ReturnType<typeof getVersionSettings>}
+ */
+export const setVersionsKept = async (keep) => {
+    const settings = await versionSettings({ method: 'POST', body: JSON.stringify({ keep }) });
+    versionsKept.clear();
+    return settings;
 };

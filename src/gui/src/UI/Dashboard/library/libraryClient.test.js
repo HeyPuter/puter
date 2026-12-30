@@ -18,7 +18,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { changeInTurn, countMatches, keepsVersions, libraryEnabled, setDetailsOnMany } from './libraryClient.js';
+import { changeInTurn, countMatches, keepsVersions, libraryEnabled, setDetailsOnMany, setVersionsKept } from './libraryClient.js';
 
 beforeEach(() => {
     vi.stubGlobal('window', { gui_params: {} });
@@ -178,6 +178,17 @@ describe('whether a file’s versions are kept', () => {
         puter.fs.listVersions.mockRejectedValueOnce({ code: 'not_enabled' });
         expect(await keepsVersions('theirs')).toBe(false);
         expect(puter.fs.listVersions.mock.calls).toEqual([[{ uid: 'kept', limit: 1 }], [{ uid: 'lost', limit: 1 }], [{ uid: 'lost', limit: 1 }], [{ uid: 'theirs', limit: 1 }]]);
+    });
+
+    it('is asked again once the account keeps another number', async () => {
+        puter.fs.listVersions = vi.fn(async () => ({ items: [] }));
+        await keepsVersions('mine');
+        const fetched = vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValue({ ok: true, json: async () => ({ keep: 0, maxKeep: 2 }) });
+        expect(await setVersionsKept(0)).toEqual({ keep: 0, maxKeep: 2 });
+        fetched.mockRestore();
+        puter.fs.listVersions.mockRejectedValueOnce({ code: 'versions_unavailable' });
+        expect(await keepsVersions('mine')).toBe(false);
     });
 
     it('is remembered for the last files asked about', async () => {

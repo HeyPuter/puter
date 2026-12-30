@@ -3659,6 +3659,7 @@ select.share-modal-mode,
 select.share-modal-link-access,
 select.share-modal-link-mode,
 select.library-link-expiry-choice,
+select.version-history-keep,
 select.share-modal-row-mode {
     -webkit-appearance: none;
     appearance: none;
@@ -3691,6 +3692,7 @@ select.share-modal-mode:focus,
 select.share-modal-link-access:focus,
 select.share-modal-link-mode:focus,
 select.library-link-expiry-choice:focus,
+select.version-history-keep:focus,
 select.share-modal-row-mode:focus {
     padding: 8px 26px 8px 10px;
     border: 1px solid var(--select-color);
@@ -3700,6 +3702,7 @@ select.share-modal-mode:disabled,
 select.share-modal-link-access:disabled,
 select.share-modal-link-mode:disabled,
 select.library-link-expiry-choice:disabled,
+select.version-history-keep:disabled,
 select.share-modal-row-mode:disabled {
     opacity: 0.55;
     cursor: default;
@@ -3713,6 +3716,7 @@ select.share-modal-row-mode:disabled {
 .device-phone select.share-modal-link-access,
 .device-phone select.share-modal-link-mode,
 .device-phone select.library-link-expiry-choice,
+.device-phone select.version-history-keep,
 .device-phone select.share-modal-row-mode {
     font-size: 16px;
 }
@@ -4173,6 +4177,7 @@ select.share-modal-row-mode:focus {
     select.share-modal-link-access,
     select.share-modal-link-mode,
     select.library-link-expiry-choice,
+    select.version-history-keep,
     select.share-modal-row-mode {
         background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     }
@@ -8226,6 +8231,24 @@ body.myapps-reordering .myapps-tile {
 
 .dashboard-settings-card-warning .dashboard-settings-card-info span {
     color: var(--dashboard-warning-text);
+}
+
+/* Version history */
+.version-history-card[hidden],
+select.version-history-keep[hidden] {
+    display: none;
+}
+
+.dashboard-settings-card-info .version-history-description,
+.dashboard-settings-card-info .version-history-note {
+    white-space: normal;
+}
+
+.version-history-controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
 }
 
 /* Toggle switch */

@@ -1101,6 +1101,19 @@ Every account has a filesystem quota (200 MiB free; paid plans add more). It cou
 
 An upload reserves its declared size, minus the size of any file it replaces, from the moment it starts. The reservation is released when the upload completes (the real size counts instead), is cancelled, or expires (15 minutes after starting by default, at most 1 hour, plus 5 minutes' grace). An abandoned upload holds its space until it expires. A `startBatchWrite` that doesn't fit fails as a whole, up front. `space()` counts stored bytes only, not reservations.
 
+### Earlier versions
+
+Each account decides how many [earlier versions](/FS/listVersions/) of its files are kept, under Version history on the Account page of the Puter dashboard. The setting covers every file the account owns, whoever writes to it.
+
+| Plan | Kept by default | At most |
+| ---- | --------------- | ------- |
+| Free | None | 2 per file |
+| Paid | 2 per file | No maximum |
+
+An overwrite that takes a file over the number deletes its oldest version for good. The new content then only needs room for what it adds to the total. With version history off, an overwrite deletes the content it replaces. When an account lowers the number, older versions of all its files are deleted for good.
+
+After an account's plan changes, all of its earlier versions are kept for 30 days. Then the ones that the new plan doesn't cover are deleted.
+
 ## Request timeouts
 
 Puter.js stops a request that makes no progress for too long and rejects it with `code: "request_timeout"`. The clock restarts whenever the request moves: a state change, response bytes arriving, or upload progress where the runtime reports it. A download or stream that keeps moving is never cut off, however long it takes. The file contents `puter.fs.upload()` and `puter.fs.write()` send are not subject to this limit.
