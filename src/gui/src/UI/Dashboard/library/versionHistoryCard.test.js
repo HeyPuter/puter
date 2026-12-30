@@ -89,18 +89,17 @@ describe('version history setting', () => {
         expect(sent).toEqual([2]);
     });
 
-    it('offers every number, and all, where the plan has no maximum', async () => {
-        await open({ keep: 7, maxKeep: null });
-        expect(choices()).toEqual(['1', '2', '5', '7', '10', '25', '50', '100', 'all']);
-        expect(note().hidden).toBe(true);
-        await pick('all');
-        expect(sent).toEqual([null]);
-        expect(shown()).toEqual({ on: true, keep: 'all' });
+    it('offers another number that was set too, and all up to the maximum', async () => {
+        await open({ keep: 7, maxKeep: 1000 });
+        expect(choices()).toEqual(['1', '2', '5', '7', '10', '25', '50', '100', '250', '500', '1000']);
+        await pick('1000');
+        expect(sent).toEqual([1000]);
+        expect(shown()).toEqual({ on: true, keep: '1000' });
         expect(UIDashboardDialog).not.toHaveBeenCalled();
     });
 
     it('asks before it keeps fewer', async () => {
-        await open({ keep: 10, maxKeep: null });
+        await open({ keep: 10, maxKeep: 1000 });
         UIDashboardDialog.mockResolvedValueOnce(false);
         await pick('5');
         expect(sent).toEqual([]);
@@ -124,7 +123,7 @@ describe('version history setting', () => {
     });
 
     it('shows what the server has when it can’t be saved', async () => {
-        await open({ keep: 2, maxKeep: null });
+        await open({ keep: 2, maxKeep: 1000 });
         const answers = fetch.getMockImplementation();
         fetch.mockImplementation(async (url, init) => ({
             ...await answers(url, init),
@@ -141,18 +140,18 @@ describe('version history setting', () => {
     });
 
     it('asks when it was set to more in another tab', async () => {
-        await open({ keep: 2, maxKeep: null });
-        server = { keep: null, maxKeep: null };
+        await open({ keep: 2, maxKeep: 1000 });
+        server = { keep: 50, maxKeep: 1000 };
         UIDashboardDialog.mockResolvedValueOnce(false);
         await pick('10');
         expect(UIDashboardDialog).toHaveBeenCalledWith(expect.objectContaining({ message: 'version_history_fewer_confirm(10)' }));
         expect(sent).toEqual([]);
-        expect(shown()).toEqual({ on: true, keep: 'all' });
+        expect(shown()).toEqual({ on: true, keep: '50' });
     });
 
     it('stays away while versions are off, or not known', async () => {
         window.gui_params.file_library.versions = false;
-        await open({ keep: 2, maxKeep: null });
+        await open({ keep: 2, maxKeep: 1000 });
         expect(fetch).not.toHaveBeenCalled();
         window.gui_params.file_library.versions = true;
         fetch.mockRejectedValueOnce(new Error('offline'));

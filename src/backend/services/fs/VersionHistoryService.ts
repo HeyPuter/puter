@@ -28,15 +28,13 @@ import { PuterService } from '../types.js';
 /** Account settings, in the user's `metadata`. */
 const KEPT = 'versionsKept';
 const KEPT_UNTIL = 'versionsKeptUntil';
-/** `KEPT` for every version. */
-const ALL = -1;
 
 /** Earlier versions a paid plan keeps unless another number is chosen. */
 const PAID_DEFAULT = 2;
 /** The most a free plan keeps. It keeps none unless they are chosen. */
 export const FREE_MAX_KEPT = 2;
-/** The highest number that can be chosen, other than all. */
-const MAX_NUMBER = 1000;
+/** The most a paid plan keeps. */
+export const PAID_MAX_KEPT = 1000;
 
 /**
  * How long nothing is deleted after a plan change, for a plan that ends by
@@ -52,10 +50,10 @@ const TRIM_PAGE_SIZE = 200;
 const TRIM_CONCURRENCY = 4;
 
 export interface VersionHistorySettings {
-    /** Earlier versions kept of each file: 0 for none, null for all. */
-    keep: number | null;
-    /** The most the plan keeps, null without a maximum. */
-    maxKeep: number | null;
+    /** Earlier versions kept of each file, 0 for none. */
+    keep: number;
+    /** The most the plan keeps. */
+    maxKeep: number;
     /** Epoch seconds. Until then, more are kept than `keep` says. */
     keptUntil?: number;
 }
@@ -92,9 +90,9 @@ export class VersionHistoryService extends PuterService {
     }
 
     /**
-     * The number for each of these accounts, Infinity for all. That is also the
-     * answer for one without versions, and while an account's plan isn't
-     * certain, as nothing brings back a deleted version.
+     * The number for each of these accounts. Infinity, for none to be deleted,
+     * for one without versions and while a plan change is recent or the plan
+     * isn't certain, as nothing brings back a deleted version.
      */
     async keptBy(ownerIds: number[]): Promise<Map<number, number>> {
         const ids = [...new Set(ownerIds)];
@@ -114,8 +112,8 @@ export class VersionHistoryService extends PuterService {
         const { max, provisional } = await this.#planOf(user);
         const { keep, until } = await this.#keptFor(user);
         return {
-            keep: numberOrNull(keep),
-            maxKeep: numberOrNull(max),
+            keep,
+            maxKeep: max,
             ...(until !== undefined && !provisional
                 ? { keptUntil: Math.ceil(until / 1000) }
                 : {}),
@@ -123,25 +121,22 @@ export class VersionHistoryService extends PuterService {
     }
 
     /**
-     * Sets how many are kept from now on, null for all. Those beyond it are
-     * deleted for good, soon after.
+     * Sets how many are kept from now on. Those beyond it are deleted for good,
+     * soon after.
      */
     async setKept(
         userId: number,
-        keep: number | null,
+        keep: number,
     ): Promise<VersionHistorySettings> {
-        if (
-            keep !== null &&
-            !(Number.isInteger(keep) && keep >= 0 && keep <= MAX_NUMBER)
-        ) {
+        if (!Number.isInteger(keep) || keep < 0 || keep > PAID_MAX_KEPT) {
             throw new HttpError(
                 400,
-                `\`keep\` must be a whole number from 0 to ${MAX_NUMBER}, or null`,
+                `\`keep\` must be a whole number from 0 to ${PAID_MAX_KEPT}`,
                 { legacyCode: 'bad_request' },
             );
         }
         const { max } = await this.#planOf(await this.#requireUser(userId));
-        if ((keep ?? Infinity) > max) {
+        if (keep > max) {
             throw new HttpError(
                 402,
                 `Your plan keeps up to ${max} earlier versions of a file`,
@@ -151,8 +146,8 @@ export class VersionHistoryService extends PuterService {
                 },
             );
         }
-        await this.stores.user.updateMetadata(userId, { [KEPT]: keep ?? ALL });
-        if (keep !== null) await this.trimLater(userId);
+        await this.stores.user.updateMetadata(userId, { [KEPT]: keep });
+        await this.trimLater(userId);
         return this.getSettings(userId);
     }
 
@@ -185,7 +180,11 @@ export class VersionHistoryService extends PuterService {
             );
         return isFreeSubscription(policy.id)
             ? { byDefault: 0, max: FREE_MAX_KEPT, provisional }
-            : { byDefault: PAID_DEFAULT, max: Infinity, provisional: false };
+            : {
+                  byDefault: PAID_DEFAULT,
+                  max: PAID_MAX_KEPT,
+                  provisional: false,
+              };
     }
 
     async #keptFor(user: UserRow | undefined): Promise<Kept> {
@@ -193,19 +192,14 @@ export class VersionHistoryService extends PuterService {
             return { keep: Infinity };
         }
         const value = user.metadata?.[KEPT];
-        const chosen =
-            typeof value !== 'number'
-                ? undefined
-                : value === ALL
-                  ? Infinity
-                  : value;
+        const chosen = typeof value === 'number' ? value : undefined;
         // Within every plan.
         if (chosen !== undefined && chosen <= FREE_MAX_KEPT) {
             return { keep: chosen };
         }
         const { byDefault, max, provisional } = await this.#planOf(user);
         const keep = Math.min(chosen ?? byDefault, max);
-        if (max === Infinity) return { keep };
+        if (max === PAID_MAX_KEPT) return { keep };
         const now = Date.now();
         const graceEnds = Number(user.metadata?.[KEPT_UNTIL] ?? 0);
         if (graceEnds > now) return { keep, until: graceEnds };
@@ -285,6 +279,3 @@ export class VersionHistoryService extends PuterService {
         }
     }
 }
-
-const numberOrNull = (count: number): number | null =>
-    count === Infinity ? null : count;

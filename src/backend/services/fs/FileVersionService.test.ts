@@ -116,7 +116,7 @@ const makeUser = async (freeStorage = 100 * 1024 * 1024): Promise<TestUser> => {
         server.stores.user,
         created,
     );
-    await server.stores.user.updateMetadata(created.id, { versionsKept: -1 });
+    await server.stores.user.updateMetadata(created.id, { versionsKept: 1000 });
     const user = (await server.stores.user.getById(created.id))!;
     return {
         id: user.id,

@@ -148,16 +148,13 @@ export class VersionsController extends PuterController {
     })
     async setSettings(req: Request, res: Response) {
         const { keep } = bodyRecord(req);
-        if (keep !== null && typeof keep !== 'number') {
+        if (typeof keep !== 'number') {
             throw new HttpError(400, 'Missing `keep`', {
                 legacyCode: 'bad_request',
             });
         }
         res.json(
-            await this.services.versionHistory.setKept(
-                this.#account(),
-                keep as number | null,
-            ),
+            await this.services.versionHistory.setKept(this.#account(), keep),
         );
     }
 

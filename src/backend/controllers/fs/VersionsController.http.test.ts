@@ -93,7 +93,7 @@ describe('/fs/versions', () => {
         const { id } = (await env.server.stores.user.getByUsername(
             user.username,
         ))!;
-        await env.server.services.versionHistory.setKept(id, null);
+        await env.server.services.versionHistory.setKept(id, 1000);
         return { ...user, id };
     };
 
@@ -373,13 +373,13 @@ describe('/fs/versions', () => {
         };
         expect(await settings(token)).toEqual({
             status: 200,
-            json: { keep: null, maxKeep: null },
+            json: { keep: 1000, maxKeep: 1000 },
         });
         expect(await settings(token, { keep: 1 })).toEqual({
             status: 200,
-            json: { keep: 1, maxKeep: null },
+            json: { keep: 1, maxKeep: 1000 },
         });
-        for (const body of [{}, { keep: '1' }, { keep: -1 }]) {
+        for (const body of [{}, { keep: '1' }, { keep: null }, { keep: -1 }]) {
             expect(await settings(token, body)).toMatchObject({
                 status: 400,
                 json: { code: 'bad_request' },

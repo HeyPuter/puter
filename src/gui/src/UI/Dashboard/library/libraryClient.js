@@ -223,12 +223,12 @@ const versionSettings = async (init) => {
  * How many earlier versions of each file the account keeps, and may keep: null
  * for all. `keptUntil` is set while there are more, in seconds.
  *
- * @returns {Promise<{ keep: number|null, maxKeep: number|null, keptUntil?: number }>}
+ * @returns {Promise<{ keep: number, maxKeep: number, keptUntil?: number }>}
  */
 export const getVersionSettings = () => versionSettings();
 
 /**
- * @param {number|null} keep - 0 for none, null for all
+ * @param {number} keep - 0 for none
  * @returns {ReturnType<typeof getVersionSettings>}
  */
 export const setVersionsKept = async (keep) => {

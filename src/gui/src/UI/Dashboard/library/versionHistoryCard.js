@@ -23,10 +23,9 @@ import { el, t } from './dom.js';
 import { getVersionSettings, libraryEnabled, setVersionsKept } from './libraryClient.js';
 
 /** What can be picked, as far as the plan goes. */
-const CHOICES = [1, 2, 5, 10, 25, 50, 100];
+const CHOICES = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
 /** What turning it on starts with. */
 const DEFAULT_KEPT = 2;
-const ALL = 'all';
 
 const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>';
 
@@ -47,7 +46,7 @@ const formatDate = (seconds) => {
  * @returns {{ load: () => Promise<void> }}
  */
 export const createVersionHistoryCard = (card, { $container } = {}) => {
-    /** `{ keep, maxKeep, keptUntil }` as the server has it, null standing for all. */
+    /** `{ keep, maxKeep, keptUntil }` as the server has it. */
     let settings;
     let saving = false;
 
@@ -64,18 +63,15 @@ export const createVersionHistoryCard = (card, { $container } = {}) => {
         toggle.checked = keep !== 0;
         number.hidden = keep === 0;
         const choices = [...new Set([...CHOICES, ...(keep ? [keep] : [])])]
-            .filter(choice => maxKeep === null || choice <= maxKeep)
+            .filter(choice => choice <= maxKeep)
             .sort((a, b) => a - b);
-        number.replaceChildren(
-            ...choices.map(choice => el('option', { value: choice, text: t('version_history_keep_count', { count: choice }) })),
-            ...(maxKeep === null ? [el('option', { value: ALL, text: t('version_history_keep_all') })] : []),
-        );
-        if ( keep !== 0 ) number.value = keep ?? ALL;
+        number.replaceChildren(...choices.map(choice =>
+            el('option', { value: choice, text: t('version_history_keep_count', { count: choice }) })));
+        if ( keep !== 0 ) number.value = keep;
         note.textContent = [
-            maxKeep === null ? null : t('version_history_plan_max', { count: maxKeep }),
+            t('version_history_plan_max', { count: maxKeep }),
             keptUntil ? t('version_history_kept_until', { date: formatDate(keptUntil) }) : null,
         ].filter(Boolean).join(' ');
-        note.hidden = ! note.textContent;
     };
 
     const confirmFewer = (keep, control) => UIDashboardDialog({
@@ -98,8 +94,8 @@ export const createVersionHistoryCard = (card, { $container } = {}) => {
             // It may have been changed elsewhere.
             settings = await getVersionSettings();
             // Until then, there are more than the setting says.
-            const now = settings.keptUntil ? Infinity : settings.keep ?? Infinity;
-            if ( (keep ?? Infinity) < now && await confirmFewer(keep, control) !== true ) return;
+            const now = settings.keptUntil ? Infinity : settings.keep;
+            if ( keep < now && await confirmFewer(keep, control) !== true ) return;
             settings = await setVersionsKept(keep);
         } catch {
             UIDashboardDialog({
@@ -123,10 +119,9 @@ export const createVersionHistoryCard = (card, { $container } = {}) => {
         if ( saving ) e.preventDefault();
     });
     toggle.addEventListener('change', () => {
-        const { maxKeep } = settings;
-        save(toggle.checked ? Math.min(DEFAULT_KEPT, maxKeep ?? DEFAULT_KEPT) : 0, toggle);
+        save(toggle.checked ? Math.min(DEFAULT_KEPT, settings.maxKeep) : 0, toggle);
     });
-    number.addEventListener('change', () => save(number.value === ALL ? null : Number(number.value), number));
+    number.addEventListener('change', () => save(Number(number.value), number));
 
     card.append(
         el('div', { class: 'dashboard-settings-card-content' }, [

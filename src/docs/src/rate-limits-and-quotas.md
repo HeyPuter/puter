@@ -1108,9 +1108,9 @@ Each account decides how many [earlier versions](/FS/listVersions/) of its files
 | Plan | Kept by default | At most |
 | ---- | --------------- | ------- |
 | Free | None | 2 per file |
-| Paid | 2 per file | No maximum |
+| Paid | 2 per file | 1,000 per file |
 
-A number can be up to 1,000, and paid plans can also keep every version. The setting can be read and changed 60 / 30 / 15 times a minute.
+The setting can be read and changed 60 / 30 / 15 times a minute.
 
 An overwrite that takes a file over the number deletes its oldest version for good. The new content then only needs room for what it adds to the total. With version history off, an overwrite deletes the content it replaces. When an account lowers the number, older versions of all its files are deleted for good.
 

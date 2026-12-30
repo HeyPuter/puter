@@ -207,7 +207,7 @@ describe('VersionHistoryService', () => {
                 keep: 2,
                 maxKeep: 2,
             });
-            for (const keep of [3, null]) {
+            for (const keep of [3, 1000]) {
                 await expect(
                     history().setKept(user.id, keep),
                 ).rejects.toMatchObject({
@@ -223,24 +223,24 @@ describe('VersionHistoryService', () => {
             );
         });
 
-        it('is two on a paid plan, or as many as it wants', async () => {
+        it('is two on a paid plan, or up to a thousand', async () => {
             const user = await makeUser({ paid: true });
             expect(await history().getSettings(user.id)).toEqual({
                 keep: 2,
-                maxKeep: null,
+                maxKeep: 1000,
             });
             const entry = await writeAll(user, ['1', '2', '3', '4']);
             await expectStored(entry, ['4', '3', '2']);
 
-            expect(await history().setKept(user.id, null)).toEqual({
-                keep: null,
-                maxKeep: null,
+            expect(await history().setKept(user.id, 1000)).toEqual({
+                keep: 1000,
+                maxKeep: 1000,
             });
             await writeAll(user, ['5', '6', '7']);
             expect(await listed(entry)).toEqual(['7', '6', '5', '4', '3', '2']);
         });
 
-        it('takes a whole number, or null for all', async () => {
+        it('takes a whole number only', async () => {
             const user = await makeUser({ paid: true });
             for (const keep of [-1, 1.5, 1001, NaN]) {
                 await expect(
@@ -253,7 +253,7 @@ describe('VersionHistoryService', () => {
     describe('older versions', () => {
         it('go from every file when the number goes down', async () => {
             const user = await makeUser({ paid: true });
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             const names = ['a.txt', 'b.txt', 'c.txt'];
             const files = await Promise.all(
                 names.map((name) => writeAll(user, ['1', '2', '3', '4'], name)),
@@ -275,7 +275,7 @@ describe('VersionHistoryService', () => {
 
         it('are deleted a page at a time, and all of them', async () => {
             const user = await makeUser({ paid: true });
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             const entry = await writeAll(
                 user,
                 Array.from({ length: 14 }, (_, i) => `${i}`),
@@ -288,7 +288,7 @@ describe('VersionHistoryService', () => {
 
         it('of before the account kept any go with the next write', async () => {
             const user = await makeUser({ paid: true });
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             const entry = await writeAll(user, ['1', '2', '3', '4', '5']);
             await server.clients.db.write(
                 'DELETE FROM `file_versions` WHERE `fsentry_id` = ?',
@@ -305,7 +305,7 @@ describe('VersionHistoryService', () => {
 
         it('are listed as far as they are kept, page by page', async () => {
             const user = await makeUser({ paid: true });
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             const entry = await writeAll(user, ['1', '2', '3', '4', '5']);
             await server.stores.user.updateMetadata(user.id, {
                 versionsKept: 2,
@@ -355,7 +355,7 @@ describe('VersionHistoryService', () => {
                     expect.anything(),
                 ),
             );
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             await vi.advanceTimersByTimeAsync(RECORD_RETRY_MS);
             expect(stored(entry)).toEqual(['4', '3', '2', '1']);
         });
@@ -363,7 +363,7 @@ describe('VersionHistoryService', () => {
         it('are not deleted for a former owner’s number once the file has moved', async () => {
             const from = await makeUser({ paid: true });
             const to = await makeUser({ paid: true });
-            await history().setKept(to.id, null);
+            await history().setKept(to.id, 1000);
             const destinationParent =
                 (await server.stores.fsEntry.getEntryByPath(
                     `${to.home}/Documents`,
@@ -416,7 +416,7 @@ describe('VersionHistoryService', () => {
 
         it('still count towards the storage while they could not be deleted', async () => {
             const user = await makeUser({ paid: true });
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             const entry = await writeAll(user, ['1', '22', '333']);
             vi.spyOn(console, 'warn').mockReturnValue();
             vi.spyOn(
@@ -556,7 +556,7 @@ describe('VersionHistoryService', () => {
     describe('when the plan changes', () => {
         it('keeps everything for a while, then what the new plan does', async () => {
             const user = await makeUser({ paid: true });
-            await history().setKept(user.id, null);
+            await history().setKept(user.id, 1000);
             const entry = await writeAll(user, ['1', '2', '3', '4', '5']);
             await planChanged(user, false);
             const settings = await history().getSettings(user.id);
@@ -598,7 +598,7 @@ describe('VersionHistoryService', () => {
             await planChanged(user, true);
             expect(await history().getSettings(user.id)).toEqual({
                 keep: 4,
-                maxKeep: null,
+                maxKeep: 1000,
             });
             await write(user, '6');
             await expectStored(entry, ['6', '5', '4', '3', '2']);
