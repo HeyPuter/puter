@@ -405,9 +405,8 @@ export class FileMetadataService extends PuterService {
     // -- Copies -----------------------------------------------------------
 
     /**
-     * What `sources` hold before they are copied, for `completeCopies`, which
-     * the copies are charged for. Looks only if one of their owners has a
-     * library, and never fails the copy.
+     * What `sources` hold before they are copied, for `completeCopies`. Looks
+     * only if one of their owners has a library, and never fails the copy.
      */
     async holdForCopies(
         sources: FSEntry[],
@@ -421,18 +420,11 @@ export class FileMetadataService extends PuterService {
             );
             if (!known.includes(true)) return new Map();
             const rows = await this.stores.fileMetadata.getLiveRows(sources);
-            const held = new Map(
+            return new Map(
                 [...rows].filter(
                     (row): row is [number, FileMetadataRow] => row[1] !== null,
                 ),
             );
-            for (const { id } of sources) {
-                const row = held.get(id);
-                if (row) {
-                    recordStorageOps('metadataWrite', metadataWriteUnits(row));
-                }
-            }
-            return held;
         } catch (err) {
             console.warn('[file-metadata] copy sources not read', err);
             return new Map();
@@ -440,8 +432,9 @@ export class FileMetadataService extends PuterService {
     }
 
     /**
-     * A copy is given its source's metadata as its row is created, which finds
-     * none if the source was deleted by then: give those what it `held`.
+     * Charges for the metadata of copies that were made. A copy is given its
+     * source's as its row is created, which finds none if the source was
+     * deleted by then: give those what it `held`.
      */
     async completeCopies(
         held: ReadonlyMap<number, FileMetadataRow>,
@@ -449,6 +442,12 @@ export class FileMetadataService extends PuterService {
     ): Promise<void> {
         const expected = pairs.filter(({ source }) => held.has(source.id));
         if (expected.length === 0) return;
+        for (const { source } of expected) {
+            recordStorageOps(
+                'metadataWrite',
+                metadataWriteUnits(held.get(source.id)!),
+            );
+        }
         const { fileMetadata } = this.stores;
         try {
             const rows = await fileMetadata.getRows(

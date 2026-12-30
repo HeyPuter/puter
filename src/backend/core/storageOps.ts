@@ -56,4 +56,5 @@ export const recordStorageOps = (
     if (!req) return;
     const ops = (req.storageOps ??= {});
     ops[opClass] = (ops[opClass] ?? 0) + count;
+    req.billLateStorageOps?.();
 };

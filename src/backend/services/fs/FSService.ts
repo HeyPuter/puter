@@ -7616,14 +7616,19 @@ export class FSService extends PuterService {
         allowance: CopyAllowance,
     ): Promise<FSEntry[]> {
         const copied = new Array<FSEntry>(items.length);
-        const settle = () => {
-            publish(copied.filter(Boolean));
-            this.services.fileSearch?.noteCopied(
-                items.flatMap(({ source }, index) => {
-                    const copy = copied[index];
-                    return copy ? [{ source, copy }] : [];
-                }),
-            );
+        const settle = async () => {
+            const pairs = items.flatMap(({ source }, index) => {
+                const copy = copied[index];
+                return copy ? [{ source, copy }] : [];
+            });
+            if (held) {
+                await this.services.fileMetadata.completeCopies(
+                    await held,
+                    pairs,
+                );
+            }
+            publish(pairs.map(({ copy }) => copy));
+            this.services.fileSearch?.noteCopied(pairs);
         };
         // First, as a source may be deleted while its bytes are copied.
         const held = this.services.fileMetadata?.holdForCopies(
@@ -7647,12 +7652,11 @@ export class FSService extends PuterService {
         );
         const rowFailure = rows.find((r) => r.status === 'rejected');
         if (rowFailure) {
-            settle();
+            await settle();
             throw (rowFailure as PromiseRejectedResult).reason;
         }
         if (files.length === 0) {
-            await held;
-            settle();
+            await settle();
             return copied;
         }
 
@@ -7750,17 +7754,8 @@ export class FSService extends PuterService {
                 // ignore — non-critical.
             }
         }
-        if (held) {
-            await this.services.fileMetadata.completeCopies(
-                await held,
-                landed.map(({ item: { source }, index }) => ({
-                    source,
-                    copy: copied[index]!,
-                })),
-            );
-        }
 
-        settle();
+        await settle();
         const failedAt = results.findIndex((r) => r?.status === 'rejected');
         if (failedAt === -1) return copied;
         const failed = files[failedAt] as (typeof files)[number];

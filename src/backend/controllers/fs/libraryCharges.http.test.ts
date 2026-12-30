@@ -175,6 +175,37 @@ describe('what metadata and searches cost', () => {
         expect(copied).toEqual({ 'storage:metadata:write': 2 });
     });
 
+    it('charges only the copies that were made', async () => {
+        const user = await makeUser();
+        const files = [
+            await write(user, 'some/a.txt'),
+            await write(user, 'some/b.txt'),
+        ];
+        await setNote(user, files, 'kept');
+        const { s3Object } = env.server.stores;
+        const copyObject = s3Object.copyObject.bind(s3Object);
+        const spy = vi
+            .spyOn(s3Object, 'copyObject')
+            .mockImplementation(async (input, region) => {
+                if (input.sourceKey === files[0]!.uuid) {
+                    throw new Error('not copied');
+                }
+                return copyObject(input, region);
+            });
+        try {
+            const charged = await chargedFor(user, async () => {
+                const { status } = await post(user, '/fs/copy', {
+                    source: { path: `${user.home}/Documents/some` },
+                    destination: { path: `${user.home}/Desktop` },
+                });
+                expect(status).toBe(500);
+            });
+            expect(charged).toEqual({ 'storage:metadata:write': 1 });
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('charges a search, and more for one that counts', async () => {
         const user = await makeUser();
         const file = await write(user, 'a.txt');
