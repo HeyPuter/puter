@@ -22,9 +22,21 @@ import { dialogButton, el, setInert, t, uniqueId } from './dom.js';
 import { errorText, isRefusal } from './errors.js';
 import { createFieldControl, createTagInput } from './fieldControls.js';
 import { createFieldDraft } from './fieldDraft.js';
-import { fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, hasChange, MEASURED_FIELDS, valueIn } from './fields.js';
+import { bothChanges, fieldLabel, fieldsToFill, fieldsToShow, fitsType, formatValue, hasChange, isTagEdit, MEASURED_FIELDS, valueIn } from './fields.js';
 import { createFieldSuggestions } from './fieldSuggestions.js';
 import { changeInTurn, loadPreview, MAX_TURN_MS } from './libraryClient.js';
+
+/**
+ * What was entered for a file while any change to it has no answer, by its uid.
+ * Kept apart from the dialog, which can be closed and opened again meanwhile.
+ */
+const filesChanging = new Map();
+const changesOf = (uid) => {
+    if ( ! filesChanging.has(uid) ) {
+        filesChanging.set(uid, { unanswered: 0, sent: 0, lastAnswered: 0, entered: new Map(), savedLast: new Map() });
+    }
+    return filesChanging.get(uid);
+};
 
 /**
  * The details of a file or folder in the properties dialog: its values by
@@ -122,35 +134,38 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         }
     };
 
-    /** What was entered last in each field. */
-    const entered = new Map();
-    let sent = 0;
-    let lastAnswered = 0;
-
     const save = async (row, change) => {
         const { name } = row.field;
         const enteredAt = Date.now();
-        const nth = ++sent;
-        entered.set(name, change);
+        const all = changesOf(file.uid);
+        const nth = ++all.sent;
+        all.unanswered++;
+        all.entered.set(name, bothChanges(all.entered.get(name), change));
         row.unanswered++;
         row.setBusy(true);
         const send = async () => {
-            let refusal = '';
+            let answer, error;
             try {
-                const { values } = await store({ [name]: change }, enteredAt);
-                if ( nth < lastAnswered ) {
-                    // A later change stopped waiting for this one, which may
-                    // have undone it: what was entered last goes out again.
-                    row.unanswered--;
-                    save(rows.get(name), entered.get(name));
-                    return;
-                }
-                lastAnswered = nth;
-                takeOver(name, values);
+                answer = await store({ [name]: change }, enteredAt);
             } catch ( err ) {
-                refusal = errorText(err);
+                error = err;
+            }
+            const isReplaced = ! isTagEdit(change) && all.savedLast.get(name) > nth;
+            if ( answer ? nth < all.lastAnswered : isReplaced ) {
+                // A later change stopped waiting for this one, which may have
+                // undone it: what was entered last goes out again.
+                row.unanswered--;
+                save(rows.get(name), all.entered.get(name));
+                return;
+            }
+            const refusal = answer ? '' : errorText(error);
+            if ( answer ) {
+                all.lastAnswered = nth;
+                all.savedLast.set(name, nth);
+                takeOver(name, answer.values);
+            } else {
                 unsaved.set(name, change);
-                if ( ! isRefusal(err) ) onChanged?.();
+                if ( ! isRefusal(error) ) onChanged?.();
             }
             row.unanswered--;
             row.setBusy(row.unanswered > 0);
@@ -168,6 +183,8 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             await changeInTurn([file.uid], send);
         } catch ( err ) {
             console.error('Failed to show a change to the details:', err);
+        } finally {
+            if ( --all.unanswered === 0 ) filesChanging.delete(file.uid);
         }
     };
 
