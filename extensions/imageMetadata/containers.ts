@@ -3,8 +3,10 @@ import { FileRanges } from './fileRanges.js';
 import { isTiff, readTiff, type ExifValues } from './tiff.js';
 
 /** XMP, IPTC and Photoshop blocks larger than this are left unread. */
-export const MAX_BLOCK_BYTES = 1024 * 1024;
+const MAX_BLOCK_BYTES = 1024 * 1024;
 const MAX_CHUNKS = 4096;
+/** PNGs up to this size are read whole. */
+const SMALL_PNG_BYTES = 1024 * 1024;
 
 const EXIF_HEADER = 'Exif\0\0';
 const XMP_HEADER = 'http://ns.adobe.com/xap/1.0/\0';
@@ -141,9 +143,11 @@ const readPng = (file: FileRanges): ImageBlocks => {
     let inImageData = false;
     let hasXmp = false;
     for (let i = 0; i < MAX_CHUNKS; i++) {
-        // Past the image data only what is already loaded is worth a look:
-        // its thousands of small chunks can't be skipped in one go.
-        const head = inImageData ? file.peek(at, 8) : file.read(at, 8);
+        // Past the image data of a large one only what is already loaded is
+        // worth a look: its thousands of small chunks can't be skipped in one
+        // go.
+        const peeks = inImageData && file.size > SMALL_PNG_BYTES;
+        const head = peeks ? file.peek(at, 8) : file.read(at, 8);
         if (!head) break;
         const length = head.readUInt32BE(0);
         const type = head.toString('latin1', 4, 8);
@@ -151,7 +155,7 @@ const readPng = (file: FileRanges): ImageBlocks => {
         if (type === 'IDAT') inImageData = true;
         const wanted = type === 'IHDR' || type === 'eXIf' || PNG_TEXT.has(type);
         if (wanted && length <= MAX_BLOCK_BYTES) {
-            const body = inImageData
+            const body = peeks
                 ? file.peek(at + 8, length)
                 : file.read(at + 8, length);
             if (!body) break;

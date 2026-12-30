@@ -18,6 +18,7 @@
  */
 
 import { HttpError } from '../../core/http/HttpError.js';
+import { isRecord } from '../../core/http/requestBody.js';
 import type {
     CustomMetadata,
     EmbeddedMetadata,
@@ -32,11 +33,12 @@ import {
 import { effectiveMetadata } from './effectiveMetadata.js';
 import {
     coerceEmbedded,
+    FIELD_NAME,
     isCalendarDate,
     STANDARD_FIELDS,
 } from './standardFields.js';
 
-export const MAX_FIELDS = 100;
+const MAX_FIELDS = 100;
 const MAX_CUSTOM_BYTES = 32 * 1024;
 /**
  * What the items of one call may hold after it, all together: their index rows
@@ -53,7 +55,6 @@ const MAX_EARLY_NULLS = 100;
 const MAX_EMBEDDED_OTHERS = 30;
 const MAX_EMBEDDED_OTHERS_BYTES = 32 * 1024;
 
-const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
 /** Search filters use these for the file itself. */
 const RESERVED_NAMES = new Set(['name', 'kind', 'modified', 'size', 'isDir']);
 
@@ -72,9 +73,6 @@ const tooLarge = (limits: string): HttpError =>
     new HttpError(400, `An item holds at most ${limits}`, {
         legacyCode: 'metadata_too_large',
     });
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const bytesOf = (value: unknown): number =>
     Buffer.byteLength(JSON.stringify(value));

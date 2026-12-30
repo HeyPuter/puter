@@ -22,10 +22,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type { LineageNode } from '../../stores/fileMetadata/types.js';
 import type { IndexComparison } from '../../stores/fileSearch/FileSearchStore.js';
-import type {
-    SearchDoc,
-    SearchLibraryState,
-} from '../../stores/fileSearch/types.js';
+import type { SearchDoc } from '../../stores/fileSearch/types.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import {
     runWithConcurrencyLimit,
@@ -78,11 +75,16 @@ const FLUSH_SHUTDOWN_WAIT_MS = 5_000;
 /** Past this many waiting changes, their owners get a check instead. */
 const MAX_WAITING_CHANGES = 20_000;
 
-/** How long a check replacing failed or skipped indexing waits. */
-const FAILED_CHECK_DELAY_MS = 60_000;
+/** Runs asked for within one of these share a task. */
+const SHARED_TASK_MS = 60_000;
+/** It waits this much longer, as the clocks of two servers differ a little. */
+const SHARED_TASK_MARGIN_MS = 5_000;
 
 /** Entries read and written together. */
 const REINDEX_BATCH = 200;
+/** A batch that fails is tried this often before its owners get a check. */
+const REINDEX_TRIES = 3;
+const REINDEX_RETRY_MS = 1_000;
 /** Passes over entries that keep changing while they are indexed. */
 const REINDEX_PASSES = 5;
 const COMPARE_PAGE = 1000;
@@ -92,9 +94,21 @@ const SAVE_STATE_EVERY_PAGES = 10;
 const READ_NEW_FILES_MS = 5 * 60_000;
 
 interface LibraryTaskState extends PostponedState {
-    afterId?: number;
     startedAt?: number;
+    /** The last entry compared with the index, then the last one in it. */
+    afterId?: number;
+    afterIndexedId?: number;
 }
+
+/**
+ * The task for a run of `name` that everyone asking within a minute shares. It
+ * starts once that minute is over, so it never is one already going, which may
+ * have passed the change.
+ */
+const sharedTask = (name: string): { subject: string; delayMs: number } => ({
+    subject: `${name}.${Math.floor(Date.now() / SHARED_TASK_MS)}`,
+    delayMs: SHARED_TASK_MS + SHARED_TASK_MARGIN_MS,
+});
 
 /**
  * Keeps the search index of each owner with a library in step with their files.
@@ -114,10 +128,15 @@ export class FileSearchService extends PuterService {
         maxEntries: LIBRARY_CACHE_ENTRIES,
         ttlMs: NO_LIBRARY_TTL_MS,
     });
-    /** The state each index was in when a check of it was last asked for. */
-    readonly #checkRequests = new BoundedTtlMap<number, SearchLibraryState>({
+    /** Whether each index was built when a check of it was last asked for. */
+    readonly #checkRequests = new BoundedTtlMap<number, boolean>({
         maxEntries: LIBRARY_CACHE_ENTRIES,
         ttlMs: CHECK_REQUEST_TTL_MS,
+    });
+    /** Folders this process has just queued a run for. */
+    readonly #queuedFolders = new BoundedTtlMap<string, true>({
+        maxEntries: LIBRARY_CACHE_ENTRIES,
+        ttlMs: SHARED_TASK_MS,
     });
     /**
      * Entries waiting to be reindexed, with the owner to check if they can't
@@ -212,7 +231,7 @@ export class FileSearchService extends PuterService {
         const created = await this.stores.fileSearch.createLibrary(ownerId);
         this.#markLibrary(ownerId);
         if (!created) return;
-        this.#checkRequests.set(ownerId, 'building');
+        this.#checkRequests.set(ownerId, false);
         try {
             this.clients.event.emit(
                 'outer.pubsub.fileSearch.libraryCreated',
@@ -248,15 +267,15 @@ export class FileSearchService extends PuterService {
         let indexing = false;
         const due: number[] = [];
         for (const owner of owners) {
-            const { state = 'building', checkedAt } =
-                libraries.get(owner) ?? {};
-            const checked = state === 'ready' ? (checkedAt ?? 0) : 0;
+            const checkedAt = libraries.get(owner)?.checkedAt ?? null;
+            const isBuilt = checkedAt !== null;
+            const checked = checkedAt ?? 0;
             if (checked < now - INDEXING_AFTER_MS) indexing = true;
             if (
                 checked < dueBefore &&
-                this.#checkRequests.get(owner) !== state
+                this.#checkRequests.get(owner) !== isBuilt
             ) {
-                this.#checkRequests.set(owner, state);
+                this.#checkRequests.set(owner, isBuilt);
                 due.push(owner);
             }
         }
@@ -317,10 +336,7 @@ export class FileSearchService extends PuterService {
     async #noteChanged(ownerId: number, entries: FSEntry[]): Promise<void> {
         try {
             if (!(await this.#anyLibrary(ownerId, entries))) return;
-            for (const entry of entries) {
-                this.#changed.set(entry.id, entry.userId);
-            }
-            this.#flushing ??= this.#flush();
+            this.#indexSoon(entries);
         } catch (err) {
             console.warn('[file-search] change not indexed', err);
         }
@@ -347,15 +363,21 @@ export class FileSearchService extends PuterService {
     }
 
     /**
-     * Redo `root` and everything below it in the background. Every call is a
-     * run of its own, as one already going may have passed the change.
+     * Redo `root` and everything below it in the background: at once, and for
+     * calls that follow soon in a run they share. Each starts after the call,
+     * as one already going may have passed the change.
      */
-    async queueSubtree(root: { uuid: string }): Promise<void> {
+    async queueSubtree({ uuid }: { uuid: string }): Promise<void> {
+        const { subject, delayMs } = this.#queuedFolders.has(uuid)
+            ? sharedTask(uuid)
+            : { subject: `${uuid}.${randomUUID()}`, delayMs: 0 };
         await this.services.backgroundTasks.invoke(
             SUBTREE_TASK,
-            `${root.uuid}.${randomUUID()}`,
-            { rootUid: root.uuid },
+            subject,
+            { rootUid: uuid },
+            { delayMs },
         );
+        if (delayMs === 0) this.#queuedFolders.set(uuid, true);
     }
 
     /**
@@ -399,15 +421,25 @@ export class FileSearchService extends PuterService {
         return known.includes(true);
     }
 
-    async #flush(): Promise<void> {
+    #indexSoon(entries: Array<{ id: number; userId: number }>): void {
+        for (const { id, userId } of entries) this.#changed.set(id, userId);
+        this.#flushing ??= this.#flush();
+    }
+
+    /** Cut short when shutting down: what is waiting is written then. */
+    async #pause(ms: number): Promise<void> {
         try {
-            await delay(FLUSH_DELAY_MS, undefined, {
+            await delay(ms, undefined, {
                 signal: this.#stopping.signal,
                 ref: false,
             });
         } catch {
-            // Shutting down: write what is waiting now.
+            // Aborted.
         }
+    }
+
+    async #flush(): Promise<void> {
+        await this.#pause(FLUSH_DELAY_MS);
         while (this.#changed.size > 0) {
             if (this.#changed.size > MAX_WAITING_CHANGES) {
                 const owners = [...this.#changed.values()];
@@ -418,7 +450,7 @@ export class FileSearchService extends PuterService {
             const batch = [...this.#changed].slice(0, REINDEX_BATCH);
             for (const [id] of batch) this.#changed.delete(id);
             try {
-                await this.reindex(batch.map(([id]) => id));
+                await this.#reindexWithRetries(batch.map(([id]) => id));
             } catch (err) {
                 console.warn('[file-search] reindex failed', err);
                 await this.#checkInstead(batch.map(([, owner]) => owner));
@@ -427,26 +459,35 @@ export class FileSearchService extends PuterService {
         this.#flushing = null;
     }
 
-    /**
-     * Never folds into a check already running, which may have passed the
-     * entry: those asked for in one minute share a task that starts after it.
-     */
-    async #checkInstead(owners: number[]): Promise<void> {
-        const minute = Math.floor(Date.now() / FAILED_CHECK_DELAY_MS);
-        for (const owner of new Set(owners)) {
-            await this.#queueCheck(owner, {
-                subject: `${owner}.${minute}`,
-                delayMs: FAILED_CHECK_DELAY_MS,
-            });
+    /** A check reads all an owner has, so a brief failure isn't worth one. */
+    async #reindexWithRetries(entryIds: number[]): Promise<void> {
+        for (let tries = 1; ; tries++) {
+            try {
+                await this.reindex(entryIds);
+                return;
+            } catch (err) {
+                if (tries >= REINDEX_TRIES || this.#stopping.signal.aborted) {
+                    throw err;
+                }
+            }
+            await this.#pause(REINDEX_RETRY_MS * tries);
         }
+    }
+
+    async #checkInstead(owners: number[]): Promise<void> {
+        await runWithConcurrencyLimit(
+            [...new Set(owners)],
+            LIBRARY_CONCURRENCY,
+            (owner) => this.#queueCheck(owner, sharedTask(String(owner))),
+        );
     }
 
     // -- Indexing ---------------------------------------------------------
 
     /**
      * Index entries whose metadata was just written, giving their owners a
-     * library first. A failure is logged and left to a later check: what was
-     * written stands.
+     * library first. A failure is logged and they are tried again soon: what
+     * was written stands.
      */
     async indexNow(
         entries: Array<{ id: number; userId: number }>,
@@ -457,7 +498,7 @@ export class FileSearchService extends PuterService {
             await this.reindex(entries.map((entry) => entry.id));
         } catch (err) {
             console.warn('[file-search] reindex failed', err);
-            await this.#checkInstead(owners);
+            this.#indexSoon(entries);
         }
     }
 
@@ -650,8 +691,9 @@ export class FileSearchService extends PuterService {
         }
         this.#markLibrary(userId);
         const progress = {
-            afterId: state?.afterId ?? 0,
             startedAt: state?.startedAt ?? Date.now(),
+            afterId: state?.afterId ?? 0,
+            afterIndexedId: state?.afterIndexedId ?? 0,
         };
         // Each change is looked at by one check only, so that a photo which
         // can't be read isn't asked for again.
@@ -661,12 +703,24 @@ export class FileSearchService extends PuterService {
             modified * 1000 >= checkedAt - READ_NEW_FILES_MS &&
             modified * 1000 < progress.startedAt - READ_NEW_FILES_MS;
         const limit = FileSearchService.COMPARE_PAGE;
-        for (let pages = 1; ; pages++) {
-            signal.throwIfAborted();
-            const page = await fileSearch.compareOwned(userId, {
-                afterId: progress.afterId,
-                limit,
-            });
+        /** Goes through pages by id, from where an earlier run got to. */
+        const eachPage = async <T extends { entryId: number }>(
+            reached: 'afterId' | 'afterIndexedId',
+            readPage: (afterId: number) => Promise<T[]>,
+            handle: (page: T[]) => Promise<void>,
+        ): Promise<void> => {
+            for (let pages = 1; ; pages++) {
+                signal.throwIfAborted();
+                const page = await readPage(progress[reached]);
+                await handle(page);
+                progress[reached] = page.at(-1)?.entryId ?? progress[reached];
+                if (page.length < limit) return;
+                if (pages % SAVE_STATE_EVERY_PAGES === 0) {
+                    await task.saveState(progress);
+                }
+            }
+        };
+        const compare = async (page: IndexComparison[]): Promise<void> => {
             const outdated = page.filter((entry) => differs(entry, userId));
             // Searches go by path, so a row older than that column needs one,
             // even if a folder's own run indexed it already.
@@ -679,20 +733,23 @@ export class FileSearchService extends PuterService {
             await this.services.fileMetadata.scanUnread(
                 page.filter(mayBeUnread),
             );
-            if (page.length < limit) break;
-            progress.afterId = page[page.length - 1]!.entryId;
-            if (pages % SAVE_STATE_EVERY_PAGES === 0) {
-                await task.saveState(progress);
-            }
-        }
-        for (let last = -1; ; ) {
-            signal.throwIfAborted();
-            const ids = await fileSearch.listDisowned(userId, REINDEX_BATCH);
-            // The same ones again: reindexing did not take them out.
-            if (ids.length === 0 || ids[0] === last) break;
-            last = ids[0]!;
-            await this.reindex(ids);
-        }
+        };
+        await eachPage(
+            'afterId',
+            (afterId) => fileSearch.compareOwned(userId, { afterId, limit }),
+            compare,
+        );
+        // Then what the index holds that isn't the owner's any more.
+        await eachPage(
+            'afterIndexedId',
+            (afterId) => fileSearch.listIndexed(userId, { afterId, limit }),
+            (page) =>
+                this.reindex(
+                    page
+                        .filter((entry) => entry.isDisowned)
+                        .map((entry) => entry.entryId),
+                ),
+        );
         if (checkedAt === null) {
             await this.services.fileMetadata.scanHome(userId);
         }
