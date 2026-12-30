@@ -6,13 +6,11 @@ platforms: [websites, apps, nodejs, workers]
 
 This method searches files and folders by name and [metadata](/FS/setMetadata/).
 
-> **Availability.** File search is on for some accounts only. Where it's off, you get the name search, and options other than `query` and `limit` reject with `not_enabled`.
-
 There are two kinds of search, and `path` decides which one an app gets.
 
 | | File search | Name search |
 |--|--------|-------------|
-| When you get it | Every search, except from an app that leaves out `path`. | An app leaves out `path`, or file search is off. |
+| When you get it | Every search, except from an app that leaves out `path`. | An app leaves out `path`. |
 | What it looks at | Names and metadata. | Names only, in the app's own data folder. |
 | `query` | Optional when `path` or `where` is given. | Required, and matched as one piece of a name. |
 | Other options | All of them. | Only `limit`. |
@@ -87,7 +85,7 @@ A rejection carries `{ message, code }`.
 
 | `code` | Meaning |
 | --- | --- |
-| `not_enabled` | Only the name search is available, so options other than `query` and `limit` can't be used. This happens to an app that sends a `query` without `path`, or when file search is off for your account or for the owner of the folder in `path`. |
+| `not_enabled` | Only the name search is available, so options other than `query` and `limit` can't be used. This happens to an app that sends a `query` without `path`. |
 | `bad_request` | An option isn't valid, there's no `query`, `path` or `where`, or the `cursor` is from another search. |
 | `dest_is_not_a_directory` | `path` is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |

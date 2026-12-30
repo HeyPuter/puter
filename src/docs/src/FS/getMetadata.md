@@ -8,8 +8,6 @@ This method returns the metadata of a file or folder.
 
 You need read access to the file.
 
-> **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
-
 ## Syntax
 
 ```js
@@ -52,7 +50,6 @@ A rejection carries `{ message, code }`.
 | `forbidden` | You can see the file but can't read it. |
 | `NO_PATH_OR_UID` | No file was named. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
-| `not_enabled` | This feature is off for your account or for the file's owner. |
 
 ## Examples
 

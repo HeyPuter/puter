@@ -6,8 +6,6 @@ platforms: [websites, apps, nodejs, workers]
 
 This method makes an earlier version of a file the current one.
 
-> **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
-
 The content it replaces stays in the version list as the newest earlier version and [counts towards storage](/FS/listVersions/), so the owner can need room for the restored content as well. If the file then has more earlier versions than [its owner keeps](/rate-limits-and-quotas/#earlier-versions), the oldest is deleted. You need write access to the file.
 
 ## Syntax
@@ -57,7 +55,6 @@ A rejection carries `{ message, code }`.
 | `conflict` | The file was moved or renamed while it was being restored. Try again. |
 | `storage_limit_reached` | The restored content doesn't fit in the owner's storage. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
-| `not_enabled` | This feature is off for your account or for the file's owner. |
 
 ## Examples
 

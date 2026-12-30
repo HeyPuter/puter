@@ -6,8 +6,6 @@ platforms: [websites, apps, nodejs, workers]
 
 This method reads the metadata inside the JPEG, PNG, WebP and TIFF images already in a folder and its subfolders, such as the camera, date and title of a photo.
 
-> **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
-
 Call it for images that were in the folder before you started using [metadata](/FS/getMetadata/). You need write access to the folder. The images are read in the background, so values appear some time after the promise resolves.
 
 ## Syntax
@@ -47,7 +45,6 @@ A rejection carries `{ message, code }`.
 | `NO_PATH_OR_UID` | No folder was named. |
 | `insufficient_funds` | The user has no [usage credit](/rate-limits-and-quotas/#usage-credit) left. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
-| `not_enabled` | This feature is off for your account or for the folder's owner. |
 
 ## Examples
 

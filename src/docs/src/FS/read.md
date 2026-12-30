@@ -46,7 +46,6 @@ With `version`, the promise can reject with these codes:
 | `version_archived` | The version is in archive storage and can't be read. |
 | `versions_unavailable` | Versions aren't kept for this file, for example because its owner has version history off. |
 | `forbidden` | You can see the file but can't write to it. |
-| `not_enabled` | [Versions](/FS/listVersions/) are off for your account or for the file's owner. |
 
 ## Examples
 
