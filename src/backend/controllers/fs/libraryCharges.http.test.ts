@@ -245,8 +245,9 @@ describe('what metadata and searches cost', () => {
         const slow = vi
             .spyOn(db, 'readAlone')
             .mockImplementation(async (...args) => {
+                const rows = await readAlone(...args);
                 await new Promise((resolve) => setTimeout(resolve, 300));
-                return readAlone(...args);
+                return rows;
             });
         try {
             for (const act of [
