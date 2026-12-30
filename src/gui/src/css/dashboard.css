@@ -343,6 +343,10 @@ body {
 }
 
 @media (prefers-color-scheme: dark) {
+    /* Inherited, so it reaches the dialogs too. Those are outside .dashboard. */
+    body.dashboard-mode {
+        scrollbar-color: var(--dashboard-icon) transparent;
+    }
     .dashboard-sidebar-logo .dashboard-sidebar-logo-light {
         display: none;
     }

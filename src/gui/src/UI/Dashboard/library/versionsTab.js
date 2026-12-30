@@ -188,7 +188,7 @@ export const createVersionsTab = ({ panel, file, person, $container, onRestored,
                 version.isCurrent ? el('span', { class: 'library-version-current', text: t('library_current_version') }) : null,
             ]),
             el('div', { class: 'library-version-meta' }, [
-                version.user?.username ? person(version.user.username) : el('span', { text: t('library_unknown_person') }),
+                version.user?.username ? person(version.user.username) : null,
                 el('span', { text: window.byte_format(version.size) }),
             ]),
             version.archived ? el('p', { class: 'library-from-file', text: t('library_version_archived') }) : null,

@@ -1234,7 +1234,6 @@ const en = {
         library_no_versions: 'No versions yet.',
         library_version_settings: 'Version history settings',
         library_versions_storage: 'Earlier versions count towards the owner’s storage.',
-        library_unknown_person: 'Unknown',
         library_version_archived: 'Archived, so it can’t be opened or restored here.',
         library_restore_confirm: 'Restore the version from {{date}}? The current one stays in the list.',
         library_restoring: 'Restoring…',
