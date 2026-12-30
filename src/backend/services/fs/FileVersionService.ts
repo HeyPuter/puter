@@ -55,7 +55,8 @@ const MAX_VERSION_ID_LENGTH = 1024;
 const LOOKUP_CONCURRENCY = 8;
 /** A write's own version is among the newest, so one page nearly always does. */
 const LOOKUP_PAGE_SIZE = 100;
-const LOOKUP_PAGES = 10;
+/** Past the most that any plan keeps. */
+const LOOKUP_PAGES = 11;
 /**
  * How long a write waits for its versions to be recorded, which the next
  * storage check counts on. Enough for the largest batch at 100 ms a lookup, so
