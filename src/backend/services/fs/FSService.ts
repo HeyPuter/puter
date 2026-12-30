@@ -632,11 +632,14 @@ export class FSService extends PuterService {
                     this.#finishRestore(payload as RestoredObject, ctx),
             });
             this.services.backgroundTasks.register(REASSIGN_VERSIONS_TASK, {
-                run: (payload, { signal }) =>
-                    this.stores.fileVersion.releaseMoved(
-                        (payload as { ownerId: number }).ownerId,
-                        signal,
-                    ),
+                run: async (payload, { signal }) => {
+                    const { ownerId, newOwnerId } = payload as {
+                        ownerId: number;
+                        newOwnerId: number;
+                    };
+                    await this.stores.fileVersion.releaseMoved(ownerId, signal);
+                    await this.services.versionHistory.trimLater(newOwnerId);
+                },
             });
         }
     }
@@ -1192,6 +1195,19 @@ export class FSService extends PuterService {
             return await readPromise;
         };
 
+        const versioned = new Map<string, Promise<unknown>>();
+        const assertVersioned = ({ userId, bucket, bucketRegion }: FSEntry) => {
+            const key = JSON.stringify([userId, bucket, bucketRegion]);
+            const asked =
+                versioned.get(key) ??
+                this.services.fileVersion.assertVersioned(
+                    { userId, bucket, bucketRegion },
+                    { toWrite: true },
+                );
+            versioned.set(key, asked);
+            return asked;
+        };
+
         const results: WriteTargetResolutionResult[] = [];
         const overwrittenUids = new Set<string>();
         for (const input of inputs) {
@@ -1216,9 +1232,7 @@ export class FSService extends PuterService {
                     'versions',
                     existingEntry.userId,
                 );
-                await this.services.fileVersion.assertVersioned(existingEntry, {
-                    toWrite: true,
-                });
+                await assertVersioned(existingEntry);
                 // It is this file or none, so no other name will do.
                 normalizedInput = { ...normalizedInput, dedupeName: false };
             }
@@ -1775,16 +1789,17 @@ export class FSService extends PuterService {
 
     /**
      * The bytes writing over each of `entries` takes off its owner's usage:
-     * none where what it holds is kept as an earlier version.
+     * where what it holds is kept as an earlier version, those of a version
+     * that is deleted for it.
      */
     async #freedByOverwrites(
         entries: Array<FSEntry | null | undefined>,
     ): Promise<number[]> {
-        const keeping = await this.services.fileVersion.keepingReplaced(
+        const kept = await this.services.fileVersion.freedWhereKept(
             entries.filter((entry) => !!entry),
         );
         return entries.map((entry) =>
-            !entry || keeping.has(entry.uuid) ? 0 : (entry.size ?? 0),
+            entry ? (kept.get(entry.uuid) ?? entry.size ?? 0) : 0,
         );
     }
 
@@ -4848,6 +4863,7 @@ export class FSService extends PuterService {
         };
         // Some stores refuse to copy an object onto its own key.
         const stagingKey = uuidv4();
+        const [existingSize] = await this.#freedByOverwrites([entry]);
         const reserved = await this.#reserveUploadStorage(
             userId,
             [
@@ -4855,8 +4871,7 @@ export class FSService extends PuterService {
                     sessionId: stagingKey,
                     path: entry.path,
                     incomingSize: version.size,
-                    // What it replaces is kept.
-                    existingSize: 0,
+                    existingSize: existingSize!,
                     expiresInSeconds: RESTORE_RESERVATION_SECONDS,
                 },
             ],
@@ -7311,7 +7326,14 @@ export class FSService extends PuterService {
         path: string,
     ): Promise<void> {
         try {
-            await this.stores.fsEntry.reassignEarlierBytes(newOwnerId, path);
+            const any = await this.stores.fsEntry.reassignEarlierBytes(
+                newOwnerId,
+                path,
+            );
+            // They can be more than the new owner keeps.
+            if (any && fileLibraryFor(this.config, newOwnerId).versions) {
+                await this.services.versionHistory.trimLater(newOwnerId);
+            }
         } catch (err) {
             console.warn('[fs] versions of a move left to a task', err);
             try {
@@ -7319,7 +7341,7 @@ export class FSService extends PuterService {
                     REASSIGN_VERSIONS_TASK,
                     // Its own, so a later move is not taken for this one.
                     `${formerOwnerId}.${uuidv4()}`,
-                    { ownerId: formerOwnerId },
+                    { ownerId: formerOwnerId, newOwnerId },
                 );
             } catch (error) {
                 console.error('[fs] versions of a move not reassigned', error);

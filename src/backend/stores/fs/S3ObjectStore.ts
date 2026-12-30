@@ -28,6 +28,7 @@ import {
     GetObjectCommand,
     HeadObjectCommand,
     ListObjectVersionsCommand,
+    type ObjectIdentifier,
     PutObjectCommand,
     type S3Client,
     UploadPartCommand,
@@ -52,12 +53,13 @@ import type {
     SignedUploadInput,
     SignedUploadPart,
     SignedUploadResult,
+    StoredObjectVersion,
 } from './s3Types.js';
 import { UPLOAD_BODY_STALLED } from '../../clients/s3/S3Client.js';
 import { asNumber } from '../../core/http/requestBody.js';
 import { recordStorageOps } from '../../core/storageOps.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
-import { runWithConcurrencyLimit } from '../../util/concurrency.js';
+import { chunk, runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { Span } from '../../util/span.js';
 import { PuterStore } from '../types.js';
 
@@ -727,10 +729,11 @@ export class S3ObjectStore extends PuterStore {
     async bucketVersioning(
         bucket: string,
         region: string,
+        { isFresh = false }: { isFresh?: boolean } = {},
     ): Promise<BucketVersioning> {
         const key = `${region}/${bucket}`;
         const known = this.#versioning.get(key);
-        if (known) return known;
+        if (known && !isFresh) return known;
         recordStorageOps('read');
         let versioning: BucketVersioning = 'unknown';
         try {
@@ -859,43 +862,70 @@ export class S3ObjectStore extends PuterStore {
         input: DeleteObjectsInput,
         region: string,
     ): Promise<string[]> {
-        if (input.objectKeys.length === 0) return [];
+        const undeleted = await this.#deleteInBatches(
+            input.bucket,
+            input.objectKeys.map((key) => ({ Key: key })),
+            region,
+        );
+        return undeleted.map(({ Key }) => Key!);
+    }
+
+    /** `deleteObjects` for single versions, which are gone for good. */
+    @Span('s3.deleteVersions')
+    async deleteVersions(
+        bucket: string,
+        versions: StoredObjectVersion[],
+        region: string,
+    ): Promise<StoredObjectVersion[]> {
+        const undeleted = await this.#deleteInBatches(
+            bucket,
+            versions.map(({ objectKey, versionId }) => ({
+                Key: objectKey,
+                VersionId: versionId,
+            })),
+            region,
+        );
+        return undeleted.map(({ Key, VersionId }) => ({
+            objectKey: Key!,
+            versionId: VersionId!,
+        }));
+    }
+
+    /** Returns those still stored. */
+    async #deleteInBatches(
+        bucket: string,
+        objects: ObjectIdentifier[],
+        region: string,
+    ): Promise<ObjectIdentifier[]> {
+        if (objects.length === 0) return [];
         const client = this.#getClientForRegion(region);
         const MAX_BATCH = 1000;
-        const undeleted: string[] = [];
-        for (
-            let offset = 0;
-            offset < input.objectKeys.length;
-            offset += MAX_BATCH
-        ) {
-            const chunk = input.objectKeys.slice(offset, offset + MAX_BATCH);
+        const undeleted: ObjectIdentifier[] = [];
+        for (const batch of chunk(objects, MAX_BATCH)) {
             recordStorageOps('delete');
             try {
                 const response = await client.send(
                     new DeleteObjectsCommand({
-                        Bucket: input.bucket,
-                        Delete: {
-                            Objects: chunk.map((key) => ({ Key: key })),
-                            Quiet: true,
-                        },
+                        Bucket: bucket,
+                        Delete: { Objects: batch, Quiet: true },
                     }),
                 );
-                for (const failure of response.Errors ?? []) {
-                    if (failure.Code === 'NoSuchKey' || !failure.Key) continue;
-                    undeleted.push(failure.Key);
+                for (const { Code, Key, VersionId } of response.Errors ?? []) {
+                    if (Code === 'NoSuchKey' || !Key) continue;
+                    undeleted.push({ Key, VersionId });
                 }
             } catch (err) {
                 if (isMissingBucket(err)) {
                     console.warn(
-                        `[s3] bucket ${input.bucket} is gone; treating ${chunk.length} objects as deleted`,
+                        `[s3] bucket ${bucket} is gone; treating ${batch.length} objects as deleted`,
                     );
                     continue;
                 }
                 console.warn(
-                    `[s3] could not delete ${chunk.length} objects from ${input.bucket}`,
+                    `[s3] could not delete ${batch.length} objects from ${bucket}`,
                     err,
                 );
-                undeleted.push(...chunk);
+                undeleted.push(...batch);
             }
         }
         return undeleted;

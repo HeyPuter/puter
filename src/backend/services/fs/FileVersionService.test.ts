@@ -89,6 +89,8 @@ const boot = async (overrides: IConfig = {} as IConfig) => {
     server = await setupTestServer({
         is_storage_limited: true,
         fileLibrary: { metadata: true, versions: true },
+        // The plan that lets an account keep as many as it wants.
+        unlimitedMetering: true,
         ...overrides,
     } as IConfig);
     // Read on every use, so tests flip the switches in place.
@@ -114,6 +116,7 @@ const makeUser = async (freeStorage = 100 * 1024 * 1024): Promise<TestUser> => {
         server.stores.user,
         created,
     );
+    await server.stores.user.updateMetadata(created.id, { versionsKept: 1000 });
     const user = (await server.stores.user.getById(created.id))!;
     return {
         id: user.id,

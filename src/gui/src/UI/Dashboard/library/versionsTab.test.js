@@ -34,7 +34,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const version = (id, extra = {}) => ({ id, modified: 1767225600, size: 10, isCurrent: false, user: { username: 'ana' }, archived: false, ...extra });
 
 describe('versions of a file', () => {
-    let panel, fs, onRestored, onLateError;
+    let panel, fs, onRestored, onSettings, onLateError;
     const row = id => panel.querySelector(`[data-version="${id}"]`);
     const button = (id, key) => [...row(id).querySelectorAll('button')].find(node => node.textContent === key);
     const more = () => [...panel.querySelectorAll('button')].find(node => node.textContent === 'library_older_versions');
@@ -44,6 +44,7 @@ describe('versions of a file', () => {
             file: { uid: 'u1', path: `/alice/${name}`, name },
             person: username => Object.assign(document.createElement('span'), { textContent: username }),
             onRestored,
+            onSettings,
             onLateError,
         });
         await tab.show();
@@ -57,6 +58,7 @@ describe('versions of a file', () => {
             restoreVersion: vi.fn(async () => ({ uid: 'u1', path: '/alice/plan.pdf' })),
         };
         onRestored = vi.fn();
+        onSettings = undefined;
         onLateError = vi.fn();
         vi.stubGlobal('puter', { fs });
         URL.createObjectURL = vi.fn(() => 'blob:1');
@@ -246,5 +248,13 @@ describe('versions of a file', () => {
         fs.listVersions.mockRejectedValueOnce({ code: 'not_enabled', message: 'Not found' });
         await open();
         expect(panel.textContent).toBe('library_no_versions_kept');
+    });
+
+    it('leads its owner to the setting where none are kept', async () => {
+        onSettings = vi.fn();
+        fs.listVersions.mockRejectedValueOnce({ code: 'versions_unavailable' });
+        await open();
+        panel.querySelector('button').click();
+        expect(onSettings).toHaveBeenCalledOnce();
     });
 });

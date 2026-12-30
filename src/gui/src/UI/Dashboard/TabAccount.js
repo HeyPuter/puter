@@ -30,6 +30,9 @@ import {
 import UIProfilePictureCropModal from './UIProfilePictureCropModal.js';
 import UIDashboardDialog from './UIDashboardDialog.js';
 import { isOrgSeat, orgSeatTeamName } from './orgSeat.js';
+import { createVersionHistoryCard } from './library/versionHistoryCard.js';
+
+let versionHistoryCard;
 
 const TabAccount = {
     id: 'account',
@@ -161,6 +164,11 @@ const TabAccount = {
             h += '</div>';
         }
 
+        // Filled once the setting is loaded. A temporary account can't change it.
+        if ( ! window.user.is_temp ) {
+            h += '<div class="dashboard-card dashboard-settings-card version-history-card" hidden></div>';
+        }
+
         // Language card
         const language = window.listSupportedLanguages().find((lang) => lang.code === window.locale);
         h += '<div class="dashboard-card dashboard-settings-card">';
@@ -230,6 +238,8 @@ const TabAccount = {
     init ($el_window) {
         // Each dialog mounts over the dashboard and hands focus back to its button.
         const dialogOptions = (button) => ({ $container: $el_window, returnFocusTo: button });
+        const historyCard = $el_window.find('.dashboard-section-account .version-history-card')[0];
+        versionHistoryCard = historyCard && createVersionHistoryCard(historyCard, { $container: $el_window });
         $el_window.find('.dashboard-section-account .edit-profile').on('click', function () {
             openEditProfileDialog({
                 ...dialogOptions(this),
@@ -383,6 +393,10 @@ const TabAccount = {
             $btn.prop('hidden', true);
             $el_window.find('.dashboard-section-account .change-profile-picture').trigger('focus');
         });
+    },
+
+    onActivate () {
+        versionHistoryCard?.load();
     },
 };
 

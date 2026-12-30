@@ -75,10 +75,11 @@ const downloadName = (name, seconds, nth) => {
  * @param {(username: string) => HTMLElement} opts.person - A person's avatar and name
  * @param {jQuery} [opts.$container]
  * @param {(entry: Object) => void} [opts.onRestored]
+ * @param {() => void} [opts.onSettings] - Goes to the setting for how many are kept, for the file's owner
  * @param {(message: string) => void} [opts.onLateError] - Told what failed after it was closed
  * @returns {{ show: () => Promise<void>, destroy: () => void }}
  */
-export const createVersionsTab = ({ panel, file, person, $container, onRestored, onLateError }) => {
+export const createVersionsTab = ({ panel, file, person, $container, onRestored, onSettings, onLateError }) => {
     let shown = false;
     let destroyed = false;
     let busy = false;
@@ -245,6 +246,8 @@ export const createVersionsTab = ({ panel, file, person, $container, onRestored,
             panel.replaceChildren(message);
             if ( err?.code !== 'versions_unavailable' ) {
                 panel.append(el('button', { type: 'button', class: 'library-link-btn', text: t('retry'), on: { click: retry } }));
+            } else if ( onSettings ) {
+                panel.append(el('button', { type: 'button', class: 'library-link-btn', text: t('library_version_settings'), on: { click: onSettings } }));
             }
             message.textContent = [before, errorText(err)].filter(Boolean).join(' ');
         }

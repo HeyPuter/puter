@@ -19,6 +19,8 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { makeActor } from '../../core/actor.js';
+import { FULL_API_ACCESS } from '../../services/permission/consts.js';
 import { VersionedS3 } from '../../stores/fs/versionedS3TestUtil.js';
 import {
     createTestUser,
@@ -34,6 +36,8 @@ describe('/fs/versions', () => {
     beforeAll(async () => {
         env = await setupPuterTestEnv({
             fileLibrary: { versions: true },
+            // A plan that keeps versions unless told otherwise.
+            unlimitedMetering: true,
         } as IConfig);
         new VersionedS3().install(env.server);
     }, 180_000);
@@ -81,11 +85,17 @@ describe('/fs/versions', () => {
         headers?: Record<string, string>,
     ) => get('/fs/versions/read', token, params, headers);
 
-    const makeUser = () =>
-        createTestUser(env.server, {
+    const makeUser = async () => {
+        const user = await createTestUser(env.server, {
             username: `fsv${Math.random().toString(36).slice(2, 9)}`,
             password: 'puter-test-user-password',
         });
+        const { id } = (await env.server.stores.user.getByUsername(
+            user.username,
+        ))!;
+        await env.server.services.versionHistory.setKept(id, 1000);
+        return { ...user, id };
+    };
 
     const write = async (token: string, path: string, content: string) => {
         const { status } = await post('/fs/write', token, {
@@ -354,6 +364,42 @@ describe('/fs/versions', () => {
         expect(anonymous.status).toBe(401);
     }, 60_000);
 
+    it('says and sets how many are kept, for the account itself only', async () => {
+        const { token, username } = await makeUser();
+        const settings = async (as: string, body?: unknown) => {
+            if (body) return post('/fs/versions/settings', as, body);
+            const res = await get('/fs/versions/settings', as, {});
+            return { status: res.status, json: await res.json() };
+        };
+        expect(await settings(token)).toEqual({
+            status: 200,
+            json: { keep: 1000, maxKeep: 1000 },
+        });
+        expect(await settings(token, { keep: 1 })).toEqual({
+            status: 200,
+            json: { keep: 1, maxKeep: 1000 },
+        });
+        for (const body of [{}, { keep: '1' }, { keep: null }, { keep: -1 }]) {
+            expect(await settings(token, body)).toMatchObject({
+                status: 400,
+                json: { code: 'bad_request' },
+            });
+        }
+
+        const row = await env.server.stores.user.getByUsername(username);
+        const full = await env.server.services.auth.createAccessToken(
+            makeActor({ user: row! }),
+            [[FULL_API_ACCESS]],
+        );
+        for (const other of [full, '']) {
+            expect((await settings(other)).status).toBeGreaterThan(400);
+            expect((await settings(other, { keep: 0 })).status).toBeGreaterThan(
+                400,
+            );
+        }
+        expect((await settings(token)).json).toMatchObject({ keep: 1 });
+    });
+
     it('is not there while the switch is off', async () => {
         const { owner, path, old } = await setup();
         const { config } = env.server.services.fileVersion as unknown as {
@@ -366,6 +412,7 @@ describe('/fs/versions', () => {
             for (const { status, json } of [
                 await post('/fs/versions', owner.token, body),
                 await post('/fs/versions/restore', owner.token, body),
+                await post('/fs/versions/settings', owner.token, { keep: 0 }),
                 { status: read.status, json: await read.json() },
             ]) {
                 expect(status).toBe(404);

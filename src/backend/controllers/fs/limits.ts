@@ -158,6 +158,12 @@ export const FS_DF_LIMIT = userWindow('fs:df', 60, 30, 15);
 
 /** A listing of the object store, which is slower and priced like a write. */
 export const FS_VERSIONS_LIMIT = userWindow('fs:versions', 300, 120, 60);
+export const FS_VERSION_SETTINGS_LIMIT = userWindow(
+    'fs:versions:settings',
+    60,
+    30,
+    15,
+);
 
 // -- Content transfer ------------------------------------------------
 

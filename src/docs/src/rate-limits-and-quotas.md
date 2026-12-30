@@ -1102,7 +1102,24 @@ JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus 
 
 Every account has a filesystem quota (200 MiB free; paid plans add more). It counts bytes stored, not bytes transferred, and deleting files frees space immediately. At the limit, writes fail with `413 input_too_large`; reads keep working. `puter.fs.space()` returns `{ capacity, used }`.
 
-An upload reserves its declared size, minus the size of any file it replaces, from the moment it starts. The reservation is released when the upload completes (the real size counts instead), is cancelled, or expires (15 minutes after starting by default, at most 1 hour, plus 5 minutes' grace). An abandoned upload holds its space until it expires. A `startBatchWrite` that doesn't fit fails as a whole, up front. `space()` counts stored bytes only, not reservations.
+An upload reserves its declared size, minus the size of any file it replaces, from the moment it starts. Where the replaced file is kept as an [earlier version](#earlier-versions), only the size of a version that's deleted for it is subtracted. The reservation is released when the upload completes (the real size counts instead), is cancelled, or expires (15 minutes after starting by default, at most 1 hour, plus 5 minutes' grace). An abandoned upload holds its space until it expires. A `startBatchWrite` that doesn't fit fails as a whole, up front. `space()` counts stored bytes only, not reservations.
+
+### Earlier versions
+
+> **Availability.** Earlier versions are on for some accounts only.
+
+Each account decides how many [earlier versions](/FS/listVersions/) of its files are kept, under Version history on the Account page of the Puter dashboard. The setting covers every file the account owns, whoever writes to it.
+
+| Plan | Kept by default | At most |
+| ---- | --------------- | ------- |
+| Free | None | 2 per file |
+| Paid | 2 per file | 1,000 per file |
+
+The setting can be read and changed 60 / 30 / 15 times a minute.
+
+An overwrite that takes a file over the number deletes its oldest version for good. The new content then only needs room for what it adds to the total. With version history off, an overwrite deletes the content it replaces. When an account lowers the number, older versions of all its files are deleted for good.
+
+When an account moves to a plan that keeps fewer, the versions it has are kept for another 30 days. Then the ones that the new plan doesn't cover are deleted.
 
 ## Request timeouts
 

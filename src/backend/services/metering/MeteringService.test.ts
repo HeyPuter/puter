@@ -305,8 +305,23 @@ describe('MeteringService', () => {
                 'registered-default',
             );
             expect(
-                (await target.getActorSubscriptionStatus(actorOnGhost)).paid,
-            ).toBe(false);
+                await target.getActorSubscriptionStatus(actorOnGhost),
+            ).toMatchObject({ paid: false, unregistered: true });
+        });
+
+        it('says when a default names no registered policy', async () => {
+            const statusOf = (actor: Actor) =>
+                target.getActorSubscriptionStatus(actor);
+            expect(await statusOf(makeActor())).toMatchObject({
+                unregistered: false,
+            });
+            target.registerDefaultSubscriptionResolver(
+                async () => 'ghost-default',
+            );
+            expect(await statusOf(makeActor())).toMatchObject({
+                paid: false,
+                unregistered: true,
+            });
         });
 
         it('calls a free plan unpaid even when it was subscribed to', async () => {
@@ -314,9 +329,9 @@ describe('MeteringService', () => {
                 async () => ORG_SEAT_FREE_SUBSCRIPTION,
             );
             const seat = makeActor();
-            expect(
-                (await target.getActorSubscriptionStatus(seat)).paid,
-            ).toBe(false);
+            expect((await target.getActorSubscriptionStatus(seat)).paid).toBe(
+                false,
+            );
         });
 
         it('counts a plan registered as free as free wherever free-ness is asked', async () => {
@@ -332,9 +347,9 @@ describe('MeteringService', () => {
             expect((await target.getActorSubscription(holder)).id).toBe(
                 'registered-free',
             );
-            expect(
-                (await target.getActorSubscriptionStatus(holder)).paid,
-            ).toBe(false);
+            expect((await target.getActorSubscriptionStatus(holder)).paid).toBe(
+                false,
+            );
             expect(isFreeSubscription('registered-free')).toBe(true);
             expect(subscriptionSatisfies('registered-free', true)).toBe(false);
             expect(
@@ -1608,12 +1623,21 @@ describe('MeteringService', () => {
             const headroom = await target.getUsageHeadroom(owingActor, {
                 versioned: true,
             });
-            const hold = await target.reserveCredits(owingActor, allowance * 3, {
-                within: { ...headroom, overdraft: allowance * 3 },
-            });
+            const hold = await target.reserveCredits(
+                owingActor,
+                allowance * 3,
+                {
+                    within: { ...headroom, overdraft: allowance * 3 },
+                },
+            );
             const alarmSpy = vi.spyOn(server.clients.alarm, 'create');
             for (let i = 0; i < 3; i++) {
-                await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
+                await target.incrementUsage(
+                    owingActor,
+                    'ai:chat',
+                    1,
+                    allowance,
+                );
             }
             await (hold as CreditHold).release();
             expect(
@@ -1644,10 +1668,19 @@ describe('MeteringService', () => {
             const headroom = await target.getUsageHeadroom(owingActor, {
                 versioned: true,
             });
-            const hold = await target.reserveCredits(owingActor, allowance * 2, {
-                within: { ...headroom, overdraft: allowance * 2 },
-            });
-            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            const hold = await target.reserveCredits(
+                owingActor,
+                allowance * 2,
+                {
+                    within: { ...headroom, overdraft: allowance * 2 },
+                },
+            );
+            await target.incrementUsage(
+                owingActor,
+                'ai:chat',
+                1,
+                allowance * 2,
+            );
             await (hold as CreditHold).release();
             // Dropped, which takes net usage to 2x.
             await target.incrementUsage(owingActor, 'ai:chat', 1, allowance);
@@ -1682,13 +1715,27 @@ describe('MeteringService', () => {
             const headroom = await target.getUsageHeadroom(owingActor, {
                 versioned: true,
             });
-            const hold = await target.reserveCredits(owingActor, allowance * 2, {
-                within: { ...headroom, overdraft: allowance * 2 },
-            });
-            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            const hold = await target.reserveCredits(
+                owingActor,
+                allowance * 2,
+                {
+                    within: { ...headroom, overdraft: allowance * 2 },
+                },
+            );
+            await target.incrementUsage(
+                owingActor,
+                'ai:chat',
+                1,
+                allowance * 2,
+            );
             await (hold as CreditHold).release();
             // Dropped, which takes net usage to 3x.
-            await target.incrementUsage(owingActor, 'ai:chat', 1, allowance * 2);
+            await target.incrementUsage(
+                owingActor,
+                'ai:chat',
+                1,
+                allowance * 2,
+            );
 
             // A plan change doubles the allowance, and its headroom pays off
             // half the debt. Net usage stays at 2x the new allowance.
@@ -1967,10 +2014,11 @@ describe('MeteringService', () => {
             expect(mine.usage.total).toBe(3);
             expect(theirs.usage.total).toBe(4);
             await waitFor(async () => {
-                const appUsage = await target.getActorCurrentMonthAppUsageDetails(
-                    appActor,
-                    'app-1',
-                );
+                const appUsage =
+                    await target.getActorCurrentMonthAppUsageDetails(
+                        appActor,
+                        'app-1',
+                    );
                 expect(appUsage.total).toBe(2);
             });
         });
@@ -2292,11 +2340,9 @@ describe('MeteringService', () => {
                 key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${monthOf(nextMonth - 500)}`,
             });
             expect((res as { total?: number } | null)?.total).toBe(7);
-            const { res: next } = await server.stores.meteringBuffer.readExact(
-                {
-                    key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${monthOf(nextMonth)}`,
-                },
-            );
+            const { res: next } = await server.stores.meteringBuffer.readExact({
+                key: `${METRICS_V2_PREFIX}:actor:${actor.user.uuid}:${monthOf(nextMonth)}`,
+            });
             expect((next as { total?: number } | null)?.total ?? 0).toBe(0);
         });
 
@@ -2622,7 +2668,8 @@ describe('MeteringService', () => {
             expect(result.total).toBe(500);
             const adj = (result as Record<string, unknown>)
                 .manual_adjustment as
-                { cost: number; units: number; count: number } | undefined;
+                | { cost: number; units: number; count: number }
+                | undefined;
             expect(adj).toMatchObject({ cost: 500, units: 500, count: 1 });
         });
 
@@ -4002,7 +4049,11 @@ describe('MeteringService', () => {
             const totalKey = (month: string) =>
                 `${METRICS_V2_PREFIX}:puter:total:${month}`;
             const seedShards = async (month: string, each: number) => {
-                for (let shard = 0; shard < ctor().GLOBAL_SHARD_COUNT; shard++) {
+                for (
+                    let shard = 0;
+                    shard < ctor().GLOBAL_SHARD_COUNT;
+                    shard++
+                ) {
                     await server.stores.kv.set({
                         key: shardKey(shard, month),
                         value: { total: each },
@@ -5066,9 +5117,7 @@ describe('MeteringService', () => {
                 remaining - balance,
             );
         }
-        expect((await target.getAllowedUsage(actor)).remaining).toBe(
-            balance,
-        );
+        expect((await target.getAllowedUsage(actor)).remaining).toBe(balance);
     };
 
     describe('reserveCreditsIfAffordable', () => {
@@ -5497,7 +5546,10 @@ describe('MeteringService', () => {
             expect((await exactAddons()).overdrawn).toBe(0);
         });
 
-        /** A payoff that ran twice: consumption past purchased credit, `overdrawn` below zero by as much. */
+        /**
+         * A payoff that ran twice: consumption past purchased credit,
+         * `overdrawn` below zero by as much.
+         */
         const withDoublePayoff = async () => {
             await withBalance(0);
             await target.updateAddonCredit(actor.user.uuid!, 1000);
@@ -6466,7 +6518,8 @@ describe('MeteringService', () => {
                 const admitted = usages.filter((u) => usage[u.usageType]);
                 expect(admitted.length).toBeLessThanOrEqual(5);
                 const other = usage[OTHER_USAGE_TYPE] as
-                    { cost: number } | undefined;
+                    | { cost: number }
+                    | undefined;
                 expect(other).toBeDefined();
 
                 // Nothing was lost, only regrouped: every admitted type's

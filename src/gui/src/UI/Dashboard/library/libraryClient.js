@@ -181,28 +181,59 @@ export const listVersions = async (uid, { cursor, limit = 50 } = {}) => {
     }
 };
 
-/** Answers by uid, the last ones; where a file is stored doesn't change. */
-const versionsKept = new Map();
+/** The last files found to have versions, until the account's own setting changes. */
+const versionsKept = new Set();
 const MOST_ANSWERS_KEPT = 500;
 
 /**
  * Whether a file's contents are kept as a version when they are replaced,
- * which depends on where it is stored.
+ * which depends on its owner and where it is stored.
  *
  * @param {string} uid
  * @returns {Promise<boolean>}
  */
 export const keepsVersions = async (uid) => {
-    if ( ! versionsKept.has(uid) ) {
-        let kept = true;
-        try {
-            await listVersions(uid, { limit: 1 });
-        } catch ( err ) {
-            if ( err?.code !== 'versions_unavailable' ) throw err;
-            kept = false;
-        }
-        if ( versionsKept.size >= MOST_ANSWERS_KEPT ) versionsKept.delete(versionsKept.keys().next().value);
-        versionsKept.set(uid, kept);
+    if ( versionsKept.has(uid) ) return true;
+    try {
+        await listVersions(uid, { limit: 1 });
+    } catch ( err ) {
+        // Not remembered: its owner can turn them on at any time.
+        if ( err?.code === 'versions_unavailable' ) return false;
+        throw err;
     }
-    return versionsKept.get(uid);
+    if ( versionsKept.size >= MOST_ANSWERS_KEPT ) versionsKept.delete(versionsKept.keys().next().value);
+    versionsKept.add(uid);
+    return true;
+};
+
+const versionSettings = async (init) => {
+    const response = await fetch(`${window.api_origin}/fs/versions/settings`, {
+        ...init,
+        headers: {
+            'Authorization': `Bearer ${window.auth_token}`,
+            ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+    });
+    if ( ! response.ok ) throw { status: response.status };
+    return await response.json();
+};
+
+/**
+ * How many earlier versions of each file the account keeps, and may keep.
+ * `keptUntil` is set while there are more, in seconds.
+ *
+ * @returns {Promise<{ keep: number, maxKeep: number, keptUntil?: number }>}
+ */
+export const getVersionSettings = () => versionSettings();
+
+/**
+ * @param {number} keep - 0 for none
+ * @returns {ReturnType<typeof getVersionSettings>}
+ */
+export const setVersionsKept = async (keep) => {
+    try {
+        return await versionSettings({ method: 'POST', body: JSON.stringify({ keep }) });
+    } finally {
+        versionsKept.clear();
+    }
 };

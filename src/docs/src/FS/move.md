@@ -6,7 +6,7 @@ platforms: [websites, apps, nodejs, workers]
 
 Moves a file or a directory from one location to another.
 
-A moved file keeps its earlier versions. Anyone with write access to the destination can read them with [`listVersions()`](/FS/listVersions/) and [`read()`](/FS/read/).
+A moved file keeps its earlier versions. Anyone with write access to the destination can read them with [`listVersions()`](/FS/listVersions/) and [`read()`](/FS/read/). If the destination belongs to another account, the file keeps as many versions as [that account's setting](/rate-limits-and-quotas/#earlier-versions) allows, and older ones are deleted for good.
 
 ## Syntax
 

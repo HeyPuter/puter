@@ -23,6 +23,11 @@ import { NOT_PURGED_PARAM, NOT_PURGED_SQL } from './FSEntryStore.js';
 
 /** Accounts, or rows, one call to the database covers. */
 const CHUNK_ROWS = 500;
+/**
+ * A version recorded this shortly before a file's versions were listed may have
+ * been written after, going by another node's clock.
+ */
+const RECENTLY_MS = 60_000;
 
 export interface StoredVersion {
     entryId: number;
@@ -33,6 +38,18 @@ export interface StoredVersion {
     userId: number | null;
     /** Another version has replaced it. */
     isEarlier: boolean;
+    /** Epoch ms, for one that is recorded later than it was written. */
+    writtenAt?: number;
+}
+
+/** A file after some of its versions were deleted. */
+export interface TrimmedFile {
+    entryId: number;
+    /** Those it has, the current one among them. */
+    kept: string[];
+    deleted: string[];
+    /** When they were listed, in epoch ms. Unset if there are more. */
+    listedAt?: number;
 }
 
 /**
@@ -90,7 +107,10 @@ export class FileVersionStore extends PuterStore {
                         row.userId,
                         row.size,
                         db.booleanValue(row.isEarlier),
-                        now,
+                        // Always older than what replaced it.
+                        row.isEarlier
+                            ? Math.min(row.writtenAt ?? now, now - 1)
+                            : now,
                         row.entryId,
                         row.entryUuid,
                     ],
@@ -130,6 +150,97 @@ export class FileVersionStore extends PuterStore {
             }
         }
         return bytes;
+    }
+
+    /**
+     * What goes from each file's history when one more version comes to it, of
+     * which only `keep` stay, in bytes. Files that lose none are left out.
+     */
+    async getSurplusBytes(
+        entryIds: number[],
+        keep: number,
+    ): Promise<Map<number, number>> {
+        const { db } = this.clients;
+        const bytes = new Map<number, number>();
+        for (const batch of chunk(entryIds, CHUNK_ROWS)) {
+            const rows = await db.read(
+                'SELECT `fsentry_id`, SUM(`size`) AS `bytes` FROM (' +
+                    'SELECT `fsentry_id`, `size`, ROW_NUMBER() OVER (' +
+                    'PARTITION BY `fsentry_id` ORDER BY `created_at` DESC, `id` DESC) AS `nth` ' +
+                    `FROM \`file_versions\` WHERE \`fsentry_id\` IN (${placeholders(batch)}) ` +
+                    `AND \`is_earlier\` = ${db.booleanLiteral(true)}) AS \`earlier\` ` +
+                    'WHERE `nth` >= ? GROUP BY `fsentry_id`',
+                [...batch, keep],
+            );
+            for (const row of rows) {
+                bytes.set(Number(row.fsentry_id), Number(row.bytes));
+            }
+        }
+        return bytes;
+    }
+
+    /** Whether an earlier version of any of the account's files is recorded. */
+    async hasEarlier(ownerId: number): Promise<boolean> {
+        const { db } = this.clients;
+        const rows = await db.tryHardRead(
+            'SELECT 1 AS `found` FROM `file_versions` ' +
+                `WHERE \`owner_id\` = ? AND \`is_earlier\` = ${db.booleanLiteral(true)} LIMIT 1`,
+            [ownerId],
+        );
+        return rows.length > 0;
+    }
+
+    /**
+     * Files of the account with more than `count` earlier versions recorded, by
+     * id, from after `after` on.
+     */
+    async filesWithMoreThan(
+        count: number,
+        ownerId: number,
+        { after, limit }: { after: number; limit: number },
+    ): Promise<number[]> {
+        const { db } = this.clients;
+        const rows = await db.readAlone(
+            'SELECT `fsentry_id` FROM `file_versions` ' +
+                `WHERE \`owner_id\` = ? AND \`is_earlier\` = ${db.booleanLiteral(true)} ` +
+                'AND `fsentry_id` > ? GROUP BY `fsentry_id` ' +
+                'HAVING COUNT(*) > ? ORDER BY `fsentry_id` LIMIT ?',
+            [ownerId, after, count, limit],
+        );
+        return rows.map((row) => Number(row.fsentry_id));
+    }
+
+    /**
+     * Forgets deleted versions, and earlier ones that weren't there any more
+     * when the file's versions were listed.
+     */
+    async forgetAllBut(files: TrimmedFile[]): Promise<void> {
+        const { db } = this.clients;
+        const ordered = [...files].sort((a, b) => a.entryId - b.entryId);
+        for (const batch of chunk(ordered, CHUNK_ROWS)) {
+            await db.batchWrite(
+                batch.map(({ entryId, kept, deleted, listedAt = 0 }) => ({
+                    statement:
+                        'DELETE FROM `file_versions` WHERE `fsentry_id` = ? ' +
+                        `AND \`version_id\` NOT IN (${placeholders(kept)}) ` +
+                        `AND ((\`is_earlier\` = ${db.booleanLiteral(true)} AND \`created_at\` < ?)` +
+                        (deleted.length > 0
+                            ? ` OR \`version_id\` IN (${placeholders(deleted)}))`
+                            : ')'),
+                    values: [
+                        entryId,
+                        ...kept,
+                        listedAt - RECENTLY_MS,
+                        ...deleted,
+                    ],
+                })),
+                {
+                    singleRoundTrip: true,
+                    retryLockConflicts: true,
+                    readCommitted: true,
+                },
+            );
+        }
     }
 
     /**

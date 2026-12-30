@@ -299,8 +299,9 @@ export class VersionedS3 {
                 else this.objects.delete(key);
                 return {};
             case 'DeleteObjectsCommand':
-                for (const { Key } of input.Delete.Objects) {
-                    if (this.versioning) this.#store(Key, null);
+                for (const { Key, VersionId } of input.Delete.Objects) {
+                    if (VersionId) this.#drop(Key, VersionId);
+                    else if (this.versioning) this.#store(Key, null);
                     else this.objects.delete(Key);
                 }
                 return {};

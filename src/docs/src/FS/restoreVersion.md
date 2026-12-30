@@ -8,7 +8,7 @@ This method makes an earlier version of a file the current one.
 
 > **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
 
-The content it replaces stays in the version list and keeps [counting towards storage](/FS/listVersions/), so the owner needs room for the restored content as well. You need write access to the file.
+The content it replaces stays in the version list as the newest earlier version and [counts towards storage](/FS/listVersions/), so the owner can need room for the restored content as well. If the file then has more earlier versions than [its owner keeps](/rate-limits-and-quotas/#earlier-versions), the oldest is deleted. You need write access to the file.
 
 ## Syntax
 
@@ -50,7 +50,7 @@ A rejection carries `{ message, code }`.
 | `invalid_request` | `version` wasn't given. |
 | `version_not_found` | The file has no version with that `id`. |
 | `version_archived` | The version is in archive storage and can't be read. |
-| `versions_unavailable` | Versions aren't kept for this file. |
+| `versions_unavailable` | Versions aren't kept for this file, for example because its owner has version history off. |
 | `bad_request` | The path is a folder. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |

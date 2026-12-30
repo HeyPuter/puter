@@ -45,6 +45,7 @@ describe('a file library for chosen accounts', () => {
                 publicLinks: true,
                 userIds: [],
             },
+            unlimitedMetering: true,
         } as IConfig);
         new VersionedS3().install(env.server);
         vi.spyOn(
@@ -410,6 +411,10 @@ describe('a file library for chosen accounts', () => {
 
         takeOff(owner);
         expect(await visit(token)).toBe(404);
+        // None of its versions are deleted while it is off.
+        expect(
+            await env.server.services.versionHistory.keptBy([owner.id]),
+        ).toEqual(new Map([[owner.id, Infinity]]));
         expect(await sharedByMe()).toEqual({ items: [], total: 0 });
         // Making the library queued a check, which hasn't run yet.
         const compare = vi.spyOn(env.server.stores.fileSearch, 'compareOwned');

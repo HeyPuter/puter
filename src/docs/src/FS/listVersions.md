@@ -10,9 +10,11 @@ This method lists the versions of a file, newest first.
 
 You need write access to the file. People who can only view it don't see earlier versions.
 
-A file keeps its versions when you move, rename, or share it. If you move a file into a folder where someone else has write access, or give someone write access to it, they can also read the versions from before that. To hand over only the current content, use [`copy()`](/FS/copy/). A copy starts without earlier versions.
+A file keeps its versions when you move, rename, or share it, up to the number that its new owner's account keeps. If you move a file into a folder where someone else has write access, or give someone write access to it, they can also read the versions from before that. To hand over only the current content, use [`copy()`](/FS/copy/). A copy starts without earlier versions.
 
-Earlier versions count towards the storage of the file's owner, so overwriting a file takes room for the new content next to the old. They stop counting when the file is deleted for good, not while it is in Trash. Content that was replaced before the server kept versions for the owner may be listed but doesn't count. [`space()`](/FS/space/) says how much they take up.
+How many earlier versions a file keeps is a [setting of its owner's account](/rate-limits-and-quotas/#earlier-versions). Older ones are deleted for good, and so are all of them when the owner turns version history off. Where it's off, this method rejects with `versions_unavailable`.
+
+Earlier versions count towards the storage of the file's owner, so overwriting a file takes room for the new content next to the versions that are kept. They stop counting when the file is deleted for good, not while it is in Trash. Content that was replaced before the server kept versions for the owner may be listed but doesn't count. [`space()`](/FS/space/) says how much they take up.
 
 ## Syntax
 
@@ -62,7 +64,7 @@ A rejection carries `{ message, code }`.
 
 | `code` | Meaning |
 | --- | --- |
-| `versions_unavailable` | Versions aren't kept for this file. |
+| `versions_unavailable` | Versions aren't kept for this file, for example because its owner has version history off. |
 | `bad_request` | The path is a folder. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |
