@@ -44,6 +44,10 @@ An integer containing the size of the item in bytes. If the item is a directory,
 
 Whether this item has been shared with anyone: `true` if it has, `false` if it has not, and `null` when the item is not yours. Counts shares granted by anyone holding `manage` on it, and only shares on the item itself — not access inherited from a shared parent folder. Set by [`stat()`](/FS/stat/) and [`readdir()`](/FS/readdir/); absent on items obtained any other way.
 
+#### `customMetadata` (Object)
+
+The item's [metadata](/FS/setMetadata/) values by field name. Set only when [`stat()`](/FS/stat/), [`readdir()`](/FS/readdir/) or [`search()`](/FS/search/) is called with `customMetadata: true`, and you can read the item.
+
 ## Methods
 
 ### `read()`
