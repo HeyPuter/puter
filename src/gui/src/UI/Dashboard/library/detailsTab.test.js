@@ -144,6 +144,9 @@ describe('details of a file or folder', () => {
         await settle();
         expect(row('plates').querySelector('.library-field-error').textContent).toBe('<i>no</i>');
         expect(control('plates').getAttribute('aria-invalid')).toBe('true');
+        const describedBy = control('plates').getAttribute('aria-describedby').split(' ').map(id => document.getElementById(id));
+        expect(describedBy.map(node => node.className)).toEqual(['library-from-file', 'library-field-error']);
+        expect(describedBy[1].textContent).toBe('<i>no</i>');
         expect(control('plates').value).toBe('-1');
         commit('plates', '-1');
         await settle();

@@ -42,6 +42,7 @@ A rejection carries `{ message, code }`.
 | `dest_is_not_a_directory` | The path is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |
 | `forbidden` | You can see the folder but can't write to it. |
+| `NO_PATH_OR_UID` | No folder was named. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | The server has this feature turned off. |
 

@@ -1149,6 +1149,19 @@ describe('metadata reads and folder fields', () => {
         await fs.scanMetadata({ uid: 'u1' });
         expect(lastBody()).toEqual({ uid: 'u1' });
     });
+
+    it.each([
+        ['getMetadata', {}],
+        ['scanMetadata', {}],
+        ['listVersions', {}],
+        ['restoreVersion', { version: 'v1' }],
+    ])('%s rejects when no item is named, without a request', async (name, options) => {
+        const missing = { message: 'Either path or uid must be provided.', code: 'NO_PATH_OR_UID' };
+        await expect(fs[name](options)).rejects.toEqual(missing);
+        await expect(fs[name](undefined, options.version)).rejects.toEqual(missing);
+        await expect(fs[name]({ ...options, path: '' })).rejects.toEqual(missing);
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
 });
 
 describe('search', () => {
@@ -1275,6 +1288,15 @@ describe('a server without the newer features', () => {
 });
 
 describe('versions', () => {
+    it('listVersions(path, success) takes bare callbacks, and a null cursor is the first page', async () => {
+        FakeXHR.respondWith = () => ({ items: [] });
+        const success = vi.fn();
+        await fs.listVersions('/a/f', success);
+        expect(success).toHaveBeenCalledExactlyOnceWith({ items: [] });
+        await fs.listVersions('/a/f', { cursor: null });
+        expect(lastBody()).toEqual({ path: '/a/f' });
+    });
+
     it('lists, restores and reads a version', async () => {
         FakeXHR.respondWith = () => ({ items: [] });
         await fs.listVersions('/a/f', { limit: 5 });
@@ -1321,6 +1343,24 @@ describe('customMetadata on readdir and stat', () => {
         FakeXHR.respondWith = () => [];
         await Promise.all([fs.readdir('/a'), fs.readdir('/a', { customMetadata: true })]);
         expect(FakeXHR.requests).toHaveLength(2);
+    });
+
+    it('refuses a slice with it as the server does, and leaves the other forms alone', async () => {
+        const error = vi.fn();
+        const refusal = { message: '`customMetadata` needs a paged listing: pass `cursor`, null for the first page', code: 'bad_request' };
+        await expect(fs.readdir('/a', { limit: 5, customMetadata: true }, undefined, error)).rejects.toEqual(refusal);
+        expect(error).toHaveBeenCalledExactlyOnceWith(refusal);
+        await expect(fs.readdir('/a', { offset: 5, customMetadata: true })).rejects.toEqual(refusal);
+        expect(FakeXHR.requests).toHaveLength(0);
+
+        FakeXHR.respondWith = () => ({ items: [] });
+        for ( const options of [
+            { limit: 5, customMetadata: false },
+            { limit: 5, customMetadata: true, cursor: null },
+            { limit: 5, customMetadata: true, includeTotal: true },
+            { limit: 5, customMetadata: true, recursive: true },
+        ] ) await fs.readdir('/a', options);
+        expect(FakeXHR.requests).toHaveLength(4);
     });
 
     it('asks again by uid when the path holds another file by then', async () => {

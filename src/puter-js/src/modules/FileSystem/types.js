@@ -686,7 +686,15 @@
  */
 
 /**
- * @typedef {{ path?: string, uid?: string, limit?: number, cursor?: string } & RequestCallbacks<VersionPage>} ListVersionsOptions
+ * @typedef {Object} ListVersionsOptionsOwn
+ * @property {string} [path] The file.
+ * @property {string} [uid] The file, by UID.
+ * @property {number} [limit] Versions per page. Defaults to 50, at most 200.
+ * @property {string | null} [cursor] `cursor` of the previous page.
+ */
+
+/**
+ * @typedef {ListVersionsOptionsOwn & RequestCallbacks<VersionPage>} ListVersionsOptions
  */
 
 /**

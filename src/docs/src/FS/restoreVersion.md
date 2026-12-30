@@ -44,6 +44,7 @@ A rejection carries `{ message, code }`.
 
 | `code` | Meaning |
 | --- | --- |
+| `NO_PATH_OR_UID` | No file was named. |
 | `invalid_request` | `version` wasn't given. |
 | `version_not_found` | The file has no version with that `id`. |
 | `version_archived` | The version is in archive storage and can't be read. |

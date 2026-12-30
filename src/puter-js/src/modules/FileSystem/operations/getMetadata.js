@@ -1,5 +1,4 @@
-import getAbsolutePathForApp from '../utils/getAbsolutePathForApp.js';
-import { defineOperation } from './scaffold.js';
+import { defineOperation, targetOf } from './scaffold.js';
 
 /** @typedef {import('../types.js').GetMetadataOptions} GetMetadataOptions */
 /** @typedef {import('../types.js').FileMetadata} FileMetadata */
@@ -22,9 +21,7 @@ const getMetadata = defineOperation({
         return {
             endpoint: '/fs/metadata/get',
             feature: 'File metadata and tags',
-            body: options.uid !== undefined
-                ? { uid: options.uid }
-                : { path: getAbsolutePathForApp(options.path) },
+            body: targetOf(options),
         };
     },
 });

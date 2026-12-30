@@ -1,7 +1,6 @@
-import getAbsolutePathForApp from '../utils/getAbsolutePathForApp.js';
 import forgetCachedFile from '../utils/forgetCachedFile.js';
 import mapV2EntryToV1 from '../utils/mapV2EntryToV1.js';
-import { defineOperation } from './scaffold.js';
+import { defineOperation, targetOf } from './scaffold.js';
 
 /** @typedef {import('../types.js').RestoreVersionOptions} RestoreVersionOptions */
 /** @typedef {import('../types.js').FSItemInfo} FSItemInfo */
@@ -26,13 +25,10 @@ const restoreVersion = defineOperation({
         if ( ! options.version ) {
             throw { message: '`version` must be provided.', code: 'invalid_request' };
         }
-        const target = options.uid !== undefined
-            ? { uid: options.uid }
-            : { path: getAbsolutePathForApp(options.path) };
         return {
             endpoint: '/fs/versions/restore',
             feature: 'Earlier versions of files',
-            body: { ...target, version: options.version },
+            body: { ...targetOf(options), version: options.version },
             transform: (/** @type {Record<string, unknown>} */ response) => {
                 // The cached entry still has the replaced size and time.
                 // Cached under whatever spelling each caller used.

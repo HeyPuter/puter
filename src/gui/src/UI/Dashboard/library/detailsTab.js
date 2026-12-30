@@ -160,10 +160,11 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
     const createRow = (field, value = valueIn(details.values, field.name)) => {
         const id = uniqueId('library-detail');
         const noteId = `${id}-note`;
+        const errorId = `${id}-error`;
         const editable = writable && ! MEASURED_FIELDS.includes(field.name);
         const label = fieldLabel(field.name);
         const note = el('p', { class: 'library-from-file', id: noteId });
-        const error = el('p', { class: 'library-field-error', role: 'alert' });
+        const error = el('p', { class: 'library-field-error', role: 'alert', id: errorId });
         const saved = el('p', { class: 'library-saved', role: 'status' });
         /** Under a field at the edge it would be out of sight. */
         const reveal = (message) => {
@@ -217,7 +218,7 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
             const editor = field.type === 'list'
                 ? createTagInput({ id, tags: value, suggest, placeholder: field.name === 'tags' ? t('library_add_tag') : '', onChange: change => save(row, change), onProblem: sayWhy })
                 : createFieldControl(field, { id, value, suggest, onCommit: next => save(row, next) });
-            editor.control.setAttribute('aria-describedby', noteId);
+            editor.control.setAttribute('aria-describedby', `${noteId} ${errorId}`);
             row.editor = editor;
             content = editor.node;
         }
