@@ -537,6 +537,8 @@ const TabHome = {
      */
     async _renderPlanCard($el_window) {
         let subscription = null;
+        // A plan the account's team was given; nobody subscribed to it.
+        let teamPlan = null;
         // A self-hosted install has no billing routes; its users have the
         // plan every account starts on, with nothing to upgrade to (no
         // upgrade dialog either, which only hosted Puter loads).
@@ -556,6 +558,7 @@ const TabHome = {
             if (!resp.ok && !noBilling) return;
             const data = noBilling ? null : await resp.json();
             subscription = data?.subscription ?? null;
+            teamPlan = subscription ? null : (data?.teamPlan ?? null);
         } catch (e) {
             console.error('Failed to load plan data:', e);
             return;
@@ -585,7 +588,7 @@ const TabHome = {
             // A team tier has no translation key, so i18n would echo the id.
             $el_window
                 .find('.bento-plan-name')
-                .text(subscription?.offering?.name_en || i18n(planName));
+                .text(subscription?.offering?.name_en || teamPlan?.name || i18n(planName));
 
             // Reset state-dependent classes / warning each (re)render.
             const $badge = $el_window
@@ -635,11 +638,13 @@ const TabHome = {
             } else {
                 $badge
                     .text(
-                        seat
-                            ? i18n('plan_team_seat')
-                            : i18n('plan_upgrade_hint', [], false),
+                        teamPlan
+                            ? i18n('plan_current', [], false)
+                            : seat
+                                ? i18n('plan_team_seat')
+                                : i18n('plan_upgrade_hint', [], false),
                     )
-                    .addClass('free');
+                    .addClass(teamPlan ? 'active' : 'free');
                 // Reset the label too — otherwise it keeps saying "Manage →"
                 // after a subscription lapses/cancels.
                 $el_window.find('.bento-plan-upgrade').text(i18n('plan_upgrade_link', [], false)).show();
