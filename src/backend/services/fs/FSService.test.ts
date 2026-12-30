@@ -9917,6 +9917,107 @@ describe('FSService removal behind a lagging replica', () => {
             ),
         ).rejects.toMatchObject({ name: 'NoSuchKey' });
     });
+
+    it('removes a folder whose newest file the replica has not seen yet', async () => {
+        const user = await makeUser();
+        await writeFile(user, `${user.home}/Documents/cache/a.txt`, 'a', {
+            createMissingParents: true,
+        });
+        const replica = await lagReadReplica(server, /parent_uid IN \(/, {
+            mode: 'frozen',
+        });
+        try {
+            await writeFile(user, `${user.home}/Documents/cache/b.txt`, 'b');
+            await fs.remove(user.userId, {
+                entry: (await entryAt(user, '/Documents/cache'))!,
+                recursive: true,
+            });
+        } finally {
+            replica.catchUp();
+        }
+
+        expect(await entryAt(user, '/Documents/cache/b.txt')).toBeNull();
+        expect(await entryAt(user, '/Documents/cache')).toBeNull();
+    });
+});
+
+describe('FSService removal during writes', () => {
+    /** Runs `write` after each of the removal's first `times` row deletes. */
+    const writeDuringRemoval = (
+        times: number,
+        write: () => Promise<unknown>,
+    ) => {
+        const { fsEntry } = server.stores;
+        const deleteEntries = fsEntry.deleteEntries.bind(fsEntry);
+        let writes = 0;
+        return vi
+            .spyOn(fsEntry, 'deleteEntries')
+            .mockImplementation(async (entries) => {
+                await deleteEntries(entries);
+                if (entries.length > 0 && writes++ < times) await write();
+            });
+    };
+
+    it.each(['project', 'project/sub'])(
+        'removes files written into %s after it was listed',
+        async (folder) => {
+            const user = await makeUser();
+            await writeFile(user, `${user.home}/project/sub/a.txt`, 'a', {
+                createMissingParents: true,
+            });
+            await writeFile(user, `${user.home}/project/b.txt`, 'b');
+            const project = (await entryAt(user, '/project'))!;
+            const late: FSEntry[] = [];
+            const spy = writeDuringRemoval(3, async () => {
+                const path = `${user.home}/${folder}/late-${late.length}.txt`;
+                late.push(await writeFile(user, path, 'late'));
+            });
+            try {
+                await fs.remove(user.userId, {
+                    entry: project,
+                    recursive: true,
+                });
+            } finally {
+                spy.mockRestore();
+            }
+
+            expect(
+                await server.clients.db.pread(
+                    'SELECT path FROM fsentries WHERE user_id = ? AND path LIKE ?',
+                    [user.userId, `${user.home}/project%`],
+                ),
+            ).toEqual([]);
+            expect(late).toHaveLength(3);
+            for (const file of late) {
+                await expect(
+                    server.stores.s3Object.getObjectStream(
+                        { bucket: file.bucket!, objectKey: file.uuid },
+                        file.bucketRegion!,
+                    ),
+                ).rejects.toMatchObject({ name: 'NoSuchKey' });
+            }
+        },
+    );
+
+    it('gives up on a folder that never stops filling, keeping what is in it', async () => {
+        const user = await makeUser();
+        await writeFile(user, `${user.home}/busy/0.txt`, '0', {
+            createMissingParents: true,
+        });
+        const busy = (await entryAt(user, '/busy'))!;
+        let last = 0;
+        const spy = writeDuringRemoval(Infinity, () =>
+            writeFile(user, `${user.home}/busy/${++last}.txt`, 'x'),
+        );
+        const error = await caught(() =>
+            fs.remove(user.userId, { entry: busy, recursive: true }),
+        );
+        spy.mockRestore();
+
+        expect(error.statusCode).toBe(500);
+        expect(await entryAt(user, '/busy')).not.toBeNull();
+        expect(await entryAt(user, `/busy/${last}.txt`)).not.toBeNull();
+    });
 });
 
 describe('FSService Empty Trash', () => {
