@@ -88,7 +88,9 @@ const REINDEX_RETRY_MS = 1_000;
 /** Passes over entries that keep changing while they are indexed. */
 const REINDEX_PASSES = 5;
 const COMPARE_PAGE = 1000;
+/** A check saves how far it got after this many pages, or this long. */
 const SAVE_STATE_EVERY_PAGES = 10;
+const SAVE_STATE_EVERY_MS = 30_000;
 
 /** How long whatever reads new photos gets before a check looks at them. */
 const READ_NEW_FILES_MS = 5 * 60_000;
@@ -526,12 +528,12 @@ export class FileSearchService extends PuterService {
         coversContents: boolean,
     ): Promise<void> {
         const queued = new Set<string>();
-        let owners: number[] = [];
+        const owners = new Set<number>();
         for (let pass = 0; pass < REINDEX_PASSES; pass++) {
-            const { docs, touched, removed, carried } =
+            const { docs, touched, removed, carried, affected } =
                 await this.#outdated(entryIds);
             if (docs.length + touched.length + removed.length === 0) return;
-            owners = docs.map((doc) => doc.userId);
+            for (const owner of affected) owners.add(owner);
             // Before the write, which is what a rerun would notice them by.
             for (const folder of coversContents ? [] : carried) {
                 if (queued.has(folder.uuid)) continue;
@@ -552,19 +554,21 @@ export class FileSearchService extends PuterService {
         console.warn(
             `[file-search] ${entryIds.length} entries kept changing while indexed`,
         );
-        await this.#checkInstead(owners);
+        await this.#checkInstead([...owners]);
     }
 
     /**
      * What has to be written for `entryIds` to be indexed as they are now,
-     * `touched` being those where only `modified` differs, and the folders
-     * among them that `carried` their contents out of the owner's index.
+     * `touched` being those where only `modified` differs, the folders among
+     * them that `carried` their contents out of the owner's index, and the
+     * owners whose indexes are `affected`.
      */
     async #outdated(entryIds: number[]): Promise<{
         docs: SearchDoc[];
         touched: number[];
         removed: number[];
         carried: LineageNode[];
+        affected: number[];
     }> {
         const { fileMetadata, fileSearch } = this.stores;
         const lineage = await fileMetadata.getLineage(entryIds);
@@ -585,6 +589,7 @@ export class FileSearchService extends PuterService {
         const touched: number[] = [];
         const removed: number[] = [];
         const carried: LineageNode[] = [];
+        const affected: number[] = [];
         for (const node of nodes) {
             const before = stored.get(node.id);
             if (before && !asked.has(node.id)) continue;
@@ -598,6 +603,7 @@ export class FileSearchService extends PuterService {
             if (!parent) {
                 if (!before) continue;
                 removed.push(node.id);
+                affected.push(before.userId);
                 if (node.isDir) carried.push(node);
                 continue;
             }
@@ -609,15 +615,19 @@ export class FileSearchService extends PuterService {
                 effectiveMetadata(row),
             );
             if (before?.digest === doc.digest) {
-                if (before.modified !== doc.modified) touched.push(node.id);
+                if (before.modified !== doc.modified) {
+                    touched.push(node.id);
+                    affected.push(node.userId);
+                }
                 continue;
             }
             docs.push(doc);
+            affected.push(node.userId, before?.userId ?? node.userId);
             if (node.isDir && before && before.userId !== node.userId) {
                 carried.push(node);
             }
         }
-        return { docs, touched, removed, carried };
+        return { docs, touched, removed, carried, affected };
     }
 
     async #reindexSubtree(rootUid: string, task: JobRunContext): Promise<void> {
@@ -703,6 +713,7 @@ export class FileSearchService extends PuterService {
             modified * 1000 >= checkedAt - READ_NEW_FILES_MS &&
             modified * 1000 < progress.startedAt - READ_NEW_FILES_MS;
         const limit = FileSearchService.COMPARE_PAGE;
+        let savedAt = Date.now();
         /** Goes through pages by id, from where an earlier run got to. */
         const eachPage = async <T extends { entryId: number }>(
             reached: 'afterId' | 'afterIndexedId',
@@ -715,8 +726,12 @@ export class FileSearchService extends PuterService {
                 await handle(page);
                 progress[reached] = page.at(-1)?.entryId ?? progress[reached];
                 if (page.length < limit) return;
-                if (pages % SAVE_STATE_EVERY_PAGES === 0) {
+                if (
+                    pages % SAVE_STATE_EVERY_PAGES === 0 ||
+                    Date.now() - savedAt >= SAVE_STATE_EVERY_MS
+                ) {
                     await task.saveState(progress);
+                    savedAt = Date.now();
                 }
             }
         };

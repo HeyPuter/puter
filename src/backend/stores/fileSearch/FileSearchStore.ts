@@ -198,7 +198,9 @@ export class FileSearchStore extends PuterStore {
 
     #replaceEntries(docs: SearchDoc[], removed: number[]): BatchEntry[] {
         const { db } = this.clients;
-        const ids = [...removed, ...docs.map((doc) => doc.entryId)];
+        const ids = [...removed, ...docs.map((doc) => doc.entryId)].sort(
+            (a, b) => a - b,
+        );
         // Docs first: their row locks keep two runs off one entry's terms.
         const entries: BatchEntry[] = [
             'fsentry_search_docs',
@@ -207,6 +209,16 @@ export class FileSearchStore extends PuterStore {
             statement: `DELETE FROM \`${table}\` WHERE \`fsentry_id\` IN (${placeholders(ids)})`,
             values: ids,
         }));
+        // On Postgres a delete that waited passes over a row put in meanwhile,
+        // so there runs wait for each other before it.
+        if (db.engineName === 'postgres') {
+            entries.unshift({
+                statement:
+                    `SELECT 1 FROM \`fsentries\` WHERE \`id\` IN (${placeholders(ids)}) ` +
+                    'ORDER BY `id` FOR NO KEY UPDATE',
+                values: ids,
+            });
+        }
         if (docs.length === 0) return entries;
         entries.push({
             statement:

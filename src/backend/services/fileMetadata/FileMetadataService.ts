@@ -200,6 +200,7 @@ export class FileMetadataService extends PuterService {
             // Bulk edits of the same files would otherwise keep in step.
             if (tries > 0) await delay(Math.random() * WRITE_RETRY_MS * tries);
             pending = await this.#setOnce(
+                entries,
                 pending,
                 changes,
                 actorUserId,
@@ -216,8 +217,12 @@ export class FileMetadataService extends PuterService {
         return entries.map((entry) => results.get(entry.id)!);
     }
 
-    /** One try at `entries`. Returns those that changed under it. */
+    /**
+     * One try at `entries`, of those `named`. Returns those that changed under
+     * it.
+     */
     async #setOnce(
+        named: FSEntry[],
         entries: FSEntry[],
         changes: ReadonlyMap<string, MetadataChange>,
         actorUserId: number | null,
@@ -238,11 +243,14 @@ export class FileMetadataService extends PuterService {
                 this.#plan(entry, rows.get(entry.id), changes, actorUserId),
         );
         if (written.length === 0) {
-            assertCallFits(
-                plans.flatMap(({ result }) =>
-                    'values' in result ? [result.values] : [],
-                ),
+            const held = new Map(
+                plans.map(({ result }) => [
+                    result.entry.id,
+                    'values' in result ? result.values : {},
+                ]),
             );
+            // One named twice is answered twice.
+            assertCallFits(named.map(({ id }) => held.get(id) ?? {}));
         }
         for (const { result, write } of plans) {
             if (write) planned.push({ result, write });

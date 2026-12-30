@@ -950,6 +950,19 @@ describe('the check', () => {
         await eventually(async () => expect(await checksQueued(user)).toBe(1));
     });
 
+    it('takes over when taking a file out never settles', async () => {
+        const user = await makeLibrary();
+        const source = await write(user, `${user.home}/Documents/leaving.txt`);
+        await finds(user, 'leaving', ['leaving.txt']);
+        vi.spyOn(console, 'warn').mockReturnValue();
+        vi.spyOn(server.stores.fileSearch, 'replaceDocs').mockResolvedValue();
+        await server.services.fs.move(user.id, {
+            source,
+            destinationParent: await entryAt(`${user.home}/Trash`),
+        });
+        await eventually(async () => expect(await checksQueued(user)).toBe(1));
+    });
+
     it('takes over when indexing a change keeps failing', async () => {
         const user = await makeLibrary();
         vi.spyOn(console, 'warn').mockReturnValue();

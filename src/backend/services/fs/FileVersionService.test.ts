@@ -2409,14 +2409,11 @@ describe('FileVersionService', () => {
             expect(await usageOf(owner)).toEqual({ used: 10, versions: 0 });
         });
 
-        it('asks nothing of a move between accounts it is off for', async () => {
+        it('follows a move between accounts it is off for', async () => {
             const other = await makeUser();
-            const source = await write(owner, path, of(1));
+            await write(owner, path, of(300));
+            const source = await write(owner, path, of(50));
             Object.assign(switches, { userIds: [] });
-            const reassign = vi.spyOn(
-                server.stores.fsEntry,
-                'reassignEarlierBytes',
-            );
             const destinationParent =
                 (await server.stores.fsEntry.getEntryByPath(
                     `${other.home}/Documents`,
@@ -2427,7 +2424,8 @@ describe('FileVersionService', () => {
                     destinationParent,
                 }),
             );
-            expect(reassign).not.toHaveBeenCalled();
+            Object.assign(switches, { userIds: [other.id] });
+            expect(await usageOf(other)).toEqual({ used: 350, versions: 300 });
         });
     });
 });

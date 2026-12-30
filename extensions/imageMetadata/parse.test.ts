@@ -586,22 +586,27 @@ describe('reading part of a file', () => {
         expect(loads).toBe(2);
     });
 
-    it('looks past the image data of a PNG only if it is small', () => {
+    it('looks past the image data of a PNG only near its start', () => {
         const png = fixture('xmp-elements.png');
         const textAt = png.indexOf('zTXt', 0, 'latin1') - 4;
         const textEnd = textAt + 12 + png.readUInt32BE(textAt);
-        const withPixels = (count: number) =>
-            Buffer.concat([
-                png.subarray(0, textAt),
-                pngChunk('IDAT', Buffer.alloc(count)),
-                png.subarray(textAt, textEnd),
-                pngChunk('IEND', Buffer.alloc(0)),
-            ]);
-        const small = readSparsely(withPixels(600 * 1024), 64 * 1024);
-        expect(small.embedded).toEqual(read(png).embedded);
-        const large = readSparsely(withPixels(1100 * 1024), 64 * 1024);
-        expect(large.embedded).toEqual({ fields: SIZE });
-        expect(large.loads).toBe(1);
+        const withPixels = (before: number, after = 0) =>
+            readSparsely(
+                Buffer.concat([
+                    png.subarray(0, textAt),
+                    pngChunk('IDAT', Buffer.alloc(before)),
+                    png.subarray(textAt, textEnd),
+                    pngChunk('IDAT', Buffer.alloc(after)),
+                    pngChunk('IEND', Buffer.alloc(0)),
+                ]),
+                64 * 1024,
+            );
+        const { embedded } = read(png);
+        expect(withPixels(600 * 1024).embedded).toEqual(embedded);
+        expect(withPixels(600 * 1024, 2000 * 1024).embedded).toEqual(embedded);
+        const late = withPixels(1100 * 1024);
+        expect(late.embedded).toEqual({ fields: SIZE });
+        expect(late.loads).toBe(1);
     });
 
     it.each([

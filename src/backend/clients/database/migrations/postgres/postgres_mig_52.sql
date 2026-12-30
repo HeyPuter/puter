@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS fsentry_search_libraries (
 );
 
 CREATE TABLE IF NOT EXISTS fsentry_search_docs (
-    fsentry_id INTEGER PRIMARY KEY REFERENCES fsentries (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    fsentry_id INTEGER NOT NULL UNIQUE REFERENCES fsentries (id) ON DELETE CASCADE ON UPDATE CASCADE,
     user_id INTEGER NOT NULL,
     parent_id INTEGER DEFAULT NULL,
     is_dir BOOLEAN NOT NULL DEFAULT FALSE,
@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS fsentry_search_docs (
     name_key VARCHAR(191) COLLATE "C" NOT NULL,
     words TEXT COLLATE "C" NOT NULL,
     revision BIGINT NOT NULL DEFAULT 0,
-    digest VARCHAR(40) NOT NULL
+    digest VARCHAR(40) NOT NULL,
+    PRIMARY KEY (user_id, fsentry_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_fsentry_search_docs_modified

@@ -88,6 +88,7 @@ import { entryNamesMatch, foldCase } from '../../util/entryNames.js';
 import {
     assertFileLibraryEnabled,
     fileLibraryFor,
+    fileLibrarySwitches,
 } from '../../util/fileLibrary.js';
 import { withRedisLock } from '../../util/redisLock.js';
 import { AclMode } from '../acl/ACLService.js';
@@ -4294,14 +4295,16 @@ export class FSService extends PuterService {
         // Part lists, and the types an overwrite stores, are checked before any
         // completion for the same reason.
         const checks = await Promise.allSettled(
-            completionItems.map(async ({ session, request }): Promise<undefined> => {
-                if (session.uploadMode === 'multipart') {
-                    this.#requireEveryPart(session, request.parts);
-                }
-                if (session.overwriteTargetUid) {
-                    assertStorableContentType(session.contentType);
-                }
-            }),
+            completionItems.map(
+                async ({ session, request }): Promise<undefined> => {
+                    if (session.uploadMode === 'multipart') {
+                        this.#requireEveryPart(session, request.parts);
+                    }
+                    if (session.overwriteTargetUid) {
+                        assertStorableContentType(session.contentType);
+                    }
+                },
+            ),
         );
         const allValid = checks.every((check) => check.status === 'fulfilled');
         const attempted = allValid ? multipartItems : completionItems;
@@ -7200,9 +7203,9 @@ export class FSService extends PuterService {
                     newOwnerId,
                     finalPath,
                 ),
-                [source.userId, newOwnerId].some(
-                    (id) => fileLibraryFor(this.config, id).versions,
-                ) && this.#reassignVersions(source.uuid, newOwnerId, finalPath),
+                // Whoever has versions by now, earlier owners may have had them.
+                fileLibrarySwitches(this.config).versions &&
+                    this.#reassignVersions(source.uuid, newOwnerId, finalPath),
             ]);
         }
 

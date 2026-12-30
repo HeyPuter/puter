@@ -439,6 +439,10 @@ describe('values', () => {
         const rows = await fileMetadata.getRows(files.map((file) => file.id));
         expect([...rows.values()].some((row) => row.custom.note)).toBe(false);
 
+        // One that is named again is in the answer again.
+        const again = files.map(() => files[0]!.uuid);
+        expect(await refusal(setNote(again))).toBe('400 metadata_too_large');
+
         const { items } = await setNote(uids.slice(0, 80));
         expect(items.every((item: Body) => item.values.note === 'n')).toBe(
             true,
