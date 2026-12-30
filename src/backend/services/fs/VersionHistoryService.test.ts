@@ -420,7 +420,10 @@ describe('VersionHistoryService', () => {
             vi.spyOn(s3Object, 'listObjectVersions').mockImplementation(
                 async (...args) => {
                     const found = await list(...args);
-                    if (!hasMoved) {
+                    if (
+                        JSON.stringify(args).includes(entry.uuid) &&
+                        !hasMoved
+                    ) {
                         hasMoved = true;
                         await moveTo(from, to, entry);
                     }
