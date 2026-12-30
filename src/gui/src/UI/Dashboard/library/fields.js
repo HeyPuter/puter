@@ -71,6 +71,23 @@ export const hasChange = (value, change) => {
     return add.every(item => items.includes(item)) && ! remove.some(item => items.includes(item));
 };
 
+/** Whether a change edits a list, where others replace the value there is. */
+export const isTagEdit = change => change !== null && typeof change === 'object' && ! Array.isArray(change);
+
+/**
+ * Two changes to a field as one.
+ *
+ * @param {unknown} first - None if undefined
+ * @param {unknown} then
+ */
+export const bothChanges = (first, then) => {
+    if ( ! isTagEdit(then) || first === undefined ) return then;
+    const { add = [], remove = [] } = then;
+    const others = (items = []) => items.filter(item => ! add.includes(item) && ! remove.includes(item));
+    if ( isTagEdit(first) ) return { add: [...others(first.add), ...add], remove: [...others(first.remove), ...remove] };
+    return [...others(Array.isArray(first) ? first : []), ...add];
+};
+
 const isDay = (value) => {
     if ( ! /^\d{4}-\d{2}-\d{2}$/.test(value) ) return false;
     const day = new Date(`${value}T00:00:00Z`);
