@@ -916,6 +916,7 @@ export class ChatCompletionDriver extends PuterDriver {
         // AI charges recorded in this request before the current attempt.
         let priorCharges = requestAiCosts().length;
 
+        const requestedModel = args.model || '';
         const requested = await this.#resolveRequestedModel(args);
         let intendedProvider = requested.intendedProvider;
         const initialModel = requested.model;
@@ -1154,6 +1155,7 @@ export class ChatCompletionDriver extends PuterDriver {
                 const attemptModel = selection.model;
                 const requestArgs = {
                     ...selection.args,
+                    requestedModel,
                     model: attemptModel.id,
                     provider: attemptModel.provider,
                 };
@@ -2461,13 +2463,17 @@ export class ChatCompletionDriver extends PuterDriver {
             // too: a NaN requested max_tokens poisons the Math.min above, and
             // `NaN < 1` is false — letting an uncapped request through.
             if (!(cap >= 1)) {
-                // Holds only explain a shortfall in funds, not a request that
-                // asked for less than a token.
-                const fundsShort = !(
-                    affordableOutputTokens(remainingCredits) >= 1
-                );
+                // A catalog limit is never below 1, so with funds for a token
+                // it's the request that asked for less than one.
+                if (affordableOutputTokens(remainingCredits) >= 1) {
+                    throw new HttpError(
+                        400,
+                        'The maximum number of output tokens must be at least 1',
+                        { legacyCode: 'bad_request' },
+                    );
+                }
                 throw fundsRefusal(
-                    fundsShort && affordableOutputTokens(balance) >= 1,
+                    affordableOutputTokens(balance) >= 1,
                     shortOnlyForDocument,
                 );
             }

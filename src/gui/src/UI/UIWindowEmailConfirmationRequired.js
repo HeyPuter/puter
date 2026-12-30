@@ -43,7 +43,7 @@ function UIWindowEmailConfirmationRequired (options) {
         let code_sent = false;
         let close_after_check = false;
 
-        const submit_btn_txt = 'Confirm Email';
+        const submit_btn_txt = i18n('email_confirm_btn');
 
         let h = '';
         if(options.show_close_button !== false) {
@@ -208,7 +208,7 @@ function UIWindowEmailConfirmationRequired (options) {
                             $(el_window).close();
                             window.refresh_user_data(window.auth_token);
                         } else {
-                            $(el_window).find('.error').not('.email-change-error').html('Invalid confirmation code.');
+                            $(el_window).find('.error').not('.email-change-error').html(i18n('email_confirm_code_invalid'));
                             $(el_window).find('.error').fadeIn();
                             $(el_window).find('.digit-input').val('');
                             $(el_window).find('.digit-input').first().focus();
@@ -219,7 +219,7 @@ function UIWindowEmailConfirmationRequired (options) {
                     },
                     error: function (res) {
                         // A network failure has no body to read.
-                        $(el_window).find('.error').not('.email-change-error').html(html_encode(res.responseJSON?.error ?? i18n('error_unknown_cause')));
+                        $(el_window).find('.error').not('.email-change-error').html(html_encode(res.responseJSON?.error ?? i18n('error_unknown_cause', [], false)));
                         $(el_window).find('.error').fadeIn();
                         $(el_window).find('.digit-input').val('');
                         $(el_window).find('.digit-input').first().focus();
@@ -262,7 +262,7 @@ function UIWindowEmailConfirmationRequired (options) {
                     $(el_window).find('.digit-input').first().focus();
                 },
                 error: function (res) {
-                    $(el_window).find('.error').not('.email-change-error').html(html_encode(res.responseJSON?.error ?? i18n('error_unknown_cause')));
+                    $(el_window).find('.error').not('.email-change-error').html(html_encode(res.responseJSON?.error ?? i18n('error_unknown_cause', [], false)));
                     $(el_window).find('.error').fadeIn();
                 },
             });

@@ -17,12 +17,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-export type SearchLibraryState = 'building' | 'ready';
-
 export interface SearchLibrary {
     userId: number;
-    state: SearchLibraryState;
-    /** When the index was last compared with the live files, in ms. */
+    /**
+     * When the index was last compared with the live files, in ms; null until
+     * it is built.
+     */
     checkedAt: number | null;
 }
 
@@ -40,7 +40,6 @@ export interface SearchDoc {
     userId: number;
     parentId: number;
     isDir: boolean;
-    kind: string;
     modified: number;
     size: number;
     nameKey: string;

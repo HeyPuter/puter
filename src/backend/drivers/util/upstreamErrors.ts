@@ -54,6 +54,8 @@ const CONNECTION_ERROR_CODES = new Set([
     'EAI_AGAIN',
     'UND_ERR_SOCKET',
 ]);
+// This machine is out of file handles or memory, whatever the URL was.
+const LOCAL_FAULT_CODES = new Set(['EMFILE', 'ENFILE', 'ENOBUFS', 'ENOMEM']);
 const TRANSIENT_STATUSES = new Set([408, 429]);
 
 interface ErrorShape {
@@ -78,9 +80,54 @@ const matches = (
     names.has(e.constructor?.name ?? '') ||
     (typeof e.code === 'string' && codes.has(e.code));
 
+const MAX_CAUSE_DEPTH = 5;
+
+// A multi-address connect reports its per-address errors inside an
+// AggregateError, several causes down.
+const someCause = (
+    err: unknown,
+    test: (e: ErrorShape) => boolean,
+    depth = 0,
+): boolean => {
+    const e = asShape(err);
+    if (!e || depth > MAX_CAUSE_DEPTH) return false;
+    if (test(e)) return true;
+    const nested = err instanceof AggregateError ? err.errors : [];
+    return [e.cause, ...nested].some((c) => someCause(c, test, depth + 1));
+};
+
+const isLocalFault = (err: unknown): boolean =>
+    someCause(
+        err,
+        ({ code }) => typeof code === 'string' && LOCAL_FAULT_CODES.has(code),
+    );
+
 const upstreamStatus = (e: ErrorShape): number | undefined => {
     const s = e.status ?? e.statusCode ?? e.response?.status;
     return typeof s === 'number' ? s : undefined;
+};
+
+/**
+ * What fetching a URL the caller sent throws, as the caller's to fix: a host
+ * that can't be resolved or reached is a bad input, not a fault of ours. A
+ * request the caller gave up on keeps its own reason, and a fault of this
+ * machine is passed on as it is.
+ */
+export const inputFetchError = (
+    err: unknown,
+    what: string,
+    timeoutMs: number,
+    callerSignal?: AbortSignal,
+): unknown => {
+    if (callerSignal?.aborted) return callerSignal.reason;
+    if (err instanceof HttpError || isLocalFault(err)) return err;
+    return new HttpError(
+        400,
+        isUpstreamTimeoutError(err)
+            ? `Timed out fetching ${what} after ${timeoutMs} ms`
+            : `Failed to fetch ${what}`,
+        { legacyCode: 'bad_request', cause: err },
+    );
 };
 
 /** A request to an upstream provider ran out of time before it answered. */
@@ -118,17 +165,10 @@ export const isUpstreamConnectionError = (err: unknown): boolean => {
     );
 };
 
-const MAX_CAUSE_DEPTH = 5;
-
-// A multi-address connect reports its per-address timeouts inside an
-// AggregateError, several causes down.
-const hasTimeoutCause = (err: unknown, depth = 0): boolean => {
-    const e = asShape(err);
-    if (!e || depth > MAX_CAUSE_DEPTH) return false;
-    if (matches(e, TIMEOUT_ERROR_NAMES, TIMEOUT_ERROR_CODES)) return true;
-    const nested = err instanceof AggregateError ? err.errors : [];
-    return [e.cause, ...nested].some((c) => hasTimeoutCause(c, depth + 1));
-};
+const hasTimeoutCause = (err: unknown): boolean =>
+    someCause(err, (e) =>
+        matches(e, TIMEOUT_ERROR_NAMES, TIMEOUT_ERROR_CODES),
+    );
 
 /**
  * Runs one vendor call. A connection that drops or never opens, with no HTTP

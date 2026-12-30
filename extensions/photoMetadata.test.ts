@@ -197,6 +197,40 @@ describe('photos as they are written', () => {
         expect(storedFor(entry.uuid)).toHaveLength(0);
     });
 
+    it('reads the start of a photo, and more only if it has to', async () => {
+        const KB = 1024;
+        const read = vi.spyOn(server.stores.s3Object, 'getObjectStream');
+        const ranges = () =>
+            read.mock.calls.splice(0).map(([{ range }]) => range);
+        const pixels = Buffer.alloc(3000 * KB);
+        const jpeg = await write(
+            '/photo_owner/Pictures/large.jpg',
+            Buffer.concat([fixture('all-blocks.jpg'), pixels]),
+        );
+        await settle();
+        expect(ranges()).toEqual([`bytes=0-${256 * KB - 1}`]);
+        expect(storedFor(jpeg.uuid)[0]![1].fields.title).toBeTruthy();
+
+        // As the image chunk of a WebP, with its metadata after it.
+        const webp = fixture('xmp-exif.webp');
+        const at = webp.indexOf('VP8 ', 12, 'latin1');
+        const length = webp.readUInt32LE(at + 4);
+        const end = at + 8 + length + (length % 2);
+        const head = Buffer.from(webp.subarray(0, end));
+        head.writeUInt32LE(end - at - 8 + pixels.length, at + 4);
+        const late = await write(
+            '/photo_owner/Pictures/late.webp',
+            Buffer.concat([head, pixels, webp.subarray(end)]),
+        );
+        await settle();
+        const [first, ...rest] = ranges();
+        expect(first).toBe(`bytes=0-${256 * KB - 1}`);
+        expect(rest).toHaveLength(1);
+        expect(
+            Object.keys(storedFor(late.uuid)[0]![1].fields).length,
+        ).toBeGreaterThan(2);
+    });
+
     it('reads metadata that starts past the first piece', async () => {
         const jpeg = fixture('all-blocks.jpg');
         const filler = Buffer.alloc(65_533);

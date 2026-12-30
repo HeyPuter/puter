@@ -34,7 +34,10 @@ import { actorHasSubscription } from '../metering/enforcement.js';
 import { PuterService } from '../types.js';
 import { linkExpired } from './noAccountLink.js';
 
-/** How long an opened link is served before everything about it is re-read. */
+/**
+ * How long an opened link, or an item found under one, is served before
+ * everything about it is re-read.
+ */
 const OPEN_LINK_TTL_MS = 5_000;
 const OPEN_LINK_MAX_ENTRIES = 5_000;
 
@@ -91,6 +94,13 @@ export class PublicLinkService extends PuterService {
     readonly #reading = new Map<string, Promise<HeldLink | null>>();
     /** Moves with every change to any link, so a read it overtook isn't kept. */
     #changes = 0;
+    /** Items found, by the uid shared and their own: `<root>/<item>`. */
+    readonly #items = new BoundedTtlMap<string, FSEntry>({
+        maxEntries: OPEN_LINK_MAX_ENTRIES,
+        ttlMs: OPEN_LINK_TTL_MS,
+    });
+    /** Lookups underway: one that a change overtook isn't kept. */
+    readonly #finding = new Set<{ ownerId: number; overtaken: boolean }>();
 
     override onServerStart(): void {
         if (!fileLibrarySwitches(this.config).publicLinks) return;
@@ -110,6 +120,20 @@ export class PublicLinkService extends PuterService {
             const uuids = new Set(data?.uuids);
             this.#held.deleteWhere((link) => uuids.has(link.root.uuid));
         });
+        // One each per call, though all that is in a folder goes with it.
+        event.on('fs.move.node', (_key, { node, fromUserId }) =>
+            this.#forgetItems(fromUserId ?? node.userId),
+        );
+        event.on('fs.remove.root', (_key, { entry }) =>
+            this.#forgetItems(entry.userId),
+        );
+    }
+
+    #forgetItems(ownerId: number): void {
+        for (const lookup of this.#finding) {
+            if (lookup.ownerId === ownerId) lookup.overtaken = true;
+        }
+        this.#items.deleteWhere((entry) => entry.userId === ownerId);
     }
 
     /** What `token` opens, or `linkNotFound`. */
@@ -137,6 +161,21 @@ export class PublicLinkService extends PuterService {
         if (typeof uid !== 'string' || !ITEM_UID.test(uid)) {
             throw linkNotFound();
         }
+        const key = `${link.root.uuid}/${uid}`;
+        const held = this.#items.get(key);
+        if (held) return held;
+        const lookup = { ownerId: link.root.userId, overtaken: false };
+        this.#finding.add(lookup);
+        try {
+            const entry = await this.#findUnder(link, uid);
+            if (!lookup.overtaken) this.#items.set(key, entry);
+            return entry;
+        } finally {
+            this.#finding.delete(lookup);
+        }
+    }
+
+    async #findUnder(link: OpenLink, uid: string): Promise<FSEntry> {
         // By the live chain of parents: a path can lag a move, and a sibling
         // can share its prefix.
         const [entry, ancestors] = await Promise.all([

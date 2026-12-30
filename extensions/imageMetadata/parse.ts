@@ -2,8 +2,7 @@ import type {
     EmbeddedMetadata,
     MetadataValue,
 } from '@heyputer/backend/src/stores/fileMetadata/types.js';
-import { readImageBlocks, type ImageBlocks } from './containers.js';
-import { FileRanges } from './fileRanges.js';
+import type { ImageBlocks } from './containers.js';
 import { findIptcResource, readIptc, type IptcValues } from './iptc.js';
 import { isPosition } from './position.js';
 import { isStandardNamespace } from './standardNamespaces.js';
@@ -77,14 +76,6 @@ export const toEmbeddedMetadata = (
         },
         problems,
     };
-};
-
-/** As `toEmbeddedMetadata`, for a whole file; null when it isn't an image. */
-export const parseImageMetadata = (
-    bytes: Buffer,
-): { embedded: EmbeddedMetadata; problems: string[] } | null => {
-    const blocks = readImageBlocks(FileRanges.whole(bytes));
-    return blocks && toEmbeddedMetadata(blocks);
 };
 
 type Candidate = string | string[] | undefined;

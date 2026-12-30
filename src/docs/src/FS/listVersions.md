@@ -46,7 +46,7 @@ A `Promise` that resolves to an object with:
 Each version has:
 
 - `id` (String) - Pass it to [`read()`](/FS/read/) or [`restoreVersion()`](/FS/restoreVersion/).
-- `modified` (Number) - When the version was written.
+- `modified` (Number) - When the version was written, as a Unix time in seconds.
 - `size` (Number) - Size in bytes.
 - `isCurrent` (Boolean) - Whether this is the file's current content.
 - `user` (Object) - `{ username }` of who wrote it, or `null` when unknown.
@@ -64,6 +64,7 @@ A rejection carries `{ message, code }`.
 | `bad_request` | The path is a folder. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |
+| `NO_PATH_OR_UID` | No file was named. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | The server has this feature turned off. |
 

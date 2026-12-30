@@ -1,5 +1,4 @@
-import getAbsolutePathForApp from '../utils/getAbsolutePathForApp.js';
-import { defineOperation } from './scaffold.js';
+import { defineOperation, targetOf } from './scaffold.js';
 
 /** @typedef {import('../types.js').ListVersionsOptions} ListVersionsOptions */
 /** @typedef {import('../types.js').VersionPage} VersionPage */
@@ -16,15 +15,18 @@ import { defineOperation } from './scaffold.js';
  *     success?: (value: VersionPage) => void,
  *     error?: (reason: unknown) => void,
  *   ): Promise<VersionPage>,
+ *   (
+ *     path: string,
+ *     success: (value: VersionPage) => void,
+ *     error?: (reason: unknown) => void,
+ *   ): Promise<VersionPage>,
  * }}
  */
 const listVersions = defineOperation({
     positional: ['path'],
     request (options) {
         /** @type {Record<string, unknown>} */
-        const body = options.uid !== undefined
-            ? { uid: options.uid }
-            : { path: getAbsolutePathForApp(options.path) };
+        const body = targetOf(options);
         if ( options.limit !== undefined ) body.limit = options.limit;
         if ( options.cursor ) body.cursor = options.cursor;
         return { endpoint: '/fs/versions', feature: 'Earlier versions of files', body };

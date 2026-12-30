@@ -1149,6 +1149,20 @@ describe('metadata reads and folder fields', () => {
         await fs.scanMetadata({ uid: 'u1' });
         expect(lastBody()).toEqual({ uid: 'u1' });
     });
+
+    it.each([
+        ['getMetadata', {}],
+        ['scanMetadata', {}],
+        ['listVersions', {}],
+        ['restoreVersion', { version: 'v1' }],
+        ['restoreVersion', {}],
+    ])('%s rejects when no item is named, without a request', async (name, options) => {
+        const missing = { message: 'Either path or uid must be provided.', code: 'NO_PATH_OR_UID' };
+        await expect(fs[name](options)).rejects.toEqual(missing);
+        await expect(fs[name](undefined, options.version)).rejects.toEqual(missing);
+        await expect(fs[name]({ ...options, path: '' })).rejects.toEqual(missing);
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
 });
 
 describe('search', () => {
@@ -1253,6 +1267,22 @@ describe('a server without the newer features', () => {
         expect(FakeXHR.requests.every((r) => r.url.includes('/share/public/'))).toBe(true);
     });
 
+    it('asks the server about such links once, also for shares made together, and again after a failure', async () => {
+        let status = 500;
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( ! xhr.url.includes('/share/public/') ) return { status: 'success', results: [{ status: 'success', anyone: true, requireAccount: false }] };
+            xhr.status = status;
+            return { code: status === 404 ? 'link_not_found' : 'internal_error' };
+        };
+        const questions = () => FakeXHR.requests.filter((r) => r.url.includes('/share/public/')).length;
+        await expect(fs.share(link)).rejects.toMatchObject({ code: 'internal_error' });
+        expect(questions()).toBe(1);
+        status = 404;
+        await Promise.all([fs.share(link), fs.share(link)]);
+        await fs.share(link);
+        expect(questions()).toBe(2);
+    });
+
     it('takes back a link made as one that needs an account', async () => {
         FakeXHR.respondWith = (body, xhr) => {
             if ( xhr.url.includes('/share/public/') ) {
@@ -1275,6 +1305,15 @@ describe('a server without the newer features', () => {
 });
 
 describe('versions', () => {
+    it('listVersions(path, success) takes bare callbacks, and a null cursor is the first page', async () => {
+        FakeXHR.respondWith = () => ({ items: [] });
+        const success = vi.fn();
+        await fs.listVersions('/a/f', success);
+        expect(success).toHaveBeenCalledExactlyOnceWith({ items: [] });
+        await fs.listVersions('/a/f', { cursor: null });
+        expect(lastBody()).toEqual({ path: '/a/f' });
+    });
+
     it('lists, restores and reads a version', async () => {
         FakeXHR.respondWith = () => ({ items: [] });
         await fs.listVersions('/a/f', { limit: 5 });
@@ -1323,6 +1362,24 @@ describe('customMetadata on readdir and stat', () => {
         expect(FakeXHR.requests).toHaveLength(2);
     });
 
+    it('refuses a slice with it as the server does, and leaves the other forms alone', async () => {
+        const error = vi.fn();
+        const refusal = { message: '`customMetadata` needs a paged listing: pass `cursor`, null for the first page', code: 'bad_request' };
+        await expect(fs.readdir('/a', { limit: 5, customMetadata: true }, undefined, error)).rejects.toEqual(refusal);
+        expect(error).toHaveBeenCalledExactlyOnceWith(refusal);
+        await expect(fs.readdir('/a', { offset: 5, customMetadata: true })).rejects.toEqual(refusal);
+        expect(FakeXHR.requests).toHaveLength(0);
+
+        FakeXHR.respondWith = () => ({ items: [] });
+        for ( const options of [
+            { limit: 5, customMetadata: false },
+            { limit: 5, customMetadata: true, cursor: null },
+            { limit: 5, customMetadata: true, includeTotal: true },
+            { limit: 5, customMetadata: true, recursive: true },
+        ] ) await fs.readdir('/a', options);
+        expect(FakeXHR.requests).toHaveLength(4);
+    });
+
     it('asks again by uid when the path holds another file by then', async () => {
         FakeXHR.respondWith = (body, xhr) => {
             if ( ! xhr.url.endsWith('/fs/stat') ) return { uid: 'u', is_dir: false };
@@ -1363,7 +1420,9 @@ describe('no-account link shares', () => {
         expect(link).toMatchObject({ url: 'https://x/s/t', requireAccount: false, expiresAt: 5 });
         await fs.share({ path: '/a/f', recipient: { anyone: true, requireAccount: false }, expiresAt: null, rotate: true });
         expect(lastBody()).toMatchObject({ expiresAt: null, rotate: true });
-        // The server is asked about such links once, not on every share.
-        expect(FakeXHR.requests.filter((r) => r.url.includes('/share/public/'))).toHaveLength(1);
+        // The server is asked about such links once, not on every share, with a token shaped like a real one.
+        const asked = FakeXHR.requests.filter((r) => r.url.includes('/share/public/'));
+        expect(asked).toHaveLength(1);
+        expect(asked[0].url).toMatch(/\/share\/public\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[\w-]{43}$/);
     });
 });

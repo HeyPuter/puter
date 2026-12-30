@@ -17,10 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { shared_root_for } from '../../../helpers/sharedAccess.js';
-import { is_owned_by_me } from '../../../helpers/pathOwner.js';
 import UIItemPropertiesModal from '../UIItemPropertiesModal.js';
-import { canWrite } from './access.js';
+import { canWrite, canWriteNow } from './access.js';
 import { itemOfRow, t } from './dom.js';
 import { keepsVersions, libraryEnabled } from './libraryClient.js';
 import { replaceFile } from './replaceFile.js';
@@ -98,8 +96,7 @@ export const addLibraryItems = async (items, { tab, row, fsentry }) => {
 
 /** Adds "Edit details" to the menu of the folder on screen. */
 export const addFolderItems = (items, { tab, path, name }) => {
-    if ( ! libraryEnabled('metadata') ) return;
-    if ( ! is_owned_by_me(path) && ! ['write', 'manage'].includes(shared_root_for(path)?.mode) ) return;
+    if ( ! libraryEnabled('metadata') || ! canWriteNow(path) ) return;
     items.push({ html: label('library_edit_details'), onClick: () => editDetails(tab, [{ path, name }]) });
 };
 

@@ -672,7 +672,7 @@
 /**
  * @typedef {Object} FileVersion
  * @property {string} id Pass to `read()` or `restoreVersion()`.
- * @property {number} modified When this version was written.
+ * @property {number} modified When this version was written, as a Unix time in seconds.
  * @property {number} size Size in bytes.
  * @property {boolean} isCurrent Whether this is the file's current content.
  * @property {{ username: string } | null} user Who wrote it, or `null` when unknown.
@@ -686,7 +686,15 @@
  */
 
 /**
- * @typedef {{ path?: string, uid?: string, limit?: number, cursor?: string } & RequestCallbacks<VersionPage>} ListVersionsOptions
+ * @typedef {Object} ListVersionsOptionsOwn
+ * @property {string} [path] The file.
+ * @property {string} [uid] The file, by UID.
+ * @property {number} [limit] Versions per page. Defaults to 50, at most 200.
+ * @property {string | null} [cursor] `cursor` of the previous page.
+ */
+
+/**
+ * @typedef {ListVersionsOptionsOwn & RequestCallbacks<VersionPage>} ListVersionsOptions
  */
 
 /**

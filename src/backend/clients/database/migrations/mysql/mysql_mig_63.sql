@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS `fsentry_metadata` (
 
 CREATE TABLE IF NOT EXISTS `fsentry_search_libraries` (
     `user_id` int unsigned NOT NULL,
-    `state` varchar(16) NOT NULL DEFAULT 'building',
     `checked_at` bigint DEFAULT NULL,
     `created_at` bigint NOT NULL,
     PRIMARY KEY (`user_id`),
@@ -50,7 +49,6 @@ CREATE TABLE IF NOT EXISTS `fsentry_search_docs` (
     `user_id` int unsigned NOT NULL,
     `parent_id` int unsigned DEFAULT NULL,
     `is_dir` tinyint(1) NOT NULL DEFAULT 0,
-    `kind` varchar(32) NOT NULL,
     `modified` int unsigned NOT NULL,
     `size` bigint NOT NULL DEFAULT 0,
     `name_key` varchar(191) NOT NULL,

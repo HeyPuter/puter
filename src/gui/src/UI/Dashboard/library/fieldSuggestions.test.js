@@ -21,6 +21,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 globalThis.i18n = key => key;
 const { createFieldSuggestions } = await import('./fieldSuggestions.js');
+const { searchInTurn } = await import('./libraryClient.js');
 
 describe('names and values in use', () => {
     let searchCounts, search, suggestions;
@@ -60,6 +61,19 @@ describe('names and values in use', () => {
         expect(await suggestions.values('creator')).toEqual(['Ana']);
         expect(await suggestions.values('creator')).toEqual(['Ana']);
         expect(searchCounts.mock.calls.slice(1)).toEqual([[{ query: '', where: {}, fields: ['creator'] }]]);
+    });
+
+    it('look at files nearby in turn with other searches', async () => {
+        const answers = [];
+        const others = [1, 2].map(() => searchInTurn(() => new Promise(resolve => answers.push(resolve)), () => true));
+        const loaded = suggestions.load();
+        await vi.waitFor(() => expect(searchCounts).toHaveBeenCalled());
+        expect(search).not.toHaveBeenCalled();
+        answers[0]();
+        await loaded;
+        expect(search).toHaveBeenCalledTimes(1);
+        answers[1]();
+        await Promise.all(others);
     });
 
     it('are fewer without an answer, not an error', async () => {

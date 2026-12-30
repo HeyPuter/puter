@@ -44,6 +44,7 @@ A rejection carries `{ message, code }`.
 
 | `code` | Meaning |
 | --- | --- |
+| `NO_PATH_OR_UID` | No file was named. |
 | `invalid_request` | `version` wasn't given. |
 | `version_not_found` | The file has no version with that `id`. |
 | `version_archived` | The version is in archive storage and can't be read. |
@@ -51,6 +52,7 @@ A rejection carries `{ message, code }`.
 | `bad_request` | The path is a folder. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |
+| `conflict` | The file was moved or renamed while it was being restored. Try again. |
 | `storage_limit_reached` | The restored content doesn't fit in the owner's storage. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | The server has this feature turned off. |

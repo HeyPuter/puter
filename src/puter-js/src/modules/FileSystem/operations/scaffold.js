@@ -9,6 +9,7 @@
 
 import { promptIfUpgradeRequired } from '../../../lib/upgradePrompt.js';
 import * as utils from '../../../lib/utils.js';
+import getAbsolutePathForApp from '../utils/getAbsolutePathForApp.js';
 
 /** @typedef {import('../index.js').PuterJSFileSystemModule} FileSystemModule */
 
@@ -66,6 +67,19 @@ export const firstDefined = (options, ...names) => {
         if ( options[name] !== undefined ) return options[name];
     }
     return undefined;
+};
+
+/**
+ * How a request names the one item an operation acts on. Naming none is
+ * refused, as an empty path resolves to the app's root directory.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {{ uid: unknown } | { path: string }}
+ */
+export const targetOf = ({ path, uid }) => {
+    if ( uid ) return { uid };
+    if ( path ) return { path: getAbsolutePathForApp(path) };
+    throw { message: 'Either path or uid must be provided.', code: 'NO_PATH_OR_UID' };
 };
 
 /**

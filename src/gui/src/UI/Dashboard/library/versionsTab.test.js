@@ -34,7 +34,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const version = (id, extra = {}) => ({ id, modified: 1767225600, size: 10, isCurrent: false, user: { username: 'ana' }, archived: false, ...extra });
 
 describe('versions of a file', () => {
-    let panel, fs, onRestored;
+    let panel, fs, onRestored, onLateError;
     const row = id => panel.querySelector(`[data-version="${id}"]`);
     const button = (id, key) => [...row(id).querySelectorAll('button')].find(node => node.textContent === key);
     const more = () => [...panel.querySelectorAll('button')].find(node => node.textContent === 'library_older_versions');
@@ -44,6 +44,7 @@ describe('versions of a file', () => {
             file: { uid: 'u1', path: `/alice/${name}`, name },
             person: username => Object.assign(document.createElement('span'), { textContent: username }),
             onRestored,
+            onLateError,
         });
         await tab.show();
         return tab;
@@ -56,6 +57,7 @@ describe('versions of a file', () => {
             restoreVersion: vi.fn(async () => ({ uid: 'u1', path: '/alice/plan.pdf' })),
         };
         onRestored = vi.fn();
+        onLateError = vi.fn();
         vi.stubGlobal('puter', { fs });
         URL.createObjectURL = vi.fn(() => 'blob:1');
         URL.revokeObjectURL = vi.fn();
@@ -198,6 +200,20 @@ describe('versions of a file', () => {
         expect(fs.restoreVersion).toHaveBeenCalledWith({ uid: 'u1', version: '2' });
         expect(onRestored).toHaveBeenCalledWith({ uid: 'u1', path: '/alice/plan.pdf' });
         expect(fs.listVersions).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports a restore that fails after the dialog closed', async () => {
+        const tab = await open();
+        let fail;
+        fs.restoreVersion.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+            fail = () => reject({ message: 'offline' });
+        }));
+        button('2', 'restore').click();
+        await settle();
+        tab.destroy();
+        fail();
+        await settle();
+        expect(onLateError).toHaveBeenCalledExactlyOnceWith('plan.pdf: offline');
     });
 
     it('can be opened again after it failed to load', async () => {

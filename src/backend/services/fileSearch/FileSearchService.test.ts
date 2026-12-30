@@ -469,9 +469,55 @@ describe('changes', () => {
             destinationParent: await entryAt(`${user.home}/Documents`),
         });
         await eventually(async () => {
-            await runTasks();
+            await runDelayedTasks();
             expect(await find(user, 'fjord')).toEqual(['Fjord.jpg']);
         });
+    });
+
+    it('to a folder again and again share a run that starts after them', async () => {
+        const user = await makeLibrary();
+        const { fileSearch, fs } = server.services;
+        await write(user, `${user.home}/Documents/busy/inside.txt`);
+        await finds(user, 'inside', ['inside.txt']);
+        const queue = vi.spyOn(fileSearch, 'queueSubtree');
+        const queued = async (count: number) => {
+            await eventually(async () =>
+                expect(queue).toHaveBeenCalledTimes(count),
+            );
+            await Promise.all(queue.mock.results.map(({ value }) => value));
+        };
+        const walkSubtree = fs.walkSubtree.bind(fs);
+        const walked = Promise.withResolvers<void>();
+        const released = Promise.withResolvers<void>();
+        const walks = vi
+            .spyOn(fs, 'walkSubtree')
+            .mockImplementationOnce(async (...args) => {
+                await walkSubtree(...args);
+                walked.resolve();
+                await released.promise;
+            });
+        let folder = await entryAt(`${user.home}/Documents/busy`);
+        folder = await fs.rename(user.id, folder, 'busy 0');
+        await queued(1);
+        const first = runTasks();
+        await walked.promise;
+        for (let i = 1; i <= 5; i++) {
+            folder = await fs.rename(user.id, folder, `busy ${i}`);
+        }
+        await fs.move(user.id, {
+            source: folder,
+            destinationParent: await entryAt(`${user.home}/Trash`),
+        });
+        await queued(7);
+        released.resolve();
+        await first;
+        expect(walks).toHaveBeenCalledTimes(1);
+        expect(await find(user, 'inside')).toEqual(['inside.txt']);
+
+        await runDelayedTasks();
+        expect(await find(user, 'inside')).toEqual([]);
+        // One more if a minute ended in between.
+        expect(walks.mock.calls.length).toBeLessThanOrEqual(3);
     });
 
     it('to a folder only bring the dates of its contents along', async () => {
@@ -491,7 +537,7 @@ describe('changes', () => {
         const rewritten = vi.spyOn(server.stores.fileSearch, 'replaceDocs');
         const expectDateOnly = async () => {
             await eventually(async () => {
-                await runTasks();
+                await runDelayedTasks();
                 expect((await docOf(file))!.modified).toBeGreaterThan(back);
             });
             const ids = rewritten.mock.calls.flatMap(([docs]) =>
@@ -840,6 +886,62 @@ describe('the check', () => {
         expect(await find(user, 'stale')).toEqual([]);
     });
 
+    it('takes out what went to someone else, going on where it stopped', async () => {
+        const [from, to] = [await makeLibrary(), await makeUser()];
+        const store = server.stores.fileSearch;
+        for (let i = 0; i < 16; i++) {
+            await write(from, `${from.home}/Documents/gift/card${i}.txt`);
+        }
+        await eventually(async () =>
+            expect(await find(from, 'card')).toHaveLength(16),
+        );
+        const upkeep = vi
+            .spyOn(server.services.fileSearch, 'noteMoved')
+            .mockReturnValue();
+        await server.services.fs.move(from.id, {
+            source: await entryAt(`${from.home}/Documents/gift`),
+            destinationParent: await entryAt(`${to.home}/Documents`),
+        });
+        upkeep.mockRestore();
+
+        vi.spyOn(console, 'error').mockReturnValue();
+        const compared = vi.spyOn(store, 'compareOwned');
+        const listIndexed = store.listIndexed.bind(store);
+        const listed = vi
+            .spyOn(store, 'listIndexed')
+            .mockImplementation(async (...args) => {
+                if (listed.mock.calls.length === 13) throw new Error('down');
+                return listIndexed(...args);
+            });
+        const afterIds = (spy: { mock: { calls: unknown[][] } }) =>
+            spy.mock.calls.map(
+                ([, page]) => (page as { afterId: number }).afterId,
+            );
+        const pageSize = FileSearchService.COMPARE_PAGE;
+        FileSearchService.COMPARE_PAGE = 1;
+        try {
+            await setChecked(from, 0);
+            await server.services.fileSearch.prepareSearch([from.id]);
+            await runTasks();
+            expect(listed).toHaveBeenCalledTimes(13);
+            expect(await find(from, 'card')).not.toEqual([]);
+            const before = {
+                compared: afterIds(compared),
+                listed: afterIds(listed),
+            };
+            compared.mockClear();
+            await runDelayedTasks();
+            // What was compared is not gone through again.
+            expect(afterIds(compared)).toEqual([before.compared.at(-1)]);
+            // Saved every ten pages.
+            expect(afterIds(listed)[13]).toBe(before.listed[10]);
+        } finally {
+            FileSearchService.COMPARE_PAGE = pageSize;
+        }
+        expect(await find(from, 'card')).toEqual([]);
+        expect(await checksQueued(from)).toBe(0);
+    });
+
     it('takes over when a file never settles', async () => {
         const user = await makeLibrary();
         vi.spyOn(console, 'warn').mockReturnValue();
@@ -848,14 +950,77 @@ describe('the check', () => {
         await eventually(async () => expect(await checksQueued(user)).toBe(1));
     });
 
-    it('takes over when indexing a change fails', async () => {
+    it('takes over when taking a file out never settles', async () => {
+        const user = await makeLibrary();
+        const source = await write(user, `${user.home}/Documents/leaving.txt`);
+        await finds(user, 'leaving', ['leaving.txt']);
+        vi.spyOn(console, 'warn').mockReturnValue();
+        vi.spyOn(server.stores.fileSearch, 'replaceDocs').mockResolvedValue();
+        await server.services.fs.move(user.id, {
+            source,
+            destinationParent: await entryAt(`${user.home}/Trash`),
+        });
+        await eventually(async () => expect(await checksQueued(user)).toBe(1));
+    });
+
+    it('takes over when indexing a change keeps failing', async () => {
         const user = await makeLibrary();
         vi.spyOn(console, 'warn').mockReturnValue();
-        vi.spyOn(server.stores.fileSearch, 'replaceDocs').mockRejectedValue(
-            new Error('down'),
-        );
+        const replace = vi
+            .spyOn(server.stores.fileSearch, 'replaceDocs')
+            .mockRejectedValue(new Error('down'));
         await write(user, `${user.home}/Documents/late.txt`);
         await eventually(async () => expect(await checksQueued(user)).toBe(1));
+        expect(replace).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['noteChanged', 'indexNow'] as const)(
+        'is not needed when %s fails once',
+        async (index) => {
+            const user = await makeLibrary();
+            const { fileSearch } = server.services;
+            vi.spyOn(console, 'warn').mockReturnValue();
+            const missed = vi
+                .spyOn(fileSearch, 'noteChanged')
+                .mockReturnValue();
+            const entry = await write(user, `${user.home}/Documents/late.txt`);
+            missed.mockRestore();
+            vi.spyOn(
+                server.stores.fileSearch,
+                'replaceDocs',
+            ).mockRejectedValueOnce(new Error('down'));
+            if (index === 'indexNow') await fileSearch.indexNow([entry]);
+            else fileSearch.noteChanged(user.id, [entry]);
+            await finds(user, 'late', ['late.txt']);
+            expect(await checksQueued(user)).toBe(0);
+        },
+    );
+
+    it('is queued for several owners at a time, but not for all', async () => {
+        const user = await makeLibrary();
+        const { backgroundTasks, fileSearch } = server.services;
+        const entry = await entryAt(`${user.home}/Documents`);
+        vi.spyOn(console, 'warn').mockReturnValue();
+        vi.spyOn(fileSearch, 'reindex').mockRejectedValue(new Error('down'));
+        let [active, most] = [0, 0];
+        const invoke = vi
+            .spyOn(backgroundTasks, 'invoke')
+            .mockImplementation(async () => {
+                most = Math.max(most, ++active);
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                active--;
+            });
+        // Owners that don't exist, so nothing else is queued for them.
+        fileSearch.noteChanged(
+            user.id,
+            Array.from({ length: 30 }, (_, i) => ({
+                ...entry,
+                id: 1e9 + i,
+                userId: 1e9 + i,
+            })),
+        );
+        await eventually(async () => expect(invoke).toHaveBeenCalledTimes(30));
+        expect(most).toBe(8);
     });
 
     it('is made again for what fails while one is running', async () => {
@@ -874,10 +1039,15 @@ describe('the check', () => {
                     user,
                     `${user.home}/Documents/during.txt`,
                 );
-                vi.spyOn(store, 'replaceDocs').mockRejectedValueOnce(
-                    new Error('down'),
-                );
+                const replace = vi
+                    .spyOn(store, 'replaceDocs')
+                    .mockRejectedValue(new Error('down'));
                 await fileSearch.indexNow([entry]);
+                // The one running, and the one asked for.
+                await eventually(async () =>
+                    expect(await checksQueued(user)).toBe(2),
+                );
+                replace.mockRestore();
                 upkeep.mockRestore();
                 return page;
             },
@@ -917,7 +1087,6 @@ describe('the check', () => {
                         userId: user.id,
                         parentId: entry.id,
                         isDir: false,
-                        kind: 'other',
                         modified: 1,
                         size: 1,
                         nameKey: 'long.txt',

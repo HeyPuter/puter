@@ -44,8 +44,12 @@ import { lagReadReplica, setupTestServer } from '../../testUtil.js';
 import type { IConfig, IFileLibraryConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import type { FileVersion } from './FileVersionService.js';
-import { RECORD_RETRY_MS } from './FileVersionService.js';
-import { RESTORE_TASK, SIZE_CHECK_DELAY_MS } from './FSService.js';
+import { RECORD_RETRY_MS, RECORD_WAIT_MS } from './FileVersionService.js';
+import {
+    REASSIGN_VERSIONS_TASK,
+    RESTORE_TASK,
+    SIZE_CHECK_DELAY_MS,
+} from './FSService.js';
 
 /**
  * An S3-compatible endpoint that keeps versions, credentials in the URL, to run
@@ -2062,6 +2066,68 @@ describe('FileVersionService', () => {
             expect(await usageOf(other)).toEqual({ used: 500, versions: 400 });
         });
 
+        it('moves to another account later when it cannot at once', async () => {
+            await write(owner, path, of(300));
+            const source = await write(owner, path, of(50));
+            const other = await makeUser();
+            const { fsEntry } = server.stores;
+            vi.spyOn(fsEntry, 'reassignEarlierBytes').mockRejectedValueOnce(
+                new Error('lock wait timeout'),
+            );
+            vi.spyOn(console, 'warn').mockReturnValue();
+            const announced: string[] = [];
+            const onMove = (_key: string, { toPath }: { toPath: string }) =>
+                void announced.push(toPath);
+            server.clients.event.on('fs.move.node', onMove as never);
+            const destinationParent = (await fsEntry.getEntryByPath(
+                `${other.home}/Documents`,
+            ))!;
+            const moved = await as(owner, () =>
+                server.services.fs.move(owner.id, {
+                    source,
+                    destinationParent,
+                }),
+            );
+            server.clients.event.off('fs.move.node', onMove as never);
+            expect(announced).toEqual([moved.path]);
+
+            await server.services.backgroundTasks.sweep(REASSIGN_VERSIONS_TASK);
+            await vi.waitFor(async () =>
+                expect(await usageOf(other)).toEqual({
+                    used: 350,
+                    versions: 300,
+                }),
+            );
+            expect(await usageOf(owner)).toEqual({ used: 0, versions: 0 });
+        });
+
+        it('adds up a folder as the usage of its owner does', async () => {
+            const other = await makeUser();
+            await write(owner, path, of(300));
+            const entry = await write(owner, path, of(50));
+            const under = (user: TestUser) =>
+                server.stores.fsEntry.getSubtreeEarlierBytes(
+                    user.id,
+                    `${owner.home}/Documents`,
+                );
+            expect(await under(owner)).toBe(300);
+            // Counted towards someone else, until that is made up for.
+            await server.clients.db.write(
+                'UPDATE `file_versions` SET `owner_id` = ? WHERE `fsentry_id` = ?',
+                [other.id, entry.id],
+            );
+            expect(await under(owner)).toBe(0);
+            expect(await usageOf(owner)).toEqual({ used: 50, versions: 0 });
+        });
+
+        it('is read apart from the reads other requests wait on', async () => {
+            const alone = vi.spyOn(server.clients.db, 'readAlone');
+            await server.stores.fsEntry.getUserStorageAllowance(owner.id);
+            expect(alone.mock.calls.map(([sql]) => sql)).toEqual([
+                expect.stringContaining('`file_versions`'),
+            ]);
+        });
+
         it('counts every version but the current one after a race', async () => {
             const entry = await write(owner, path, of(1));
             // More at once than one page of the lookup.
@@ -2242,6 +2308,42 @@ describe('FileVersionService', () => {
             );
         });
 
+        it('answers a write whose version takes long to look up', async () => {
+            await write(owner, path, of(1));
+            const { s3Object } = server.stores;
+            const list = s3Object.listObjectVersions.bind(s3Object);
+            let answer!: () => void;
+            const answered = new Promise<void>((resolve) => (answer = resolve));
+            vi.spyOn(s3Object, 'listObjectVersions').mockImplementationOnce(
+                async (...args) => {
+                    await answered;
+                    return list(...args);
+                },
+            );
+            // Without the wait itself.
+            const schedule = globalThis.setTimeout;
+            const spy = vi
+                .spyOn(globalThis, 'setTimeout')
+                .mockImplementation(((
+                    callback: () => void,
+                    ms?: number,
+                    ...args: unknown[]
+                ) =>
+                    schedule(
+                        callback,
+                        ms === RECORD_WAIT_MS ? 0 : ms,
+                        ...args,
+                    )) as unknown as typeof setTimeout);
+            const entry = await write(owner, path, of(2));
+            spy.mockRestore();
+            expect(await readLive(entry)).toBe(of(2));
+            expect(await usageOf(owner)).toEqual({ used: 2, versions: 0 });
+            answer();
+            await vi.waitFor(async () =>
+                expect(await usageOf(owner)).toEqual({ used: 3, versions: 1 }),
+            );
+        });
+
         it('looks again for a version that is not listed yet', async () => {
             await write(owner, path, of(1));
             const retry = holdRetries();
@@ -2307,14 +2409,11 @@ describe('FileVersionService', () => {
             expect(await usageOf(owner)).toEqual({ used: 10, versions: 0 });
         });
 
-        it('asks nothing of a move between accounts it is off for', async () => {
+        it('follows a move between accounts it is off for', async () => {
             const other = await makeUser();
-            const source = await write(owner, path, of(1));
+            await write(owner, path, of(300));
+            const source = await write(owner, path, of(50));
             Object.assign(switches, { userIds: [] });
-            const reassign = vi.spyOn(
-                server.stores.fsEntry,
-                'reassignEarlierBytes',
-            );
             const destinationParent =
                 (await server.stores.fsEntry.getEntryByPath(
                     `${other.home}/Documents`,
@@ -2325,7 +2424,8 @@ describe('FileVersionService', () => {
                     destinationParent,
                 }),
             );
-            expect(reassign).not.toHaveBeenCalled();
+            Object.assign(switches, { userIds: [other.id] });
+            expect(await usageOf(other)).toEqual({ used: 350, versions: 300 });
         });
     });
 });

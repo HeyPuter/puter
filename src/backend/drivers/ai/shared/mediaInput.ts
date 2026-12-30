@@ -44,7 +44,7 @@ import {
     resolveFileInputEntry,
 } from '../../util/fileInput.js';
 import { isHttpUrl } from './imageInput.js';
-import { isUpstreamTimeoutError } from '../../util/upstreamErrors.js';
+import { inputFetchError } from '../../util/upstreamErrors.js';
 
 export interface MediaInputDeps {
     stores: Parameters<typeof resolveFileInput>[0];
@@ -243,7 +243,7 @@ export async function openVideoInput(
         try {
             response = await secureFetch(input, { signal: fetchSignal });
         } catch (err) {
-            throw sourceFetchError(err, signal, timeoutMs);
+            throw inputFetchError(err, 'input_video', timeoutMs, signal);
         }
         if (!response.ok) {
             await response.body?.cancel();
@@ -270,13 +270,13 @@ export async function openVideoInput(
                     declared,
                 );
             } catch (err) {
-                throw sourceFetchError(err, signal, timeoutMs);
+                throw inputFetchError(err, 'input_video', timeoutMs, signal);
             }
         }
         try {
             return fromBuffer(await readBoundedBody(response, maxBytes));
         } catch (err) {
-            throw sourceFetchError(err, signal, timeoutMs);
+            throw inputFetchError(err, 'input_video', timeoutMs, signal);
         }
     }
 
@@ -301,21 +301,6 @@ export async function openVideoInput(
         chunks.push(chunk);
     }
     return fromBuffer(Buffer.concat(chunks, total));
-}
-
-function sourceFetchError(
-    err: unknown,
-    signal: AbortSignal | undefined,
-    timeoutMs: number,
-): unknown {
-    if (signal?.aborted) return signal.reason;
-    if (err instanceof HttpError) return err;
-    if (isUpstreamTimeoutError(err)) {
-        return badRequest(
-            `Timed out fetching input_video after ${timeoutMs} ms`,
-        );
-    }
-    return badRequest('Failed to fetch input_video');
 }
 
 function fromBuffer(bytes: Buffer): VideoInputStream {

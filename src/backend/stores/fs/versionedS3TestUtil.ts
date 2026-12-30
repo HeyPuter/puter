@@ -79,7 +79,7 @@ export class VersionedS3 {
         }) => this.#send(command.constructor.name, command.input);
         // Still the real client, which presigning needs.
         s3.get = (region) =>
-            Object.create(real.call(s3, region), { send: { value: send } });
+            Object.assign(Object.create(real.call(s3, region)), { send });
         this.#uninstall = () => {
             s3.get = real;
         };
