@@ -54,7 +54,8 @@ beforeAll(async () => {
     });
     app.use('/dist', express.static(directory));
     app.use('/css', express.static(path.join(guiRoot, 'src/css')));
-    app.get('/sdk.js', (_req, res) => res.sendFile(path.resolve(guiRoot, '../puter-js/dist/puter.js')));
+    // By `root`: Express refuses an absolute path that has a dot folder in it.
+    app.get('/sdk.js', (_req, res) => res.sendFile('puter.js', { root: path.resolve(guiRoot, '../puter-js/dist') }));
     app.get('/installedApps', (req, res) => {
         if ( req.headers.authorization !== `Bearer ${sessionToken}` ) return res.sendStatus(401);
         const offset = (Number(req.query.page) - 1) * 100;
@@ -176,10 +177,13 @@ describe('embedded app browser', () => {
                 await frame.locator('.myapps-search').fill('App 104');
                 expect(await frame.locator('.myapps-tile').count()).toBe(1);
                 const popupPromise = context.waitForEvent('page');
+                // The app's SDK clears the launch params from the tab's own URL once it loads.
+                const launchPromise = context.waitForEvent('request', {
+                    predicate: req => req.isNavigationRequest() && new URL(req.url()).pathname === '/index',
+                });
                 await frame.locator('.myapps-tile').click();
                 const popup = await popupPromise;
-                await popup.waitForURL(/\/index\?/);
-                const appUrl = new URL(popup.url());
+                const appUrl = new URL((await launchPromise).url());
                 expect(appUrl.origin).toBe(`http://app-104.puter.localhost:${port}`);
                 expect(appUrl.searchParams.get('puter.app.name')).toBe('app-104');
                 expect(appUrl.searchParams.get('puter.origin')).toBe(origin);
@@ -738,6 +742,7 @@ describe('embedded app browser', () => {
                 await page.locator('puter-user-menu .avatar').focus();
                 await page.keyboard.press('Enter');
                 await page.locator('puter-user-menu .menu').waitFor();
+                await page.keyboard.press('End');
                 await page.keyboard.press('Enter');
                 await page.locator('puter-user-menu .sign-in').waitFor();
                 await expect.poll(() => page.evaluate(() => document.activeElement.shadowRoot?.activeElement?.className)).toBe('sign-in');

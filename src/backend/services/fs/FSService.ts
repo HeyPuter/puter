@@ -351,6 +351,8 @@ export const REASSIGN_VERSIONS_TASK = 'fs.reassignVersions';
  * that deletes the root mid-move cascades over what moves in after.
  */
 const PURGE_HOLD_MS = 60 * 60_000;
+/** Primary walks a removal may add for entries written while it ran. */
+const REMOVAL_REWALKS = 3;
 /** Thumbnail deletes in flight at once for a removal that emits no events. */
 const THUMBNAIL_DISCARD_CONCURRENCY = 16;
 
@@ -2296,15 +2298,19 @@ export class FSService extends PuterService {
         rowsMayExist: boolean,
         failedIndexes: Iterable<number> = [],
     ): Promise<void> {
-        const keysByIndex = new Map<number, string>();
+        const stagedByIndex = new Map<
+            number,
+            { key: string; versionId?: string }
+        >();
         for (const index of failedIndexes) {
             const key = preparedBatch.itemsByIndex.get(index)?.objectKey;
-            if (key) keysByIndex.set(index, key);
+            if (key) stagedByIndex.set(index, { key });
         }
-        for (const uploadedItem of uploadedItems) {
-            keysByIndex.set(uploadedItem.index, uploadedItem.objectKey);
+        for (const { index, objectKey, versionId } of uploadedItems) {
+            stagedByIndex.set(index, { key: objectKey, versionId });
         }
-        const uploads = [...keysByIndex].flatMap(([index, key]) => {
+        const uploads = [...stagedByIndex].flatMap(([index, staged]) => {
+            const { key, versionId } = staged;
             const preparedItem = preparedBatch.itemsByIndex.get(index);
             if (!preparedItem || key === preparedItem.existingEntry?.uuid) {
                 return [];
@@ -2314,6 +2320,7 @@ export class FSService extends PuterService {
                     bucket: preparedItem.normalizedInput.bucket,
                     region: preparedItem.normalizedInput.bucketRegion,
                     key,
+                    ...(preparedItem.existingEntry ? { versionId } : {}),
                 },
             ];
         });
@@ -2323,10 +2330,16 @@ export class FSService extends PuterService {
     /**
      * Deletes what a failed write uploaded. Once its rows may have been
      * written, a key a row on the primary holds is kept: some rows of a batch
-     * can land before another is refused.
+     * can land before another is refused. `versionId` is for an overwrite's
+     * upload only: a new file's key could still turn out to have a row.
      */
     async #deleteFailedUploads(
-        uploads: Array<{ bucket: string; region: string; key: string }>,
+        uploads: Array<{
+            bucket: string;
+            region: string;
+            key: string;
+            versionId?: string;
+        }>,
         rowsMayExist: boolean,
     ): Promise<void> {
         if (uploads.length === 0) return;
@@ -2348,8 +2361,8 @@ export class FSService extends PuterService {
         await Promise.all(
             uploads
                 .filter(({ key }) => !held.has(key))
-                .map(({ bucket, region, key }) =>
-                    this.#deleteUploadedObject(bucket, key, region),
+                .map(({ bucket, region, key, versionId }) =>
+                    this.#deleteUploadedObject(bucket, key, region, versionId),
                 ),
         );
     }
@@ -2358,9 +2371,14 @@ export class FSService extends PuterService {
         bucket: string,
         objectKey: string,
         region: string,
+        stagedVersionId?: string,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(bucket, objectKey, region);
+            await this.#deleteStagedObject(
+                objectKey,
+                { bucket, region },
+                stagedVersionId,
+            );
         } catch (error) {
             console.error(
                 "failed to clean up a write's uploaded object",
@@ -3717,7 +3735,7 @@ export class FSService extends PuterService {
             at,
             session.contentType,
         );
-        await this.#deleteMovedSource(session.objectKey, at);
+        await this.#deleteMovedSource(session.objectKey, at, uploadedVersion);
         return versionId;
     }
 
@@ -3812,13 +3830,36 @@ export class FSService extends PuterService {
         }
     }
 
+    /**
+     * Deletes a staged object, by version where it has one: a plain delete only
+     * hides those bytes, so it is the fallback. Never pass a version of an
+     * entry's own key.
+     */
+    async #deleteStagedObject(
+        key: string,
+        { bucket, region }: { bucket: string; region: string },
+        versionId?: string,
+    ): Promise<void> {
+        const s3 = this.stores.s3Object;
+        if (versionId !== undefined) {
+            try {
+                await s3.deleteObject(bucket, key, region, versionId);
+                return;
+            } catch (error) {
+                console.warn('[fs] staged version left behind:', error);
+            }
+        }
+        await s3.deleteObject(bucket, key, region);
+    }
+
     /** Never throws: the copy already landed, so the source is only litter. */
     async #deleteMovedSource(
         key: string,
         at: { bucket: string; region: string },
+        versionId: string | undefined,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(at.bucket, key, at.region);
+            await this.#deleteStagedObject(key, at, versionId);
         } catch (e) {
             console.warn('[fs] moved object left behind:', e);
         }
@@ -3829,6 +3870,7 @@ export class FSService extends PuterService {
      * overwrite copies its bytes onto the entry's key first, refused if the
      * entry has left the path, and then replaces only that row. A new file
      * whose path another writer took first copies onto that writer's key.
+     * `versionId` is what each upload was stored as.
      */
     async #createUploadedEntries(items: UploadedEntry[]): Promise<FSEntry[]> {
         const uploads = items.map((item) => ({ ...item }));
@@ -3941,6 +3983,11 @@ export class FSService extends PuterService {
         { checkTarget }: { checkTarget: boolean },
         write: () => Promise<T>,
     ): Promise<T> {
+        // Taken before the copies: a move then carries its copy's version.
+        const staged = moves.map(({ input, versionId }) => ({
+            input,
+            versionId,
+        }));
         const copies = await runWithConcurrencyLimitSettled(
             moves,
             8,
@@ -3977,8 +4024,15 @@ export class FSService extends PuterService {
             );
             throw failed.reason;
         }
-        const dropped = runWithConcurrencyLimitSettled(moves, 8, ({ input }) =>
-            this.#deleteMovedSource(input.uuid, this.#objectLocationOf(input)),
+        const dropped = runWithConcurrencyLimitSettled(
+            staged,
+            8,
+            ({ input, versionId }) =>
+                this.#deleteMovedSource(
+                    input.uuid,
+                    this.#objectLocationOf(input),
+                    versionId,
+                ),
         );
         try {
             return await write();
@@ -4550,11 +4604,21 @@ export class FSService extends PuterService {
                 session.objectKey,
             ))
         ) {
-            // Never the live key, unless the session predates staging.
-            await this.stores.s3Object.deleteObject(
-                bucket,
+            // Never the live key, unless the session predates staging. A new
+            // file's key may yet get a row, so only an overwrite goes by
+            // version.
+            const staged = session.overwriteTargetUid
+                ? await this.#probeObject(
+                      bucket,
+                      session.objectKey,
+                      bucketRegion,
+                  )
+                : null;
+            if (staged === 'missing') return;
+            await this.#deleteStagedObject(
                 session.objectKey,
-                bucketRegion,
+                { bucket, region: bucketRegion },
+                staged?.versionId,
             );
         }
     }
@@ -4691,11 +4755,12 @@ export class FSService extends PuterService {
         // An overwrite uploads under its own key too, and moves onto the
         // entry's key only once the write is accepted.
         const objectKey = uuidv4();
+        let versionId: string | undefined;
         let contentHashSha256: string | null;
         let fsEntry: FSEntry | undefined;
         let rowsMayExist = false;
         try {
-            const versionId = await this.#uploadContent(
+            versionId = await this.#uploadContent(
                 {
                     bucket: normalizedInput.bucket,
                     objectKey,
@@ -4751,6 +4816,7 @@ export class FSService extends PuterService {
                         bucket: normalizedInput.bucket,
                         region: normalizedInput.bucketRegion,
                         key: objectKey,
+                        ...(existingEntry ? { versionId } : {}),
                     },
                 ],
                 rowsMayExist,
@@ -6235,13 +6301,17 @@ export class FSService extends PuterService {
             } else if (input.descendantsOnly && this.#isOwnTrash(entry)) {
                 await this.#emptyTrash(entry);
             } else {
-                await this.#removeDescendants(entry, { survivors });
+                await this.#removeDescendants(entry, {
+                    survivors,
+                    includeRoot: !input.descendantsOnly,
+                });
             }
 
             if (!input.descendantsOnly) {
-                // Checked above when not recursive.
-                if (input.recursive) await this.#deleteEmptied(entry);
-                else await this.stores.fsEntry.deleteEntry(entry);
+                // A recursive removal took the directory with its contents.
+                if (!input.recursive) {
+                    await this.stores.fsEntry.deleteEntry(entry);
+                }
                 this.#emitRemoveEvents([entry], survivors);
             }
             this.#announceRemoval(entry, input);
@@ -6319,25 +6389,13 @@ export class FSService extends PuterService {
         const root =
             await this.stores.fsEntry.getEntryByUuidFromPrimary(rootUid);
         if (!root || !isPurgeRoot(root)) return;
-        const emptied = await this.#removeDescendants(root, {
+        const removed = await this.#removeDescendants(root, {
             survivors: this.#memoizedChain(root.path),
             proceed: async () => !signal.aborted,
             fromPrimary: true,
+            includeRoot: true,
         });
-        if (!emptied) signal.throwIfAborted();
-        await this.#deleteEmptied(root);
-    }
-
-    /**
-     * Delete a directory whose contents were just removed. Refuses while it
-     * holds anything: the row delete would cascade over entries whose objects
-     * are still stored.
-     */
-    async #deleteEmptied(directory: FSEntry): Promise<void> {
-        if (await this.stores.fsEntry.hasChildren(directory)) {
-            throw storageRemovalFailed(1);
-        }
-        await this.stores.fsEntry.deleteEntry(directory);
+        if (!removed) signal.throwIfAborted();
     }
 
     /**
@@ -6345,7 +6403,8 @@ export class FSService extends PuterService {
      * memory nor a single statement grows with the subtree: a page's files go
      * as it is read, a directory once everything under it has. With `proceed`,
      * each batch is deleted only while it answers true; false if it stopped.
-     * Without `survivors`, no `fs.remove.node` is emitted.
+     * Without `survivors`, no `fs.remove.node` is emitted. `includeRoot`
+     * deletes the directory too, whose own event is the caller's.
      *
      * An entry whose object could not be deleted is kept, as is every directory
      * above it, and the call throws once the walk is done.
@@ -6356,6 +6415,7 @@ export class FSService extends PuterService {
             survivors?: () => Promise<AncestorChain>;
             proceed?: () => Promise<boolean>;
             fromPrimary?: boolean;
+            includeRoot?: boolean;
         } = {},
     ): Promise<boolean> {
         try {
@@ -6364,9 +6424,10 @@ export class FSService extends PuterService {
                 options,
                 options.fromPrimary ?? false,
             );
-            // A replica listing misses rows written just before it, and the
-            // directories holding them are kept; the primary has them.
-            if (kept > 0 && !options.fromPrimary) {
+            // A walk misses rows written behind it, and a replica's also those
+            // written just before it; the directories holding them are kept.
+            const rewalks = options.fromPrimary ? 0 : REMOVAL_REWALKS;
+            for (let i = 0; kept > 0 && i < rewalks; i++) {
                 kept = await this.#removeDescendantsPass(root, options, true);
             }
             if (kept > 0) throw storageRemovalFailed(kept);
@@ -6383,10 +6444,11 @@ export class FSService extends PuterService {
         options: {
             survivors?: () => Promise<AncestorChain>;
             proceed?: () => Promise<boolean>;
+            includeRoot?: boolean;
         },
         fromPrimary: boolean,
     ): Promise<number> {
-        const { survivors, proceed } = options;
+        const { survivors, proceed, includeRoot } = options;
         // Directories that still hold something, by uuid.
         const occupied = new Set<string>();
         let kept = 0;
@@ -6434,7 +6496,12 @@ export class FSService extends PuterService {
             removeEntries,
             fromPrimary,
         );
-        return kept;
+        if (!includeRoot || kept > 0) return kept;
+        // Its row delete would cascade over entries whose objects are stored.
+        if (await this.stores.fsEntry.hasChildren(root)) return 1;
+        if (proceed && !(await proceed())) throw new RemovalStopped();
+        await this.stores.fsEntry.deleteEntry(root);
+        return 0;
     }
 
     /**
@@ -6478,13 +6545,12 @@ export class FSService extends PuterService {
             if (!(await stillUninstalled())) return;
 
             const survivors = this.#memoizedChain(pathPosix.dirname(path));
-            const emptied = await this.#removeDescendants(root, {
+            const removed = await this.#removeDescendants(root, {
                 survivors,
                 proceed: stillUninstalled,
+                includeRoot: true,
             });
-            if (!emptied || !(await stillUninstalled())) return;
-            await this.#deleteEmptied(root);
-            this.#emitRemoveEvents([root], survivors);
+            if (removed) this.#emitRemoveEvents([root], survivors);
         } catch (err) {
             console.warn('[fs] uninstalled app data removal failed', err);
         }
@@ -6596,12 +6662,12 @@ export class FSService extends PuterService {
         let removed = 0;
         const removeTree = async (directory: FSEntry) => {
             try {
-                const emptied = await this.#removeDescendants(directory, {
+                const gone = await this.#removeDescendants(directory, {
                     proceed: async () => !signal?.aborted,
                     fromPrimary: true,
+                    includeRoot: true,
                 });
-                if (!emptied) signal?.throwIfAborted();
-                await this.#deleteEmptied(directory);
+                if (!gone) signal?.throwIfAborted();
                 removed += 1;
             } catch (err) {
                 if (!(err instanceof HttpError)) throw err;
@@ -7638,15 +7704,26 @@ export class FSService extends PuterService {
         allowance: CopyAllowance,
     ): Promise<FSEntry[]> {
         const copied = new Array<FSEntry>(items.length);
-        const settle = () => {
-            publish(copied.filter(Boolean));
-            this.services.fileSearch?.noteCopied(
-                items.flatMap(({ source }, index) => {
-                    const copy = copied[index];
-                    return copy ? [{ source, copy }] : [];
-                }),
-            );
+        const settle = async () => {
+            const pairs = items.flatMap(({ source }, index) => {
+                const copy = copied[index];
+                return copy ? [{ source, copy }] : [];
+            });
+            if (held) {
+                await this.services.fileMetadata.completeCopies(
+                    await held,
+                    pairs,
+                );
+            }
+            publish(pairs.map(({ copy }) => copy));
+            this.services.fileSearch?.noteCopied(pairs);
         };
+        // First, as a source may be deleted while its bytes are copied.
+        const held = this.services.fileMetadata?.holdForCopies(
+            items
+                .filter((item) => this.#copiesFileMetadata(item))
+                .map(({ source }) => source),
+        );
         const files: Array<{ item: CopyItem; index: number; key: string }> = [];
         const rows = await runWithConcurrencyLimitSettled(
             items,
@@ -7663,20 +7740,14 @@ export class FSService extends PuterService {
         );
         const rowFailure = rows.find((r) => r.status === 'rejected');
         if (rowFailure) {
-            settle();
+            await settle();
             throw (rowFailure as PromiseRejectedResult).reason;
         }
         if (files.length === 0) {
-            settle();
+            await settle();
             return copied;
         }
 
-        // A source may be deleted while its bytes are copied.
-        const held = this.services.fileMetadata?.holdForCopies(
-            files.flatMap(({ item }) =>
-                this.#copiesFileMetadata(item) ? [item.source] : [],
-            ),
-        );
         const results = await runWithConcurrencyLimitSettled(
             files,
             COPY_CONCURRENCY,
@@ -7771,17 +7842,8 @@ export class FSService extends PuterService {
                 // ignore — non-critical.
             }
         }
-        if (held) {
-            await this.services.fileMetadata.completeCopies(
-                await held,
-                landed.map(({ item: { source }, index }) => ({
-                    source,
-                    copy: copied[index]!,
-                })),
-            );
-        }
 
-        settle();
+        await settle();
         const failedAt = results.findIndex((r) => r?.status === 'rejected');
         if (failedAt === -1) return copied;
         const failed = files[failedAt] as (typeof files)[number];

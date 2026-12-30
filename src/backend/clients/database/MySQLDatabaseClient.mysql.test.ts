@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
 import { ReadUnansweredError } from './DatabaseClient.js';
 import { MySQLDatabaseClient } from './MySQLDatabaseClient.js';
@@ -59,6 +59,19 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)('readAlone (MySQL)', () => {
             cause: { code: 'ER_QUERY_TIMEOUT' },
         });
         expect(Date.now() - began).toBeLessThan(700);
+    });
+
+    it('says when a read is sent, unless it never is', async () => {
+        const onSent = vi.fn();
+        await client.read('SELECT 1', [], { onSent });
+        await client.readAlone('SELECT 1', [], { onSent });
+        await client.readAlone('SELECT 1', [], { ...within(1_000), onSent });
+        expect(onSent).toHaveBeenCalledTimes(3);
+
+        await expect(
+            client.readAlone('SELECT 1', [], { ...within(-1), onSent }),
+        ).rejects.toThrow(ReadUnansweredError);
+        expect(onSent).toHaveBeenCalledTimes(3);
     });
 
     it('holds up no other read, however many there are', async () => {

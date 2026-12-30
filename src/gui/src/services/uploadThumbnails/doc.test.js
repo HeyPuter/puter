@@ -42,7 +42,9 @@ describe('readDocPreview', () => {
         expect(lines[2].y - lines[1].y).toBeCloseTo(2 * (lines[1].y - lines[0].y));
     });
 
-    it('joins pieces stored one byte per character with pieces stored as UTF-16', async () => {
+    // Node 24 before 24.13.1 decodes windows-1252 as Latin-1.
+    const decodesWindows1252 = new TextDecoder('windows-1252').decode(Uint8Array.of(0x80)) === '€';
+    it.skipIf(!decodesWindows1252)('joins pieces stored one byte per character with pieces stored as UTF-16', async () => {
         const lines = await draw({ pieces: [compressed('It\x92s caf\xe9 \x80'), { text: '5 中文\rسلام\r' }, compressed('End\r')] });
         expect(lines).toEqual(['It’s café €5 中文', 'سلام', 'End']);
     });

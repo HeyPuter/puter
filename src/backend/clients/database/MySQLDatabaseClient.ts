@@ -29,6 +29,7 @@ import {
     type BatchEntry,
     type BatchWriteOptions,
     type ReadAloneOptions,
+    type ReadOptions,
     ReadUnansweredError,
     type WriteResult,
 } from './DatabaseClient';
@@ -258,22 +259,28 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
     override async read(
         query: string,
         params: unknown[] = [],
+        { onSent }: ReadOptions = {},
     ): Promise<Record<string, unknown>[]> {
         assertBindableParams(query, params);
-        return this.#readWithFailover(this.dbReplica, query, params);
+        return this.#readWithFailover(this.dbReplica, query, params, onSent);
     }
 
     @Span('db.readAlone', (query: string) => ({ 'db.statement': query }))
     override async readAlone(
         query: string,
         params: unknown[] = [],
-        { deadline }: ReadAloneOptions = {},
+        { deadline, onSent }: ReadAloneOptions = {},
     ): Promise<Record<string, unknown>[]> {
         assertBindableParams(query, params);
         if (deadline === undefined)
-            return this.#readWithFailover(this.dbReplicaAlone, query, params);
+            return this.#readWithFailover(
+                this.dbReplicaAlone,
+                query,
+                params,
+                onSent,
+            );
         try {
-            return await this.#readUntil(deadline, query, params);
+            return await this.#readUntil(deadline, query, params, onSent);
         } catch (cause) {
             if (
                 (cause as { code?: string })?.code === 'ER_QUERY_TIMEOUT' ||
@@ -289,6 +296,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         deadline: number,
         query: string,
         params: unknown[],
+        onSent?: () => void,
     ): Promise<Record<string, unknown>[]> {
         this.timeLeft(deadline);
         const conn = await this.replicaPool.promise().getConnection();
@@ -298,6 +306,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                 /^\s*SELECT\b/iu,
                 `SELECT /*+ MAX_EXECUTION_TIME(${ms}) */`,
             );
+            onSent?.();
             // MariaDB reads the hint as a comment and runs to the end, so this
             // waits well past the limit before it takes the server for gone.
             const [rows] = await withTimeout(
@@ -318,10 +327,11 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
         replica: SQLBatcher,
         query: string,
         params: unknown[],
+        onSent?: () => void,
     ): Promise<Record<string, unknown>[]> {
         let result;
         try {
-            result = await replica.execute(query, params);
+            result = await replica.execute(query, params, onSent);
         } catch (error) {
             // Replica-side degradation (batcher load-shed or a transient
             // connection failure) shouldn't fail reads while the primary is
@@ -334,7 +344,7 @@ export class MySQLDatabaseClient extends AbstractDatabaseClient {
                 throw error;
             }
             replicaFailoverCounter.add(1);
-            result = await this.dbPrimaryRead.execute(query, params);
+            result = await this.dbPrimaryRead.execute(query, params, onSent);
         }
         if (!result) return [];
         return (result[0] as Record<string, unknown>[]) ?? [];

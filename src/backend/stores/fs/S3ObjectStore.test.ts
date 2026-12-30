@@ -1648,6 +1648,64 @@ describe('S3ObjectStore failure handling', () => {
     });
 });
 
+describe('S3ObjectStore object versions', () => {
+    const upload = (target: S3ObjectStore, body: string | Readable) =>
+        target.uploadFromServer(
+            { bucket, objectKey: 'k', contentType: 'text/plain', body },
+            region,
+        );
+
+    it('returns the version an upload was stored as, however it was sent', async () => {
+        const { store: fake } = makeFakeStore({
+            maxSingleUploadSize: 4,
+            partSize: 4,
+            respond: ({ name }) =>
+                ({
+                    PutObjectCommand: { VersionId: 'put' },
+                    CreateMultipartUploadCommand: { UploadId: 'upload-1' },
+                    UploadPartCommand: { ETag: 'etag' },
+                    CompleteMultipartUploadCommand: { VersionId: 'completed' },
+                })[name],
+        });
+
+        expect(await upload(fake, 'abc')).toBe('put');
+        expect(await upload(fake, 'abcdefgh')).toBe('completed');
+        // Sent as a multipart upload that turns out to have no parts.
+        expect(await upload(fake, Readable.from([]))).toBe('put');
+    });
+
+    it('reports the size and version of an object', async () => {
+        const { store: fake } = makeFakeStore({
+            respond: () => ({ ContentLength: 3, VersionId: 'v1' }),
+        });
+
+        expect(await fake.headObject(bucket, 'k', region)).toMatchObject({
+            size: 3,
+            versionId: 'v1',
+        });
+    });
+
+    it('names no version in a bucket that keeps none', async () => {
+        expect(await upload(store(), 'abc')).toBeUndefined();
+        expect(await store().headObject(bucket, 'k', region)).toMatchObject({
+            size: 3,
+            versionId: undefined,
+        });
+    });
+
+    it('deletes one version when given it, and the object otherwise', async () => {
+        const { store: fake, sent } = makeFakeStore({});
+
+        await fake.deleteObject(bucket, 'k', region, 'v1');
+        await fake.deleteObject(bucket, 'k', region);
+
+        expect(sent.map(({ input }) => input)).toEqual([
+            { Bucket: bucket, Key: 'k', VersionId: 'v1' },
+            { Bucket: bucket, Key: 'k' },
+        ]);
+    });
+});
+
 describe('S3ObjectStore batching and command shapes', () => {
     it('chunks deletes at the 1000-key S3 limit', async () => {
         const { store: fake, sent } = makeFakeStore({});

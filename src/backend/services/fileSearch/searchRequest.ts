@@ -131,6 +131,10 @@ export const isFileProperty = (field: string): boolean =>
 export const isFileSearchRequest = (body: Record<string, unknown>): boolean =>
     SEARCH_PARAMS.some((param) => Object.hasOwn(body, param));
 
+/** Whether it asks for no more than a search by name does. */
+export const isNameSearchRequest = (body: Record<string, unknown>): boolean =>
+    !SEARCH_PARAMS.some((param) => given(body[param]));
+
 // -- Filters ----------------------------------------------------------
 
 const readScalar = (field: string, value: unknown): Scalar => {

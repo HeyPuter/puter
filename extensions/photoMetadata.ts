@@ -11,6 +11,7 @@ import {
 import type { JobRunContext } from '@heyputer/backend/src/services/jobs/JobScheduler.js';
 import { PuterService } from '@heyputer/backend/src/services/types.js';
 import type { EmbeddedMetadata } from '@heyputer/backend/src/stores/fileMetadata/types.js';
+import { runApartFromRequest } from '@heyputer/backend/src/core/context.js';
 import type { FSEntry } from '@heyputer/backend/src/stores/fs/FSEntry.js';
 import { isMissingObjectError } from '@heyputer/backend/src/stores/fs/S3ObjectStore';
 import { BoundedTtlMap } from '@heyputer/backend/src/util/boundedTtlMap.js';
@@ -92,7 +93,7 @@ export class PhotoMetadataService extends PuterService {
         if (!fileLibrarySwitches(this.config).metadata) return;
         this.services.backgroundTasks.register(FILE_METADATA_SCAN_TASK, {
             run: (payload, ctx) =>
-                this.#scan((payload as FileMetadataScanPayload).rootUid, ctx),
+                this.#scan(payload as FileMetadataScanPayload, ctx),
         });
         this.clients.event.on('fs.create.file', (_key, { entry }) =>
             this.#noteCreated(entry),
@@ -180,14 +181,14 @@ export class PhotoMetadataService extends PuterService {
         if (!sourceIsBusy && !isFileNamed(copy, SCANNED_FILE_NAME)) return;
         if (!(await this.services.fileSearch.hasLibrary(copy.userId))) return;
         if (this.#stopped || this.#copies.size >= MAX_COPIES_WAITING) {
-            await this.#defer(copy, RETRY_DELAY_MS);
+            await this.#defer(copy, { delayMs: RETRY_DELAY_MS });
             return;
         }
         this.#copies.set(copy.uuid, { copy, sourceIsBusy });
-        this.#copyTimer ??= setTimeout(
-            () => void this.#checkCopies(),
-            COPY_CHECK_MS,
-        ).unref();
+        // Files of several accounts are looked at and read together.
+        this.#copyTimer ??= runApartFromRequest(() =>
+            setTimeout(() => void this.#checkCopies(), COPY_CHECK_MS).unref(),
+        );
     }
 
     async #checkCopies(): Promise<void> {
@@ -236,7 +237,10 @@ export class PhotoMetadataService extends PuterService {
             // Written again while being read: its turn comes after.
             if (this.#running.has(uuid)) continue;
             this.#waiting.delete(uuid);
-            this.#running.set(uuid, this.#runOne(entry));
+            this.#running.set(
+                uuid,
+                runApartFromRequest(() => this.#runOne(entry)),
+            );
         }
     }
 
@@ -246,7 +250,7 @@ export class PhotoMetadataService extends PuterService {
         } catch (err) {
             console.warn(`[photo-metadata] will retry ${entry.uuid}`, err);
             try {
-                await this.#defer(entry, RETRY_DELAY_MS);
+                await this.#defer(entry, { delayMs: RETRY_DELAY_MS });
             } catch (deferErr) {
                 console.warn(
                     `[photo-metadata] gave up on ${entry.uuid}`,
@@ -260,8 +264,14 @@ export class PhotoMetadataService extends PuterService {
     }
 
     /** The scan task takes a single file as its root too. */
-    async #defer(entry: FSEntry, delayMs = 0): Promise<void> {
-        const payload: FileMetadataScanPayload = { rootUid: entry.uuid };
+    async #defer(
+        entry: FSEntry,
+        { delayMs = 0, isFree }: { delayMs?: number; isFree?: boolean } = {},
+    ): Promise<void> {
+        const payload: FileMetadataScanPayload = {
+            rootUid: entry.uuid,
+            isFree,
+        };
         await this.services.backgroundTasks.invoke(
             FILE_METADATA_SCAN_TASK,
             entry.uuid,
@@ -271,13 +281,16 @@ export class PhotoMetadataService extends PuterService {
     }
 
     /** `#extract`, unless the file still has the bytes it was read from. */
-    async #extractUnread({ entry, contentKey }: FileToRead): Promise<void> {
+    async #extractUnread(
+        { entry, contentKey }: FileToRead,
+        isFree: boolean | undefined,
+    ): Promise<void> {
         const { fileMetadata } = this.services;
         if (
             contentKey === null ||
             (await fileMetadata.isUnread({ ...entry, contentKey }))
         ) {
-            await this.#extract(entry);
+            await this.#extract(entry, isFree);
         }
     }
 
@@ -286,7 +299,7 @@ export class PhotoMetadataService extends PuterService {
      * and what isn't one only that it was read, so what an overwritten file
      * said is gone.
      */
-    async #extract(entry: FSEntry): Promise<void> {
+    async #extract(entry: FSEntry, isFree?: boolean): Promise<void> {
         const found = await this.#readEmbedded(entry);
         if (!found) return;
         // Refused if the file was overwritten meanwhile; that write has an
@@ -295,6 +308,7 @@ export class PhotoMetadataService extends PuterService {
             entry,
             found.embedded,
             found.etag,
+            { isFree },
         );
     }
 
@@ -384,7 +398,10 @@ export class PhotoMetadataService extends PuterService {
 
     // -- Files already there ----------------------------------------------
 
-    async #scan(rootUid: string, ctx: JobRunContext): Promise<void> {
+    async #scan(
+        { rootUid, isFree }: FileMetadataScanPayload,
+        ctx: JobRunContext,
+    ): Promise<void> {
         const root =
             await this.stores.fsEntry.getEntryByUuidFromPrimary(rootUid);
         if (!root) return;
@@ -394,8 +411,8 @@ export class PhotoMetadataService extends PuterService {
             await this.#putOff(root, state, ctx, 'not on for its owner here');
             return;
         }
-        if (root.isDir) await this.#scanFolder(root, state, ctx);
-        else await this.#scanFile(root, state, ctx);
+        if (root.isDir) await this.#scanFolder(root, state, ctx, isFree);
+        else await this.#scanFile(root, state, ctx, isFree);
     }
 
     async #putOff(
@@ -412,11 +429,12 @@ export class PhotoMetadataService extends PuterService {
         entry: FSEntry,
         state: ScanState,
         ctx: JobRunContext,
+        isFree: boolean | undefined,
     ): Promise<void> {
         const [file] = await this.#toRead([entry]);
         if (!file) return;
         try {
-            await this.#extractUnread(file);
+            await this.#extractUnread(file, isFree);
         } catch (err) {
             await this.#putOff(entry, state, ctx, err);
         }
@@ -426,6 +444,7 @@ export class PhotoMetadataService extends PuterService {
         root: FSEntry,
         state: ScanState,
         ctx: JobRunContext,
+        isFree: boolean | undefined,
     ): Promise<void> {
         // A folder renamed since the last run starts over: the cursor is a path.
         let at: ScanState =
@@ -441,13 +460,16 @@ export class PhotoMetadataService extends PuterService {
         const read = async (file: FileToRead) => {
             ctx.signal.throwIfAborted();
             try {
-                await this.#extractUnread(file);
+                await this.#extractUnread(file, isFree);
                 failures = 0;
             } catch (err) {
                 failures += 1;
                 isStorageDown ||= failures >= SCAN_MAX_FAILURES;
                 if (isStorageDown) throw err;
-                await this.#defer(file.entry, RETRY_DELAY_MS);
+                await this.#defer(file.entry, {
+                    delayMs: RETRY_DELAY_MS,
+                    isFree,
+                });
             }
         };
         do {

@@ -76,6 +76,7 @@ The promise rejects with `{ message, code }` when the one file you named couldn'
 | `NO_PATH_OR_UID` | No file was named. |
 | `invalid_request` | `changes` is missing or isn't an object. |
 | `bad_request` | The list of files is empty or has more than 500. |
+| `insufficient_funds` | The user has no [usage credit](/rate-limits-and-quotas/#usage-credit) left. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | This feature is off for your account or for the file's owner. |
 

@@ -30,5 +30,7 @@ export default defineConfig({
         root: guiDir,
         include: ['src/**/*.test.js'],
         environment: 'node',
+        // Node's own `localStorage` global hides jsdom's.
+        execArgv: ['--no-experimental-webstorage'],
     },
 });

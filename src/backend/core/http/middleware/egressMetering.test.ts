@@ -22,6 +22,8 @@ import type { Request, Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../../actor';
 import { SYSTEM_ACTOR } from '../../actor';
+import { runWithContext } from '../../context';
+import { recordStorageOps } from '../../storageOps';
 import {
     EGRESS_COSTS,
     REQUEST_COSTS,
@@ -193,6 +195,32 @@ describe('createEgressMeteringMiddleware', () => {
             usageAmount: 5,
             costOverride: 0,
         });
+    });
+
+    it('bills storage work done after the client hung up, once', () => {
+        const { req, res, buffered } = run();
+        runWithContext({ req }, () => {
+            recordStorageOps('searchMs', 7);
+            finish(res);
+            recordStorageOps('metadataWrite', 3);
+        });
+
+        expect(
+            buffered.flatMap(({ usages }) =>
+                usages
+                    .filter(({ usageType }) => usageType.startsWith('storage:'))
+                    .map(({ usageType, usageAmount }) => [
+                        usageType,
+                        usageAmount,
+                    ]),
+            ),
+        ).toEqual([
+            ['storage:search:ms', 7],
+            ['storage:metadata:write', 3],
+        ]);
+        expect(
+            buffered.filter(({ usages }) => usageOf(usages, 'request:count')),
+        ).toHaveLength(1);
     });
 
     it('lets a request admitted on the storage reserve spend it on its egress and storage ops', () => {

@@ -45,6 +45,7 @@ A rejection carries `{ message, code }`.
 | `subject_does_not_exist` | No such folder, or you can't see it. |
 | `forbidden` | You can see the folder but can't write to it. |
 | `NO_PATH_OR_UID` | No folder was named. |
+| `insufficient_funds` | The user has no [usage credit](/rate-limits-and-quotas/#usage-credit) left. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | This feature is off for your account or for the folder's owner. |
 
