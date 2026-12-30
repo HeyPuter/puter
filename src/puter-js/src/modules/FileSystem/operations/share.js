@@ -1,4 +1,5 @@
 import { promptIfUpgradeRequired } from '../../../lib/upgradePrompt.js';
+import { uuidv4 } from '../../../lib/utils.js';
 import getAbsolutePathForApp from '../utils/getAbsolutePathForApp.js';
 import { defineOperation, firstDefined, fsRequest } from './scaffold.js';
 import { invalidateShareCache, toShare, toShareItems, toShareRecipients } from './shareUtil.js';
@@ -13,6 +14,9 @@ const LINK_SHARE_SUBSCRIPTION_MESSAGE =
  * @type {WeakMap<object, string>}
  */
 const serversWithNoAccountLinks = new WeakMap();
+
+/** Shaped like a real link's token, which gives it a rate limit of its own. */
+const unknownLinkToken = () => `${uuidv4()}.${`${uuidv4()}${uuidv4()}`.slice(0, 43)}`;
 
 const noAccountUnsupported = () => ({
     message: 'Links that work without an account are not available on this server.',
@@ -31,7 +35,7 @@ async function assertNoAccountLinks () {
     if ( serversWithNoAccountLinks.get(this) === this.APIOrigin ) return;
     try {
         await fsRequest.call(this, {
-            endpoint: `/share/public/${Math.random().toString(36).slice(2)}`,
+            endpoint: `/share/public/${unknownLinkToken()}`,
             method: 'get',
             authHeader: false,
         });

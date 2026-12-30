@@ -46,7 +46,7 @@ A `Promise` that resolves to an object with:
 Each version has:
 
 - `id` (String) - Pass it to [`read()`](/FS/read/) or [`restoreVersion()`](/FS/restoreVersion/).
-- `modified` (Number) - When the version was written.
+- `modified` (Number) - When the version was written, as a Unix time in seconds.
 - `size` (Number) - Size in bytes.
 - `isCurrent` (Boolean) - Whether this is the file's current content.
 - `user` (Object) - `{ username }` of who wrote it, or `null` when unknown.

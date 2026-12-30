@@ -21,6 +21,7 @@ This method gives another Puter user access to a file or directory you own, or o
 ```js
 puter.fs.share(path, recipient)
 puter.fs.share(path, recipient, mode)
+puter.fs.share(path, recipient, mode, options)
 puter.fs.share(options)
 ```
 
@@ -153,15 +154,15 @@ await puter.fs.unshare('report.txt', { anyone: true });
 ```
 
 - The link is read only. Asking for `write` rejects with `invalid_mode`.
-- `expiresAt` is optional, at most 366 days ahead, and only allowed with `requireAccount: false`.
 - Sharing again keeps the same `url`. Pass `rotate: true` to get a new one.
-- An expired link counts as gone. Sharing again makes a new `url`.
+- After a link expires or is stopped, sharing again makes a new `url`.
 - As with other links, only the owner can create it, in person rather than through an app, and it needs a paid plan. It stops opening while the plan has lapsed or the owner's team doesn't allow public links.
-- A link that has expired, was stopped or can't be opened for any other reason answers `link_not_found`.
+- A link that has expired, was stopped or can't be opened for any other reason shows visitors a page saying it doesn't work.
 - An item has one link, of one kind. Sharing it with the other kind replaces the first.
 - A link without an account only works through its `url`. It does not give signed-in accounts access by path.
 - Anyone who has the `url` can open it. Downloaded files still contain whatever metadata is inside them.
-- A link to a folder covers what is inside it. Stopping the link and sharing again gives a new `url`.
+- A link to a folder covers what is inside it, except shortcuts, Trash and app data.
+- Downloads and previews through the link count towards the owner's usage.
 
 ## Sharing with someone who has no account
 

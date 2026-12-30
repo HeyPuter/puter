@@ -220,6 +220,18 @@ const columnHolds = (
               .slice(0, 2)
               .map((value) => ({ type: 'columnIs', column, value }));
 
+/** The range asked for, if any. A day on its own is all of that day. */
+const columnRange = (
+    column: 'modified' | 'size',
+    wanted: Wanted,
+): Range | null => {
+    if (wanted.type === 'range') return wanted;
+    const [value, ...others] = wanted.values;
+    return column === 'modified' && others.length === 0
+        ? { from: value, to: value }
+        : null;
+};
+
 const columnConditions = (
     column: 'modified' | 'size',
     wanted: Wanted,
@@ -228,8 +240,9 @@ const columnConditions = (
         column === 'modified'
             ? readTime(column, value, end)
             : readSize(column, value);
-    if (wanted.type === 'range') {
-        const { from, to } = wanted;
+    const range = columnRange(column, wanted);
+    if (range) {
+        const { from, to } = range;
         return [
             {
                 type: 'columnRange',
@@ -239,10 +252,11 @@ const columnConditions = (
             },
         ];
     }
+    const { type, values } = wanted as Exclude<Wanted, { type: 'range' }>;
     return columnHolds(
         column,
-        wanted.type,
-        wanted.values.map((value) => read(value, false)),
+        type,
+        values.map((value) => read(value, false)),
     );
 };
 

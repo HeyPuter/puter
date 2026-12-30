@@ -672,7 +672,7 @@
 /**
  * @typedef {Object} FileVersion
  * @property {string} id Pass to `read()` or `restoreVersion()`.
- * @property {number} modified When this version was written.
+ * @property {number} modified When this version was written, as a Unix time in seconds.
  * @property {number} size Size in bytes.
  * @property {boolean} isCurrent Whether this is the file's current content.
  * @property {{ username: string } | null} user Who wrote it, or `null` when unknown.

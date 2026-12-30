@@ -41,6 +41,8 @@ const DRAW_TIMEOUT_SECONDS = 30;
 /** A 100 MB source is held in memory while it is drawn. */
 const DRAWS_AT_ONCE = 2;
 const MAX_WAITING = 64;
+/** Of those, for the files of one owner. */
+const MAX_WAITING_PER_OWNER = 48;
 
 const PREVIEW_NAME = /\.(jpe?g|jpe|jfif|png|webp|gif|tiff?)$/i;
 /** Raster formats only: an SVG can name other files, whatever it is called. */
@@ -80,29 +82,57 @@ interface Drawing {
     etag: string;
 }
 
-/** Limits how many run at once, and how many may wait for a turn. */
-class DrawSlots {
-    #free = DRAWS_AT_ONCE;
-    #waiting: Array<() => void> = [];
+/**
+ * Limits how many run at once, and how many may wait for a turn. An owner with
+ * one running lets the others go first.
+ */
+export class DrawSlots {
+    /** The owners of those running. */
+    #running: number[] = [];
+    #waiting: Array<{ ownerId: number; start: () => void }> = [];
 
-    async run<T>(draw: () => Promise<T>, maxWaiting = MAX_WAITING): Promise<T> {
-        if (this.#free > 0) {
-            this.#free -= 1;
+    /** `canRefuse`: rather than wait behind too many others. */
+    async run<T>(
+        ownerId: number,
+        draw: () => Promise<T>,
+        { canRefuse = true }: { canRefuse?: boolean } = {},
+    ): Promise<T> {
+        if (this.#running.length < DRAWS_AT_ONCE) {
+            this.#running.push(ownerId);
         } else {
-            if (this.#waiting.length >= maxWaiting) {
+            if (canRefuse && this.#isFull(ownerId)) {
                 throw new HttpError(503, 'Too many previews are being made', {
                     legacyCode: 'preview_busy',
                 });
             }
-            await new Promise<void>((resolve) => this.#waiting.push(resolve));
+            await new Promise<void>((start) =>
+                this.#waiting.push({ ownerId, start }),
+            );
         }
         try {
             return await draw();
         } finally {
-            const next = this.#waiting.shift();
-            if (next) next();
-            else this.#free += 1;
+            this.#running.splice(this.#running.indexOf(ownerId), 1);
+            this.#startNext();
         }
+    }
+
+    #isFull(ownerId: number): boolean {
+        const own = this.#waiting.filter((one) => one.ownerId === ownerId);
+        return (
+            this.#waiting.length >= MAX_WAITING ||
+            own.length >= MAX_WAITING_PER_OWNER
+        );
+    }
+
+    #startNext(): void {
+        const other = this.#waiting.findIndex(
+            ({ ownerId }) => !this.#running.includes(ownerId),
+        );
+        const [next] = this.#waiting.splice(Math.max(other, 0), 1);
+        if (!next) return;
+        this.#running.push(next.ownerId);
+        next.start();
     }
 }
 
@@ -209,7 +239,7 @@ export class PreviewService
         if (this.#undrawable.has(key)) return null;
         const drawing = this.#drawing.get(key);
         if (drawing) return drawing;
-        const drawn = this.#slots.run(() => this.#draw(entry));
+        const drawn = this.#slots.run(entry.userId, () => this.#draw(entry));
         this.#drawing.set(key, drawn);
         try {
             return await drawn;
@@ -515,8 +545,9 @@ export class PreviewService
         // From the file itself: its owner may have no previews. Waits its turn
         // however many people are waiting for one.
         const drawn = await this.#slots.run(
+            entry.userId,
             () => this.#drawAt(entry, THUMBNAIL_SIDE),
-            Infinity,
+            { canRefuse: false },
         );
         if (!drawn) return;
 

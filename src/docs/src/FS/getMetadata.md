@@ -36,7 +36,7 @@ A `Promise` that resolves to an object with:
 - `values` (Object) - The values, by field name.
 - `embedded` (Array) - Names of the values that come from inside the file, such as a photo's camera.
 
-Photos can fill these fields from the metadata inside them: `title`, `description`, `tags`, `creator`, `credit`, `copyright`, `dateTaken`, `camera`, `city`, `region`, `country`, `width` and `height`. A value set with [`setMetadata()`](/FS/setMetadata/) takes priority over the one inside the file.
+JPEG, PNG, WebP and TIFF images can fill these fields from the metadata inside them: `title`, `description`, `tags`, `creator`, `credit`, `copyright`, `dateTaken`, `camera`, `city`, `region`, `country`, `width` and `height`. A value set with [`setMetadata()`](/FS/setMetadata/) takes priority over the one inside the file.
 
 A photo's own XMP properties show up under their own names, with a lowercase first letter. A `Department` property fills `department`. These are the properties of a namespace that no metadata standard, camera maker or photo program owns. A standard field wins a clash. Properties with a name that can't be a field name, very long values and positions are left out, and a file gets at most 30 of these fields.
 

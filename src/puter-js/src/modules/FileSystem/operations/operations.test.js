@@ -1363,7 +1363,9 @@ describe('no-account link shares', () => {
         expect(link).toMatchObject({ url: 'https://x/s/t', requireAccount: false, expiresAt: 5 });
         await fs.share({ path: '/a/f', recipient: { anyone: true, requireAccount: false }, expiresAt: null, rotate: true });
         expect(lastBody()).toMatchObject({ expiresAt: null, rotate: true });
-        // The server is asked about such links once, not on every share.
-        expect(FakeXHR.requests.filter((r) => r.url.includes('/share/public/'))).toHaveLength(1);
+        // The server is asked about such links once, not on every share, with a token shaped like a real one.
+        const asked = FakeXHR.requests.filter((r) => r.url.includes('/share/public/'));
+        expect(asked).toHaveLength(1);
+        expect(asked[0].url).toMatch(/\/share\/public\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[\w-]{43}$/);
     });
 });
