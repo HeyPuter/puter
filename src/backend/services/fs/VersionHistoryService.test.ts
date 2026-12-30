@@ -360,6 +360,33 @@ describe('VersionHistoryService', () => {
             expect(stored(entry)).toEqual(['4', '3', '2', '1']);
         });
 
+        it('are not deleted for a former owner’s number once the file has moved', async () => {
+            const from = await makeUser({ paid: true });
+            const to = await makeUser({ paid: true });
+            await history().setKept(to.id, null);
+            const destinationParent =
+                (await server.stores.fsEntry.getEntryByPath(
+                    `${to.home}/Documents`,
+                ))!;
+            await writeAll(from, ['1', '2', '3']);
+            vi.useFakeTimers({ toFake: ['setTimeout'] });
+            vi.spyOn(console, 'warn').mockReturnValue();
+            vi.spyOn(
+                server.stores.s3Object,
+                'listObjectVersions',
+            ).mockRejectedValueOnce(new Error('down'));
+            const source = await write(from, '4');
+            await runWithContext({ actor: from.actor }, () =>
+                server.services.fs.move(from.id, { source, destinationParent }),
+            );
+            const record = vi.spyOn(server.stores.fileVersion, 'record');
+            await vi.advanceTimersByTimeAsync(RECORD_RETRY_MS);
+            await vi.waitFor(() => expect(record).toHaveBeenCalled());
+            await record.mock.results[0]!.value;
+            await new Promise(setImmediate);
+            expect(stored(source)).toEqual(['4', '3', '2', '1']);
+        });
+
         it('are deleted for the other files when one can’t be read', async () => {
             const user = await makeUser({ paid: true });
             vi.spyOn(console, 'warn').mockReturnValue();

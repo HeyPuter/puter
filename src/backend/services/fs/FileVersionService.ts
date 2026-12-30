@@ -138,12 +138,7 @@ export class FileVersionService extends PuterService {
         written: WrittenVersion[],
         userId = actingUserId(),
     ): Promise<void> {
-        const kept = written.flatMap(({ versionId, ...write }) =>
-            isKeptVersion(versionId) &&
-            fileLibraryFor(this.config, write.entry.userId).versions
-                ? [{ ...write, versionId }]
-                : [],
-        );
+        const kept = this.#withVersions(written);
         if (kept.length === 0) return;
         await settleWithin(this.#recordOrRetry(kept, userId), RECORD_WAIT_MS);
     }
@@ -155,9 +150,38 @@ export class FileVersionService extends PuterService {
         const left = await this.#record(written, userId);
         if (left.length === 0) return;
         setTimeout(
-            () => void this.#record(left, userId),
+            () => void this.#recordAgain(left, userId),
             RECORD_RETRY_MS,
         ).unref();
+    }
+
+    /** By now a file can have moved to another account. */
+    async #recordAgain(
+        written: KeptVersion[],
+        userId: number | undefined,
+    ): Promise<void> {
+        try {
+            const found = await this.stores.fsEntry.getEntriesByIds(
+                written.map(({ entry }) => entry.id),
+            );
+            const present = written.flatMap((write) => {
+                const entry = found.get(write.entry.id);
+                const size = write.size ?? write.entry.size ?? 0;
+                return entry ? [{ ...write, entry, size }] : [];
+            });
+            await this.#record(this.#withVersions(present), userId);
+        } catch (err) {
+            console.warn('[fs] versions not recorded', err);
+        }
+    }
+
+    #withVersions(written: WrittenVersion[]): KeptVersion[] {
+        return written.flatMap(({ versionId, ...write }) =>
+            isKeptVersion(versionId) &&
+            fileLibraryFor(this.config, write.entry.userId).versions
+                ? [{ ...write, versionId }]
+                : [],
+        );
     }
 
     /** Returns those that something is missing of. Never throws. */
