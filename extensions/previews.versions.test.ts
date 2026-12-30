@@ -12,6 +12,7 @@ let server: PuterServer;
 beforeAll(async () => {
     server = await setupTestServer({
         fileLibrary: { versions: true },
+        unlimitedMetering: true,
     } as IConfig);
 });
 afterAll(async () => {

@@ -39,6 +39,7 @@ import {
     FS_READ_CONCURRENT,
     FS_READ_LIMIT,
     FS_VERSIONS_LIMIT,
+    FS_VERSION_SETTINGS_LIMIT,
     FS_WRITE_CONCURRENT,
     FS_WRITE_LIMIT,
 } from './limits.js';
@@ -124,6 +125,43 @@ export class VersionsController extends PuterController {
                     ? (appsById.get(restored.associatedAppId) ?? null)
                     : null,
         } satisfies ClientReaddirEntry);
+    }
+
+    /** How many earlier versions the account keeps of its files. */
+    @Get('/settings', {
+        subdomain: 'api',
+        requireUserActor: true,
+        rateLimit: FS_VERSION_SETTINGS_LIMIT,
+    })
+    async getSettings(_req: Request, res: Response) {
+        res.json(
+            await this.services.versionHistory.getSettings(this.#account()),
+        );
+    }
+
+    /** Not for apps or tokens: a lower number deletes versions for good. */
+    @Post('/settings', {
+        subdomain: 'api',
+        requireUserActor: true,
+        requireVerified: true,
+        rateLimit: FS_VERSION_SETTINGS_LIMIT,
+    })
+    async setSettings(req: Request, res: Response) {
+        const { keep } = bodyRecord(req);
+        if (keep !== null && typeof keep !== 'number') {
+            throw new HttpError(400, 'Missing `keep`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        res.json(
+            await this.services.versionHistory.setKept(this.#account(), keep),
+        );
+    }
+
+    #account(): number {
+        const { id } = requireContextUserActor().user;
+        assertFileLibraryEnabled(this.config, 'versions', id);
+        return id;
     }
 
     /** Versions have to be on for the account asking and the file's owner. */

@@ -17,7 +17,11 @@ describe('file versions', () => {
         });
 
     const env = useBenchEnv({
-        config: { fileLibrary: { versions: true } } as never,
+        config: {
+            fileLibrary: { versions: true },
+            // A plan that keeps versions unless told otherwise.
+            unlimitedMetering: true,
+        } as never,
         seed: async (env) => {
             new VersionedS3().install(env.server);
             await write(env);

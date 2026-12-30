@@ -45,6 +45,7 @@ describe('a file library for chosen accounts', () => {
                 publicLinks: true,
                 userIds: [],
             },
+            unlimitedMetering: true,
         } as IConfig);
         new VersionedS3().install(env.server);
         vi.spyOn(

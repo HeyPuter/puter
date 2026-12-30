@@ -3821,24 +3821,27 @@ export class FSEntryStore extends PuterStore {
     }
 
     // After everything at and under a path became `ownerId`'s: so did what the
-    // earlier versions take up.
+    // earlier versions take up. Returns whether there were any.
     async reassignEarlierBytes(
         ownerId: number,
         pathPrefix: string,
-    ): Promise<void> {
+    ): Promise<boolean> {
         const prefix = this.#normalizePath(pathPrefix);
         const batches = await this.#subtreePatterns(
             prefix,
             `${escapeLike(prefix)}/%`,
             { primary: true },
         );
+        let any = false;
         for (const patterns of batches) {
-            await this.clients.db.write(
+            const { anyRowsAffected } = await this.clients.db.write(
                 `UPDATE file_versions SET owner_id = ? WHERE fsentry_id IN (
                  SELECT id FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)}))`,
                 [ownerId, ownerId, prefix, ...patterns],
             );
+            any ||= anyRowsAffected;
         }
+        return any;
     }
 
     // Simple case-insensitive substring search on name, scoped to one user.

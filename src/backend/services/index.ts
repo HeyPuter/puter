@@ -36,6 +36,7 @@ import { EventsService } from './events/EventsService';
 import { AppFeedbackService } from './feedback/AppFeedbackService';
 import { FSService } from './fs/FSService';
 import { FileVersionService } from './fs/FileVersionService';
+import { VersionHistoryService } from './fs/VersionHistoryService';
 import { FileMetadataService } from './fileMetadata/FileMetadataService';
 import { FileSearchQueryService } from './fileSearch/FileSearchQueryService';
 import { FileSearchService } from './fileSearch/FileSearchService';
@@ -85,6 +86,7 @@ declare module './types' {
         fileMetadata: FileMetadataService;
         fileSearch: FileSearchService;
         fileVersion: FileVersionService;
+        versionHistory: VersionHistoryService;
         fileSearchQuery: FileSearchQueryService;
         appPermission: AppPermissionService;
         subdomainPermission: SubdomainPermissionService;
@@ -140,6 +142,7 @@ export const puterServices = {
     fileMetadata: FileMetadataService,
     fileSearch: FileSearchService,
     fileVersion: FileVersionService,
+    versionHistory: VersionHistoryService,
     fileSearchQuery: FileSearchQueryService,
     // Needs acl (setUserUser), permission (canManagePermission) and fs
     // (ancestor chains), so it follows all three.

@@ -1773,16 +1773,17 @@ export class FSService extends PuterService {
 
     /**
      * The bytes writing over each of `entries` takes off its owner's usage:
-     * none where what it holds is kept as an earlier version.
+     * where what it holds is kept as an earlier version, those of a version
+     * that is deleted for it.
      */
     async #freedByOverwrites(
         entries: Array<FSEntry | null | undefined>,
     ): Promise<number[]> {
-        const keeping = await this.services.fileVersion.keepingReplaced(
+        const kept = await this.services.fileVersion.freedWhereKept(
             entries.filter((entry) => !!entry),
         );
         return entries.map((entry) =>
-            !entry || keeping.has(entry.uuid) ? 0 : (entry.size ?? 0),
+            entry ? (kept.get(entry.uuid) ?? entry.size ?? 0) : 0,
         );
     }
 
@@ -4782,6 +4783,7 @@ export class FSService extends PuterService {
         };
         // Some stores refuse to copy an object onto its own key.
         const stagingKey = uuidv4();
+        const [existingSize] = await this.#freedByOverwrites([entry]);
         const reserved = await this.#reserveUploadStorage(
             userId,
             [
@@ -4789,8 +4791,7 @@ export class FSService extends PuterService {
                     sessionId: stagingKey,
                     path: entry.path,
                     incomingSize: version.size,
-                    // What it replaces is kept.
-                    existingSize: 0,
+                    existingSize: existingSize!,
                     expiresInSeconds: RESTORE_RESERVATION_SECONDS,
                 },
             ],
@@ -7245,7 +7246,14 @@ export class FSService extends PuterService {
         path: string,
     ): Promise<void> {
         try {
-            await this.stores.fsEntry.reassignEarlierBytes(newOwnerId, path);
+            const any = await this.stores.fsEntry.reassignEarlierBytes(
+                newOwnerId,
+                path,
+            );
+            // They can be more than the new owner keeps.
+            if (any && fileLibraryFor(this.config, newOwnerId).versions) {
+                await this.services.versionHistory.trimLater(newOwnerId);
+            }
         } catch (err) {
             console.warn('[fs] versions of a move left to a task', err);
             try {

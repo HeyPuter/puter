@@ -32,6 +32,7 @@ import type {
 } from '../../stores/fs/s3Types.js';
 import {
     runWithConcurrencyLimit,
+    runWithConcurrencyLimitSettled,
     settleWithin,
 } from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
@@ -60,8 +61,10 @@ const LOOKUP_PAGE_SIZE = 100;
  * it only runs out when the object store is in trouble.
  */
 export const RECORD_WAIT_MS = 8_000;
-/** When a version that could not be recorded is tried once more. */
+/** When a version that could not be recorded or deleted is tried once more. */
 export const RECORD_RETRY_MS = 10_000;
+/** Versions of a file the clean-up reads before it deletes any. */
+const TRIM_PAGES = 5;
 
 /** A file just written, and what the bucket called the version it stored. */
 export interface WrittenVersion {
@@ -74,6 +77,22 @@ export interface WrittenVersion {
 }
 
 type KeptVersion = WrittenVersion & { versionId: string };
+
+/** A file to bring down to its newest `keep` earlier versions. */
+interface Trim {
+    entry: FSEntry;
+    keep: number;
+    /** Its versions, newest first, if they are known. */
+    listed?: FileListing;
+}
+
+interface FileListing {
+    versions: ObjectVersion[];
+    /** There are older ones than these. */
+    more: boolean;
+    /** Epoch ms. */
+    listedAt: number;
+}
 
 export interface FileVersion {
     id: string;
@@ -94,6 +113,8 @@ interface ListPosition {
     page?: string;
     after: string;
     modified: number;
+    /** How many were listed with it. */
+    listed: number;
 }
 
 /**
@@ -109,10 +130,10 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * Records versions just written, where the owner has versions on. With one
-     * that replaced another, that other: it counts towards the owner's storage
-     * from then on. Never throws, and stops waiting after a while: the write is
-     * done.
+     * Records versions just written, where the owner keeps any. With one that
+     * replaced another, that other: it counts towards the owner's storage from
+     * then on. What the owner doesn't keep is deleted after. Never throws, and
+     * stops waiting after a while: the write is done.
      */
     async noteWritten(
         written: WrittenVersion[],
@@ -148,10 +169,20 @@ export class FileVersionService extends PuterService {
         if (written.length === 0) return [];
         const left: KeptVersion[] = [];
         try {
+            const kept = await this.services.versionHistory.keptBy(
+                written.map(({ entry }) => entry.userId),
+            );
+            const keepOf = ({ entry }: KeptVersion) => kept.get(entry.userId)!;
+            const trims: Trim[] = written.flatMap((write) =>
+                write.replaces && keepOf(write) === 0
+                    ? [{ entry: write.entry, keep: 0 }]
+                    : [],
+            );
+            const keeping = written.filter((write) => keepOf(write) > 0);
             const recorded: StoredVersion[] = [];
-            const created = await this.#createdToRecord(written, userId);
+            const created = await this.#createdToRecord(keeping, userId);
             await runWithConcurrencyLimit(
-                written,
+                keeping,
                 LOOKUP_CONCURRENCY,
                 async (write) => {
                     const { entry, versionId, replaces, size } = write;
@@ -167,7 +198,10 @@ export class FileVersionService extends PuterService {
                     recorded.push(own);
                     if (!replaces) return;
                     try {
-                        recorded.push(...(await this.#replacedAround(write)));
+                        const { replaced, listed } =
+                            await this.#replacedAround(write);
+                        recorded.push(...replaced);
+                        trims.push({ entry, keep: keepOf(write), listed });
                     } catch (err) {
                         console.warn('[fs] replaced version not read', err);
                         left.push(write);
@@ -175,6 +209,7 @@ export class FileVersionService extends PuterService {
                 },
             );
             await this.stores.fileVersion.record(recorded);
+            void this.#trimOrRetry(trims);
             return left;
         } catch (err) {
             console.warn('[fs] failed to record a version', err);
@@ -213,84 +248,248 @@ export class FileVersionService extends PuterService {
      * versions are in the order their writes began, not ended. Throws when its
      * own isn't listed.
      */
-    async #replacedAround({
-        entry,
-        versionId,
-    }: KeptVersion): Promise<StoredVersion[]> {
-        const s3 = this.stores.s3Object;
-        const replaced = (version: ObjectVersion): StoredVersion => ({
-            entryId: entry.id,
-            entryUuid: entry.uuid,
-            versionId: version.versionId,
-            size: version.size,
-            userId: null,
-            isEarlier: true,
-        });
+    async #replacedAround({ entry, versionId }: KeptVersion): Promise<{
+        replaced: StoredVersion[];
+        listed: FileListing;
+    }> {
+        const listedAt = Date.now();
+        const versions: ObjectVersion[] = [];
+        let own = -1;
         let after: string | undefined;
-        let above: ObjectVersion | undefined;
-        const found: StoredVersion[] = [];
         do {
-            const page = await s3.listObjectVersions(
-                {
-                    bucket: s3.resolveBucket(entry.bucket),
-                    objectKey: entry.uuid,
-                    limit: LOOKUP_PAGE_SIZE,
-                    ...(after !== undefined ? { after } : {}),
-                },
-                s3.resolveRegion(entry.bucketRegion),
+            const page = await this.#listStored(entry, LOOKUP_PAGE_SIZE, after);
+            versions.push(...page.versions);
+            own = versions.findIndex(
+                (version) => version.versionId === versionId,
             );
-            for (const version of page.versions) {
-                if (above?.versionId === versionId) {
-                    return [...found, replaced(version)];
-                }
-                if (version.versionId === versionId && above) {
-                    found.push(replaced(version));
-                }
-                above = version;
-            }
             after = page.next;
-        } while (after !== undefined);
-        if (above?.versionId !== versionId) {
-            throw new Error(`version ${versionId} is not listed`);
+        } while (after !== undefined && (own === -1 || !versions[own + 1]));
+        if (own === -1) throw new Error(`version ${versionId} is not listed`);
+        return {
+            replaced: versions.slice(own || 1, own + 2).map((version) => ({
+                entryId: entry.id,
+                entryUuid: entry.uuid,
+                versionId: version.versionId,
+                size: version.size,
+                userId: null,
+                isEarlier: true,
+            })),
+            listed: { versions, more: after !== undefined, listedAt },
+        };
+    }
+
+    #listStored(
+        entry: FSEntry,
+        limit: number,
+        after: string | undefined,
+    ): Promise<{ versions: ObjectVersion[]; next?: string }> {
+        const s3 = this.stores.s3Object;
+        return s3.listObjectVersions(
+            {
+                bucket: s3.resolveBucket(entry.bucket),
+                objectKey: entry.uuid,
+                limit,
+                ...(after !== undefined ? { after } : {}),
+            },
+            s3.resolveRegion(entry.bucketRegion),
+        );
+    }
+
+    /** Never throws. A version left after both goes with the next write. */
+    async #trimOrRetry(trims: Trim[]): Promise<void> {
+        const left = await this.#trim(trims);
+        if (left.length === 0) return;
+        setTimeout(() => void this.#trim(left), RECORD_RETRY_MS).unref();
+    }
+
+    /** Returns those it failed for, to read again. Never throws. */
+    async #trim(trims: Trim[]): Promise<Trim[]> {
+        const results = await runWithConcurrencyLimitSettled(
+            trims.filter(({ keep }) => keep !== Infinity),
+            LOOKUP_CONCURRENCY,
+            async ({ entry, keep, listed }) => ({
+                entry,
+                keep,
+                listed:
+                    listed && !listed.more
+                        ? listed
+                        : await this.#newestVersions(entry),
+            }),
+        );
+        try {
+            for (const result of results) {
+                if (result.status === 'rejected') throw result.reason;
+            }
+            await this.#deleteSurplus(
+                results.flatMap((result) =>
+                    result.status === 'fulfilled' &&
+                    result.value.listed.versions.length > result.value.keep + 1
+                        ? [result.value]
+                        : [],
+                ),
+            );
+            return [];
+        } catch (err) {
+            console.warn('[fs] earlier versions not deleted', err);
+            return trims.map(({ entry, keep }) => ({ entry, keep }));
         }
-        return found;
     }
 
     /**
-     * Those of `entries` whose bucket keeps what a write over them replaces,
-     * for an owner with versions on: it goes on taking up their storage.
+     * Deletes a file's earlier versions but for the newest `keep`, and what is
+     * recorded of any that are gone.
      */
-    async keepingReplaced(entries: FSEntry[]): Promise<Set<string>> {
-        const s3 = this.stores.s3Object;
-        const byLocation = new Map<string, FSEntry[]>();
-        for (const entry of entries) {
-            if (!fileLibraryFor(this.config, entry.userId).versions) continue;
-            const key = JSON.stringify([
-                s3.resolveBucket(entry.bucket),
-                s3.resolveRegion(entry.bucketRegion),
-            ]);
-            byLocation.set(key, [...(byLocation.get(key) ?? []), entry]);
+    async trim(
+        entry: FSEntry,
+        keep: number,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        let listed: FileListing;
+        do {
+            signal?.throwIfAborted();
+            listed = await this.#newestVersions(entry);
+            await this.#deleteSurplus([{ entry, keep, listed }]);
+        } while (listed.more && surplusOf(listed.versions, keep).length > 0);
+    }
+
+    async #newestVersions(entry: FSEntry): Promise<FileListing> {
+        const listedAt = Date.now();
+        const versions: ObjectVersion[] = [];
+        let after: string | undefined;
+        for (let page = 0; page < TRIM_PAGES; page++) {
+            const listed = await this.#listStored(entry, 1000, after);
+            versions.push(...listed.versions);
+            after = listed.next;
+            if (after === undefined) break;
         }
-        const keeping = new Set<string>();
+        return { versions, more: after !== undefined, listedAt };
+    }
+
+    /**
+     * Deletes what each file has beyond its number, and then forgets it. Throws
+     * if any of it is still stored.
+     */
+    async #deleteSurplus(trims: Array<Required<Trim>>): Promise<void> {
+        // One without a current version was deleted itself.
+        const files = trims.filter(
+            ({ listed }) => listed.versions[0]?.isCurrent,
+        );
+        if (files.length === 0) return;
+        const byKey = new Map(files.map((file) => [file.entry.uuid, file]));
+        const stored = new Set<string>();
         await Promise.all(
-            [...byLocation].map(async ([key, stored]) => {
-                const [bucket, region] = JSON.parse(key) as [string, string];
-                try {
-                    if (
-                        (await s3.bucketVersioning(bucket, region)) !==
-                        'enabled'
-                    ) {
-                        return;
-                    }
-                } catch (err) {
-                    // The write itself says what is wrong with the store.
-                    console.warn('[fs] bucket versioning not read', err);
-                    return;
-                }
-                for (const { uuid } of stored) keeping.add(uuid);
+            this.#byLocation(files.map(({ entry }) => entry)).map(
+                async ({ bucket, region, entries }) => {
+                    const undeleted = await this.stores.s3Object.deleteVersions(
+                        bucket,
+                        entries.flatMap(({ uuid }) => {
+                            const { listed, keep } = byKey.get(uuid)!;
+                            return surplusOf(listed.versions, keep).map(
+                                ({ versionId }) => ({
+                                    objectKey: uuid,
+                                    versionId,
+                                }),
+                            );
+                        }),
+                        region,
+                    );
+                    for (const { versionId } of undeleted)
+                        stored.add(versionId);
+                },
+            ),
+        );
+        await this.stores.fileVersion.forgetAllBut(
+            files.map(({ entry, keep, listed }) => {
+                const ids = listed.versions.map(({ versionId }) => versionId);
+                const deleted = new Set(
+                    ids.slice(1 + keep).filter((id) => !stored.has(id)),
+                );
+                return {
+                    entryId: entry.id,
+                    kept: ids.filter((id) => !deleted.has(id)),
+                    deleted: [...deleted],
+                    ...(listed.more ? {} : { listedAt: listed.listedAt }),
+                };
             }),
         );
-        return keeping;
+        if (stored.size > 0) {
+            throw new Error(`${stored.size} versions could not be deleted`);
+        }
+    }
+
+    #byLocation(
+        entries: FSEntry[],
+    ): Array<{ bucket: string; region: string; entries: FSEntry[] }> {
+        const s3 = this.stores.s3Object;
+        const locations = new Map<
+            string,
+            { bucket: string; region: string; entries: FSEntry[] }
+        >();
+        for (const entry of entries) {
+            const bucket = s3.resolveBucket(entry.bucket);
+            const region = s3.resolveRegion(entry.bucketRegion);
+            const key = JSON.stringify([bucket, region]);
+            const location = locations.get(key) ?? {
+                bucket,
+                region,
+                entries: [],
+            };
+            location.entries.push(entry);
+            locations.set(key, location);
+        }
+        return [...locations.values()];
+    }
+
+    /**
+     * What writing over each of `entries` takes off its owner's storage, by
+     * uuid, where what it replaces is kept: only an older version that makes
+     * room for it. Others are left out.
+     */
+    async freedWhereKept(entries: FSEntry[]): Promise<Map<string, number>> {
+        const s3 = this.stores.s3Object;
+        const freed = new Map<string, number>();
+        const on = entries.filter(
+            (entry) => fileLibraryFor(this.config, entry.userId).versions,
+        );
+        if (on.length === 0) return freed;
+        const [kept, versioned] = await Promise.all([
+            this.services.versionHistory.keptBy(on.map(({ userId }) => userId)),
+            Promise.all(
+                this.#byLocation(on).map(async (location) => {
+                    try {
+                        const versioning = await s3.bucketVersioning(
+                            location.bucket,
+                            location.region,
+                        );
+                        return versioning === 'enabled' ? location.entries : [];
+                    } catch (err) {
+                        // The write itself says what is wrong with the store.
+                        console.warn('[fs] bucket versioning not read', err);
+                        return [];
+                    }
+                }),
+            ),
+        ]);
+        const byNumber = new Map<number, FSEntry[]>();
+        for (const entry of versioned.flat()) {
+            const keep = kept.get(entry.userId)!;
+            if (keep === 0) continue;
+            freed.set(entry.uuid, 0);
+            if (keep === Infinity) continue;
+            byNumber.set(keep, [...(byNumber.get(keep) ?? []), entry]);
+        }
+        await Promise.all(
+            [...byNumber].map(async ([keep, files]) => {
+                const surplus = await this.stores.fileVersion.getSurplusBytes(
+                    files.map(({ id }) => id),
+                    keep,
+                );
+                for (const { id, uuid } of files) {
+                    freed.set(uuid, surplus.get(id) ?? 0);
+                }
+            }),
+        );
+        return freed;
     }
 
     /** One page of the file's versions, newest first. */
@@ -302,17 +501,27 @@ export class FileVersionService extends PuterService {
             normalizeLimit(options.limit, { cap: MAX_PAGE_SIZE }) ??
             DEFAULT_PAGE_SIZE;
         const position = this.#openPosition(entry, options.cursor);
-        const at = await this.#locate(entry);
+        const { keep, ...at } = await this.#locate(entry);
         if (hasNoBackingS3Object(entry)) return { items: [] };
 
+        const listed = position?.listed ?? 0;
+        // More can be stored for a while.
+        const left = keep + 1 - listed;
+        if (left <= 0) return { items: [] };
         const { versions, next } = await this.#readVersions(
             at,
-            limit,
+            Math.min(limit, left),
             position,
         );
         const usernames = await this.#authorsOf(entry, versions);
         const cursor = sealCursor(
-            next && { file: entry.uuid, ...next },
+            next && versions.length < left
+                ? {
+                      file: entry.uuid,
+                      ...next,
+                      listed: listed + versions.length,
+                  }
+                : undefined,
             this.config.jwt_secret_v2,
         );
         return {
@@ -381,11 +590,16 @@ export class FileVersionService extends PuterService {
         });
     }
 
-    /** Where the file's versions are. Refused where none are kept. */
+    /** Where the file's versions are, and how many earlier ones it has. */
     async #locate(
         entry: FSEntry,
         { toWrite = false }: { toWrite?: boolean } = {},
-    ): Promise<{ bucket: string; objectKey: string; region: string }> {
+    ): Promise<{
+        bucket: string;
+        objectKey: string;
+        region: string;
+        keep: number;
+    }> {
         if (entry.isDir || entry.isSymlink || entry.isShortcut) {
             throw new HttpError(400, 'Only files have versions', {
                 legacyCode: 'bad_request',
@@ -396,21 +610,28 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * Refused where the file's bucket has no versions or, `toWrite`, where it
-     * isn't known to keep what a write replaces.
+     * Refused where the file's owner keeps no versions, its bucket has none or,
+     * `toWrite`, where it isn't known to keep what a write replaces.
      */
     async assertVersioned(
-        entry: Pick<FSEntry, 'bucket' | 'bucketRegion'>,
+        entry: Pick<FSEntry, 'userId' | 'bucket' | 'bucketRegion'>,
         { toWrite }: { toWrite: boolean },
-    ): Promise<{ bucket: string; region: string }> {
+    ): Promise<{ bucket: string; region: string; keep: number }> {
         const s3 = this.stores.s3Object;
         const bucket = s3.resolveBucket(entry.bucket);
         const region = s3.resolveRegion(entry.bucketRegion);
-        const versioning = await s3.bucketVersioning(bucket, region);
-        if (toWrite ? versioning !== 'enabled' : versioning === 'none') {
+        const [versioning, kept] = await Promise.all([
+            s3.bucketVersioning(bucket, region),
+            this.services.versionHistory.keptBy([entry.userId]),
+        ]);
+        const keep = kept.get(entry.userId)!;
+        if (
+            keep === 0 ||
+            (toWrite ? versioning !== 'enabled' : versioning === 'none')
+        ) {
             throw versionsUnavailable();
         }
-        return { bucket, region };
+        return { bucket, region, keep };
     }
 
     async #onVersion<T>(versionId: string, use: () => Promise<T>): Promise<T> {
@@ -442,12 +663,15 @@ export class FileVersionService extends PuterService {
         at: { bucket: string; objectKey: string; region: string },
         limit: number,
         position: ListPosition | undefined,
-    ): Promise<{ versions: ObjectVersion[]; next?: ListPosition }> {
+    ): Promise<{
+        versions: ObjectVersion[];
+        next?: Omit<ListPosition, 'listed'>;
+    }> {
         const { region, ...object } = at;
         const versions: ObjectVersion[] = [];
         let page = position?.page;
         let resumeFrom = position;
-        let last: ListPosition | undefined;
+        let last: Omit<ListPosition, 'listed'> | undefined;
         for (;;) {
             const listed = await this.stores.s3Object.listObjectVersions(
                 { ...object, after: page },
@@ -479,7 +703,7 @@ export class FileVersionService extends PuterService {
             return undefined;
         }
         const secret = this.config.jwt_secret_v2;
-        const { file, page, after, modified } =
+        const { file, page, after, modified, listed } =
             (secret
                 ? unsealCursor(String(cursor), secret)
                 : decodeCursor(String(cursor))) ?? {};
@@ -487,13 +711,14 @@ export class FileVersionService extends PuterService {
             file !== entry.uuid ||
             typeof after !== 'string' ||
             typeof modified !== 'number' ||
+            typeof listed !== 'number' ||
             (page !== undefined && typeof page !== 'string')
         ) {
             throw new HttpError(400, 'invalid cursor', {
                 legacyCode: 'bad_request',
             });
         }
-        return { page: page as string | undefined, after, modified };
+        return { page: page as string | undefined, after, modified, listed };
     }
 
     /** Usernames by version id. */
@@ -530,6 +755,13 @@ export class FileVersionService extends PuterService {
         );
     }
 }
+
+/**
+ * Those of a file's versions, newest first, that go when the newest `keep`
+ * earlier ones stay.
+ */
+const surplusOf = (versions: ObjectVersion[], keep: number): ObjectVersion[] =>
+    versions.slice(1 + keep);
 
 const modifiedMs = ({ modified }: ObjectVersion): number =>
     modified?.getTime() ?? 0;

@@ -157,3 +157,8 @@ export interface DeleteObjectsInput {
     bucket: string;
     objectKeys: string[];
 }
+
+export interface StoredObjectVersion {
+    objectKey: string;
+    versionId: string;
+}
