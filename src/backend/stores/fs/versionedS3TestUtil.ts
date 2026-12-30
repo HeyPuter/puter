@@ -62,8 +62,8 @@ export class VersionedS3 {
     versioning: 'Enabled' | 'Suspended' | undefined = 'Enabled';
     /** Versions per listing page. */
     maxKeys = 1000;
-    /** Told the name of each command sent. */
-    onSend?: (name: string) => void;
+    /** Told of each command sent; throwing fails it. */
+    onSend?: (name: string, input: Input) => void;
     readonly objects = new Map<string, StoredVersion[]>();
     readonly #parts = new Map<string, Map<number, Buffer>>();
     #uninstall = () => {};
@@ -183,7 +183,7 @@ export class VersionedS3 {
     }
 
     async #send(name: string, input: Input): Promise<unknown> {
-        this.onSend?.(name);
+        this.onSend?.(name, input);
         const key = String(input.Key);
         switch (name) {
             case 'PutObjectCommand':

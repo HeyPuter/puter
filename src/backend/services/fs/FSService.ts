@@ -2281,15 +2281,19 @@ export class FSService extends PuterService {
         rowsMayExist: boolean,
         failedIndexes: Iterable<number> = [],
     ): Promise<void> {
-        const keysByIndex = new Map<number, string>();
+        const stagedByIndex = new Map<
+            number,
+            { key: string; versionId?: string }
+        >();
         for (const index of failedIndexes) {
             const key = preparedBatch.itemsByIndex.get(index)?.objectKey;
-            if (key) keysByIndex.set(index, key);
+            if (key) stagedByIndex.set(index, { key });
         }
-        for (const uploadedItem of uploadedItems) {
-            keysByIndex.set(uploadedItem.index, uploadedItem.objectKey);
+        for (const { index, objectKey, versionId } of uploadedItems) {
+            stagedByIndex.set(index, { key: objectKey, versionId });
         }
-        const uploads = [...keysByIndex].flatMap(([index, key]) => {
+        const uploads = [...stagedByIndex].flatMap(([index, staged]) => {
+            const { key, versionId } = staged;
             const preparedItem = preparedBatch.itemsByIndex.get(index);
             if (!preparedItem || key === preparedItem.existingEntry?.uuid) {
                 return [];
@@ -2299,6 +2303,7 @@ export class FSService extends PuterService {
                     bucket: preparedItem.normalizedInput.bucket,
                     region: preparedItem.normalizedInput.bucketRegion,
                     key,
+                    ...(preparedItem.existingEntry ? { versionId } : {}),
                 },
             ];
         });
@@ -2308,10 +2313,16 @@ export class FSService extends PuterService {
     /**
      * Deletes what a failed write uploaded. Once its rows may have been
      * written, a key a row on the primary holds is kept: some rows of a batch
-     * can land before another is refused.
+     * can land before another is refused. `versionId` is for an overwrite's
+     * upload only: a new file's key could still turn out to have a row.
      */
     async #deleteFailedUploads(
-        uploads: Array<{ bucket: string; region: string; key: string }>,
+        uploads: Array<{
+            bucket: string;
+            region: string;
+            key: string;
+            versionId?: string;
+        }>,
         rowsMayExist: boolean,
     ): Promise<void> {
         if (uploads.length === 0) return;
@@ -2333,8 +2344,8 @@ export class FSService extends PuterService {
         await Promise.all(
             uploads
                 .filter(({ key }) => !held.has(key))
-                .map(({ bucket, region, key }) =>
-                    this.#deleteUploadedObject(bucket, key, region),
+                .map(({ bucket, region, key, versionId }) =>
+                    this.#deleteUploadedObject(bucket, key, region, versionId),
                 ),
         );
     }
@@ -2343,9 +2354,14 @@ export class FSService extends PuterService {
         bucket: string,
         objectKey: string,
         region: string,
+        stagedVersionId?: string,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(bucket, objectKey, region);
+            await this.#deleteStagedObject(
+                objectKey,
+                { bucket, region },
+                stagedVersionId,
+            );
         } catch (error) {
             console.error(
                 "failed to clean up a write's uploaded object",
@@ -3702,7 +3718,7 @@ export class FSService extends PuterService {
             at,
             session.contentType,
         );
-        await this.#deleteMovedSource(session.objectKey, at);
+        await this.#deleteMovedSource(session.objectKey, at, uploadedVersion);
         return versionId;
     }
 
@@ -3797,13 +3813,36 @@ export class FSService extends PuterService {
         }
     }
 
+    /**
+     * Deletes a staged object, by version where it has one: a plain delete only
+     * hides those bytes, so it is the fallback. Never pass a version of an
+     * entry's own key.
+     */
+    async #deleteStagedObject(
+        key: string,
+        { bucket, region }: { bucket: string; region: string },
+        versionId?: string,
+    ): Promise<void> {
+        const s3 = this.stores.s3Object;
+        if (versionId !== undefined) {
+            try {
+                await s3.deleteObject(bucket, key, region, versionId);
+                return;
+            } catch (error) {
+                console.warn('[fs] staged version left behind:', error);
+            }
+        }
+        await s3.deleteObject(bucket, key, region);
+    }
+
     /** Never throws: the copy already landed, so the source is only litter. */
     async #deleteMovedSource(
         key: string,
         at: { bucket: string; region: string },
+        versionId: string | undefined,
     ): Promise<void> {
         try {
-            await this.stores.s3Object.deleteObject(at.bucket, key, at.region);
+            await this.#deleteStagedObject(key, at, versionId);
         } catch (e) {
             console.warn('[fs] moved object left behind:', e);
         }
@@ -3814,6 +3853,7 @@ export class FSService extends PuterService {
      * overwrite copies its bytes onto the entry's key first, refused if the
      * entry has left the path, and then replaces only that row. A new file
      * whose path another writer took first copies onto that writer's key.
+     * `versionId` is what each upload was stored as.
      */
     async #createUploadedEntries(items: UploadedEntry[]): Promise<FSEntry[]> {
         const uploads = items.map((item) => ({ ...item }));
@@ -3926,6 +3966,11 @@ export class FSService extends PuterService {
         { checkTarget }: { checkTarget: boolean },
         write: () => Promise<T>,
     ): Promise<T> {
+        // Taken before the copies: a move then carries its copy's version.
+        const staged = moves.map(({ input, versionId }) => ({
+            input,
+            versionId,
+        }));
         const copies = await runWithConcurrencyLimitSettled(
             moves,
             8,
@@ -3962,8 +4007,15 @@ export class FSService extends PuterService {
             );
             throw failed.reason;
         }
-        const dropped = runWithConcurrencyLimitSettled(moves, 8, ({ input }) =>
-            this.#deleteMovedSource(input.uuid, this.#objectLocationOf(input)),
+        const dropped = runWithConcurrencyLimitSettled(
+            staged,
+            8,
+            ({ input, versionId }) =>
+                this.#deleteMovedSource(
+                    input.uuid,
+                    this.#objectLocationOf(input),
+                    versionId,
+                ),
         );
         try {
             return await write();
@@ -4535,11 +4587,21 @@ export class FSService extends PuterService {
                 session.objectKey,
             ))
         ) {
-            // Never the live key, unless the session predates staging.
-            await this.stores.s3Object.deleteObject(
-                bucket,
+            // Never the live key, unless the session predates staging. A new
+            // file's key may yet get a row, so only an overwrite goes by
+            // version.
+            const staged = session.overwriteTargetUid
+                ? await this.#probeObject(
+                      bucket,
+                      session.objectKey,
+                      bucketRegion,
+                  )
+                : null;
+            if (staged === 'missing') return;
+            await this.#deleteStagedObject(
                 session.objectKey,
-                bucketRegion,
+                { bucket, region: bucketRegion },
+                staged?.versionId,
             );
         }
     }
@@ -4676,11 +4738,12 @@ export class FSService extends PuterService {
         // An overwrite uploads under its own key too, and moves onto the
         // entry's key only once the write is accepted.
         const objectKey = uuidv4();
+        let versionId: string | undefined;
         let contentHashSha256: string | null;
         let fsEntry: FSEntry | undefined;
         let rowsMayExist = false;
         try {
-            const versionId = await this.#uploadContent(
+            versionId = await this.#uploadContent(
                 {
                     bucket: normalizedInput.bucket,
                     objectKey,
@@ -4736,6 +4799,7 @@ export class FSService extends PuterService {
                         bucket: normalizedInput.bucket,
                         region: normalizedInput.bucketRegion,
                         key: objectKey,
+                        ...(existingEntry ? { versionId } : {}),
                     },
                 ],
                 rowsMayExist,
