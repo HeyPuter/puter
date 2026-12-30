@@ -42,7 +42,10 @@ import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
 import type { AppView } from '../../util/appView.js';
 import { MANAGE_PERM_PREFIX } from '../../services/permission/consts.js';
-import { carriesClosedAppData } from '../../services/permission/appDataScopes.js';
+import {
+    carriesClosedAppData,
+    isAppDataParent,
+} from '../../services/permission/appDataScopes.js';
 import {
     APP_ICONS_SUBDOMAIN,
     PROFILES_SUBDOMAIN,
@@ -399,6 +402,16 @@ export class SubdomainDriver extends PuterDriver {
             const entry = await this.#rootDirEntry(object.root_dir, actor);
             if (entry.id !== (row.root_dir_id ?? null)) {
                 await this.#checkPublishAccess(entry, actor);
+                // `puterSite` withholds other apps' closed AppData only on a
+                // site an app created, so an app covers it only with its own.
+                const app = actor.effectiveApp;
+                if (app && app.id !== row.app_owner && isAppDataParent(entry)) {
+                    throw new HttpError(
+                        403,
+                        'An app can only publish this folder on a site it created',
+                        { legacyCode: 'forbidden' },
+                    );
+                }
             }
             patch.root_dir_id = entry.id;
         }

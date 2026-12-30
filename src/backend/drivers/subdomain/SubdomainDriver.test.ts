@@ -979,6 +979,88 @@ describe('SubdomainDriver root_dir publishing rights', () => {
         });
     });
 
+    describe('an app repointing a site at the home or AppData', () => {
+        const setup = async (siteOwner: 'user' | 'app' | 'otherApp') => {
+            const { actor, userId } = await makeUser();
+            const { uuid, username } = actor.user!;
+            const [app, otherApp] = await Promise.all(
+                ['app', 'other'].map(
+                    async (name) =>
+                        (await server.stores.app.create(
+                            {
+                                name: uniqueSubdomain(name),
+                                title: 'App',
+                                index_url: `https://${uniqueSubdomain(name)}.example.test/`,
+                            },
+                            { ownerUserId: userId },
+                        )) as { uid: string; id: number },
+                ),
+            );
+            const home = (await server.stores.fsEntry.getEntryByPath(
+                `/${username}`,
+            ))!;
+            await withActor(actor, async () => {
+                for (const permission of [
+                    `fs:${home.uuid}:write`,
+                    `subdomains-of-user:${uuid}:write`,
+                ]) {
+                    await server.services.permission.grantUserAppPermission(
+                        actor,
+                        app!.uid,
+                        permission,
+                    );
+                }
+            });
+            const site = await server.stores.subdomain.create({
+                userId,
+                subdomain: uniqueSubdomain('repoint'),
+                rootDirId: null,
+                associatedAppId: null,
+                appOwner: { user: null, app: app!.id, otherApp: otherApp!.id }[
+                    siteOwner
+                ],
+            });
+            const asApp = makeActor({
+                ...actor,
+                app: { uid: app!.uid, id: app!.id },
+            } as never);
+            const repoint = (as: Actor, suffix: string) =>
+                withActor(as, () =>
+                    driver.update({
+                        uid: site.uuid,
+                        object: { root_dir: `/${username}${suffix}` },
+                    }),
+                );
+            return { actor, asApp, repoint };
+        };
+
+        it.each([
+            ['user', ''],
+            ['user', '/AppData'],
+            ['otherApp', ''],
+        ] as const)(
+            'is refused on a site created by the %s (home%s)',
+            async (siteOwner, suffix) => {
+                const { asApp, repoint } = await setup(siteOwner);
+                await expect(repoint(asApp, suffix)).rejects.toMatchObject({
+                    statusCode: 403,
+                    legacyCode: 'forbidden',
+                });
+            },
+        );
+
+        it('is allowed on a site it created', async () => {
+            const { asApp, repoint } = await setup('app');
+            await expect(repoint(asApp, '')).resolves.toBeTruthy();
+        });
+
+        it('leaves other folders, and the user, unaffected', async () => {
+            const { actor, asApp, repoint } = await setup('user');
+            await expect(repoint(asApp, '/Public')).resolves.toBeTruthy();
+            await expect(repoint(actor, '')).resolves.toBeTruthy();
+        });
+    });
+
     // The owner's own path still only needs write, so an app hosting a
     // directory its user gave it keeps working.
     it("still accepts the actor's own directory", async () => {

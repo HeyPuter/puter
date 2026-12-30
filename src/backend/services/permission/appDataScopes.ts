@@ -237,6 +237,17 @@ export const closedAppDataOwners = async (
 
 const APP_DATA_PAGE_SIZE = 1000;
 
+/**
+ * Whether `folder` is a home or its `AppData`, so every app's AppData is below
+ * it.
+ */
+export const isAppDataParent = (folder: FSEntry): boolean => {
+    if (!folder.isDir) return false;
+    const segments = folder.path.split('/');
+    if (segments.length === 2) return segments[1] !== '';
+    return segments.length === 3 && segments[2]!.toLowerCase() === 'appdata';
+};
+
 type AppDataFolderLookup = Pick<
     FSEntryStore,
     'getEntryByPath' | 'listChildrenOfParents'
@@ -252,19 +263,15 @@ export async function* appDataFolderPages(
     folder: FSEntry,
     { primary = false }: { primary?: boolean } = {},
 ): AsyncGenerator<FSEntry[]> {
-    if (!folder.isDir) return;
-    const segments = folder.path.split('/');
-    const isHome = segments.length === 2 && segments[1] !== '';
-    const isAppData =
-        segments.length === 3 && segments[2]!.toLowerCase() === 'appdata';
-    if (!isHome && !isAppData) return;
+    if (!isAppDataParent(folder)) return;
 
-    const appData = isAppData
-        ? folder
-        : await fsEntry.getEntryByPath(
-              `${folder.path}/AppData`,
-              primary ? { useTryHardRead: true } : undefined,
-          );
+    const appData =
+        folder.path.split('/').length === 3
+            ? folder
+            : await fsEntry.getEntryByPath(
+                  `${folder.path}/AppData`,
+                  primary ? { useTryHardRead: true } : undefined,
+              );
     if (!appData) return;
     let after: FSEntry | undefined;
     for (;;) {
