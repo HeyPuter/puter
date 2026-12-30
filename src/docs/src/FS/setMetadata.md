@@ -6,6 +6,8 @@ platforms: [websites, apps, nodejs, workers]
 
 This method sets metadata, such as a title or tags, on one or more files and folders.
 
+> **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
+
 Any file or folder can hold any field, so there is nothing to declare first. A folder's values are its own and don't apply to what is inside it.
 
 You need write access to each file. Metadata is stored by Puter next to the file, so setting it does not change the file's contents. A downloaded original still contains whatever metadata is inside the file, including values you changed or cleared here.
@@ -75,7 +77,7 @@ The promise rejects with `{ message, code }` when the one file you named couldn'
 | `invalid_request` | `changes` is missing or isn't an object. |
 | `bad_request` | The list of files is empty or has more than 500. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
-| `not_enabled` | The server has this feature turned off, or it's off for the file's owner. |
+| `not_enabled` | This feature is off for your account or for the file's owner. |
 
 ## Examples
 

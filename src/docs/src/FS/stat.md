@@ -34,7 +34,7 @@ An object with the following properties:
 | `returnPermissions` | `Boolean` | Whether to return permission information. Defaults to `false`. |
 | `returnVersions` | `Boolean` | Whether to return version information. Defaults to `false`. |
 | `uid` | `String` | The UID of the file or directory. Can be used instead of `path`. |
-| `customMetadata` | `Boolean` | Whether to add `customMetadata`, the item's [metadata](/FS/setMetadata/) values by field name, if you can read the item. It's left out if you can't, or if the server has metadata turned off. Counts as two `stat()` calls towards the [rate limit](/rate-limits-and-quotas/#filesystem). Defaults to `false`. |
+| `customMetadata` | `Boolean` | Whether to add `customMetadata`, the item's [metadata](/FS/setMetadata/) values by field name, if you can read the item. It's left out if you can't, or if metadata is off for your account or the item's owner. Counts as two `stat()` calls towards the [rate limit](/rate-limits-and-quotas/#filesystem). Defaults to `false`. |
 
 ## Return value
 

@@ -118,7 +118,7 @@ One refusal applies to the whole call instead: handing out access requires a ver
 | `invalid_mode` | `mode` is not one of `see`, `list`, `read`, `write`, `manage` — or, for anyone with the link, not `read` or `write`. A link without an account takes `read` or `upload`, and `upload` works for no other recipient. |
 | `subscription_required` | Sharing with anyone with the link is part of the paid plans, and the caller's account is on a free one. |
 | `bad_request` | `expiresAt` isn't a future date within 366 days, `expiresAt` or `rotate` was passed without `requireAccount: false`, or one call asked for both kinds of link. Also an option of a link that takes files that is out of range or was passed without `mode: 'upload'`. |
-| `not_enabled` | Links without an account aren't available on this server. No link is made. |
+| `not_enabled` | Links without an account, or links that take files, are off for the item's owner. No link is made. |
 | `cannot_share_item` | Shortcuts, symbolic links and items in Trash can't have a link without an account. A link that takes files also needs a directory, and not a home directory or one in `AppData`. |
 | `folder_is_public` | People you didn't name can see this directory, so no link can take files for it. |
 | `too_many_upload_links` | You have as many links that take files as one account may have at a time (see [rate limits](/rate-limits-and-quotas/)). |
@@ -149,7 +149,7 @@ The share shows in [`getShares()`](/FS/getShares/) with `anyone: true` and a `nu
 
 ## Links that work without an account
 
-Pass `{ anyone: true, requireAccount: false }` to get a link that opens without signing in.
+Pass `{ anyone: true, requireAccount: false }` to get a link that opens without signing in. These links are on for some accounts only.
 
 ```js
 const [link] = await puter.fs.share({
