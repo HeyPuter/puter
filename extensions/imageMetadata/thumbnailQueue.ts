@@ -1,3 +1,5 @@
+import { runApartFromRequest } from '@heyputer/backend/src/core/context.js';
+
 /** Files whose rows are read together. */
 const BATCH = 100;
 
@@ -49,12 +51,15 @@ export class ThumbnailQueue {
         if (this.#timer || this.#working || this.#stopped) return;
         const [next] = this.#due.values();
         if (next === undefined) return;
-        this.#timer = setTimeout(
-            () => {
-                this.#timer = null;
-                this.#working = this.#drawDue();
-            },
-            Math.max(0, next - Date.now()),
+        // One timer draws the files of several accounts.
+        this.#timer = runApartFromRequest(() =>
+            setTimeout(
+                () => {
+                    this.#timer = null;
+                    this.#working = this.#drawDue();
+                },
+                Math.max(0, next - Date.now()),
+            ),
         );
         this.#timer.unref();
     }

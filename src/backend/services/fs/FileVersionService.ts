@@ -55,6 +55,7 @@ const MAX_VERSION_ID_LENGTH = 1024;
 const LOOKUP_CONCURRENCY = 8;
 /** A write's own version is among the newest, so one page nearly always does. */
 const LOOKUP_PAGE_SIZE = 100;
+const LOOKUP_PAGES = 10;
 /**
  * How long a write waits for its versions to be recorded, which the next
  * storage check counts on. Enough for the largest batch at 100 ms a lookup, so
@@ -285,14 +286,19 @@ export class FileVersionService extends PuterService {
         const versions: ObjectVersion[] = [];
         let own = -1;
         let after: string | undefined;
-        do {
-            const page = await this.#listStored(entry, LOOKUP_PAGE_SIZE, after);
-            versions.push(...page.versions);
+        for (let page = 0; page < LOOKUP_PAGES; page++) {
+            const listed = await this.#listStored(
+                entry,
+                LOOKUP_PAGE_SIZE,
+                after,
+            );
+            versions.push(...listed.versions);
             own = versions.findIndex(
                 (version) => version.versionId === versionId,
             );
-            after = page.next;
-        } while (after !== undefined && (own === -1 || !versions[own + 1]));
+            after = listed.next;
+            if (after === undefined || (own !== -1 && versions[own + 1])) break;
+        }
         if (own === -1) throw new Error(`version ${versionId} is not listed`);
         return {
             replaced: versions.slice(own || 1, own + 2).map(
@@ -746,11 +752,8 @@ export class FileVersionService extends PuterService {
         versionId: string,
         options: { toWrite?: boolean } = {},
     ): Promise<{ bucket: string; objectKey: string; region: string }> {
-        const [at, isListed] = await Promise.all([
-            this.#locate(entry, options),
-            this.#isListed(entry, versionId),
-        ]);
-        if (!isListed) throw versionNotFound();
+        const at = await this.#locate(entry, options);
+        if (!(await this.#isListed(entry, versionId))) throw versionNotFound();
         return at;
     }
 
@@ -759,18 +762,15 @@ export class FileVersionService extends PuterService {
             return false;
         }
         const store = this.stores.fileVersion;
-        const recorded = await store.getRecorded(entry.id, [versionId]);
-        if (recorded.has(versionId)) return true;
-        const [late, { versions }] = await Promise.all([
-            store.getRecorded(entry.id, [versionId], { primary: true }),
-            this.#listStored(entry, 1, undefined),
-        ]);
-        return (
-            late.has(versionId) ||
-            versions.some(
-                (version) =>
-                    version.versionId === versionId && version.isCurrent,
-            )
+        for (const primary of [false, true]) {
+            const recorded = await store.getRecorded(entry.id, [versionId], {
+                primary,
+            });
+            if (recorded.has(versionId)) return true;
+        }
+        const { versions } = await this.#listStored(entry, 1, undefined);
+        return versions.some(
+            (version) => version.versionId === versionId && version.isCurrent,
         );
     }
 

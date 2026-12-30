@@ -344,6 +344,8 @@ const PURGE_TASK = 'fs.purge';
 export const RESTORE_TASK = 'fs.restore';
 /** Counts earlier versions towards the owner their files were moved to. */
 export const REASSIGN_VERSIONS_TASK = 'fs.reassignVersions';
+/** Until then a replica can still have the versions as the former owner's. */
+const TRIM_AFTER_MOVE_MS = 60_000;
 /**
  * How long a purge waits for the request that queued it to finish moving
  * entries in. The request brings it forward when done; if it died, the purge
@@ -638,7 +640,10 @@ export class FSService extends PuterService {
                         newOwnerId: number;
                     };
                     await this.stores.fileVersion.releaseMoved(ownerId, signal);
-                    await this.services.versionHistory.trimLater(newOwnerId);
+                    await this.services.versionHistory.trimLater(
+                        newOwnerId,
+                        TRIM_AFTER_MOVE_MS,
+                    );
                 },
             });
         }
@@ -7332,7 +7337,10 @@ export class FSService extends PuterService {
             );
             // They can be more than the new owner keeps.
             if (any && fileLibraryFor(this.config, newOwnerId).versions) {
-                await this.services.versionHistory.trimLater(newOwnerId);
+                await this.services.versionHistory.trimLater(
+                    newOwnerId,
+                    TRIM_AFTER_MOVE_MS,
+                );
             }
         } catch (err) {
             console.warn('[fs] versions of a move left to a task', err);

@@ -32,7 +32,7 @@ import { runWithContext } from '../../core/context.js';
 import type { PuterServer } from '../../server.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import { VersionedS3 } from '../../stores/fs/versionedS3TestUtil.js';
-import { setupTestServer } from '../../testUtil.js';
+import { lagReadReplica, setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import { RECORD_RETRY_MS } from './FileVersionService.js';
@@ -645,6 +645,7 @@ describe('VersionHistoryService', () => {
             const from = await makeUser({ paid: true });
             const to = await makeUser();
             await history().setKept(to.id, 1);
+            await sweep();
             const entry = await writeAll(from, ['1', '22', '333']);
             const destinationParent =
                 (await server.stores.fsEntry.getEntryByPath(
@@ -656,7 +657,11 @@ describe('VersionHistoryService', () => {
                     destinationParent,
                 }),
             );
+            // A replica can still have them as the former owner's.
+            const lag = await lagReadReplica(server, /file_versions/);
             await sweep();
+            lag.catchUp();
+            await sweepWhenDue();
             await expectStored(entry, ['333', '22']);
             await vi.waitFor(async () =>
                 expect(await usageOf(to)).toEqual({ used: 5, versions: 2 }),
@@ -683,7 +688,7 @@ describe('VersionHistoryService', () => {
                 }),
             );
             await server.services.backgroundTasks.sweep(REASSIGN_VERSIONS_TASK);
-            await sweep();
+            await sweepWhenDue();
             await expectStored(entry, ['333']);
         });
     });
