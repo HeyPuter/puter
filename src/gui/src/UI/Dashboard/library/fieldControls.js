@@ -20,9 +20,12 @@
 import { ICONS } from '../UIDashboardDialog.js';
 import { el, onSettled, t, uniqueId } from './dom.js';
 import { MAX_TAG_LENGTH, MAX_TEXT_LENGTH } from './fields.js';
+import { MAX_PREFIX_LENGTH } from './libraryClient.js';
 
 /** Text longer than this is edited in a box of several lines. */
 const LONG_TEXT = 60;
+/** How long typing pauses before values that start with it are asked for. */
+const SUGGEST_PAUSE_MS = 150;
 
 /** Text that is a number exactly as typed: `12`, but not `012`. */
 const isPlainNumber = (text) => text !== '' && Number.isFinite(Number(text)) && String(Number(text)) === text;
@@ -31,23 +34,41 @@ const isPlainNumber = (text) => text !== '' && Number.isFinite(Number(text)) && 
 const splitTags = (text) => [...new Set(text.split(',').map(tag => tag.trim()).filter(Boolean))];
 
 /**
- * Offers values to pick from in a text box, asked for as it gets the focus.
+ * Offers values to pick from in a text box, asked for as it gets the focus and
+ * at each pause in typing.
  *
  * @param {HTMLInputElement} input
- * @param {() => Promise<string[]>} suggest
+ * @param {(typed: string, isWanted: () => boolean) => Promise<string[]>} suggest - `isWanted` is false once others were asked for
  * @returns {HTMLDataListElement} Goes into the page with the box
  */
 export const suggestIn = (input, suggest) => {
     const list = el('datalist', { id: uniqueId('library-suggestions') });
     input.setAttribute('list', list.id);
     let asked = 0;
-    input.addEventListener('focus', async () => {
+    let timer;
+    const ask = async () => {
+        clearTimeout(timer);
         const run = ++asked;
-        const values = await suggest();
+        const typed = input.value.trim();
+        const values = typed.length > MAX_PREFIX_LENGTH ? [] : await suggest(typed, () => run === asked);
         if ( run === asked ) list.replaceChildren(...values.map(value => el('option', { value })));
+    };
+    input.addEventListener('focus', ask);
+    input.addEventListener('input', () => {
+        clearTimeout(timer);
+        timer = setTimeout(ask, SUGGEST_PAUSE_MS);
     });
     return list;
 };
+
+/**
+ * Whether what is in a box was picked from its list rather than typed.
+ *
+ * @param {InputEvent} e - The box's `input` event
+ * @param {HTMLDataListElement} list
+ */
+export const wasPicked = (e, list) => (e.inputType === undefined || e.inputType === 'insertReplacementText')
+    && [...list.children].some(option => option.value === e.target.value);
 
 /**
  * Tags as chips, with a box to add more: Enter, a comma or leaving the box
@@ -56,7 +77,7 @@ export const suggestIn = (input, suggest) => {
  * @param {Object} opts
  * @param {string} opts.id - For the box, which the field's label names
  * @param {string[]} [opts.tags]
- * @param {() => Promise<string[]>} [opts.suggest] - Tags to pick from
+ * @param {(typed: string) => Promise<string[]>} [opts.suggest] - Tags to pick from
  * @param {string} [opts.placeholder]
  * @param {(change: { add: string[] } | { remove: string[] }) => void} [opts.onChange]
  * @param {(text: string) => void} [opts.onProblem] - Why what was typed can't be added; empty once that is over
@@ -123,12 +144,9 @@ export const createTagInput = ({ id, tags = [], suggest = async () => [], placeh
         add();
     });
     input.addEventListener('input', (e) => {
-        // Pasted, or picked from the suggestions rather than typed.
-        const picked = (e.inputType === undefined || e.inputType === 'insertReplacementText')
-            && [...suggested.children].some(option => option.value === input.value);
         say('');
         // One that is picked can have a comma in it.
-        if ( picked ) add([input.value]);
+        if ( wasPicked(e, suggested) ) add([input.value]);
         else if ( input.value.includes(',') ) add();
     });
     input.addEventListener('blur', () => add());
@@ -158,7 +176,7 @@ export const createTagInput = ({ id, tags = [], suggest = async () => [], placeh
  * @param {Object} opts
  * @param {string} opts.id
  * @param {string|number|boolean|null} [opts.value]
- * @param {() => Promise<string[]>} [opts.suggest] - Values to pick from
+ * @param {(typed: string) => Promise<string[]>} [opts.suggest] - Values to pick from
  * @param {(value: string|number|boolean|null) => void} [opts.onCommit]
  * @returns {{ node: HTMLElement, control: HTMLElement, value: () => (string|number|boolean|null|undefined), settle: (stored: unknown, hasFailed?: boolean) => void }} -
  *   `value()` is null for an empty control and undefined for one that isn't a value yet

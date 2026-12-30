@@ -17,7 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { parent_path_for } from '../../../helpers/sharePaths.js';
 import mountDashboardOverlay from '../dashboardOverlay.js';
 import { ICONS } from '../UIDashboardDialog.js';
 import { dialogButton, el, setInert, t, uniqueId } from './dom.js';
@@ -47,7 +46,7 @@ export default function UIBulkEditModal ({ items, $container, onChanged }) {
     /** Changes are on their way: the dialog stays to say what came of them. */
     let writing = false;
     const rows = new Set();
-    const suggestions = createFieldSuggestions({ folder: parent_path_for(items[0].path) });
+    const suggestions = createFieldSuggestions();
     for ( const { values } of items ) suggestions.learnFrom(values ?? {});
 
     const tagInput = (label) => {
@@ -55,7 +54,7 @@ export default function UIBulkEditModal ({ items, $container, onChanged }) {
         const error = el('p', { class: 'library-field-error', role: 'alert', id: `${id}-error` });
         const { node, control, value } = createTagInput({
             id,
-            suggest: () => suggestions.values('tags'),
+            suggest: (typed, isWanted) => suggestions.values('tags', typed, isWanted),
             onProblem: (text) => {
                 error.textContent = text;
             },
@@ -213,10 +212,11 @@ export default function UIBulkEditModal ({ items, $container, onChanged }) {
 
     const apply = async () => {
         status.textContent = '';
-        if ( [...rows].some(row => row.draft.isNew()) ) {
+        const unknown = [...rows].filter(row => row.draft.isNew());
+        if ( unknown.length > 0 ) {
             turnOff(true);
             progress.textContent = t('loading');
-            await suggestions.waitForNames();
+            await Promise.all(unknown.map(row => row.draft.waitForName()));
             progress.textContent = '';
             turnOff(false);
             if ( isClosed() ) return;

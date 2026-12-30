@@ -62,7 +62,7 @@ A `Promise` that resolves to an object with:
 - `indexing` (Boolean) - `true` while the files are still being indexed, so results may be missing.
 - `sharesOmitted` (Boolean) - `true` when more is shared with the user than one search looks in, so results may be missing.
 
-To count matches and their values for filters, call [`searchCounts()`](/FS/searchCounts/).
+To count matches and their values for filters, or to suggest field names and values while someone types, call [`searchCounts()`](/FS/searchCounts/).
 
 A page can hold fewer than `limit` items, and can be empty, while a `cursor` is still returned. Load pages until there is no `cursor`, not until a page comes back empty. Keep the same query, path, conditions and sort while paging, since a `cursor` is rejected with different ones.
 

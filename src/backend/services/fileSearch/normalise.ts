@@ -18,6 +18,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { SearchValueStart } from '../../stores/fileSearch/FileSearchQueryStore.js';
 import { isCalendarDate } from '../fileMetadata/standardFields.js';
 
 /** Width of `fsentry_search_terms.value`. */
@@ -50,19 +51,22 @@ const AFTER_ANY = '\u{10FFFF}';
 const storable = (text: string): string =>
     text.replace(/\p{Cs}/gu, '').replace(/\p{Cc}+/gu, ' ');
 
+/** What `shorten` keeps of the start of a longer text. */
+const keptStart = (text: string, max: number): string =>
+    text
+        .slice(0, max - HASH_LENGTH - 1)
+        // Never half a character.
+        .replace(/[\ud800-\udbff]$/u, '')
+        .trimEnd();
+
 /**
  * Folded `text` in at most `max` UTF-16 units. Longer text becomes its start
  * and a hash of the whole, so that only the same text is the same.
  */
 const shorten = (text: string, max: number): string => {
     if (text.length <= max) return text;
-    const start = text
-        .slice(0, max - HASH_LENGTH - 1)
-        // Never half a character.
-        .replace(/[\ud800-\udbff]$/u, '')
-        .trimEnd();
     const hash = createHash('sha256').update(text).digest('hex');
-    return `${start} ${hash.slice(0, HASH_LENGTH)}`;
+    return `${keptStart(text, max)} ${hash.slice(0, HASH_LENGTH)}`;
 };
 
 const withoutAccents = (text: string): string =>
@@ -184,6 +188,26 @@ export const termRange = (
         end === undefined ? '' : String(end).trim();
     return { from: DATE + text(from), to: DATE + text(to) + AFTER_ANY };
 };
+
+/**
+ * What the terms of values that start with `text` have, case and accents aside.
+ * Numbers and dates sort by what they are, so those go by their labels. Folding
+ * can make `text` longer than a term keeps, and then only that much counts.
+ */
+export const termStart = (text: string): SearchValueStart => {
+    const from = keptStart(fold(text).replace(/\s+/gu, ' ').trim(), TERM_MAX);
+    return {
+        from,
+        to: from + AFTER_ANY,
+        ...(/^[-\d]/u.test(from)
+            ? { byLabel: { from: DATE, to: NUMBER + AFTER_ANY, label: from } }
+            : {}),
+    };
+};
+
+/** The start of a `fieldKey`, from a name as people write it: `Asset I`. */
+export const fieldKeyStart = (text: string): string =>
+    fold(text).replace(/[^\p{L}\p{N}]+/gu, '');
 
 /**
  * What a term of `value` shows, or null when that is the term itself. Either

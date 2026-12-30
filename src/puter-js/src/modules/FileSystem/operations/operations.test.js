@@ -1205,6 +1205,13 @@ describe('searchCounts', () => {
         expect(lastBody()).toEqual({ query: '', where: { kind: 'image' }, fields: [] });
     });
 
+    it('asks for names and values by how they start', async () => {
+        FakeXHR.respondWith = () => ({ fields: [] });
+        await fs.searchCounts({ fieldPrefix: '' });
+        expect(lastBody()).toEqual({ query: '', fieldPrefix: '' });
+        await fs.searchCounts({ path: '/a/photos', fields: ['tags'], valuePrefix: 'be' });
+        expect(lastBody()).toEqual({ query: '', path: '/a/photos', fields: ['tags'], valuePrefix: 'be' });
+    });
 });
 
 describe('a server without the newer features', () => {

@@ -28,7 +28,7 @@ const field = (name, type, ...pairs) => ({ name, type, values: values(...pairs) 
 const many = (length, from = 0) => Array.from({ length }, (_, i) => [`c${from + i}`, 100 - i]);
 
 describe('filter panel', () => {
-    let panel, onChange, onRetry;
+    let panel, onChange, onRetry, suggest;
     const group = key => panel.root.querySelector(`[data-filter="${key}"]`);
     const order = () => [...panel.root.querySelectorAll('.library-filter-group')].map(node => node.dataset.filter);
     const options = key => [...group(key).querySelectorAll('.library-filter-option')].map(option => option.textContent);
@@ -42,7 +42,8 @@ describe('filter panel', () => {
     beforeEach(() => {
         onRetry = vi.fn();
         onChange = vi.fn();
-        panel = createFilterPanel({ onChange, onRetry });
+        suggest = vi.fn(async () => []);
+        panel = createFilterPanel({ onChange, onRetry, suggest });
         document.body.append(panel.root);
     });
     afterEach(() => {
@@ -282,6 +283,33 @@ describe('filter panel', () => {
             panel.land([field('creator', 'text', ...many(50)), field('collection', 'text', ...many(3))]);
             expect(button('creator', 'library_type_value')).toBeDefined();
             expect(button('collection', 'library_type_value')).toBeUndefined();
+        });
+
+        it('suggests values that start with what is typed, and takes them as they are spelled', async () => {
+            vi.useFakeTimers();
+            try {
+                panel.land([field('creator', 'text', ...many(50))]);
+                button('creator', 'library_type_value').click();
+                expect(suggest).not.toHaveBeenCalled();
+                suggest.mockResolvedValue(['Zoë', 'Zora']);
+                const type = async (value, inputType = 'insertText') => {
+                    typeBox('creator').value = value;
+                    typeBox('creator').dispatchEvent(new InputEvent('input', { inputType }));
+                    await vi.advanceTimersByTimeAsync(150);
+                };
+                await type('zo');
+                expect(suggest.mock.calls).toEqual([['creator', 'zo', expect.any(Function)]]);
+                const offered = document.getElementById(typeBox('creator').getAttribute('list'));
+                expect([...offered.children].map(option => option.value)).toEqual(['Zoë', 'Zora']);
+                expect(onChange).not.toHaveBeenCalled();
+                enter('creator', 'zoe');
+                expect(onChange).toHaveBeenLastCalledWith({ creator: { values: ['Zoë'] } });
+                await type('Zora', 'insertReplacementText');
+                expect(onChange).toHaveBeenLastCalledWith({ creator: { values: ['Zoë', 'Zora'] } });
+                expect(typeBox('creator').value).toBe('');
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         it('takes back what was typed on Escape, before that closes the filters', () => {

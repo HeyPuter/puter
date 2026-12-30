@@ -340,7 +340,30 @@ describe('parseFileSearchCountsRequest', () => {
         );
     });
 
+    it('takes the start of names or of values, without a query', () => {
+        expect(read({ fieldPrefix: 'Asset I' })).toEqual({
+            words: [],
+            filters: [],
+            matchesNothing: false,
+            fieldPrefix: 'Asset I',
+        });
+        expect(read({ fieldPrefix: '' }).fieldPrefix).toBe('');
+        expect(
+            read({ path: '/u', fields: ['tags'], valuePrefix: 'b' }),
+        ).toMatchObject({ path: '/u', fields: ['tags'], valuePrefix: 'b' });
+        expect(read({ query: 'a', fieldPrefix: null })).toEqual(
+            read({ query: 'a' }),
+        );
+    });
+
     it.each([
+        { fieldPrefix: 1 },
+        { fieldPrefix: 'a'.repeat(101) },
+        { fieldPrefix: 'a', fields: ['tags'] },
+        { fieldPrefix: 'a', fields: ['tags'], valuePrefix: 'b' },
+        { valuePrefix: 'b' },
+        { valuePrefix: 'b', fields: [] },
+        { valuePrefix: ['b'], fields: ['tags'] },
         { fields: 'kind' },
         { fields: ['size'] },
         { fields: ['isDir'] },

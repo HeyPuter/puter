@@ -517,6 +517,12 @@ const examples = [
                 source: '/playground/examples/fs-search-counts.html',
             },
             {
+                title: 'Suggest tags while typing',
+                description: 'Suggest the tags in use while someone types with Puter.js filesystem API. Run and modify this example in your browser.',
+                slug: 'fs-search-suggestions',
+                source: '/playground/examples/fs-search-suggestions.html',
+            },
+            {
                 title: 'List the versions of a file',
                 description: 'List the earlier versions of a file with Puter.js filesystem API. Run and modify this example in your browser.',
                 slug: 'fs-list-versions',

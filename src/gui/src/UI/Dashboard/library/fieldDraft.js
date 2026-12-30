@@ -50,8 +50,9 @@ export const createFieldDraft = ({ suggestions, refuse, action }) => {
     const valuePart = part('library_value');
 
     const nameBox = el('input', { id: namePart.id, type: 'text', class: 'library-input', autocomplete: 'off', maxlength: 100, 'aria-describedby': namePart.error.id });
-    namePart.slot.append(nameBox, suggestIn(nameBox, async () => {
-        await suggestions.load();
+    namePart.slot.append(nameBox, suggestIn(nameBox, async (typed, isWanted) => {
+        await suggestions.findNames(typed, isWanted);
+        update();
         return suggestions.known()
             .filter(({ name }) => refuse(name) === null)
             .map(({ label }) => label)
@@ -70,7 +71,7 @@ export const createFieldDraft = ({ suggestions, refuse, action }) => {
         field = next;
         if ( same ) return;
         const before = editor;
-        const opts = { id: valuePart.id, suggest: () => (field.name ? suggestions.values(field.name) : Promise.resolve([])) };
+        const opts = { id: valuePart.id, suggest: async (typed, isWanted) => (field.name ? await suggestions.values(field.name, typed, isWanted) : []) };
         const sayWhy = (text) => {
             valuePart.error.textContent = text;
         };
@@ -95,11 +96,6 @@ export const createFieldDraft = ({ suggestions, refuse, action }) => {
     });
     update();
 
-    (async () => {
-        await suggestions.load();
-        update();
-    })();
-
     return {
         nodes: [namePart.node, valuePart.node],
         focus: () => nameBox.focus(),
@@ -108,11 +104,12 @@ export const createFieldDraft = ({ suggestions, refuse, action }) => {
             valueShown = shown;
             editor.node.hidden = ! shown;
         },
-        /** Whether the name is for a field that isn't known, so far. */
+        /** Whether the name is for a field that isn't known, so far. `waitForName` finds out. */
         isNew () {
             const { field: meant } = named();
             return meant !== undefined && ! suggestions.known().some(({ name }) => name === meant.name);
         },
+        waitForName: () => suggestions.waitForName(nameBox.value),
         /**
          * What was filled in, or null with the reason on screen.
          *

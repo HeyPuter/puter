@@ -1,0 +1,37 @@
+<html>
+<body>
+    <script src="https://js.puter.com/v2/"></script>
+    <input id="tag" list="tags" placeholder="Type a tag, such as sea">
+    <datalist id="tags"></datalist>
+    <script>
+        (async () => {
+            const dir = puter.randName();
+            await puter.fs.mkdir(dir);
+            await puter.fs.write(`${dir}/harbour.txt`, 'Harbour');
+            await puter.fs.write(`${dir}/beach.txt`, 'Beach');
+            await puter.fs.setMetadata(`${dir}/harbour.txt`, { tags: ['Seaside', 'Boats'] });
+            await puter.fs.setMetadata(`${dir}/beach.txt`, { tags: ['Seaside', 'Season opening'] });
+
+            const input = document.getElementById('tag');
+            let timer;
+            input.addEventListener('input', () => {
+                clearTimeout(timer);
+                timer = setTimeout(suggest, 200);
+            });
+
+            const suggest = async () => {
+                const typed = input.value;
+                const { fields } = await puter.fs.searchCounts({
+                    path: dir,
+                    fields: ['tags'],
+                    valuePrefix: typed,
+                });
+                // Something else was typed in the meantime
+                if (input.value !== typed) return;
+                const options = (fields[0]?.values ?? []).map(({ value, count }) => new Option(`Files: ${count}`, value));
+                document.getElementById('tags').replaceChildren(...options);
+            };
+        })();
+    </script>
+</body>
+</html>

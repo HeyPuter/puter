@@ -658,6 +658,155 @@ describe('POST /fs/search', () => {
             }
         });
 
+        it('suggests the names and values in use', async () => {
+            const user = await makeIndexedUser();
+            const docs = `${user.home}/Documents`;
+            await add(user, `${docs}/Set/one.txt`, {
+                assetId: 'A1',
+                tags: ['Été', 'Eternal'],
+                crew: ['Ana', 'Bo'],
+                shelf: 7,
+            });
+            await add(user, `${docs}/Set/two.txt`, {
+                assetId: 'A2',
+                tags: ['été', '1984'],
+            });
+            await add(user, `${docs}/three.txt`, {
+                Asset_ID: 'b1',
+                assembled: true,
+                tags: ['été', 'Eton'],
+            });
+            const ask = (body: Record<string, unknown>) =>
+                counts(user.token, body);
+            const field = (name: string, type: string) => ({ name, type });
+            const tags = (...values: Array<[string, number]>) => ({
+                fields: [
+                    {
+                        ...field('tags', 'list'),
+                        values: values.map(([value, count]) => ({
+                            value,
+                            count,
+                        })),
+                    },
+                ],
+            });
+
+            expect(await ask({ fieldPrefix: 'ÁS' })).toEqual({
+                fields: [
+                    field('assembled', 'boolean'),
+                    field('assetId', 'text'),
+                ],
+            });
+            for (const typed of ['asset i', 'ASSET_ID', ' Asset-'])
+                expect(await ask({ fieldPrefix: typed })).toEqual({
+                    fields: [field('assetId', 'text')],
+                });
+            expect(await ask({ fieldPrefix: '' })).toEqual({
+                fields: [
+                    field('assembled', 'boolean'),
+                    field('assetId', 'text'),
+                    field('crew', 'list'),
+                    field('kind', 'text'),
+                    field('shelf', 'number'),
+                    field('tags', 'list'),
+                ],
+            });
+            for (const typed of ['-', 'set', 'asßet', '%'])
+                expect(await ask({ fieldPrefix: typed })).toEqual({
+                    fields: [],
+                });
+
+            const valuePrefix = 'ET';
+            expect(await ask({ fields: ['tags'], valuePrefix })).toEqual(
+                tags(['été', 3], ['Eternal', 1], ['Eton', 1]),
+            );
+            expect(await ask({ fields: ['tags'], valuePrefix: '19' })).toEqual(
+                tags(['1984', 1]),
+            );
+            expect(
+                await ask({
+                    fields: ['crew', 'shelf', 'dateTaken', 'unheard'],
+                    valuePrefix: 'a',
+                }),
+            ).toEqual({
+                fields: [
+                    {
+                        ...field('crew', 'list'),
+                        values: [{ value: 'Ana', count: 1 }],
+                    },
+                    field('shelf', 'number'),
+                    field('dateTaken', 'date'),
+                    { ...field('unheard', 'text'), values: [] },
+                ],
+            });
+
+            // In a folder, and among what a search finds.
+            expect(
+                await ask({ path: `${docs}/Set`, fieldPrefix: 'as' }),
+            ).toEqual({ fields: [field('assetId', 'text')] });
+            expect(
+                await ask({ where: { assembled: true }, fieldPrefix: 'asset' }),
+            ).toEqual({ fields: [field('Asset_ID', 'text')] });
+            expect(
+                await ask({
+                    path: `${docs}/Set`,
+                    query: 'one',
+                    fields: ['tags'],
+                    valuePrefix,
+                }),
+            ).toEqual(tags(['Été', 1], ['Eternal', 1]));
+            // What is picked of the field itself leaves its others on offer.
+            expect(
+                await ask({
+                    where: { tags: 'eton', assembled: true },
+                    fields: ['tags'],
+                    valuePrefix,
+                }),
+            ).toEqual(tags(['été', 1], ['Eton', 1]));
+            // Text without a word in it finds nothing.
+            expect(await ask({ query: '?!', fieldPrefix: 'as' })).toEqual({
+                fields: [],
+            });
+
+            const alone = vi
+                .spyOn(env.server.clients.db, 'readAlone')
+                .mockRejectedValue(new ReadUnansweredError());
+            try {
+                for (const body of [
+                    { fieldPrefix: 'as' },
+                    { fields: ['tags'], valuePrefix },
+                ])
+                    expect(await ask(body)).toEqual({ fields: [] });
+            } finally {
+                alone.mockRestore();
+            }
+        });
+
+        it('suggests nothing from Trash, or from AppData unless it is named', async () => {
+            const user = await makeIndexedUser();
+            await add(user, `${user.home}/AppData/some-app/a.txt`, {
+                gnuApp: 'Gnu app',
+            });
+            const gone = await add(user, `${user.home}/Documents/b.txt`, {
+                gnuGone: 'Gnu gone',
+            });
+            const suggested = async (path?: string) =>
+                (
+                    await counts(user.token, {
+                        ...(path ? { path } : {}),
+                        fieldPrefix: 'gnu',
+                    })
+                ).fields.map(({ name }) => name);
+            expect(await suggested()).toEqual(['gnuGone']);
+            await post('/fs/move', user.token, {
+                source: { uid: gone.uuid },
+                destination: { path: `${user.home}/Trash` },
+            });
+            await vi.waitFor(async () => expect(await suggested()).toEqual([]));
+            expect(await suggested(`${user.home}/AppData`)).toEqual(['gnuApp']);
+            expect(await suggested(`${user.home}/Trash`)).toEqual([]);
+        });
+
         it('answers in time while every count is stuck', async () => {
             const user = await makeIndexedUser();
             await add(user, `${user.home}/Documents/stuck.txt`);
@@ -1117,6 +1266,74 @@ describe('POST /fs/search', () => {
             ).toEqual(['Law', 'Music']);
         });
 
+        it('suggests only from what the reader can read', async () => {
+            const { owner, reader, folder, masked } = await scene();
+            const docs = `${owner.home}/Documents`;
+            await add(owner, `${docs}/Press/gnu c.txt`, {
+                shot_by: 'ana',
+                dept: 'Sea',
+            });
+            for (const name of ['d', 'e'])
+                await add(owner, `${docs}/gnu ${name}.txt`, {
+                    shotBy: 'Ana',
+                    shotWith: 'x',
+                    dept: 'SEA',
+                });
+            await add(owner, `${owner.home}/Public/gnu f.txt`, {
+                shotPublic: 'x',
+            });
+            const suggested = async (body: Record<string, unknown> = {}) => {
+                const names = await counts(reader.token, {
+                    ...body,
+                    fieldPrefix: 'shot',
+                });
+                const values = await counts(reader.token, {
+                    ...body,
+                    fields: ['dept'],
+                    valuePrefix: 'se',
+                });
+                return [
+                    ...names.fields.map(({ name }) => name),
+                    ...values.fields[0]!.values!,
+                ];
+            };
+            expect(await suggested()).toEqual([]);
+
+            const plan = vi
+                .spyOn(env.server.services.metering, 'getActorSubscription')
+                .mockResolvedValue({ id: 'paid' } as never);
+            try {
+                await share(owner, folder, { anyone: true });
+            } finally {
+                plan.mockRestore();
+            }
+            expect(await suggested()).toEqual([]);
+
+            await share(owner, folder, reader.username);
+            // Spelled as there, whatever is more common elsewhere.
+            const inFolder = ['shot_by', { value: 'Sea', count: 1 }];
+            expect(await suggested()).toEqual(inFolder);
+            expect(await suggested({ path: masked })).toEqual(inFolder);
+
+            await post('/share/revoke', owner.token, {
+                recipients: [reader.username, { anyone: true }],
+                items: [{ uid: folder.uuid }],
+            });
+            expect(await suggested()).toEqual([]);
+            for (const body of [
+                { fieldPrefix: 'shot' },
+                { fields: ['dept'], valuePrefix: 'se' },
+            ])
+                expect(
+                    (
+                        await post('/fs/search/counts', reader.token, {
+                            ...body,
+                            path: masked,
+                        })
+                    ).status,
+                ).toBe(404);
+        });
+
         it('takes a file shared by itself, and nothing beside it', async () => {
             const { owner, reader, inner } = await scene();
             await share(owner, inner, reader.username);
@@ -1490,9 +1707,14 @@ describe('POST /fs/search', () => {
             });
 
             // It has nothing to count by either.
-            expect(
-                await post('/fs/search/counts', app.token, { query: 'emu' }),
-            ).toMatchObject({ status: 400, json: { code: 'bad_request' } });
+            for (const body of [
+                { query: 'emu' },
+                { fieldPrefix: 'n' },
+                { fields: ['note'], valuePrefix: 'e' },
+            ])
+                expect(
+                    await post('/fs/search/counts', app.token, body),
+                ).toMatchObject({ status: 400, json: { code: 'bad_request' } });
 
             // An app starts no library, and spends the name search's budget.
             const other = await makeUser();
@@ -1580,9 +1802,17 @@ describe('POST /fs/search', () => {
             expect(
                 await names(token, { query: 'elk', path: given.path }),
             ).toEqual(['elk in.txt']);
-            for (const route of ['/fs/search', '/fs/search/counts'])
+            for (const [route, extra] of [
+                ['/fs/search', {}],
+                ['/fs/search/counts', {}],
+                ['/fs/search/counts', { fieldPrefix: '' }],
+            ] as const)
                 expect(
-                    await post(route, token, { query: 'elk', where: {} }),
+                    await post(route, token, {
+                        query: 'elk',
+                        where: {},
+                        ...extra,
+                    }),
                 ).toMatchObject({ status: 403, json: { code: 'forbidden' } });
             expect([403, 404]).toContain(
                 (
@@ -1630,6 +1860,7 @@ describe('POST /fs/search with the feature off', () => {
         for (const answer of [
             await send({ query: 'a', cursor: null }),
             await send({ query: 'a' }, '/fs/search/counts'),
+            await send({ fieldPrefix: 'a' }, '/fs/search/counts'),
         ])
             expect(answer).toMatchObject({
                 status: 404,

@@ -18,29 +18,67 @@
  */
 
 import { fieldLabel, fieldsToShow, MEASURED_FIELDS, STANDARD_FIELDS } from './fields.js';
-import { countMatches, searchInTurn } from './libraryClient.js';
+import { keyOfName, nameOfLabel } from './fieldNames.js';
+import { countMatches } from './libraryClient.js';
 
-/** Files near an item whose own fields are looked at. */
-const FILES_NEARBY = 100;
-/** Every file, without anything to match. */
-const WHOLE_LIBRARY = { query: '', where: {} };
+/** Names or values one answer has at most. */
+const MOST_FOUND = 50;
 
-/** How long a field waits to be told apart from the ones in use. */
-const NAMES_WAIT_MS = 3000;
+/** In place of an answer that nobody wanted any more. */
+const NOT_ASKED = { fields: [] };
+
+/** How long a name waits to be told apart from the ones in use. */
+const NAME_WAIT_MS = 3000;
 
 /**
- * The fields and values the library has already. A name typed for one of them
- * means that field, and values are suggested while typing. The standard fields
- * and the items' own are known at once, others once they are asked for.
+ * Finds what starts with some text. Asks once for each, and not at all where
+ * everything that starts with less of it was found. Doesn't wait to know that:
+ * a slow answer to the first letter shouldn't hold up the word.
  *
- * @param {{ folder: string }} opts - Where the items are; files there often have fields few others do
+ * @template T
+ * @param {(start: string, isWanted: () => boolean) => Promise<{ found: T[], isSure: boolean }>} find - Unless it
+ *   `isSure`, the same is asked again
+ * @returns {(start: string, isWanted?: () => boolean) => Promise<T[]>} Nothing when there is no answer
  */
-export const createFieldSuggestions = ({ folder }) => {
+const createLookup = (find) => {
+    /** What was found for sure, by start. */
+    const answers = new Map();
+    /** Questions on their way, by start, with everyone who wants the answer. */
+    const asked = new Map();
+    const ask = async (start, { wantedBy }) => {
+        let answer = { found: [], isSure: false };
+        try {
+            answer = await find(start, () => wantedBy.some(isWanted => isWanted()));
+        } catch { /* Leaves fewer to suggest */ }
+        asked.delete(start);
+        if ( answer.isSure ) answers.set(start, answer.found);
+        return answer.found;
+    };
+    return async (start, isWanted = () => true) => {
+        for ( let end = 0; end <= start.length; end++ ) {
+            const found = answers.get(start.slice(0, end));
+            if ( found && (found.length < MOST_FOUND || end === start.length) ) return found;
+        }
+        let question = asked.get(start);
+        if ( question ) {
+            question.wantedBy.push(isWanted);
+        } else {
+            question = { wantedBy: [isWanted] };
+            asked.set(start, question);
+            question.answer = ask(start, question);
+        }
+        return await question.answer;
+    };
+};
+
+/**
+ * The fields and values in use, looked up as they are typed. A name typed for a
+ * field that is known means that one. The standard fields and the items' own
+ * are known at once.
+ */
+export const createFieldSuggestions = () => {
     /** By name: the standard ones, the items' own, then others as they come. */
     const known = new Map();
-    const valuesOf = new Map();
-    let loading = null;
-
     const learn = (fields) => {
         for ( const { name, type } of fields ) {
             if ( ! known.has(name) && ! MEASURED_FIELDS.includes(name) ) known.set(name, { name, type, label: fieldLabel(name) });
@@ -48,52 +86,47 @@ export const createFieldSuggestions = ({ folder }) => {
     };
     learn(Object.entries(STANDARD_FIELDS).map(([name, type]) => ({ name, type })));
 
-    const listOf = ({ values = [] }) => values.map(({ value }) => value);
-
-    const learnMostUsed = async () => {
-        const { fields } = await countMatches(WHOLE_LIBRARY);
-        for ( const field of fields ) valuesOf.set(field.name, listOf(field));
-        // `kind` is counted too, but is of the file itself.
+    const lookUpNames = createLookup(async (start, isWanted) => {
+        const { fields, indexing } = await countMatches({ fieldPrefix: start }, { isWanted }) ?? NOT_ASKED;
+        // `kind` is found too, but is of the file itself.
         learn(fields.filter(({ name }) => name !== 'kind'));
-    };
-    const learnNearby = async () => {
-        const nearby = { query: '', path: folder, limit: FILES_NEARBY, customMetadata: true };
-        const { items } = await searchInTurn(() => puter.fs.search(nearby), () => true);
-        for ( const item of items ) learn(fieldsToShow(item.customMetadata ?? {}));
-    };
-    // One that can't be had leaves fewer to suggest.
-    const load = () => (loading ??= Promise.allSettled([learnMostUsed(), learnNearby()]));
+        // None can also mean that looking took too long.
+        return { found: fields, isSure: fields.length > 0 && ! indexing };
+    });
+    /** Learns the names that start as `label` does, and the one it stands for. */
+    const findNames = (label, isWanted) => lookUpNames(keyOfName(nameOfLabel(label).name ?? label.trim()), isWanted);
 
-    const loadValues = async (name) => {
-        // Among the most used, its values came with it.
-        if ( loading ) await loading;
-        if ( valuesOf.has(name) ) return valuesOf.get(name);
-        try {
-            const answer = await countMatches({ ...WHOLE_LIBRARY, fields: [name] });
-            return listOf(answer.fields[0] ?? {});
-        } catch {
-            return [];
-        }
-    };
-
-    const asked = new Map();
+    const lookUpValues = new Map();
     return {
         /** @param {Object} values - An item's own details */
-        learnFrom: (values) => learn(fieldsToShow(values)),
+        learnFrom: values => learn(fieldsToShow(values)),
         /** @returns {{ name: string, type: string, label: string }[]} The fields known so far */
         known: () => [...known.values()],
-        /** Asks for the others, once. */
-        async load () {
-            await load();
+        /**
+         * @param {string} typed - All of a name or the start of one
+         * @param {() => boolean} [isWanted] - Asked again before the request goes out
+         */
+        async findNames (typed, isWanted) {
+            await findNames(typed, isWanted);
         },
-        /** As `load`, but goes on without an answer after a while. */
-        async waitForNames () {
-            await Promise.race([load(), new Promise(resolve => setTimeout(resolve, NAMES_WAIT_MS))]);
+        /** As `findNames`, but goes on without an answer after a while. */
+        async waitForName (typed) {
+            await Promise.race([findNames(typed), new Promise(resolve => setTimeout(resolve, NAME_WAIT_MS))]);
         },
-        /** @returns {Promise<string[]>} The most common first */
-        values (name) {
-            if ( ! asked.has(name) ) asked.set(name, loadValues(name));
-            return asked.get(name);
+        /**
+         * @param {string} name
+         * @param {string} typed
+         * @param {() => boolean} [isWanted] - Asked again before the request goes out
+         * @returns {Promise<string[]>} Those that start with `typed` and perhaps others, the most common first
+         */
+        values (name, typed, isWanted) {
+            if ( ! lookUpValues.has(name) ) {
+                lookUpValues.set(name, createLookup(async (start, isStillWanted) => {
+                    const { fields: [field], indexing } = await countMatches({ fields: [name], valuePrefix: start }, { isWanted: isStillWanted }) ?? NOT_ASKED;
+                    return { found: (field?.values ?? []).map(({ value }) => value), isSure: field !== undefined && ! indexing };
+                }));
+            }
+            return lookUpValues.get(name)(typed.toLowerCase(), isWanted);
         },
     };
 };

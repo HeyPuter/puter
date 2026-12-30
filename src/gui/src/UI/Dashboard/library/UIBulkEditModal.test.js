@@ -43,9 +43,8 @@ const pick = (select, value) => {
 beforeEach(() => {
     vi.stubGlobal('puter', { fs: {
         searchCounts: vi.fn(async ({ fields }) => (fields
-            ? { fields: [{ name: fields[0], type: 'text', values: [] }] }
-            : { fields: [{ name: 'tags', type: 'list', values: [{ value: 'boats', count: 2 }] }, { name: 'assetId', type: 'text', values: [{ value: 'A-1', count: 1 }] }, { name: 'plates', type: 'number' }] })),
-        search: vi.fn(async () => ({ items: [] })),
+            ? { fields: [{ name: fields[0], type: 'text', values: [{ value: { tags: 'boats', assetId: 'A-1' }[fields[0]], count: 2 }] }] }
+            : { fields: [{ name: 'assetId', type: 'text' }, { name: 'plates', type: 'number' }, { name: 'tags', type: 'list' }] })),
         setMetadata: vi.fn(async ({ uids }) => uids.map(uid => ({ path: '/elsewhere', uid, values: {} }))),
     } });
 });
@@ -116,10 +115,9 @@ describe('editing several items', () => {
         answer();
     });
 
-    it('goes by the fields of files nearby, however long the library takes', async () => {
+    it('doesn’t wait long for the names in use', async () => {
         vi.useFakeTimers();
         const answer = holdCounts();
-        puter.fs.search.mockResolvedValue({ items: [{ customMetadata: { shelf_no: 3 } }] });
         UIBulkEditModal({ items });
         valueOf(addField('Shelf no')).value = '7';
         valueOf(addField('Crew')).value = 'Ana';
@@ -129,7 +127,7 @@ describe('editing several items', () => {
         // Once for all fields.
         await vi.advanceTimersByTimeAsync(200);
         vi.useRealTimers();
-        expect(puter.fs.setMetadata.mock.calls[0][0].changes).toEqual({ shelf_no: 7, crew: 'Ana' });
+        expect(puter.fs.setMetadata.mock.calls[0][0].changes).toEqual({ shelfNo: '7', crew: 'Ana' });
         answer();
     });
 
