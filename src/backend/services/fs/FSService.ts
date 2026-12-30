@@ -630,11 +630,14 @@ export class FSService extends PuterService {
                     this.#finishRestore(payload as RestoredObject, ctx),
             });
             this.services.backgroundTasks.register(REASSIGN_VERSIONS_TASK, {
-                run: (payload, { signal }) =>
-                    this.stores.fileVersion.releaseMoved(
-                        (payload as { ownerId: number }).ownerId,
-                        signal,
-                    ),
+                run: async (payload, { signal }) => {
+                    const { ownerId, newOwnerId } = payload as {
+                        ownerId: number;
+                        newOwnerId: number;
+                    };
+                    await this.stores.fileVersion.releaseMoved(ownerId, signal);
+                    await this.services.versionHistory.trimLater(newOwnerId);
+                },
             });
         }
     }
@@ -7261,7 +7264,7 @@ export class FSService extends PuterService {
                     REASSIGN_VERSIONS_TASK,
                     // Its own, so a later move is not taken for this one.
                     `${formerOwnerId}.${uuidv4()}`,
-                    { ownerId: formerOwnerId },
+                    { ownerId: formerOwnerId, newOwnerId },
                 );
             } catch (error) {
                 console.error('[fs] versions of a move not reassigned', error);

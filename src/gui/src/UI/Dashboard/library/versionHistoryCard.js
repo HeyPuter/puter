@@ -93,11 +93,13 @@ export const createVersionHistoryCard = (card, { $container } = {}) => {
     const save = async (keep, control) => {
         if ( saving ) return;
         saving = true;
+        toggleLabel.classList.add('dashboard-switch-pending');
         try {
+            // It may have been changed elsewhere.
+            settings = await getVersionSettings();
             // Until then, there are more than the setting says.
             const now = settings.keptUntil ? Infinity : settings.keep ?? Infinity;
             if ( (keep ?? Infinity) < now && await confirmFewer(keep, control) !== true ) return;
-            toggleLabel.classList.add('dashboard-switch-pending');
             settings = await setVersionsKept(keep);
         } catch {
             UIDashboardDialog({
@@ -106,6 +108,10 @@ export const createVersionHistoryCard = (card, { $container } = {}) => {
                 $container,
                 returnFocusTo: control,
             });
+            try {
+                // It may have been saved all the same.
+                settings = await getVersionSettings();
+            } catch { /* Shown as it was */ }
         } finally {
             saving = false;
             toggleLabel.classList.remove('dashboard-switch-pending');

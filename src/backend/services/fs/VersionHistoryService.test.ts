@@ -36,6 +36,7 @@ import { setupTestServer } from '../../testUtil.js';
 import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import { RECORD_RETRY_MS } from './FileVersionService.js';
+import { REASSIGN_VERSIONS_TASK } from './FSService.js';
 import { PLAN_CHANGE_GRACE_MS, TRIM_TASK } from './VersionHistoryService.js';
 
 interface TestUser {
@@ -339,6 +340,53 @@ describe('VersionHistoryService', () => {
             await expectStored(entry, ['2']);
         });
 
+        it('are left alone the second time if more are kept by then', async () => {
+            const user = await makeUser({ paid: true });
+            vi.useFakeTimers({ toFake: ['setTimeout'] });
+            const warn = vi.spyOn(console, 'warn').mockReturnValue();
+            vi.spyOn(
+                server.stores.s3Object,
+                'deleteVersions',
+            ).mockImplementationOnce(async (_bucket, versions) => versions);
+            const entry = await writeAll(user, ['1', '2', '3', '4']);
+            await vi.waitFor(() =>
+                expect(warn).toHaveBeenCalledWith(
+                    '[fs] earlier versions not deleted',
+                    expect.anything(),
+                ),
+            );
+            await history().setKept(user.id, null);
+            await vi.advanceTimersByTimeAsync(RECORD_RETRY_MS);
+            expect(stored(entry)).toEqual(['4', '3', '2', '1']);
+        });
+
+        it('are deleted for the other files when one can’t be read', async () => {
+            const user = await makeUser({ paid: true });
+            vi.spyOn(console, 'warn').mockReturnValue();
+            const bad = await writeAll(user, ['1', '2'], 'bad.txt');
+            const good = await writeAll(user, ['1', '2'], 'good.txt');
+            await server.stores.user.updateMetadata(user.id, {
+                versionsKept: 0,
+            });
+            const { s3Object } = server.stores;
+            const list = s3Object.listObjectVersions.bind(s3Object);
+            vi.spyOn(s3Object, 'listObjectVersions').mockImplementation(
+                async (input, region) => {
+                    if (input.objectKey === bad.uuid) throw new Error('down');
+                    return list(input, region);
+                },
+            );
+            await server.services.fileVersion.noteWritten(
+                [bad, good].map((entry) => ({
+                    entry,
+                    versionId: bucket.versionsOf(entry.uuid)[0]!.id,
+                    replaces: true,
+                })),
+            );
+            await expectStored(good, ['2']);
+            expect(stored(bad)).toEqual(['2', '1']);
+        });
+
         it('still count towards the storage while they could not be deleted', async () => {
             const user = await makeUser({ paid: true });
             await history().setKept(user.id, null);
@@ -382,7 +430,17 @@ describe('VersionHistoryService', () => {
                 entry.uuid,
                 server.stores.s3Object.resolveRegion(entry.bucketRegion),
             );
+            const { s3Object } = server.stores;
+            const list = s3Object.listObjectVersions.bind(s3Object);
+            // With more versions than are read at a time.
+            const listing = vi
+                .spyOn(s3Object, 'listObjectVersions')
+                .mockImplementation(async (input, region) => ({
+                    ...(await list(input, region)),
+                    next: 'more',
+                }));
             await server.services.fileVersion.trim(entry, 0);
+            expect(listing.mock.calls.length).toBeLessThan(10);
             expect(stored(entry)).toEqual([undefined, '3', '2', '1']);
         });
     });
@@ -441,6 +499,30 @@ describe('VersionHistoryService', () => {
             await vi.waitFor(async () =>
                 expect(await usageOf(to)).toEqual({ used: 5, versions: 2 }),
             );
+        });
+
+        it('goes by it too when they are counted for the account later', async () => {
+            const from = await makeUser({ paid: true });
+            const to = await makeUser();
+            const entry = await writeAll(from, ['1', '22', '333']);
+            const destinationParent =
+                (await server.stores.fsEntry.getEntryByPath(
+                    `${to.home}/Documents`,
+                ))!;
+            vi.spyOn(console, 'warn').mockReturnValue();
+            vi.spyOn(
+                server.stores.fsEntry,
+                'reassignEarlierBytes',
+            ).mockRejectedValueOnce(new Error('down'));
+            await runWithContext({ actor: from.actor }, () =>
+                server.services.fs.move(from.id, {
+                    source: entry,
+                    destinationParent,
+                }),
+            );
+            await server.services.backgroundTasks.sweep(REASSIGN_VERSIONS_TASK);
+            await sweep();
+            await expectStored(entry, ['333']);
         });
     });
 

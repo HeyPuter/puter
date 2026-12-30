@@ -123,12 +123,31 @@ describe('version history setting', () => {
         expect(sent).toEqual([]);
     });
 
-    it('goes back to what it was when it can’t be saved', async () => {
+    it('shows what the server has when it can’t be saved', async () => {
         await open({ keep: 2, maxKeep: null });
-        fetch.mockResolvedValueOnce({ ok: false, status: 500 });
+        const answers = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url, init) => ({
+            ...await answers(url, init),
+            // Saved, but the answer went missing.
+            ...(init?.method === 'POST' ? { ok: false, status: 500 } : {}),
+        }));
         await pick('25');
         expect(UIDashboardDialog).toHaveBeenCalledWith(expect.objectContaining({ message: 'version_history_save_failed' }));
-        expect(shown()).toEqual({ on: true, keep: '2' });
+        expect(shown()).toEqual({ on: true, keep: '25' });
+
+        fetch.mockRejectedValue(new Error('offline'));
+        await pick('50');
+        expect(shown()).toEqual({ on: true, keep: '25' });
+    });
+
+    it('asks when it was set to more in another tab', async () => {
+        await open({ keep: 2, maxKeep: null });
+        server = { keep: null, maxKeep: null };
+        UIDashboardDialog.mockResolvedValueOnce(false);
+        await pick('10');
+        expect(UIDashboardDialog).toHaveBeenCalledWith(expect.objectContaining({ message: 'version_history_fewer_confirm(10)' }));
+        expect(sent).toEqual([]);
+        expect(shown()).toEqual({ on: true, keep: 'all' });
     });
 
     it('stays away while versions are off, or not known', async () => {

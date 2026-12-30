@@ -32,7 +32,6 @@ import type {
 } from '../../stores/fs/s3Types.js';
 import {
     runWithConcurrencyLimit,
-    runWithConcurrencyLimitSettled,
     settleWithin,
 } from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
@@ -299,40 +298,57 @@ export class FileVersionService extends PuterService {
     async #trimOrRetry(trims: Trim[]): Promise<void> {
         const left = await this.#trim(trims);
         if (left.length === 0) return;
-        setTimeout(() => void this.#trim(left), RECORD_RETRY_MS).unref();
+        setTimeout(() => void this.#retryTrim(left), RECORD_RETRY_MS).unref();
     }
 
-    /** Returns those it failed for, to read again. Never throws. */
-    async #trim(trims: Trim[]): Promise<Trim[]> {
-        const results = await runWithConcurrencyLimitSettled(
+    /** By now a file can have moved, or its owner keep another number. */
+    async #retryTrim(ids: number[]): Promise<void> {
+        try {
+            const found = await this.stores.fsEntry.getEntriesByIds(ids);
+            const entries = [...found.values()];
+            const kept = await this.services.versionHistory.keptBy(
+                entries.map(({ userId }) => userId),
+            );
+            await this.#trim(
+                entries.map((entry) => ({
+                    entry,
+                    keep: kept.get(entry.userId)!,
+                })),
+            );
+        } catch (err) {
+            console.warn('[fs] earlier versions left', err);
+        }
+    }
+
+    /** Returns the ids of the files it failed for. Never throws. */
+    async #trim(trims: Trim[]): Promise<number[]> {
+        const left: number[] = [];
+        const over: Array<Required<Trim>> = [];
+        await runWithConcurrencyLimit(
             trims.filter(({ keep }) => keep !== Infinity),
             LOOKUP_CONCURRENCY,
-            async ({ entry, keep, listed }) => ({
-                entry,
-                keep,
-                listed:
-                    listed && !listed.more
-                        ? listed
-                        : await this.#newestVersions(entry),
-            }),
+            async ({ entry, keep, listed: known }) => {
+                try {
+                    const listed =
+                        known && !known.more
+                            ? known
+                            : await this.#newestVersions(entry);
+                    if (surplusOf(listed.versions, keep).length > 0) {
+                        over.push({ entry, keep, listed });
+                    }
+                } catch (err) {
+                    console.warn('[fs] earlier versions not read', err);
+                    left.push(entry.id);
+                }
+            },
         );
         try {
-            for (const result of results) {
-                if (result.status === 'rejected') throw result.reason;
-            }
-            await this.#deleteSurplus(
-                results.flatMap((result) =>
-                    result.status === 'fulfilled' &&
-                    result.value.listed.versions.length > result.value.keep + 1
-                        ? [result.value]
-                        : [],
-                ),
-            );
-            return [];
+            await this.#deleteSurplus(over);
         } catch (err) {
             console.warn('[fs] earlier versions not deleted', err);
-            return trims.map(({ entry, keep }) => ({ entry, keep }));
+            left.push(...over.map(({ entry }) => entry.id));
         }
+        return left;
     }
 
     /**
@@ -348,6 +364,8 @@ export class FileVersionService extends PuterService {
         do {
             signal?.throwIfAborted();
             listed = await this.#newestVersions(entry);
+            // The file was deleted meanwhile.
+            if (!listed.versions[0]?.isCurrent) return;
             await this.#deleteSurplus([{ entry, keep, listed }]);
         } while (listed.more && surplusOf(listed.versions, keep).length > 0);
     }

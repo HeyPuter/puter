@@ -93,8 +93,8 @@ export class VersionHistoryService extends PuterService {
 
     /**
      * The number for each of these accounts, Infinity for all. That is also the
-     * answer while an account's plan isn't certain, as nothing brings back a
-     * deleted version.
+     * answer for one without versions, and while an account's plan isn't
+     * certain, as nothing brings back a deleted version.
      */
     async keptBy(ownerIds: number[]): Promise<Map<number, number>> {
         const ids = [...new Set(ownerIds)];
@@ -189,7 +189,9 @@ export class VersionHistoryService extends PuterService {
     }
 
     async #keptFor(user: UserRow | undefined): Promise<Kept> {
-        if (!user) return { keep: Infinity };
+        if (!user || !fileLibraryFor(this.config, user.id).versions) {
+            return { keep: Infinity };
+        }
         const value = user.metadata?.[KEPT];
         const chosen =
             typeof value !== 'number'
@@ -242,10 +244,9 @@ export class VersionHistoryService extends PuterService {
     async #trimAccount(ownerId: number, signal: AbortSignal): Promise<void> {
         let after = 0;
         let failed = 0;
-        let lowest = Infinity;
+        let keptBefore = Infinity;
         for (;;) {
             signal.throwIfAborted();
-            if (!fileLibraryFor(this.config, ownerId).versions) return;
             const owners = await this.stores.user.getByIdsFromPrimary([
                 ownerId,
             ]);
@@ -255,8 +256,8 @@ export class VersionHistoryService extends PuterService {
             }
             if (keep === Infinity) return;
             // Gone down since: the files so far have to be looked at again.
-            if (keep < lowest) after = 0;
-            lowest = Math.min(lowest, keep);
+            if (keep < keptBefore) after = 0;
+            keptBefore = keep;
 
             const ids = await this.stores.fileVersion.filesWithMoreThan(
                 keep,

@@ -232,7 +232,9 @@ export const getVersionSettings = () => versionSettings();
  * @returns {ReturnType<typeof getVersionSettings>}
  */
 export const setVersionsKept = async (keep) => {
-    const settings = await versionSettings({ method: 'POST', body: JSON.stringify({ keep }) });
-    versionsKept.clear();
-    return settings;
+    try {
+        return await versionSettings({ method: 'POST', body: JSON.stringify({ keep }) });
+    } finally {
+        versionsKept.clear();
+    }
 };

@@ -177,7 +177,7 @@ export class FileVersionStore extends PuterStore {
     /** Whether an earlier version of any of the account's files is recorded. */
     async hasEarlier(ownerId: number): Promise<boolean> {
         const { db } = this.clients;
-        const rows = await db.read(
+        const rows = await db.tryHardRead(
             'SELECT 1 AS `found` FROM `file_versions` ' +
                 `WHERE \`owner_id\` = ? AND \`is_earlier\` = ${db.booleanLiteral(true)} LIMIT 1`,
             [ownerId],
