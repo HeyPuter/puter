@@ -694,7 +694,7 @@ const en = {
         version_history_keep: 'Earlier versions to keep of each file',
         version_history_keep_count: 'Keep {{count}}',
         version_history_keep_all: 'Keep all',
-        version_history_plan_max: 'Your plan keeps up to {{count}}.',
+        version_history_plan_max: 'Your plan keeps up to {{count}} of each file.',
         version_history_kept_until: 'Older versions will be deleted on {{date}}.',
         version_history_off_confirm: 'Turn off version history? Earlier versions of all your files will be deleted for good.',
         version_history_fewer_confirm: 'Keep {{count}} of each file? Older versions of all your files will be deleted for good.',
