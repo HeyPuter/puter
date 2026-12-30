@@ -18,6 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { runApartFromRequest } from '../../core/context.js';
 import { resolveJobsNamespace } from '../../util/jobsNamespace.js';
 import { doublingBackoffMs } from '../../util/retryBackoff.js';
 import type { JobRunContext } from '../jobs/JobScheduler.js';
@@ -385,7 +386,9 @@ export class BackgroundTaskService extends PuterService {
         const run: Promise<boolean> = (async () => {
             try {
                 // A run that never returns gives its slot back with its lease.
-                return await this.#run(kind, subject, free);
+                return await runApartFromRequest(() =>
+                    this.#run(kind, subject, free),
+                );
             } catch (err) {
                 console.error(
                     `[background-tasks] ${kind}:${subject} errored`,

@@ -32,6 +32,7 @@ import {
 } from '../../services/acl/ACLService.js';
 import {
     isFileSearchRequest,
+    isNameSearchRequest,
     parseFileSearchCountsRequest,
     parseFileSearchRequest,
 } from '../../services/fileSearch/searchRequest.js';
@@ -83,6 +84,7 @@ import {
 } from '../../util/fileLibrary.js';
 import { PuterController } from '../types.js';
 import { STORAGE_OP_COSTS } from '../../services/metering/costs.js';
+import { assertActorCanUseStorage } from '../../services/metering/enforcement.js';
 import {
     FS_BATCH_WRITE_MAX_ITEMS,
     FS_MULTIPART_LIMIT,
@@ -1622,7 +1624,6 @@ export class FSController extends PuterController {
         subdomain: 'api',
         matches: asksForFileSearch,
         requireVerified: true,
-        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_SEARCH_REQUEST_LIMIT,
         concurrent: FS_SEARCH_CONCURRENT,
@@ -1630,7 +1631,9 @@ export class FSController extends PuterController {
     async searchFiles(req: Request, res: Response) {
         const actor = this.#requireActor(req);
         assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
-        const request = parseFileSearchRequest(asRecord(req.body));
+        const body = asRecord(req.body);
+        const request = parseFileSearchRequest(body);
+        if (!isNameSearchRequest(body)) await this.#assertCredits(req);
         if (request.includeTotal)
             await this.#chargeRateLimit(req, FS_SEARCH_COUNT_LIMIT);
 
@@ -1692,7 +1695,6 @@ export class FSController extends PuterController {
     @Post('/search/counts', {
         subdomain: 'api',
         requireVerified: true,
-        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_SEARCH_COUNT_LIMIT,
         concurrent: FS_SEARCH_COUNT_CONCURRENT,
@@ -1701,6 +1703,7 @@ export class FSController extends PuterController {
         const actor = this.#requireActor(req);
         assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
         const request = parseFileSearchCountsRequest(asRecord(req.body));
+        await this.#assertCredits(req);
         const folder = await this.#searchFolder(actor, request);
         if (!folder && actor.effectiveApp) {
             throw new HttpError(400, 'An app has to name a folder in `path`', {
@@ -1716,6 +1719,19 @@ export class FSController extends PuterController {
             ...(sharesOmitted ? { sharesOmitted: true } : {}),
         };
         res.json(counts);
+    }
+
+    /**
+     * `requireCredits`, for a route that is off for some accounts: they are
+     * told that first, and nothing is bought for them.
+     */
+    #assertCredits(req: Request): Promise<void> {
+        return assertActorCanUseStorage(
+            this.services.metering,
+            req.actor,
+            this.config,
+            { req, events: this.clients.event },
+        );
     }
 
     /**

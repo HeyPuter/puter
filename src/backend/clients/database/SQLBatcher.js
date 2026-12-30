@@ -144,8 +144,8 @@ export class SQLBatcher {
         this.#metricAttrs = { pool: poolLabel };
     }
 
-    async execute(sql, values) {
-        return this.query(sql, values);
+    async execute(sql, values, onSent) {
+        return this.query(sql, values, onSent);
     }
 
     // The public error is deliberately opaque (no SQL, no internals), but
@@ -166,7 +166,8 @@ export class SQLBatcher {
         return Date.now() - this.#lastFailureAt < this.cooldownMs;
     }
 
-    async query(sql, values) {
+    /** `onSent` is called once a connection is there to send it on. */
+    async query(sql, values, onSent) {
         if (this.#isBreakerOpen()) {
             enqueueRejectedCounter.add(1, this.#metricAttrs);
             throw this.#createPublicBatchError('breakerOpen');
@@ -186,6 +187,7 @@ export class SQLBatcher {
         this.queue.push({
             sql,
             values,
+            onSent,
             resolve,
             reject,
             timestamp: Date.now(),
@@ -303,6 +305,8 @@ export class SQLBatcher {
             }
             return;
         }
+
+        for (const { onSent } of batch) onSent?.();
 
         if (batch.length === 1 && !this.readOnly) {
             await this.#flushLoneWrite(batch[0], connection);

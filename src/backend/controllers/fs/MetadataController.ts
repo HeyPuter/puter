@@ -31,6 +31,7 @@ import {
     parseMetadataChanges,
 } from '../../services/fileMetadata/metadataRules.js';
 import type { MetadataSetResult } from '../../services/fileMetadata/FileMetadataService.js';
+import { assertActorCanUseStorage } from '../../services/metering/enforcement.js';
 import { maskEntryPath } from '../../services/fs/sharePathMask.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
@@ -65,13 +66,13 @@ export class MetadataController extends PuterController {
     @Post('/metadata/set', {
         subdomain: 'api',
         requireVerified: true,
-        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_MUTATE_LIMIT,
         concurrent: FS_METADATA_SET_CONCURRENT,
     })
     async setMetadata(req: Request, res: Response) {
         this.#assertEnabled(req);
+        await this.#assertCredits(req);
         const body = bodyRecord(req);
         const changes = parseMetadataChanges(body.changes);
         const refs = itemRefs(body);
@@ -109,18 +110,28 @@ export class MetadataController extends PuterController {
     @Post('/metadata/scan', {
         subdomain: 'api',
         requireVerified: true,
-        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_HELPER_LIMIT,
     })
     async scan(req: Request, res: Response) {
         this.#assertEnabled(req);
+        await this.#assertCredits(req);
         const folder = await this.#folderFor(req, bodyRecord(req), 'write');
         await this.services.fileMetadata.queueScan(folder);
         res.json({ queued: true });
     }
 
     // -- Helpers ----------------------------------------------------------
+
+    /** `requireCredits`, once the account is known to have the feature. */
+    #assertCredits(req: Request): Promise<void> {
+        return assertActorCanUseStorage(
+            this.services.metering,
+            req.actor,
+            this.config,
+            { req, events: this.clients.event },
+        );
+    }
 
     #actor(req: Request): Actor {
         if (req.actor) return req.actor;

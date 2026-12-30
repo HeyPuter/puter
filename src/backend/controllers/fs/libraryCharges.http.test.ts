@@ -19,6 +19,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ReadUnansweredError } from '../../clients/database/DatabaseClient.js';
 import { type Actor, makeActor } from '../../core/actor.js';
 import { STORAGE_OP_COSTS } from '../../services/metering/costs.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
@@ -41,11 +42,16 @@ const LIBRARY_CHARGES: Charge[] = [
 
 describe('what metadata and searches cost', () => {
     let env: PuterTestEnv;
+    /** The server's own, which it reads the switches from as it goes. */
+    let config: IConfig;
 
     beforeAll(async () => {
         env = await setupPuterTestEnv({
             fileLibrary: { metadata: true },
         } as IConfig);
+        ({ config } = env.server.services.fileMetadata as unknown as {
+            config: IConfig;
+        });
     }, 180_000);
 
     afterAll(async () => {
@@ -132,6 +138,22 @@ describe('what metadata and searches cost', () => {
         } finally {
             spy.mockRestore();
         }
+    };
+
+    /** The allowance, and the reserve after it. */
+    const spendEverything = async ({ actor }: User) => {
+        await spendAllowance(env.server, actor);
+        const { metering } = env.server.services;
+        const { monthUsageAllowance } =
+            await metering.getActorSubscription(actor);
+        await metering.batchIncrementUsages(actor, [
+            {
+                usageType: 'egress:bytes',
+                usageAmount: 1,
+                costOverride: monthUsageAllowance,
+                storageReserveCost: monthUsageAllowance,
+            },
+        ]);
     };
 
     // -- Tests ------------------------------------------------------------
@@ -243,6 +265,40 @@ describe('what metadata and searches cost', () => {
         }
     });
 
+    it('charges no wait for the database, nor a search that never got to it', async () => {
+        const user = await makeUser();
+        await write(user, 'a.txt');
+        const counts = () =>
+            post(user, '/fs/search/counts', {
+                path: `${user.home}/Documents`,
+                text: 'a',
+            });
+        await counts();
+        const { db } = env.server.clients;
+        const readAlone = db.readAlone.bind(db);
+        const spy = vi.spyOn(db, 'readAlone');
+        const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
+        try {
+            spy.mockImplementation(async (query, params, options) => {
+                await wait();
+                options?.onSent?.();
+                return readAlone(query, params, options);
+            });
+            const waited = await chargedFor(user, counts);
+            expect(waited['storage:search:ms']).toBeGreaterThan(0);
+            expect(waited['storage:search:ms']).toBeLessThan(250);
+
+            spy.mockImplementation(async () => {
+                await wait();
+                throw new ReadUnansweredError();
+            });
+            const unsent = await chargedFor(user, counts);
+            expect(unsent['storage:search:ms'] ?? 0).toBeLessThan(250);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it("charges a file's owner for what is read from the file itself", async () => {
         const user = await makeUser();
         const file = await write(user, 'photo.jpg');
@@ -264,23 +320,34 @@ describe('what metadata and searches cost', () => {
         expect(charged).toEqual({ 'storage:metadata:write': 1 });
     });
 
+    it('charges nobody for a photo read in a free scan', async () => {
+        const user = await makeUser();
+        const file = await write(user, 'photo.jpg');
+        const { s3Object } = env.server.stores;
+        const etag = await s3Object.headObjectETag(
+            s3Object.resolveBucket(file.bucket),
+            file.uuid,
+            s3Object.resolveRegion(file.bucketRegion),
+        );
+        const charged = await chargedFor(user, async () => {
+            expect(
+                await env.server.services.fileMetadata.setEmbedded(
+                    file,
+                    { fields: { title: 'Harbour' } },
+                    etag!,
+                    { isFree: true },
+                ),
+            ).toBe(true);
+            await post(user, '/fs/metadata/get', { uid: file.uuid });
+        });
+        expect(charged).toEqual({});
+    });
+
     it('refuses to set metadata or search without credit, and still shows it', async () => {
         const user = await makeUser();
         const file = await write(user, 'a.txt');
         await setNote(user, [file], 'before');
-        await spendAllowance(env.server, user.actor);
-        const { metering } = env.server.services;
-        const { monthUsageAllowance } = await metering.getActorSubscription(
-            user.actor,
-        );
-        await metering.batchIncrementUsages(user.actor, [
-            {
-                usageType: 'egress:bytes',
-                usageAmount: 1,
-                costOverride: monthUsageAllowance,
-                storageReserveCost: monthUsageAllowance,
-            },
-        ]);
+        await spendEverything(user);
 
         const where = { path: `${user.home}/Documents`, text: 'before' };
         for (const [route, body] of [
@@ -297,5 +364,40 @@ describe('what metadata and searches cost', () => {
         expect(
             await post(user, '/fs/metadata/get', { uid: file.uuid }),
         ).toMatchObject({ status: 200, json: { values: { note: 'before' } } });
+        // As puter.js sends a search by name.
+        expect(
+            await post(user, '/fs/search', { query: 'a.txt', cursor: null }),
+        ).toMatchObject({ status: 200, json: { items: [{ name: 'a.txt' }] } });
+    });
+
+    it('says the features are off before it asks for credit, and buys none', async () => {
+        const user = await makeUser();
+        const file = await write(user, 'a.txt');
+        await spendEverything(user);
+        const { event } = env.server.clients;
+        const asked = vi.spyOn(event, 'emitAndWait');
+        const { fileLibrary } = config;
+        config.fileLibrary = undefined;
+        try {
+            for (const [route, body] of [
+                ['/fs/search', { query: 'a.txt', cursor: null }],
+                ['/fs/search/counts', { path: `${user.home}/Documents` }],
+                ['/fs/metadata/set', { uids: [file.uuid], changes: { n: 1 } }],
+                ['/fs/metadata/scan', { uid: file.uuid }],
+            ] as const) {
+                expect(await post(user, route, body), route).toMatchObject({
+                    json: { code: 'not_enabled' },
+                });
+            }
+            expect(asked.mock.calls.map(([name]) => name)).not.toContain(
+                'metering.out-of-credits',
+            );
+            expect(
+                await post(user, '/fs/search', { query: 'a.txt' }),
+            ).toMatchObject({ status: 200, json: [{ name: 'a.txt' }] });
+        } finally {
+            config.fileLibrary = fileLibrary;
+            asked.mockRestore();
+        }
     });
 });

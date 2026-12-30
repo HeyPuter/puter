@@ -331,6 +331,7 @@ export class FileMetadataService extends PuterService {
         entry: FSEntry,
         embedded: EmbeddedMetadata,
         contentKey: string,
+        { isFree = false }: { isFree?: boolean } = {},
     ): Promise<boolean> {
         if (!fileLibraryFor(this.config, entry.userId).metadata) return false;
         const { fileMetadata, s3Object } = this.stores;
@@ -368,7 +369,12 @@ export class FileMetadataService extends PuterService {
             };
             const [took] = await fileMetadata.writeRows([write]);
             if (!took) continue;
-            await this.#chargeOwner(entry.userId, metadataWriteUnits(write));
+            if (!isFree) {
+                await this.#chargeOwner(
+                    entry.userId,
+                    metadataWriteUnits(write),
+                );
+            }
             this.services.fileSearch.noteChanged(entry.userId, [entry]);
             if (!isDeepStrictEqual(row?.embedded ?? null, stored)) {
                 this.#emit('fs.metadata.updated', {
@@ -474,7 +480,10 @@ export class FileMetadataService extends PuterService {
     // -- Scanning files already there -------------------------------------
 
     /** Queue reading the embedded metadata of the files below `folder`. */
-    async queueScan(folder: FSEntry): Promise<void> {
+    async queueScan(
+        folder: FSEntry,
+        { isFree = false }: { isFree?: boolean } = {},
+    ): Promise<void> {
         const { backgroundTasks, fileSearch } = this.services;
         if (!backgroundTasks.isRegistered(FILE_METADATA_SCAN_TASK)) {
             throw new HttpError(404, 'Not found', {
@@ -482,7 +491,10 @@ export class FileMetadataService extends PuterService {
             });
         }
         await fileSearch.ensureLibrary(folder.userId);
-        const payload: FileMetadataScanPayload = { rootUid: folder.uuid };
+        const payload: FileMetadataScanPayload = {
+            rootUid: folder.uuid,
+            isFree,
+        };
         // One that was put off goes on now: its owner is on the list here.
         await backgroundTasks.invoke(
             FILE_METADATA_SCAN_TASK,
@@ -492,12 +504,15 @@ export class FileMetadataService extends PuterService {
         );
     }
 
-    /** Queue it for everything the user has, where this process can. */
+    /**
+     * Queue it for everything the user has, where this process can. Free, as
+     * somebody else's search can be what sets it off.
+     */
     async scanHome(userId: number): Promise<void> {
         const { backgroundTasks } = this.services;
         if (!backgroundTasks.isRegistered(FILE_METADATA_SCAN_TASK)) return;
         const home = await this.stores.fsEntry.getRootEntryForUser(userId);
-        if (home) await this.queueScan(home);
+        if (home) await this.queueScan(home, { isFree: true });
     }
 
     /**

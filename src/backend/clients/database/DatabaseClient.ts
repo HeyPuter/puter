@@ -82,7 +82,15 @@ export interface BatchWriteOptions {
     readCommitted?: boolean;
 }
 
-export interface ReadAloneOptions {
+export interface ReadOptions {
+    /**
+     * Called as the query goes to the database, which can be a while after the
+     * call. MySQL only.
+     */
+    onSent?: () => void;
+}
+
+export interface ReadAloneOptions extends ReadOptions {
     /** When to give up, in ms since the epoch, whatever it is waiting for. */
     deadline?: number;
 }
@@ -120,6 +128,7 @@ export class AbstractDatabaseClient extends PuterClient {
     async read(
         _query: string,
         _params: unknown[] = [],
+        _options: ReadOptions = {},
     ): Promise<Record<string, unknown>[]> {
         throw new Error('DatabaseClient.read() not implemented');
     }

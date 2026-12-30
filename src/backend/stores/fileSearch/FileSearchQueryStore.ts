@@ -17,10 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import {
-    ReadUnansweredError,
-    type ReadAloneOptions,
-} from '../../clients/database/DatabaseClient.js';
+import { ReadUnansweredError } from '../../clients/database/DatabaseClient.js';
 import { recordStorageOps } from '../../core/storageOps.js';
 import {
     ConcurrencyLimiter,
@@ -485,22 +482,39 @@ export class FileSearchQueryStore extends PuterStore {
     }
 
     #read(sql: Sql): Promise<Rows> {
-        return this.#charged(() => this.clients.db.read(sql.text, sql.params));
-    }
-
-    #readAlone(sql: Sql, options?: ReadAloneOptions): Promise<Rows> {
-        return this.#charged(() =>
-            this.clients.db.readAlone(sql.text, sql.params, options),
+        return this.#charged((onSent) =>
+            this.clients.db.read(sql.text, sql.params, { onSent }),
         );
     }
 
-    /** Also for a read that fails, as one past its deadline took the longest. */
-    async #charged(read: () => Promise<Rows>): Promise<Rows> {
-        const start = performance.now();
-        try {
-            return await read();
-        } finally {
+    #readAlone(sql: Sql, options?: { deadline: number }): Promise<Rows> {
+        return this.#charged((onSent) =>
+            this.clients.db.readAlone(sql.text, sql.params, {
+                ...options,
+                onSent,
+            }),
+        );
+    }
+
+    /**
+     * Charges for the time from when the query is sent: also for one stopped at
+     * its deadline, but not for one that never got to the database.
+     */
+    async #charged(read: (onSent: () => void) => Promise<Rows>): Promise<Rows> {
+        let start = performance.now();
+        let isSent = false;
+        const charge = () =>
             recordStorageOps('searchMs', Math.ceil(performance.now() - start));
+        try {
+            const rows = await read(() => {
+                start = performance.now();
+                isSent = true;
+            });
+            charge();
+            return rows;
+        } catch (err) {
+            if (isSent) charge();
+            throw err;
         }
     }
 

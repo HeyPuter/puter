@@ -27,6 +27,8 @@ export const FILE_METADATA_SCAN_TASK = 'fileMetadata.scan';
 export interface FileMetadataScanPayload {
     /** The folder to walk, or a single file. */
     rootUid: string;
+    /** Set for a scan the owner didn't ask for: they aren't charged. */
+    isFree?: boolean;
 }
 
 /**
