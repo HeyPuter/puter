@@ -20,7 +20,7 @@ These routes are read by any member of the team, and by apps for the member they
 | `GET /teams/:uid/subteams/:subteamUid` | [`getSubteam()`](/Teams/getSubteam/) |
 | `GET /teams/:uid/subteams/:subteamUid/members` | [`listSubteamMembers()`](/Teams/listSubteamMembers/) |
 
-An owner's or admin's own session sees every subteam and each member's `disabled` and `passwordPending`. Members and apps see only the subteams the member is in. `GET /teams/:uid/subteams` also takes `name`, and `member=<account uuid>`, which a member can only set to their own uuid. Only the owner and admins can filter by `externalId`.
+An owner's or admin's own session sees every subteam and each member's `disabled`, `passwordPending`, `name` and `email`. Members and apps see only the subteams the member is in. `GET /teams/:uid/subteams` also takes `name`, and `member=<account uuid>`, which a member can only set to their own uuid. Only the owner and admins can filter by `externalId`.
 
 ## Create, rename and delete
 

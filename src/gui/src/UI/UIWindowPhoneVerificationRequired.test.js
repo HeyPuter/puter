@@ -19,6 +19,9 @@
 
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installI18n } from '../i18n/i18nCore.js';
+import en from '../i18n/translations/en.js';
+import fr from '../i18n/translations/fr.js';
 import jQuery from '../lib/jquery-3.6.1/jquery-3.6.1.min.js';
 
 vi.mock('./UIWindow.js', () => ({
@@ -150,5 +153,50 @@ describe('UIWindowPhoneVerificationRequired with a number on file', () => {
         await vi.waitFor(() => expect(win().find('.phone-target').text()).toBe('•••• 42'));
         expect(win().find('.phone-change-number-wrap').prop('hidden')).toBe(true);
         expect(win().find('.phone-lost-number-wrap').prop('hidden')).toBe(false);
+    });
+});
+
+describe('UIWindowPhoneVerificationRequired when a code is refused', () => {
+    const refuse = async (responseJSON) => {
+        vi.spyOn(jQuery, 'ajax').mockImplementation((opts) => {
+            opts.error({ status: 403, responseJSON });
+            opts.complete?.();
+        });
+        await open({});
+        win().find('#phone-verif-input').val('4155550999');
+        win().find('.phone-send-btn').trigger('click');
+        await vi.waitFor(() => expect(jQuery.ajax).toHaveBeenCalled());
+        return win().find('.phone-step-1 .error').text();
+    };
+
+    // jsdom has no layout, so `:visible` matches nothing without this.
+    const { visible } = jQuery.expr.pseudos;
+    beforeEach(() => {
+        jQuery.expr.pseudos.visible = (el) => el.style.display !== 'none';
+    });
+    afterEach(() => {
+        jQuery.expr.pseudos.visible = visible;
+    });
+
+    it.each([
+        ['phone_already_used', 'phone_already_used'],
+        ['device_unverifiable', 'verification_device_unverifiable'],
+        ['phone_virtual_number', 'phone_virtual_number'],
+    ])('words the reason %s itself', async (reason, key) => {
+        expect(await refuse({ reason, error: 'From the server.' })).toContain(key);
+    });
+
+    it('shows the server message for a reason it does not know', async () => {
+        expect(await refuse({ reason: 'other', error: 'From the server.' })).toContain('From the server.');
+    });
+
+    it('shows accents and apostrophes as they are, in French', async () => {
+        globalThis.html_encode = (value) => String(value).replaceAll('&', '&amp;').replaceAll("'", '&apos;');
+        window.locale = 'fr';
+        installI18n({ en, fr });
+        globalThis.i18n = window.i18n;
+
+        expect(await refuse({ reason: 'phone_verify_attempts_exhausted' })).toBe(fr.dictionary.phone_verify_attempts_exhausted);
+        expect(win().text()).not.toMatch(/&\w+;/);
     });
 });

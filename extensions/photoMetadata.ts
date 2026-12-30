@@ -33,8 +33,11 @@ import {
 } from './imageMetadata/imageFiles.js';
 import { emptyEmbedded, toEmbeddedMetadata } from './imageMetadata/parse.js';
 
+/** Holds all the metadata of most photos. */
+const FIRST_READ_BYTES = 256 * 1024;
+/** The least read at a time after that, as only so many reads are made. */
 const READ_BYTES = 1024 * 1024;
-/** Most of a file read for its metadata, in `READ_BYTES` pieces or larger. */
+/** Most of a file read for its metadata. */
 const MAX_READ_BYTES = 8 * 1024 * 1024;
 const MAX_READS = 8;
 
@@ -299,7 +302,7 @@ export class PhotoMetadataService extends PuterService {
     async #readEmbedded(
         entry: FSEntry,
     ): Promise<{ embedded: EmbeddedMetadata; etag: string } | null> {
-        const first = await this.#readRange(entry, 0, READ_BYTES);
+        const first = await this.#readRange(entry, 0, FIRST_READ_BYTES);
         if (!first?.etag) return null;
         const { etag, size } = first;
         const file = new FileRanges(size);

@@ -246,6 +246,16 @@ describe('parseFileSearchRequest', () => {
     });
 
     it.each([
+        ['2024-02-29', 1709164800, 1709251199],
+        ['2024-02-29T00:00:05Z', 1709164805, 1709164805],
+        [1709164800, 1709164800, 1709164800],
+    ])('takes %s on its own for modified', (modified, from, to) => {
+        expect(conditionsOf({ modified })).toEqual([
+            { type: 'columnRange', column: 'modified', from, to },
+        ]);
+    });
+
+    it.each([
         { where: [] },
         { where: 'a' },
         { where: { 'a b': 1 } },

@@ -142,6 +142,10 @@ const readdirPaged = async function (options) {
 
     const requestPromise = dedupe(deduplicationKey, async () => {
         if ( ! unbound ) {
+            // The server refuses this only for accounts that have metadata.
+            if ( options.customMetadata && ! paginated && ! options.recursive ) {
+                throw { message: '`customMetadata` needs a paged listing: pass `cursor`, null for the first page', code: 'bad_request' };
+            }
             // Single request: legacy limit/offset form, or one page of the
             // envelope when the caller passed cursor/includeTotal.
             const pageParams = paginated

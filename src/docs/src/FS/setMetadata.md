@@ -62,11 +62,11 @@ For an array, the `Promise` resolves to an array with one object per file. A fil
 
 ## Errors
 
-The promise rejects with `{ message, code }` when the one file you named couldn't be changed, or when the call itself isn't valid. In an array call, `invalid_metadata` for a standard field's type, `metadata_too_large`, `subject_does_not_exist`, `forbidden` and `conflict` can apply to single items.
+The promise rejects with `{ message, code }` when the one file you named couldn't be changed, or when the call itself isn't valid. In an array call, `invalid_metadata` for a standard field's type, `metadata_too_large`, `subject_does_not_exist`, `forbidden`, `conflict` and `not_enabled` can apply to single items.
 
 | `code` | Meaning |
 | --- | --- |
-| `invalid_metadata` | A field name or value isn't allowed, or doesn't match a standard field's type. The message names the field. |
+| `invalid_metadata` | A field name or value isn't allowed, doesn't match a standard field's type, or `{ add, remove }` was used on a field that isn't a list. The message names the field. |
 | `metadata_too_large` | The file, or the files of the call together, would go over one of the limits described under `changes`. |
 | `subject_does_not_exist` | No such item, or you can't see it. |
 | `forbidden` | You can see the file but can't write to it. |
@@ -75,7 +75,7 @@ The promise rejects with `{ message, code }` when the one file you named couldn'
 | `invalid_request` | `changes` is missing or isn't an object. |
 | `bad_request` | The list of files is empty or has more than 500. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
-| `not_enabled` | The server has this feature turned off. |
+| `not_enabled` | The server has this feature turned off, or it's off for the file's owner. |
 
 ## Examples
 

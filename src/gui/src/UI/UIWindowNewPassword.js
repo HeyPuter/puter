@@ -43,7 +43,7 @@ async function UIWindowNewPassword (options) {
         h += '</div>';
 
         // Change Password
-        h += `<button class="change-password-btn button button-primary button-block button-normal">${i18n('set_new_password')}</button>`;
+        h += `<button class="change-password-btn button button-primary button-block button-normal" style="padding: 0 10px;">${i18n('set_new_password')}</button>`;
         h += '</div>';
 
         const response = await fetch(`${window.api_origin }/verify-pass-recovery-token`, {
@@ -117,14 +117,14 @@ async function UIWindowNewPassword (options) {
             if ( time_remaining <= 0 ) {
                 clearInterval(expiration_clock);
                 $(el_window).find('.change-password-btn').prop('disabled', true);
-                $(el_window).find('.change-password-btn').html('Token Expired');
+                $(el_window).find('.change-password-btn').html(i18n('password_recovery_token_expired'));
                 return;
             }
 
             const svc_locale = globalThis.services.get('locale');
             const countdown = svc_locale.format_duration(time_remaining);
 
-            $(el_window).find('.change-password-btn').html(`Set New Password (${countdown})`);
+            $(el_window).find('.change-password-btn').html(`${i18n('set_new_password')} (${countdown})`);
         }, 1000);
         el_window.on_close = () => {
             clearInterval(expiration_clock);
@@ -135,12 +135,12 @@ async function UIWindowNewPassword (options) {
             const confirm_new_password = $(el_window).find('.confirm-new-password').val();
 
             if ( !new_password || !confirm_new_password ) {
-                $(el_window).find('.form-error-msg').html('All fields are required.');
+                $(el_window).find('.form-error-msg').html(i18n('all_fields_required'));
                 $(el_window).find('.form-error-msg').fadeIn();
                 return;
             }
             else if ( new_password !== confirm_new_password ) {
-                $(el_window).find('.form-error-msg').html('`New Password` and `Confirm New Password` do not match.');
+                $(el_window).find('.form-error-msg').html(i18n('passwords_do_not_match'));
                 $(el_window).find('.form-error-msg').fadeIn();
                 return;
             }
@@ -167,7 +167,7 @@ async function UIWindowNewPassword (options) {
                 success: async function (data) {
                     $(el_window).close();
                     await UIAlert({
-                        message: 'Password changed successfully.',
+                        message: i18n('password_changed', [], false),
                         body_icon: window.icons['c-check.svg'],
                         stay_on_top: true,
                         backdrop: true,

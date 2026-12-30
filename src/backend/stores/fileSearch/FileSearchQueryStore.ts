@@ -24,6 +24,7 @@ import {
     withTimeout,
 } from '../../util/concurrency.js';
 import { escapeLike } from '../../util/sqlLike.js';
+import { placeholders as marks } from '../../util/sqlPlaceholders.js';
 import { PuterStore } from '../types.js';
 
 /** What one owner's part of a search may reach. */
@@ -189,9 +190,6 @@ export const fieldKey = (name: string): string =>
     name.replace(/[_-]/gu, '').toLowerCase();
 const FIELD_KEY = "REPLACE(REPLACE(LOWER(t.field), '_', ''), '-', '')";
 
-const marks = (values: readonly unknown[]): string =>
-    values.map(() => '?').join(', ');
-
 const joinSql = (parts: Sql[], separator: string): Sql => ({
     text: parts.map((part) => part.text).join(separator),
     params: parts.flatMap((part) => part.params),
@@ -270,7 +268,7 @@ export class FileSearchQueryStore extends PuterStore {
         },
     ): Promise<{ rows: SearchRow[]; next?: SearchPosition }> {
         const plans = await this.#plan(scopes, conditions, 'page', (sql) =>
-            this.clients.db.read(sql.text, sql.params),
+            this.clients.db.readAlone(sql.text, sql.params),
         );
         const walking = plans.filter((plan) => plan.driver.from === 'docs');
         const walk = Math.max(

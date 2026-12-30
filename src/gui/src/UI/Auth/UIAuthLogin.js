@@ -131,7 +131,7 @@ export const loginErrorMessage = (err) => {
                 + '</ul></div>',
         };
     }
-    return { text: `Failed to log in: Error ${err?.status ?? ''}`.trim() };
+    return { text: i18n('login_failed_status', { status: err?.status ?? '' }, false).trim() };
 };
 
 /**

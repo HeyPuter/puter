@@ -19,6 +19,7 @@
 
 import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
 import { isTrashedPath } from '../../util/hostedAppBacking.js';
+import { placeholders } from '../../util/sqlPlaceholders.js';
 import { PuterStore } from '../types.js';
 import type { SearchDoc, SearchLibrary, StoredDoc } from './types.js';
 
@@ -27,9 +28,6 @@ const TERMS_PER_INSERT = 1000;
 /** What one transaction writes, so none holds the primary for long. */
 const TERMS_PER_TRANSACTION = 5000;
 const TEXT_LENGTH_PER_TRANSACTION = 500_000;
-
-const placeholders = (values: readonly unknown[]): string =>
-    values.map(() => '?').join(', ');
 
 const textLength = ({ words, terms }: SearchDoc): number =>
     terms.reduce((sum, { label }) => sum + (label?.length ?? 0), words.length);
@@ -73,9 +71,9 @@ export class FileSearchStore extends PuterStore {
         const { db } = this.clients;
         const result = await db.write(
             `${db.insertIgnoreInto('fsentry_search_libraries')} ` +
-                '(`user_id`, `state`, `created_at`) VALUES (?, ?, ?)' +
+                '(`user_id`, `created_at`) VALUES (?, ?)' +
                 db.insertIgnoreSuffix(),
-            [userId, 'building', Date.now()],
+            [userId, Date.now()],
         );
         return result.anyRowsAffected;
     }
@@ -87,7 +85,7 @@ export class FileSearchStore extends PuterStore {
         const ids = [...new Set(userIds)];
         if (ids.length === 0) return new Map();
         const query =
-            'SELECT `user_id`, `state`, `checked_at` FROM `fsentry_search_libraries` ' +
+            'SELECT `user_id`, `checked_at` FROM `fsentry_search_libraries` ' +
             `WHERE \`user_id\` IN (${placeholders(ids)})`;
         const { db } = this.clients;
         const rows = primary
@@ -98,7 +96,6 @@ export class FileSearchStore extends PuterStore {
                 Number(row.user_id),
                 {
                     userId: Number(row.user_id),
-                    state: row.state === 'ready' ? 'ready' : 'building',
                     checkedAt:
                         row.checked_at === null ? null : Number(row.checked_at),
                 },
@@ -112,9 +109,9 @@ export class FileSearchStore extends PuterStore {
      */
     async markLibraryChecked(userId: number, checkedAt: number): Promise<void> {
         await this.clients.db.write(
-            'UPDATE `fsentry_search_libraries` SET `state` = ?, `checked_at` = ? ' +
+            'UPDATE `fsentry_search_libraries` SET `checked_at` = ? ' +
                 'WHERE `user_id` = ? AND (`checked_at` IS NULL OR `checked_at` < ?)',
-            ['ready', checkedAt, userId, checkedAt],
+            [checkedAt, userId, checkedAt],
         );
     }
 
@@ -201,7 +198,9 @@ export class FileSearchStore extends PuterStore {
 
     #replaceEntries(docs: SearchDoc[], removed: number[]): BatchEntry[] {
         const { db } = this.clients;
-        const ids = [...removed, ...docs.map((doc) => doc.entryId)];
+        const ids = [...removed, ...docs.map((doc) => doc.entryId)].sort(
+            (a, b) => a - b,
+        );
         // Docs first: their row locks keep two runs off one entry's terms.
         const entries: BatchEntry[] = [
             'fsentry_search_docs',
@@ -210,18 +209,27 @@ export class FileSearchStore extends PuterStore {
             statement: `DELETE FROM \`${table}\` WHERE \`fsentry_id\` IN (${placeholders(ids)})`,
             values: ids,
         }));
+        // On Postgres a delete that waited passes over a row put in meanwhile,
+        // so there runs wait for each other before it.
+        if (db.engineName === 'postgres') {
+            entries.unshift({
+                statement:
+                    `SELECT 1 FROM \`fsentries\` WHERE \`id\` IN (${placeholders(ids)}) ` +
+                    'ORDER BY `id` FOR NO KEY UPDATE',
+                values: ids,
+            });
+        }
         if (docs.length === 0) return entries;
         entries.push({
             statement:
                 'INSERT INTO `fsentry_search_docs` ' +
-                '(`fsentry_id`, `user_id`, `parent_id`, `is_dir`, `kind`, `modified`, `size`, `name_key`, `words`, `revision`, `digest`) ' +
-                `VALUES ${docs.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+                '(`fsentry_id`, `user_id`, `parent_id`, `is_dir`, `modified`, `size`, `name_key`, `words`, `revision`, `digest`) ' +
+                `VALUES ${docs.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
             values: docs.flatMap((doc) => [
                 doc.entryId,
                 doc.userId,
                 doc.parentId,
                 db.booleanValue(doc.isDir),
-                doc.kind,
                 doc.modified,
                 doc.size,
                 doc.nameKey,
@@ -312,14 +320,25 @@ export class FileSearchStore extends PuterStore {
         }));
     }
 
-    /** Entries indexed as `userId`'s that now belong to someone else. */
-    async listDisowned(userId: number, limit: number): Promise<number[]> {
-        const rows = await this.clients.db.pread(
-            'SELECT d.`fsentry_id` FROM `fsentry_search_docs` d ' +
-                'INNER JOIN `fsentries` e ON e.`id` = d.`fsentry_id` ' +
-                'WHERE d.`user_id` = ? AND e.`user_id` <> ? LIMIT ?',
-            [userId, userId, limit],
+    /**
+     * A page of what is indexed as `userId`'s, by id, and whether it now
+     * belongs to someone else. From the replica, as `compareOwned`.
+     */
+    async listIndexed(
+        userId: number,
+        { afterId, limit }: { afterId: number; limit: number },
+    ): Promise<Array<{ entryId: number; isDisowned: boolean }>> {
+        const rows = await this.clients.db.read(
+            'SELECT page.`fsentry_id`, e.`user_id` ' +
+                'FROM (SELECT `fsentry_id` FROM `fsentry_search_docs` ' +
+                'WHERE `user_id` = ? AND `fsentry_id` > ? ORDER BY `fsentry_id` LIMIT ?) page ' +
+                'LEFT JOIN `fsentries` e ON e.`id` = page.`fsentry_id` ' +
+                'ORDER BY page.`fsentry_id`',
+            [userId, afterId, limit],
         );
-        return rows.map((row) => Number(row.fsentry_id));
+        return rows.map((row) => ({
+            entryId: Number(row.fsentry_id),
+            isDisowned: row.user_id !== null && Number(row.user_id) !== userId,
+        }));
     }
 }

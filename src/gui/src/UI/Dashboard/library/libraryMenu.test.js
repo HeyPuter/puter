@@ -127,6 +127,7 @@ describe('library actions in the menus', () => {
     it('open the details of the folder on screen for those who can change it', () => {
         const items = [];
         addFolderItems(items, { tab, path: '/bob/read/sub', name: 'sub' });
+        addFolderItems(items, { tab, path: '/alice/Trash/u-old', name: 'old' });
         expect(items).toEqual([]);
         addFolderItems(items, { tab, path: '/alice/Photos', name: 'Photos' });
         items[0].onClick();

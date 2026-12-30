@@ -372,6 +372,11 @@
     //   userIds     — only for these accounts and their files. Unset means
     //                 every account.
     // "fileLibrary": { "metadata": true, "versions": true, "publicLinks": true },
+    //
+    // Have browsers check a hosted file before reusing their copy, so a replaced
+    // file shows at once. Costs a request per file on repeat visits. `true` for
+    // every site, or a list of account ids.
+    // "hostingRevalidate": true,
 
     // ── Notifications ───────────────────────────────────────────────────
     // How long a notification is kept, in days from creation. Acknowledged or

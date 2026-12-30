@@ -123,7 +123,7 @@ export class FileVersionStore extends PuterStore {
             const params = [...batch, NOT_PURGED_PARAM];
             const rows = primary
                 ? await db.pread(query, params)
-                : await db.read(query, params);
+                : await db.readAlone(query, params);
             for (const row of rows) {
                 bytes.set(Number(row.owner_id), Number(row.bytes));
             }

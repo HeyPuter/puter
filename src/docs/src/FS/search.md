@@ -73,11 +73,11 @@ The keys of `where` are metadata field names, or `name`, `kind`, `modified`, `si
 | `'Valencia'` | That value. |
 | `['Valencia', 'Porto']` | Any of the values. |
 | `{ all: ['boats', 'water'] }` | Every one of the values. |
-| `{ from: '2026-01-01', to: '2026-03-31' }` | A number or date in the range, including both ends. Either end can be left out. Two ends must both be numbers or both be dates. A date can be a year (`2026`), a month (`2026-03`), or a day. |
+| `{ from: '2026-01-01', to: '2026-03-31' }` | A number or date in the range, including both ends. Either end can be left out. Two ends must both be numbers or both be dates. For a metadata field, a date can be a year (`2026`), a month (`2026-03`), or a day. |
 
 `isDir` only takes `true` or `false`. `name` matches the whole name, ignoring case, and takes a value, a list or `{ all }`, not a range.
 
-A condition takes up to 100 values of up to 2,000 characters each, which is as long as a metadata value can be. All of `where` takes up to 200 values. The value of `kind` is one of `folder`, `image`, `video`, `audio`, `pdf`, `document`, `spreadsheet`, `presentation`, `text`, `code`, `archive` or `other`. Give `modified` as a Unix time in seconds or an ISO 8601 date, and `size` in bytes.
+A condition takes up to 100 values of up to 2,000 characters each, which is as long as a metadata value can be. All of `where` takes up to 200 values. The value of `kind` is one of `folder`, `image`, `video`, `audio`, `pdf`, `document`, `spreadsheet`, `presentation`, `text`, `code`, `archive` or `other`. Give `size` in bytes. Give `modified` as a Unix time in whole seconds, a day (`2026-03-01`), or a date and time with `Z` or an offset. A day on its own or in a range is the whole day in UTC.
 
 ## Errors
 
@@ -89,7 +89,7 @@ A rejection carries `{ message, code }`.
 | `bad_request` | An option isn't valid, there's no `query`, `path` or `where`, or the `cursor` is from another search. |
 | `dest_is_not_a_directory` | `path` is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |
-| `forbidden` | You can see the folder but can't read it. |
+| `forbidden` | You can see the folder but can't read it. A scoped access token also gets this when it leaves out `path`. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 
 ## Examples

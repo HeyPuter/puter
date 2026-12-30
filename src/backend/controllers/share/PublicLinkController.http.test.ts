@@ -493,6 +493,69 @@ describe('links that need no account', () => {
         await expectDead(`${token}/items?folder=${sub.uuid}`);
     });
 
+    it('looks an item up once for a few seconds, for each link', async () => {
+        const owner = await makeUser();
+        const { dir, b, siblingDir } = await makeTree(owner);
+        const { token } = await makeLink(owner, dir.uuid);
+        const other = await makeLink(owner, siblingDir.uuid);
+        const lookups = vi.spyOn(
+            env.server.stores.fsEntry,
+            'getAncestorUuidsFromPrimary',
+        );
+        try {
+            for (let i = 0; i < 3; i++) {
+                const res = await visit(`${token}/file/${b.uuid}`);
+                expect(await res.text()).toBe('bbbbbbb');
+            }
+            expect(lookups).toHaveBeenCalledTimes(1);
+            await expectDead(`${other.token}/file/${b.uuid}`);
+
+            settle();
+            lookups.mockClear();
+            await (await visit(`${token}/file/${b.uuid}`)).text();
+            expect(lookups).toHaveBeenCalledTimes(1);
+        } finally {
+            lookups.mockRestore();
+        }
+    });
+
+    it('stops showing a folder that is deleted', async () => {
+        const owner = await makeUser();
+        const { dir, sub } = await makeTree(owner);
+        const { token } = await makeLink(owner, dir.uuid);
+        const items = `${token}/items?folder=${sub.uuid}`;
+        expect((await visit(items)).status).toBe(200);
+        await env.server.services.fs.remove(owner.id, {
+            entry: sub,
+            recursive: true,
+        });
+        await expectDead(items);
+    });
+
+    it('does not hold on to what is moved out while it is looked up', async () => {
+        const owner = await makeUser();
+        const { dir, b, sub, siblingDir } = await makeTree(owner);
+        const { token } = await makeLink(owner, dir.uuid);
+        const { fsEntry } = env.server.stores;
+        const real = fsEntry.getAncestorUuidsFromPrimary.bind(fsEntry);
+        const lookup = vi
+            .spyOn(fsEntry, 'getAncestorUuidsFromPrimary')
+            .mockImplementationOnce(async (uid) => {
+                const found = await real(uid);
+                await env.server.services.fs.move(owner.id, {
+                    source: sub,
+                    destinationParent: siblingDir,
+                });
+                return found;
+            });
+        try {
+            await (await visit(`${token}/file/${b.uuid}`)).arrayBuffer();
+            await expectDead(`${token}/file/${b.uuid}`);
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
     it('goes by the parents, not by a path that says otherwise', async () => {
         const owner = await makeUser();
         const { dir, sibling } = await makeTree(owner);

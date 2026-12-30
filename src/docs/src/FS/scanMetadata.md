@@ -4,7 +4,7 @@ description: Read the metadata inside images that are already in a folder.
 platforms: [websites, apps, nodejs, workers]
 ---
 
-This method reads the metadata inside the images already in a folder and its subfolders, such as the camera, date and title of a photo.
+This method reads the metadata inside the JPEG, PNG, WebP and TIFF images already in a folder and its subfolders, such as the camera, date and title of a photo.
 
 Call it for images that were in the folder before you started using [metadata](/FS/getMetadata/). You need write access to the folder. The images are read in the background, so values appear some time after the promise resolves.
 
@@ -42,6 +42,7 @@ A rejection carries `{ message, code }`.
 | `dest_is_not_a_directory` | The path is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |
 | `forbidden` | You can see the folder but can't write to it. |
+| `NO_PATH_OR_UID` | No folder was named. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 | `not_enabled` | The server has this feature turned off. |
 

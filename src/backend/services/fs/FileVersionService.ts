@@ -26,13 +26,14 @@ import {
     isMissingVersionError,
 } from '../../stores/fs/S3ObjectStore.js';
 import type { StoredVersion } from '../../stores/fs/FileVersionStore.js';
-import type { puterStores } from '../../stores/index.js';
 import type {
     GetObjectResult,
     ObjectVersion,
 } from '../../stores/fs/s3Types.js';
-import type { LayerInstances } from '../../types.js';
-import { runWithConcurrencyLimit } from '../../util/concurrency.js';
+import {
+    runWithConcurrencyLimit,
+    settleWithin,
+} from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
 import {
     decodeCursor,
@@ -41,7 +42,6 @@ import {
     unsealCursor,
     type PageResult,
 } from '../../util/pagination.js';
-import type { puterServices } from '../index.js';
 import { PuterService } from '../types.js';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -54,6 +54,12 @@ const MAX_VERSION_ID_LENGTH = 1024;
 const LOOKUP_CONCURRENCY = 8;
 /** A write's own version is among the newest, so one page nearly always does. */
 const LOOKUP_PAGE_SIZE = 100;
+/**
+ * How long a write waits for its versions to be recorded, which the next
+ * storage check counts on. Enough for the largest batch at 100 ms a lookup, so
+ * it only runs out when the object store is in trouble.
+ */
+export const RECORD_WAIT_MS = 8_000;
 /** When a version that could not be recorded is tried once more. */
 export const RECORD_RETRY_MS = 10_000;
 
@@ -97,9 +103,6 @@ interface ListPosition {
  * takes a missing object to mean the file is gone.
  */
 export class FileVersionService extends PuterService {
-    declare protected stores: LayerInstances<typeof puterStores>;
-    declare protected services: LayerInstances<typeof puterServices>;
-
     /** On for some account at least. */
     get enabled(): boolean {
         return fileLibrarySwitches(this.config).versions;
@@ -108,7 +111,8 @@ export class FileVersionService extends PuterService {
     /**
      * Records versions just written, where the owner has versions on. With one
      * that replaced another, that other: it counts towards the owner's storage
-     * from then on. Never throws: the write is done.
+     * from then on. Never throws, and stops waiting after a while: the write is
+     * done.
      */
     async noteWritten(
         written: WrittenVersion[],
@@ -120,7 +124,15 @@ export class FileVersionService extends PuterService {
                 ? [{ ...write, versionId }]
                 : [],
         );
-        const left = await this.#record(kept, userId);
+        if (kept.length === 0) return;
+        await settleWithin(this.#recordOrRetry(kept, userId), RECORD_WAIT_MS);
+    }
+
+    async #recordOrRetry(
+        written: KeptVersion[],
+        userId: number | undefined,
+    ): Promise<void> {
+        const left = await this.#record(written, userId);
         if (left.length === 0) return;
         setTimeout(
             () => void this.#record(left, userId),
@@ -171,8 +183,8 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * The owners whose new files are recorded. That is for the author's sake
-     * alone, so not when the owner wrote them outside a library.
+     * The owners whose new files are recorded, only to know the author: not
+     * needed for an owner's own files outside a library.
      */
     async #createdToRecord(
         written: KeptVersion[],
@@ -197,10 +209,9 @@ export class FileVersionService extends PuterService {
     }
 
     /**
-     * What a write shows to be replaced: the version right below its own, and
-     * its own if one is above. The object store orders simultaneous writes by
-     * when they began, so one can land below another that has looked already.
-     * Throws when its own isn't there.
+     * The version right below the write's own, and its own if one is above it:
+     * versions are in the order their writes began, not ended. Throws when its
+     * own isn't listed.
      */
     async #replacedAround({
         entry,

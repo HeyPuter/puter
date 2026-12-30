@@ -27,7 +27,7 @@ import {
     setupTestServer,
 } from '../src/backend/testUtil.ts';
 import type { IConfig } from '../src/backend/types.ts';
-import { handlePreview, type PreviewService } from './previews.ts';
+import { DrawSlots, handlePreview, type PreviewService } from './previews.ts';
 import './thumbnails.ts';
 
 const fixture = (name: string) =>
@@ -127,6 +127,49 @@ const onlyFor = (userIds: number[] | undefined) => {
     const { config } = previews as unknown as { config: IConfig };
     config.fileLibrary!.userIds = userIds;
 };
+
+describe('turns to draw', () => {
+    /** Asks for a drawing that lasts until its `finish` is called. */
+    const ask = (slots: DrawSlots, ownerId: number, started: number[]) => {
+        let finish!: () => void;
+        const done = slots.run(ownerId, () => {
+            started.push(ownerId);
+            return new Promise<void>((resolve) => (finish = resolve));
+        });
+        return { done, finish: () => (finish(), done) };
+    };
+
+    it('go to other owners before one that has a drawing running', async () => {
+        const slots = new DrawSlots();
+        const started: number[] = [];
+        const asked = [1, 1, 1, 1, 2].map((id) => ask(slots, id, started));
+        expect(started).toEqual([1, 1]);
+        await asked[0].finish();
+        await vi.waitFor(() => expect(started).toEqual([1, 1, 2]));
+        await asked[1].finish();
+        await vi.waitFor(() => expect(started).toEqual([1, 1, 2, 1]));
+        await asked[4].finish();
+        await vi.waitFor(() => expect(started).toEqual([1, 1, 2, 1, 1]));
+        await Promise.all([asked[2].finish(), asked[3].finish()]);
+    });
+
+    it('are refused to an owner with many waiting, not to the others', async () => {
+        const slots = new DrawSlots();
+        const draw = vi.fn(async () => {});
+        const first = [1, 1].map((id) => ask(slots, id, []));
+        const waiting = Array.from({ length: 48 }, () => slots.run(1, draw));
+        await expect(slots.run(1, draw)).rejects.toMatchObject({
+            statusCode: 503,
+            legacyCode: 'preview_busy',
+        });
+        waiting.push(
+            slots.run(2, draw),
+            slots.run(1, draw, { canRefuse: false }),
+        );
+        await Promise.all([...first.map((one) => one.finish()), ...waiting]);
+        expect(draw).toHaveBeenCalledTimes(50);
+    });
+});
 
 describe('getPreview', () => {
     it('draws at most 1024 px a side, without the metadata, and keeps it', async () => {
@@ -353,6 +396,25 @@ describe('deleting', () => {
         expect(await stored(entry)).toBeTruthy();
         await server.services.fs.removeAllForUser(leaver!.id);
         expect(await stored(entry)).toBeNull();
+    });
+
+    it('is not looked for when the account never had any', async () => {
+        await createTestUser(server, {
+            username: 'preview_none',
+            password: 'x',
+        });
+        const leaver = await server.stores.user.getByUsername('preview_none');
+        const photo = await bigPhoto();
+        for (const name of ['a.jpg', 'b.jpg']) {
+            await writeAs(leaver!, `/preview_none/Pictures/${name}`, photo);
+        }
+        const deletes = vi.spyOn(server.stores.s3Object, 'deleteObjects');
+        const lookups = vi.spyOn(server.stores.fileSearch, 'getLibraries');
+        await server.services.fs.removeAllForUser(leaver!.id);
+        const keys = deletes.mock.calls.flatMap(([input]) => input.objectKeys);
+        expect(keys).toHaveLength(2);
+        expect(keys.join()).not.toContain('previews/');
+        expect(lookups.mock.calls.length).toBeLessThanOrEqual(1);
     });
 
     it('is deleted later when it cannot go with the account', async () => {

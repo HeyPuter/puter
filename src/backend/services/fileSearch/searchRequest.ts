@@ -18,13 +18,14 @@
  */
 
 import { HttpError } from '../../core/http/HttpError.js';
+import { isRecord } from '../../core/http/requestBody.js';
 import type {
     SearchColumn,
     SearchCondition,
     SearchSortBy,
     SearchSortOrder,
 } from '../../stores/fileSearch/FileSearchQueryStore.js';
-import { isCalendarDate } from '../fileMetadata/standardFields.js';
+import { FIELD_NAME, isCalendarDate } from '../fileMetadata/standardFields.js';
 import {
     matchesInside,
     nameKey,
@@ -109,7 +110,6 @@ const MAX_PREFIX_LENGTH = 100;
 
 /** Of the file itself: filters take them, but no values of theirs are counted. */
 const FILE_PROPERTIES = ['name', 'modified', 'size', 'isDir'];
-const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
 const SORT_FIELDS: readonly SearchSortBy[] = ['modified', 'name', 'size'];
 const SORT_ORDERS: readonly SearchSortOrder[] = ['asc', 'desc'];
 const DATE_TIME =
@@ -128,9 +128,6 @@ const badRequest = (message: string): HttpError =>
 
 const given = (value: unknown): boolean =>
     value !== undefined && value !== null;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Whether filters by `field` go by the file itself. */
 export const isFileProperty = (field: string): boolean =>
@@ -226,6 +223,18 @@ const columnHolds = (
               .slice(0, 2)
               .map((value) => ({ type: 'columnIs', column, value }));
 
+/** The range asked for, if any. A day on its own is all of that day. */
+const columnRange = (
+    column: 'modified' | 'size',
+    wanted: Wanted,
+): Range | null => {
+    if (wanted.type === 'range') return wanted;
+    const [value, ...others] = wanted.values;
+    return column === 'modified' && others.length === 0
+        ? { from: value, to: value }
+        : null;
+};
+
 const columnConditions = (
     column: 'modified' | 'size',
     wanted: Wanted,
@@ -234,8 +243,9 @@ const columnConditions = (
         column === 'modified'
             ? readTime(column, value, end)
             : readSize(column, value);
-    if (wanted.type === 'range') {
-        const { from, to } = wanted;
+    const range = columnRange(column, wanted);
+    if (range) {
+        const { from, to } = range;
         return [
             {
                 type: 'columnRange',
@@ -245,10 +255,11 @@ const columnConditions = (
             },
         ];
     }
+    const { type, values } = wanted as Exclude<Wanted, { type: 'range' }>;
     return columnHolds(
         column,
-        wanted.type,
-        wanted.values.map((value) => read(value, false)),
+        type,
+        values.map((value) => read(value, false)),
     );
 };
 

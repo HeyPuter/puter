@@ -22,6 +22,9 @@ import type {
     MetadataValue,
 } from '../../stores/fileMetadata/types.js';
 
+/** What any field may be called. */
+export const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
+
 /** Fields that hold one type of value on every file; any other holds any. */
 export const STANDARD_FIELDS: Readonly<Record<string, MetadataFieldType>> = {
     title: 'text',

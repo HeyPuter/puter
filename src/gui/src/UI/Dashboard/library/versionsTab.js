@@ -75,9 +75,10 @@ const downloadName = (name, seconds, nth) => {
  * @param {(username: string) => HTMLElement} opts.person - A person's avatar and name
  * @param {jQuery} [opts.$container]
  * @param {(entry: Object) => void} [opts.onRestored]
+ * @param {(message: string) => void} [opts.onLateError] - Told what failed after it was closed
  * @returns {{ show: () => Promise<void>, destroy: () => void }}
  */
-export const createVersionsTab = ({ panel, file, person, $container, onRestored }) => {
+export const createVersionsTab = ({ panel, file, person, $container, onRestored, onLateError }) => {
     let shown = false;
     let destroyed = false;
     let busy = false;
@@ -107,6 +108,7 @@ export const createVersionsTab = ({ panel, file, person, $container, onRestored 
             status.textContent = '';
             problem.textContent = errorText(err);
             problem.scrollIntoView?.({ block: 'nearest' });
+            if ( destroyed ) onLateError?.(`${file.name}: ${problem.textContent}`);
         } finally {
             busy = false;
             button.disabled = false;

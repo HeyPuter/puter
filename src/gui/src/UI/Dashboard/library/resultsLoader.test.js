@@ -59,6 +59,28 @@ describe('results loader', () => {
         expect(loader.state).toMatchObject({ loading: false, more: false });
     });
 
+    it('has at most two searches open, and never sends those that a newer one replaced', async () => {
+        const open = [];
+        search.mockImplementation(() => {
+            const answer = deferred();
+            open.push(answer);
+            return answer.promise;
+        });
+        const runs = ['b', 'bo', 'boa', 'boat'].map(query => loader.start({ query }));
+        const asked = () => search.mock.calls.map(([{ query }]) => query);
+        expect(asked()).toEqual(['b', 'bo']);
+        expect(loader.state.loading).toBe(true);
+        open[0].reject({ code: 'timeout' });
+        await vi.waitFor(() => expect(asked()).toEqual(['b', 'bo', 'boat']));
+        open[2].resolve({ items: items('boat') });
+        await runs[3];
+        expect(shown).toEqual(['boat']);
+        open[1].resolve({ items: items('old') });
+        await Promise.all(runs);
+        expect(asked()).toEqual(['b', 'bo', 'boat']);
+        expect(shown).toEqual(['boat']);
+    });
+
     it('drops the failure of an older search', async () => {
         const slow = deferred();
         search.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ items: items('new') });

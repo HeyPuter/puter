@@ -22,12 +22,13 @@
 import { isRefusal } from './errors.js';
 
 /** Items one metadata request takes. */
-export const MAX_ITEMS_PER_CHANGE = 500;
+const MAX_ITEMS_PER_CHANGE = 500;
 /** Fields one request counts the values of. */
 export const MAX_COUNTED_FIELDS = 10;
 /** The longest start of a name or value one request looks for. */
 export const MAX_PREFIX_LENGTH = 100;
-/** Counts one account gets at a time; the next are refused. */
+/** Searches, and counts, that one account gets at a time; the next are refused. */
+const SEARCHES_AT_ONCE = 2;
 const COUNTS_AT_ONCE = 2;
 
 /**
@@ -38,8 +39,32 @@ const COUNTS_AT_ONCE = 2;
  */
 export const libraryEnabled = (part) => window.gui_params?.file_library?.[part] === true;
 
-let counting = 0;
-const waitingToCount = [];
+/**
+ * Lets requests out in order, at most `atOnce` at a time. One that isn't wanted
+ * any more by its turn is not sent.
+ *
+ * @param {number} atOnce
+ * @returns {<T>(send: () => Promise<T>, isWanted: () => boolean) => Promise<T|null>} Null for one not sent
+ */
+const createQueue = (atOnce) => {
+    let open = 0;
+    const waiting = [];
+    return async (send, isWanted) => {
+        if ( open >= atOnce ) await new Promise(resolve => waiting.push(resolve));
+        else open++;
+        try {
+            return isWanted() ? await send() : null;
+        } finally {
+            // The next one takes this one's place.
+            if ( waiting.length > 0 ) waiting.shift()();
+            else open--;
+        }
+    };
+};
+
+const countInTurn = createQueue(COUNTS_AT_ONCE);
+/** For every `puter.fs.search`. */
+export const searchInTurn = createQueue(SEARCHES_AT_ONCE);
 
 /**
  * How many files a search finds, and which values their fields have. Waits its
@@ -50,17 +75,8 @@ const waitingToCount = [];
  * @returns {Promise<{ total?: number, fields: { name: string, type: string, values?: { value: string, count: number }[] }[] }|null>}
  *   Null when it wasn't wanted any more
  */
-export const countMatches = async (params, { isWanted = () => true } = {}) => {
-    if ( counting >= COUNTS_AT_ONCE ) await new Promise(resolve => waitingToCount.push(resolve));
-    else counting++;
-    try {
-        return isWanted() ? await puter.fs.searchCounts(params) : null;
-    } finally {
-        // The next one takes this one's place.
-        if ( waitingToCount.length > 0 ) waitingToCount.shift()();
-        else counting--;
-    }
-};
+export const countMatches = (params, { isWanted = () => true } = {}) =>
+    countInTurn(() => puter.fs.searchCounts(params), isWanted);
 
 /** How long a change waits for earlier ones: a request can hang for minutes. */
 export const MAX_TURN_MS = 10_000;

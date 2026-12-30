@@ -2,9 +2,18 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
-## December 28, 2026
+## December 30, 2026
 
 - Added file metadata with [`puter.fs.setMetadata()`](/FS/setMetadata/), [`puter.fs.getMetadata()`](/FS/getMetadata/) and [`puter.fs.scanMetadata()`](/FS/scanMetadata/), search by name and metadata with [`puter.fs.search()`](/FS/search/) and [`puter.fs.searchCounts()`](/FS/searchCounts/), and file versions with [`puter.fs.listVersions()`](/FS/listVersions/) and [`puter.fs.restoreVersion()`](/FS/restoreVersion/). Earlier versions count towards the owner's storage, and [`puter.fs.space()`](/FS/space/) gives their part as `versions`. [`puter.fs.readdir()`](/FS/readdir/) and [`puter.fs.stat()`](/FS/stat/) take `customMetadata`, [`puter.fs.read()`](/FS/read/) takes `version`, and [`puter.fs.share()`](/FS/share/) can make read-only links that work without an account.
+
+## December 29, 2026
+
+- Changed the `kimi` model name in [`puter.ai.chat()`](/AI/chat/#moonshot-kimi-models), and the default model for `provider: 'moonshotai'`, to Kimi K3.1 Pro instead of Kimi K2.6. Both ignore unsupported `reasoning_effort` values. Moonshot is retiring Kimi K2.6 and Kimi K2.7 Code, so move calls that name them to `kimi-k3.1-pro` or `kimi-k3`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) failing or ignoring `toolChoice` when it names a tool on Kimi K3.1 Pro.
+- Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/), [`puter.ai.txt2img()`](/AI/txt2img/) and [`puter.ai.txt2vid()`](/AI/txt2vid/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
+
+## December 28, 2026
+
 - Changed [`puter.hosting.create()`](/Hosting/create/) so the directory is optional. Without one it reserves the subdomain, and the [`Subdomain`](/Objects/subdomain/) it resolves to has a `root_dir` of `null` until you connect a directory with [`puter.hosting.update()`](/Hosting/update/).
 - Added `fieldPrefix` and `valuePrefix` to [`puter.fs.searchCounts()`](/FS/searchCounts/), which find the metadata field names and values in use that start with some text, so an app can suggest them while someone types.
 - Changed invites an app sends with [`puter.fs.share()`](/FS/share/) so one to a home or AppData folder is dropped, instead of claimed, when another app that sets `share_app_data` to `false` has data there by then.

@@ -78,16 +78,16 @@ const renderBonusNotice = ($screen, result) => {
 /**
  * Covers the page with the reason signups are refused here.
  *
- * @param {string} message Plain text.
+ * @param {string} [message] Plain text.
  */
-const showSignupBlocked = (message) => {
+export const showSignupBlocked = (message) => {
     const overlay = document.createElement('div');
     overlay.classList.add('signup-blocked-overlay');
     overlay.innerHTML = `
         <div class="signup-blocked-content">
             <img src="${html_encode(window.icons['logo.svg'] || window.icons['logo-white.svg'] || '')}" style="width:64px;margin-bottom:24px;" alt="" />
-            <p>${html_encode(message || 'Signup Not Allowed')}</p>
-            <p>If you already have an account, try <a href="/action/login">logging in</a>. Otherwise, contact <a href="mailto:support@puter.com">support@puter.com</a> for assistance.</p>
+            <p>${html_encode(message || i18n('signup_not_allowed', [], false))}</p>
+            <p>${i18n('signup_blocked_help', { email: '<a href="mailto:support@puter.com">support@puter.com</a>' }, false)}</p>
         </div>
     `;
     document.body.appendChild(overlay);

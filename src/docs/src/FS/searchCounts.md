@@ -61,7 +61,7 @@ A rejection carries `{ message, code }`.
 | `bad_request` | An option isn't valid, there's no `query`, `path`, `where` or prefix, or an app left out `path`. |
 | `dest_is_not_a_directory` | `path` is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |
-| `forbidden` | You can see the folder but can't read it. |
+| `forbidden` | You can see the folder but can't read it. A scoped access token also gets this when it leaves out `path`. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 
 ## Suggestions while typing

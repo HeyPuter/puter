@@ -213,7 +213,6 @@ export const describeFileSearchQueries = (
                         userId: owner,
                         parentId: folders.get(folder)!.id,
                         isDir,
-                        kind: isDir ? 'folder' : 'other',
                         modified,
                         size,
                         nameKey: nameKey(name),
@@ -1079,8 +1078,11 @@ export const describeFileSearchQueries = (
         it('shares one walk between however many owners', async () => {
             Object.assign(limits, plans[2]![1], { walk: 40, probes: 600 });
             const read = vi.spyOn(server.clients.db, 'read');
-            const total = (pattern: RegExp) =>
-                read.mock.calls
+            const total = (
+                { mock }: { mock: { calls: Array<[string, ...unknown[]]> } },
+                pattern: RegExp,
+            ) =>
+                mock.calls
                     .flatMap(([sql]) => [...sql.matchAll(pattern)])
                     .reduce((sum, [, n]) => sum + Number(n), 0);
             try {
@@ -1090,11 +1092,11 @@ export const describeFileSearchQueries = (
                     [is('year', 2016), is('year', 2017)],
                     { sortBy: 'modified', sortOrder: 'desc', limit: 5 },
                 );
-                const walked = total(/ LIMIT 1 OFFSET (\d+)/gu) + 20;
+                const walked = total(read, / LIMIT 1 OFFSET (\d+)/gu) + 20;
                 expect(walked).toBeGreaterThan(20);
                 expect(walked).toBeLessThanOrEqual(40);
-                read.mockClear();
 
+                const probes = vi.spyOn(server.clients.db, 'readAlone');
                 limits.pageMatches = LIMITS.pageMatches;
                 limits.pageScope = LIMITS.pageScope;
                 await server.stores.fileSearchQuery.page(
@@ -1104,7 +1106,10 @@ export const describeFileSearchQueries = (
                 );
                 // 40 conditions and 20 folders looked at, each one row past
                 // its share.
-                expect(total(/ LIMIT (\d+)\)/gu)).toBeLessThanOrEqual(660);
+                const probed = total(probes, / LIMIT (\d+)\)/gu);
+                probes.mockRestore();
+                expect(probed).toBeGreaterThan(0);
+                expect(probed).toBeLessThanOrEqual(660);
             } finally {
                 read.mockRestore();
             }

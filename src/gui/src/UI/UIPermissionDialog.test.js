@@ -866,6 +866,19 @@ describe('UIPermissionDialog input guard', () => {
         expect(guard.ready).toBe(true);
     });
 
+    it('starts the wait over on a press before it ends, and ignores one after', () => {
+        start();
+        vi.advanceTimersByTime(MS - 1);
+        win.dispatchEvent(new Event('pointerdown'));
+        vi.advanceTimersByTime(MS - 1);
+        expect(guard.ready).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(guard.ready).toBe(true);
+        win.dispatchEvent(new Event('pointerdown'));
+        expect(guard.ready).toBe(true);
+        expect(changes).toEqual([true]);
+    });
+
     it('stops listening once stopped', () => {
         start({ focused: false });
         guard.stop();

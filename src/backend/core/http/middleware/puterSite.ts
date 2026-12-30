@@ -853,25 +853,6 @@ export const createPuterSiteMiddleware = (
             res.setHeader('Last-Modified', download.lastModified.toUTCString());
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Access-Control-Allow-Origin', '*');
-        const { hostingRevalidate } = config;
-        const revalidates = Array.isArray(hostingRevalidate)
-            ? hostingRevalidate.includes(owner.id)
-            : hostingRevalidate;
-        if (revalidates && statusOverride === undefined) {
-            // Joins the `private` a response with a visitor's cookie carries.
-            const scope = res.getHeader('Cache-Control');
-            res.setHeader(
-                'Cache-Control',
-                scope ? `${scope}, no-cache` : 'no-cache',
-            );
-            if (!download.contentRange && req.fresh) {
-                download.body.destroy();
-                res.removeHeader('Content-Length');
-                res.status(304).end();
-                return;
-            }
-        }
-        res.status(statusOverride ?? (download.contentRange ? 206 : 200));
 
         // Name who this response's bytes are billed to; the egress middleware
         // does the metering. A visitor carrying a token pays for what they
@@ -895,6 +876,26 @@ export const createPuterSiteMiddleware = (
             }
         }
         req.egressActor = visitorActor ?? ownerActor;
+
+        const { hostingRevalidate } = config;
+        const revalidates = Array.isArray(hostingRevalidate)
+            ? hostingRevalidate.includes(owner.id)
+            : hostingRevalidate;
+        if (revalidates && statusOverride === undefined) {
+            // Joins the `private` a response with a visitor's cookie carries.
+            const scope = res.getHeader('Cache-Control');
+            res.setHeader(
+                'Cache-Control',
+                scope ? `${scope}, no-cache` : 'no-cache',
+            );
+            if (!download.contentRange && req.fresh) {
+                download.body.destroy();
+                res.removeHeader('Content-Length');
+                res.status(304).end();
+                return;
+            }
+        }
+        res.status(statusOverride ?? (download.contentRange ? 206 : 200));
 
         void pipeToResponse(download.body, res);
     };

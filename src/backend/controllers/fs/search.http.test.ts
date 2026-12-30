@@ -608,6 +608,12 @@ describe('POST /fs/search', () => {
             const { db } = env.server.clients;
             const real = db.readAlone.bind(db);
             const alone = vi.spyOn(db, 'readAlone');
+            /** Has counts fail, which unlike the page have a deadline. */
+            const failCounts = (error: Error) =>
+                alone.mockImplementation(async (sql, params, options) => {
+                    if (options?.deadline !== undefined) throw error;
+                    return real(sql, params, options);
+                });
             const body = { query: 'slow', where: { dept: 'Law' } };
             const named = { ...body, fields: ['dept', 'place'] };
             const dept = {
@@ -616,7 +622,7 @@ describe('POST /fs/search', () => {
                 values: [{ value: 'Law', count: 1 }],
             };
             try {
-                alone.mockRejectedValue(new ReadUnansweredError());
+                failCounts(new ReadUnansweredError());
                 const found = await search(user.token, {
                     ...body,
                     includeTotal: true,
@@ -639,7 +645,7 @@ describe('POST /fs/search', () => {
                     fields: [dept],
                 });
 
-                alone.mockRejectedValue(new Error('broken'));
+                failCounts(new Error('broken'));
                 for (const [route, asked] of [
                     ['/fs/search', { ...body, includeTotal: true }],
                     ['/fs/search/counts', body],
