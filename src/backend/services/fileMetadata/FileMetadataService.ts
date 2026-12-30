@@ -20,7 +20,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { EventKey, EventMap } from '../../clients/event/types.js';
+import { makeActor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import { recordStorageOps } from '../../core/storageOps.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type {
     EmbeddedMetadata,
@@ -30,6 +32,7 @@ import type {
 } from '../../stores/fileMetadata/types.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor } from '../../util/fileLibrary.js';
+import { STORAGE_OP_COSTS } from '../metering/costs.js';
 import { PuterService } from '../types.js';
 import { effectiveMetadata } from './effectiveMetadata.js';
 import {
@@ -37,6 +40,7 @@ import {
     assertCallFits,
     boundEmbedded,
     type MetadataChange,
+    metadataWriteUnits,
     withoutIdleNulls,
 } from './metadataRules.js';
 import {
@@ -262,12 +266,13 @@ export class FileMetadataService extends PuterService {
             const took = await fileMetadata.writeRows(
                 batch.map(({ write }) => write),
             );
-            batch.forEach(({ result }, index) => {
+            batch.forEach(({ result, write }, index) => {
                 const { entry } = result;
                 if (!took[index]) {
                     again.push(entry);
                     return;
                 }
+                recordStorageOps('metadataWrite', metadataWriteUnits(write));
                 written.push(entry);
                 results.set(entry.id, result);
             });
@@ -353,17 +358,17 @@ export class FileMetadataService extends PuterService {
             ) {
                 return true;
             }
-            const [took] = await fileMetadata.writeRows([
-                {
-                    entryId: entry.id,
-                    entryUuid: entry.uuid,
-                    revision: row?.revision ?? null,
-                    custom,
-                    embedded: stored,
-                    contentKey: key,
-                },
-            ]);
+            const write: MetadataWrite = {
+                entryId: entry.id,
+                entryUuid: entry.uuid,
+                revision: row?.revision ?? null,
+                custom,
+                embedded: stored,
+                contentKey: key,
+            };
+            const [took] = await fileMetadata.writeRows([write]);
             if (!took) continue;
+            await this.#chargeOwner(entry.userId, metadataWriteUnits(write));
             this.services.fileSearch.noteChanged(entry.userId, [entry]);
             if (!isDeepStrictEqual(row?.embedded ?? null, stored)) {
                 this.#emit('fs.metadata.updated', {
@@ -376,11 +381,33 @@ export class FileMetadataService extends PuterService {
         return false;
     }
 
+    /** For metadata no request sets. Never throws: it is stored by now. */
+    async #chargeOwner(ownerId: number, units: number): Promise<void> {
+        const usageType = 'storage:metadata:write';
+        try {
+            const owner = await this.stores.user.getById(ownerId);
+            if (!owner) return;
+            void this.services.metering.bufferIncrementUsages(
+                makeActor({ user: owner }),
+                [
+                    {
+                        usageType,
+                        usageAmount: units,
+                        costOverride: STORAGE_OP_COSTS[usageType] * units,
+                    },
+                ],
+            );
+        } catch (err) {
+            console.warn('[file-metadata] owner not charged', err);
+        }
+    }
+
     // -- Copies -----------------------------------------------------------
 
     /**
-     * What `sources` hold before they are copied, for `completeCopies`. Looks
-     * only if one of their owners has a library, and never fails the copy.
+     * What `sources` hold before they are copied, for `completeCopies`, which
+     * the copies are charged for. Looks only if one of their owners has a
+     * library, and never fails the copy.
      */
     async holdForCopies(
         sources: FSEntry[],
@@ -394,11 +421,18 @@ export class FileMetadataService extends PuterService {
             );
             if (!known.includes(true)) return new Map();
             const rows = await this.stores.fileMetadata.getLiveRows(sources);
-            return new Map(
+            const held = new Map(
                 [...rows].filter(
                     (row): row is [number, FileMetadataRow] => row[1] !== null,
                 ),
             );
+            for (const { id } of sources) {
+                const row = held.get(id);
+                if (row) {
+                    recordStorageOps('metadataWrite', metadataWriteUnits(row));
+                }
+            }
+            return held;
         } catch (err) {
             console.warn('[file-metadata] copy sources not read', err);
             return new Map();

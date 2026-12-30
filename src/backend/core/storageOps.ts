@@ -21,17 +21,25 @@ import { Context } from './context';
 import './http/expressAugmentation';
 
 /**
- * Object-store request classes. They are priced apart because they cost
- * different amounts per request: uploads, copies and multipart parts are the
- * expensive class, fetches and metadata lookups an order of magnitude cheaper,
- * and removals are not charged for at all.
+ * Object-store request classes, and the work file metadata takes. They are
+ * priced apart because they cost different amounts: uploads, copies and
+ * multipart parts are the expensive class, fetches and metadata lookups an
+ * order of magnitude cheaper, and removals are not charged for at all.
  */
-export type StorageOpClass = 'write' | 'read' | 'delete';
+export type StorageOpClass =
+    | 'write'
+    | 'read'
+    | 'delete'
+    /** One per started KB of each file's metadata. */
+    | 'metadataWrite'
+    | 'search'
+    /** Counting reads every match, not a page. */
+    | 'searchCount';
 
 export type StorageOpCounts = Partial<Record<StorageOpClass, number>>;
 
 /**
- * Tally object-store requests against the request that caused them.
+ * Tally storage operations against the request that caused them.
  *
  * The counts ride on the express request rather than going straight to
  * metering, so that the whole cost of serving a request — its response bytes

@@ -65,6 +65,7 @@ export class MetadataController extends PuterController {
     @Post('/metadata/set', {
         subdomain: 'api',
         requireVerified: true,
+        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_MUTATE_LIMIT,
         concurrent: FS_METADATA_SET_CONCURRENT,
@@ -108,6 +109,7 @@ export class MetadataController extends PuterController {
     @Post('/metadata/scan', {
         subdomain: 'api',
         requireVerified: true,
+        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_HELPER_LIMIT,
     })

@@ -1622,6 +1622,7 @@ export class FSController extends PuterController {
         subdomain: 'api',
         matches: asksForFileSearch,
         requireVerified: true,
+        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_SEARCH_REQUEST_LIMIT,
         concurrent: FS_SEARCH_CONCURRENT,
@@ -1691,6 +1692,7 @@ export class FSController extends PuterController {
     @Post('/search/counts', {
         subdomain: 'api',
         requireVerified: true,
+        requireCredits: 'storageReserve',
         allowAccessToken: true,
         rateLimit: FS_SEARCH_COUNT_LIMIT,
         concurrent: FS_SEARCH_COUNT_CONCURRENT,

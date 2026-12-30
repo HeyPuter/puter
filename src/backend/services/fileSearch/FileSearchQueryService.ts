@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { ReadUnansweredError } from '../../clients/database/DatabaseClient.js';
 import { isAccountContext, type Actor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import { recordStorageOps } from '../../core/storageOps.js';
 import type { MetadataValue } from '../../stores/fileMetadata/types.js';
 import {
     FileSearchQueryStore,
@@ -151,6 +152,8 @@ export class FileSearchQueryService extends PuterService {
         const { scopes, searched, indexing, sharesOmitted } =
             await this.#prepare(actor, request, folder);
         const conditions = this.#conditions(request);
+        recordStorageOps('search');
+        if (request.includeTotal) recordStorageOps('searchCount');
         const [page, total] = await Promise.all([
             searched.length > 0
                 ? this.stores.fileSearchQuery.page(searched, conditions, {
@@ -210,6 +213,7 @@ export class FileSearchQueryService extends PuterService {
             request,
             folder,
         );
+        recordStorageOps('searchCount');
         const { fileSearchQuery } = this.stores;
         const deadline = fileSearchQuery.countDeadline();
         const counting = unlessTooSlow(

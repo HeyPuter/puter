@@ -77,6 +77,7 @@ The reserve covers these calls:
 - The key-value methods [`get()`](/KV/get/), [`set()`](/KV/set/), [`update()`](/KV/update/), [`add()`](/KV/add/), [`incr()`](/KV/incr/), [`decr()`](/KV/decr/), [`expire()`](/KV/expire/) and [`expireAt()`](/KV/expireAt/), and [`list()`](/KV/list/) when it returns values or a total. While the reserve lasts, [`remove()`](/KV/remove/) resolves to the updated value. The methods [`del()`](/KV/del/), [`remove()`](/KV/remove/), [`flush()`](/KV/flush/) and a keys-only [`list()`](/KV/list/) need no credit at all.
 - [`puter.teams.getAppConfig()`](/Teams/getAppConfig/) and [`puter.teams.setAppConfig()`](/Teams/setAppConfig/). [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/) needs no credit at all.
 - Reading, writing and copying files with [`puter.fs.read()`](/FS/read/), [`puter.fs.write()`](/FS/write/), [`puter.fs.upload()`](/FS/upload/) and [`puter.fs.copy()`](/FS/copy/), signing file URLs, and reading a file through a URL from [`puter.fs.getReadURL()`](/FS/getReadURL/).
+- File metadata and search with [`puter.fs.setMetadata()`](/FS/setMetadata/), [`puter.fs.scanMetadata()`](/FS/scanMetadata/), [`puter.fs.search()`](/FS/search/) and [`puter.fs.searchCounts()`](/FS/searchCounts/). A name search and [`puter.fs.getMetadata()`](/FS/getMetadata/) need no credit at all.
 
 Only these calls spend the reserve. Other usage, such as a hosted site's traffic or AI calls, never draws on it.
 
@@ -86,6 +87,7 @@ The main costs:
 - **Requests**: a small flat cost per request, whatever its size.
 - **AI**: priced per model. `puter.ai.listModels()` lists the models, and `GET /metering/allCosts` returns the per-model rates.
 - **KV and storage operations**: small per-operation costs. Reads served from cache cost a fraction of uncached reads.
+- **File metadata and search**: a small cost for each file whose metadata is set, copied or read from a photo, counted once for every KB of metadata the file has then. A search costs less than that, and counting its results with [`searchCounts()`](/FS/searchCounts/) or `includeTotal` costs five times as much as the search. A file's owner pays for what is read from a photo, and otherwise the user making the call pays.
 
 For AI:
 

@@ -7625,6 +7625,12 @@ export class FSService extends PuterService {
                 }),
             );
         };
+        // First, as a source may be deleted while its bytes are copied.
+        const held = this.services.fileMetadata?.holdForCopies(
+            items
+                .filter((item) => this.#copiesFileMetadata(item))
+                .map(({ source }) => source),
+        );
         const files: Array<{ item: CopyItem; index: number; key: string }> = [];
         const rows = await runWithConcurrencyLimitSettled(
             items,
@@ -7645,16 +7651,11 @@ export class FSService extends PuterService {
             throw (rowFailure as PromiseRejectedResult).reason;
         }
         if (files.length === 0) {
+            await held;
             settle();
             return copied;
         }
 
-        // A source may be deleted while its bytes are copied.
-        const held = this.services.fileMetadata?.holdForCopies(
-            files.flatMap(({ item }) =>
-                this.#copiesFileMetadata(item) ? [item.source] : [],
-            ),
-        );
         const results = await runWithConcurrencyLimitSettled(
             files,
             COPY_CONCURRENCY,
