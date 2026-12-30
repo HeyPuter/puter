@@ -19,6 +19,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Context, runWithContext } from '../../core/context.js';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { JobRunContext } from '../jobs/JobScheduler.js';
@@ -82,6 +83,20 @@ describe('BackgroundTaskService', () => {
 
         expect(seen).toEqual([{ userId: 7 }]);
         expect(await rowOf(kind, 'a')).toBeUndefined();
+    });
+
+    it('runs a task apart from the request that starts it', async () => {
+        const seen: unknown[] = [];
+        const kind = registerKind(async () => {
+            seen.push(Context.get('req'), Context.get('requestId'));
+        });
+
+        await tasks.invoke(kind, 'a', null);
+        await runWithContext({ req: {} as never, requestId: 'r' }, () =>
+            tasks.sweep(kind),
+        );
+
+        expect(seen).toEqual([undefined, 'r']);
     });
 
     it('runs a task invoked twice once', async () => {

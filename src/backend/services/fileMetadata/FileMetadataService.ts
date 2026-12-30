@@ -20,7 +20,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { EventKey, EventMap } from '../../clients/event/types.js';
+import { makeActor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
+import { recordStorageOps } from '../../core/storageOps.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type {
     EmbeddedMetadata,
@@ -30,6 +32,7 @@ import type {
 } from '../../stores/fileMetadata/types.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { fileLibraryFor } from '../../util/fileLibrary.js';
+import { STORAGE_OP_COSTS } from '../metering/costs.js';
 import { PuterService } from '../types.js';
 import { effectiveMetadata } from './effectiveMetadata.js';
 import {
@@ -37,6 +40,7 @@ import {
     assertCallFits,
     boundEmbedded,
     type MetadataChange,
+    metadataWriteUnits,
     withoutIdleNulls,
 } from './metadataRules.js';
 import {
@@ -262,12 +266,13 @@ export class FileMetadataService extends PuterService {
             const took = await fileMetadata.writeRows(
                 batch.map(({ write }) => write),
             );
-            batch.forEach(({ result }, index) => {
+            batch.forEach(({ result, write }, index) => {
                 const { entry } = result;
                 if (!took[index]) {
                     again.push(entry);
                     return;
                 }
+                recordStorageOps('metadataWrite', metadataWriteUnits(write));
                 written.push(entry);
                 results.set(entry.id, result);
             });
@@ -326,6 +331,7 @@ export class FileMetadataService extends PuterService {
         entry: FSEntry,
         embedded: EmbeddedMetadata,
         contentKey: string,
+        { isFree = false }: { isFree?: boolean } = {},
     ): Promise<boolean> {
         if (!fileLibraryFor(this.config, entry.userId).metadata) return false;
         const { fileMetadata, s3Object } = this.stores;
@@ -353,17 +359,22 @@ export class FileMetadataService extends PuterService {
             ) {
                 return true;
             }
-            const [took] = await fileMetadata.writeRows([
-                {
-                    entryId: entry.id,
-                    entryUuid: entry.uuid,
-                    revision: row?.revision ?? null,
-                    custom,
-                    embedded: stored,
-                    contentKey: key,
-                },
-            ]);
+            const write: MetadataWrite = {
+                entryId: entry.id,
+                entryUuid: entry.uuid,
+                revision: row?.revision ?? null,
+                custom,
+                embedded: stored,
+                contentKey: key,
+            };
+            const [took] = await fileMetadata.writeRows([write]);
             if (!took) continue;
+            if (!isFree) {
+                await this.#chargeOwner(
+                    entry.userId,
+                    metadataWriteUnits(write),
+                );
+            }
             this.services.fileSearch.noteChanged(entry.userId, [entry]);
             if (!isDeepStrictEqual(row?.embedded ?? null, stored)) {
                 this.#emit('fs.metadata.updated', {
@@ -374,6 +385,27 @@ export class FileMetadataService extends PuterService {
             return true;
         }
         return false;
+    }
+
+    /** For metadata no request sets. Never throws: it is stored by now. */
+    async #chargeOwner(ownerId: number, units: number): Promise<void> {
+        const usageType = 'storage:metadata:write';
+        try {
+            const owner = await this.stores.user.getById(ownerId);
+            if (!owner) return;
+            void this.services.metering.bufferIncrementUsages(
+                makeActor({ user: owner }),
+                [
+                    {
+                        usageType,
+                        usageAmount: units,
+                        costOverride: STORAGE_OP_COSTS[usageType] * units,
+                    },
+                ],
+            );
+        } catch (err) {
+            console.warn('[file-metadata] owner not charged', err);
+        }
     }
 
     // -- Copies -----------------------------------------------------------
@@ -406,8 +438,9 @@ export class FileMetadataService extends PuterService {
     }
 
     /**
-     * A copy is given its source's metadata as its row is created, which finds
-     * none if the source was deleted by then: give those what it `held`.
+     * Charges for the metadata of copies that were made. A copy is given its
+     * source's as its row is created, which finds none if the source was
+     * deleted by then: give those what it `held`.
      */
     async completeCopies(
         held: ReadonlyMap<number, FileMetadataRow>,
@@ -415,6 +448,12 @@ export class FileMetadataService extends PuterService {
     ): Promise<void> {
         const expected = pairs.filter(({ source }) => held.has(source.id));
         if (expected.length === 0) return;
+        for (const { source } of expected) {
+            recordStorageOps(
+                'metadataWrite',
+                metadataWriteUnits(held.get(source.id)!),
+            );
+        }
         const { fileMetadata } = this.stores;
         try {
             const rows = await fileMetadata.getRows(
@@ -441,7 +480,10 @@ export class FileMetadataService extends PuterService {
     // -- Scanning files already there -------------------------------------
 
     /** Queue reading the embedded metadata of the files below `folder`. */
-    async queueScan(folder: FSEntry): Promise<void> {
+    async queueScan(
+        folder: FSEntry,
+        { isFree = false }: { isFree?: boolean } = {},
+    ): Promise<void> {
         const { backgroundTasks, fileSearch } = this.services;
         if (!backgroundTasks.isRegistered(FILE_METADATA_SCAN_TASK)) {
             throw new HttpError(404, 'Not found', {
@@ -449,7 +491,10 @@ export class FileMetadataService extends PuterService {
             });
         }
         await fileSearch.ensureLibrary(folder.userId);
-        const payload: FileMetadataScanPayload = { rootUid: folder.uuid };
+        const payload: FileMetadataScanPayload = {
+            rootUid: folder.uuid,
+            isFree,
+        };
         // One that was put off goes on now: its owner is on the list here.
         await backgroundTasks.invoke(
             FILE_METADATA_SCAN_TASK,
@@ -459,17 +504,20 @@ export class FileMetadataService extends PuterService {
         );
     }
 
-    /** Queue it for everything the user has, where this process can. */
+    /**
+     * Queue it for everything the user has, where this process can. Free, as
+     * somebody else's search can be what sets it off.
+     */
     async scanHome(userId: number): Promise<void> {
         const { backgroundTasks } = this.services;
         if (!backgroundTasks.isRegistered(FILE_METADATA_SCAN_TASK)) return;
         const home = await this.stores.fsEntry.getRootEntryForUser(userId);
-        if (home) await this.queueScan(home);
+        if (home) await this.queueScan(home, { isFree: true });
     }
 
     /**
      * Queue reading those of `files` whose bytes aren't the ones their embedded
-     * metadata came from, where this process can.
+     * metadata came from, where this process can. Free, like `scanHome`.
      */
     async scanUnread(files: ScannableFile[]): Promise<void> {
         const { backgroundTasks } = this.services;
@@ -479,7 +527,10 @@ export class FileMetadataService extends PuterService {
             UNREAD_CONCURRENCY,
             async (file) => {
                 if (!(await this.isUnread(file))) return;
-                const payload: FileMetadataScanPayload = { rootUid: file.uuid };
+                const payload: FileMetadataScanPayload = {
+                    rootUid: file.uuid,
+                    isFree: true,
+                };
                 await backgroundTasks.invoke(
                     FILE_METADATA_SCAN_TASK,
                     file.uuid,

@@ -42,13 +42,17 @@ const makeConnection = (
     onQuery: (sql: string, values: unknown[]) => unknown,
 ): FakeConnection => ({
     beginTransaction: vi.fn(async () => {}),
-    query: vi.fn(async (sql: string, values: unknown[]) => onQuery(sql, values)),
+    query: vi.fn(async (sql: string, values: unknown[]) =>
+        onQuery(sql, values),
+    ),
     commit: vi.fn(async () => {}),
     rollback: vi.fn(async () => {}),
     release: vi.fn(),
 });
 
-const makePool = (connection: FakeConnection | (() => Promise<FakeConnection>)) => {
+const makePool = (
+    connection: FakeConnection | (() => Promise<FakeConnection>),
+) => {
     const getConnection = vi.fn(async () =>
         typeof connection === 'function' ? connection() : connection,
     );
@@ -560,9 +564,12 @@ describe('SQLBatcher', () => {
             readOnly: true,
         });
 
-        const result = await batcher.query('SELECT a', []);
+        const onSent = vi.fn();
+        const result = await batcher.query('SELECT a', [], onSent);
         expect(result[0]).toEqual([{ ok: 1 }]);
         expect(fallbackAttempts).toBe(2);
+        // In the batch, and for each connection of its own.
+        expect(onSent).toHaveBeenCalledTimes(3);
     });
 
     it('does not retry ambiguous failures on a batcher that carries writes', async () => {
@@ -622,9 +629,9 @@ describe('SQLBatcher', () => {
         const { pool } = makePool(conn);
         const batcher = new SQLBatcher(pool, { maxTimeInQueue: 5 });
 
-        await expect(batcher.query('UPDATE hot SET x', [])).rejects.toMatchObject(
-            { code: 'ER_LOCK_DEADLOCK' },
-        );
+        await expect(
+            batcher.query('UPDATE hot SET x', []),
+        ).rejects.toMatchObject({ code: 'ER_LOCK_DEADLOCK' });
     });
 
     it('sends a lone write as-is, outside a transaction', async () => {

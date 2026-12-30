@@ -196,32 +196,15 @@ export const createEgressMeteringMiddleware = (
             );
         }) as Response['end'];
 
-        // 'close' rather than 'finish': it fires for a response that completed
-        // AND for one whose connection died mid-stream, and an aborted download
-        // still sent whatever it sent.
-        onResponseClose(res, () => {
+        /** Bills what the request did in storage since last time, and `more`. */
+        const bill = (more: () => UsageInput[]) => {
             try {
                 if (!isMeteredHost(req)) return;
                 const actor = resolveEgressActor(req);
                 if (!actor) return;
 
-                const usages = storageOpUsages(req);
-                // A body written to a HEAD is dropped, not sent.
-                const sentBytes = req.method === 'HEAD' ? 0 : bodyBytes;
-                const bytes = sentBytes + estimateHeaderBytes(res);
-                usages.push(
-                    {
-                        usageType: 'egress:bytes',
-                        usageAmount: bytes,
-                        costOverride: EGRESS_COSTS['egress:bytes'] * bytes,
-                    },
-                    {
-                        usageType: 'request:count',
-                        usageAmount: 1,
-                        costOverride: REQUEST_COSTS['request:count'],
-                    },
-                );
-
+                const usages = [...storageOpUsages(req), ...more()];
+                req.storageOps = undefined;
                 metering.bufferIncrementUsages!(
                     actor,
                     withStorageReserve(req, actor, usages),
@@ -233,6 +216,31 @@ export const createEgressMeteringMiddleware = (
                     `[metering] egress metering failed: ${(e as Error).message}`,
                 );
             }
+        };
+
+        // 'close' rather than 'finish': it fires for a response that completed
+        // AND for one whose connection died mid-stream, and an aborted download
+        // still sent whatever it sent.
+        onResponseClose(res, () => {
+            bill(() => {
+                // A body written to a HEAD is dropped, not sent.
+                const sentBytes = req.method === 'HEAD' ? 0 : bodyBytes;
+                const bytes = sentBytes + estimateHeaderBytes(res);
+                return [
+                    {
+                        usageType: 'egress:bytes',
+                        usageAmount: bytes,
+                        costOverride: EGRESS_COSTS['egress:bytes'] * bytes,
+                    },
+                    {
+                        usageType: 'request:count',
+                        usageAmount: 1,
+                        costOverride: REQUEST_COSTS['request:count'],
+                    },
+                ];
+            });
+            // A client that hangs up doesn't stop the work it asked for.
+            req.billLateStorageOps = () => bill(() => []);
         });
 
         next();

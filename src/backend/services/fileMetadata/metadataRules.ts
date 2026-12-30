@@ -24,6 +24,7 @@ import type {
     EmbeddedMetadata,
     FileMetadataRow,
     MetadataValue,
+    MetadataWrite,
 } from '../../stores/fileMetadata/types.js';
 import {
     fitsSearchDoc,
@@ -38,6 +39,7 @@ import {
     STANDARD_FIELDS,
 } from './standardFields.js';
 
+const BYTES_PER_UNIT = 1024;
 const MAX_FIELDS = 100;
 const MAX_CUSTOM_BYTES = 32 * 1024;
 /**
@@ -76,6 +78,15 @@ const tooLarge = (limits: string): HttpError =>
 
 const bytesOf = (value: unknown): number =>
     Buffer.byteLength(JSON.stringify(value));
+
+/** What storing an entry's metadata is charged as: one per started KB. */
+export const metadataWriteUnits = ({
+    custom,
+    embedded,
+}: Pick<MetadataWrite, 'custom' | 'embedded'>): number =>
+    Math.ceil(
+        (bytesOf(custom) + (embedded ? bytesOf(embedded) : 0)) / BYTES_PER_UNIT,
+    );
 
 const isUsableName = (name: string): boolean =>
     FIELD_NAME.test(name) && !RESERVED_NAMES.has(name);

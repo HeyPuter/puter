@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { Context, runInDerivedContext, runWithContext } from './context';
+import {
+    Context,
+    runApartFromRequest,
+    runInDerivedContext,
+    runWithContext,
+} from './context';
 
 describe('Context', () => {
     it('reads back a known key set after the scope opened with it', () => {
@@ -47,6 +52,18 @@ describe('Context', () => {
                 expect(Context.get('driverName')).toBe('inner');
             });
             expect(Context.get('driverName')).toBe('outer');
+        });
+    });
+
+    it('runs work apart from its request, with the same actor', () => {
+        const actor = { user: { uuid: 'u' } } as never;
+        const req = { path: '/x' } as never;
+        runWithContext({ actor, req }, () => {
+            runApartFromRequest(() => {
+                expect(Context.get('req')).toBeUndefined();
+                expect(Context.get('actor')).toBe(actor);
+            });
+            expect(Context.get('req')).toBe(req);
         });
     });
 });

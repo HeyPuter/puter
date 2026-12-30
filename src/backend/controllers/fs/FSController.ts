@@ -32,6 +32,7 @@ import {
 } from '../../services/acl/ACLService.js';
 import {
     isFileSearchRequest,
+    isNameSearchRequest,
     parseFileSearchCountsRequest,
     parseFileSearchRequest,
 } from '../../services/fileSearch/searchRequest.js';
@@ -83,6 +84,7 @@ import {
 } from '../../util/fileLibrary.js';
 import { PuterController } from '../types.js';
 import { STORAGE_OP_COSTS } from '../../services/metering/costs.js';
+import { assertActorCanUseStorage } from '../../services/metering/enforcement.js';
 import {
     FS_BATCH_WRITE_MAX_ITEMS,
     FS_MULTIPART_LIMIT,
@@ -1629,14 +1631,17 @@ export class FSController extends PuterController {
     async searchFiles(req: Request, res: Response) {
         const actor = this.#requireActor(req);
         assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
-        const request = parseFileSearchRequest(asRecord(req.body));
+        const body = asRecord(req.body);
+        const request = parseFileSearchRequest(body);
+        const folder = await this.#searchFolder(actor, request);
+        if (!isNameSearchRequest(body)) await this.#assertCredits(req);
         if (request.includeTotal)
             await this.#chargeRateLimit(req, FS_SEARCH_COUNT_LIMIT);
 
         const found = await this.services.fileSearchQuery.search(
             actor,
             request,
-            await this.#searchFolder(actor, request),
+            folder,
         );
         const items = await this.#toReaddirEntries(actor, found.entries);
         const { metadata } = found;
@@ -1705,6 +1710,7 @@ export class FSController extends PuterController {
                 legacyCode: 'bad_request',
             });
         }
+        await this.#assertCredits(req);
         const { total, fields, indexing, sharesOmitted } =
             await this.services.fileSearchQuery.counts(actor, request, folder);
         const counts: ClientSearchCounts = {
@@ -1714,6 +1720,19 @@ export class FSController extends PuterController {
             ...(sharesOmitted ? { sharesOmitted: true } : {}),
         };
         res.json(counts);
+    }
+
+    /**
+     * `requireCredits`, for a route that is off for some accounts: they are
+     * told that first, and nothing is bought for them.
+     */
+    #assertCredits(req: Request): Promise<void> {
+        return assertActorCanUseStorage(
+            this.services.metering,
+            req.actor,
+            this.config,
+            { req, events: this.clients.event },
+        );
     }
 
     /**

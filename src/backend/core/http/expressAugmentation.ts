@@ -158,6 +158,9 @@ declare global {
              */
             storageOps?: StorageOpCounts;
 
+            /** Set once the response has ended: bills what is tallied after. */
+            billLateStorageOps?: () => void;
+
             /**
              * Uuid of the account this request was admitted for on the storage
              * reserve. Only that account's usage here may draw on it.

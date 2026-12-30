@@ -43,11 +43,17 @@ export const REQUEST_COSTS = {
  * Microcents per object-store request. Requests are billed by class regardless
  * of how much data moves, so a directory of tiny files costs far more per byte
  * than one large one — which is what these price in. Removals are free.
+ *
+ * File metadata and searching it take database work instead. A search is priced
+ * by its time in the database, which goes from a few ms to seconds with the
+ * number of files it looks at.
  */
 export const STORAGE_OP_COSTS = {
     'storage:write:ops': toMicroCents(0.01 / 1000),
     'storage:read:ops': toMicroCents(0.001 / 1000),
     'storage:delete:ops': 0,
+    'storage:metadata:write': toMicroCents(0.015 / 1000),
+    'storage:search:ms': toMicroCents(0.0002 / 1000),
 } as const;
 
 export type StorageOpUsageType = keyof typeof STORAGE_OP_COSTS;
@@ -59,4 +65,6 @@ export const STORAGE_OP_USAGE_TYPES: Record<
     write: 'storage:write:ops',
     read: 'storage:read:ops',
     delete: 'storage:delete:ops',
+    metadataWrite: 'storage:metadata:write',
+    searchMs: 'storage:search:ms',
 };

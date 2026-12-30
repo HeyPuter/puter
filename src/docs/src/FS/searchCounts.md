@@ -62,6 +62,7 @@ A rejection carries `{ message, code }`.
 | `dest_is_not_a_directory` | `path` is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |
 | `forbidden` | You can see the folder but can't read it. A scoped access token also gets this when it leaves out `path`. |
+| `insufficient_funds` | The user has no [usage credit](/rate-limits-and-quotas/#usage-credit) left. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
 
 ## Examples

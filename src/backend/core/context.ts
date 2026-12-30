@@ -201,6 +201,17 @@ export const runInDerivedContext = <T>(fn: () => T): T => {
 };
 
 /**
+ * Run `fn` as work of its own that a request only set off: it has the same
+ * actor, but what it does in storage isn't billed to that request.
+ */
+export const runApartFromRequest = <T>(fn: () => T): T =>
+    runInDerivedContext(() => {
+        const store = als.getStore();
+        if (store) delete store.known.req;
+        return fn();
+    });
+
+/**
  * Run `fn` inside a new context scope. Used by the request-context middleware
  * to wrap the remainder of the middleware/handler chain.
  */

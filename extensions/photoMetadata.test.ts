@@ -10,6 +10,7 @@ import {
     vi,
     type MockInstance,
 } from 'vitest';
+import { Context, runWithContext } from '../src/backend/core/context.ts';
 import type { PuterServer } from '../src/backend/server.ts';
 import {
     databaseNow,
@@ -33,6 +34,7 @@ type SetEmbedded = (
     entry: FSEntry,
     embedded: EmbeddedMetadata,
     contentKey: string,
+    options?: { isFree?: boolean },
 ) => Promise<boolean>;
 
 let server: PuterServer;
@@ -147,6 +149,22 @@ describe('photos as they are written', () => {
         expect(calls).toHaveLength(1);
         expect(calls[0]![1]).toEqual(EMPTY);
         expect(calls[0]![2]).toBe(await etagOf(entry));
+    });
+
+    it('reads apart from the request that wrote it', async () => {
+        const seen: unknown[] = [];
+        setEmbedded.mockImplementation(async () => {
+            seen.push(Context.get('req'));
+            return true;
+        });
+        await runWithContext({ req: {} as never }, async () => {
+            await write(
+                '/photo_owner/Pictures/apart.jpg',
+                fixture('all-blocks.jpg'),
+            );
+            await settle();
+        });
+        expect(seen).toEqual([undefined]);
     });
 
     it('leaves other files, and owners without a library, alone', async () => {
@@ -542,6 +560,32 @@ describe('the scan task', () => {
             changed!,
         ]);
         expect(values.get(changed!.uuid)!.title).toBeTruthy();
+    });
+
+    it('is free as part of making a library, and not when asked for', async () => {
+        const { fileMetadata, backgroundTasks } = server.services;
+        const entry = await write(
+            '/photo_owner/Pictures/first.jpg',
+            fixture('all-blocks.jpg'),
+        );
+        await settle();
+        setEmbedded.mockClear();
+        const isFree = () =>
+            storedFor(entry.uuid).map(([, , , options]) => options?.isFree);
+
+        await fileMetadata.scanHome(owner.id);
+        await backgroundTasks.sweep(FILE_METADATA_SCAN_TASK);
+        expect(isFree()).toEqual([true]);
+
+        const home = await server.stores.fsEntry.getRootEntryForUser(owner.id);
+        await fileMetadata.queueScan(home!);
+        await backgroundTasks.sweep(FILE_METADATA_SCAN_TASK);
+        expect(isFree()).toEqual([true, false]);
+
+        // One that the library is found to lack.
+        await fileMetadata.scanUnread([{ ...entry, contentKey: null }]);
+        await backgroundTasks.sweep(FILE_METADATA_SCAN_TASK);
+        expect(isFree()).toEqual([true, false, true]);
     });
 
     it('takes a single file as its root', async () => {
