@@ -406,6 +406,29 @@ describe('details of a file or folder', () => {
             expect(control('title').value).toBe('B');
         });
 
+        it('sends the last value again when the answer to an older one comes after it', async () => {
+            await open();
+            const store = setMetadata.getMockImplementation();
+            let arrive;
+            setMetadata.mockImplementationOnce(change => new Promise((resolve) => {
+                arrive = () => resolve(store(change));
+            }));
+            vi.useFakeTimers();
+            try {
+                commit('title', 'A');
+                commit('title', 'B');
+                await vi.advanceTimersByTimeAsync(10_000);
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(details.values.title).toBe('B');
+            arrive();
+            await settle();
+            expect(setMetadata.mock.calls.map(([{ changes }]) => changes.title)).toEqual(['A', 'B', 'B']);
+            expect(details.values.title).toBe('B');
+            expect(control('title').value).toBe('B');
+        });
+
         it('puts the old value back when that is entered again', async () => {
             await open();
             loseBothAnswers();
@@ -736,6 +759,16 @@ describe('details of a file or folder', () => {
         await settle();
         expect(setMetadata).toHaveBeenCalledWith({ uid: 'u1', changes: { tags: { add: ['late'] } } });
         expect(onLateError).toHaveBeenCalledWith('library_field_tags: gone');
+    });
+
+    it('reports a change that couldn’t be saved when the dialog closes', async () => {
+        await open();
+        setMetadata.mockRejectedValueOnce({ code: 'forbidden' });
+        commit('title', 'A');
+        await settle();
+        expect(onLateError).not.toHaveBeenCalled();
+        tab.destroy();
+        expect(onLateError).toHaveBeenCalledExactlyOnceWith('library_field_title: library_error_access');
     });
 
     it('takes back typed text on Escape without closing the dialog', async () => {

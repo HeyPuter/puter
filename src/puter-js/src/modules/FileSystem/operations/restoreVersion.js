@@ -22,13 +22,14 @@ import { defineOperation, targetOf } from './scaffold.js';
 const restoreVersion = defineOperation({
     positional: ['path', 'version'],
     request (options) {
+        const target = targetOf(options);
         if ( ! options.version ) {
             throw { message: '`version` must be provided.', code: 'invalid_request' };
         }
         return {
             endpoint: '/fs/versions/restore',
             feature: 'Earlier versions of files',
-            body: { ...targetOf(options), version: options.version },
+            body: { ...target, version: options.version },
             transform: (/** @type {Record<string, unknown>} */ response) => {
                 // The cached entry still has the replaced size and time.
                 // Cached under whatever spelling each caller used.

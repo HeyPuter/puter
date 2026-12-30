@@ -25,7 +25,8 @@ import { isRefusal } from './errors.js';
 const MAX_ITEMS_PER_CHANGE = 500;
 /** Fields one request counts the values of. */
 export const MAX_COUNTED_FIELDS = 10;
-/** Counts one account gets at a time; the next are refused. */
+/** Searches, and counts, that one account gets at a time; the next are refused. */
+const SEARCHES_AT_ONCE = 2;
 const COUNTS_AT_ONCE = 2;
 
 /**
@@ -43,7 +44,7 @@ export const libraryEnabled = (part) => window.gui_params?.file_library?.[part] 
  * @param {number} atOnce
  * @returns {<T>(send: () => Promise<T>, isWanted: () => boolean) => Promise<T|null>} Null for one not sent
  */
-export const createQueue = (atOnce) => {
+const createQueue = (atOnce) => {
     let open = 0;
     const waiting = [];
     return async (send, isWanted) => {
@@ -60,6 +61,8 @@ export const createQueue = (atOnce) => {
 };
 
 const countInTurn = createQueue(COUNTS_AT_ONCE);
+/** For every `puter.fs.search`. */
+export const searchInTurn = createQueue(SEARCHES_AT_ONCE);
 
 /**
  * How many files a search finds, and which values their fields have. Waits its

@@ -9,11 +9,11 @@ const LINK_SHARE_SUBSCRIPTION_MESSAGE =
     'Sharing with anyone who has the link requires a subscription.';
 
 /**
- * The API origin each file system module last found to know such links.
+ * Each file system module's check of the API origin it last asked.
  *
- * @type {WeakMap<object, string>}
+ * @type {WeakMap<object, { origin: string, check: Promise<void> }>}
  */
-const serversWithNoAccountLinks = new WeakMap();
+const noAccountLinkChecks = new WeakMap();
 
 /** Shaped like a real link's token, which gives it a rate limit of its own. */
 const unknownLinkToken = () => `${uuidv4()}.${`${uuidv4()}${uuidv4()}`.slice(0, 43)}`;
@@ -24,15 +24,12 @@ const noAccountUnsupported = () => ({
 });
 
 /**
- * Rejects unless the server knows links that need no account. One that doesn't
- * would ignore `requireAccount` and make a link that needs one, so this is
- * asked before the first such share: the route that opens these links answers
- * an unknown one with `link_not_found`.
+ * Rejects unless the server knows links that need no account: the route that
+ * opens them answers an unknown one with `link_not_found`.
  *
  * @this {import('../index.js').PuterJSFileSystemModule}
  */
-async function assertNoAccountLinks () {
-    if ( serversWithNoAccountLinks.get(this) === this.APIOrigin ) return;
+async function checkNoAccountLinks () {
     try {
         await fsRequest.call(this, {
             endpoint: `/share/public/${unknownLinkToken()}`,
@@ -41,13 +38,31 @@ async function assertNoAccountLinks () {
         });
     } catch (e) {
         const code = /** @type {{ code?: string }} */ (e)?.code;
-        if ( code === 'link_not_found' ) {
-            serversWithNoAccountLinks.set(this, this.APIOrigin);
-            return;
-        }
+        if ( code === 'link_not_found' ) return;
         if ( code !== 'not_found' ) throw e;
     }
     throw noAccountUnsupported();
+}
+
+/**
+ * Runs that check before the first such share, once. A server that doesn't know
+ * these links would ignore `requireAccount` and make one that needs an account.
+ *
+ * @this {import('../index.js').PuterJSFileSystemModule}
+ */
+async function assertNoAccountLinks () {
+    const origin = this.APIOrigin;
+    let asked = noAccountLinkChecks.get(this);
+    if ( asked?.origin !== origin ) {
+        asked = { origin, check: checkNoAccountLinks.call(this) };
+        noAccountLinkChecks.set(this, asked);
+    }
+    try {
+        await asked.check;
+    } catch (e) {
+        if ( noAccountLinkChecks.get(this) === asked ) noAccountLinkChecks.delete(this);
+        throw e;
+    }
 }
 
 /**
@@ -89,15 +104,15 @@ async function withdraw (rows) {
  *   (
  *     path: string,
  *     recipient: ShareRecipient | ShareRecipient[],
- *     mode?: ShareMode,
- *     success?: (value: Share[]) => void,
- *     error?: (reason: unknown) => void,
+ *     mode: ShareMode | undefined,
+ *     options: ShareOptions,
  *   ): Promise<Share[]>,
  *   (
  *     path: string,
  *     recipient: ShareRecipient | ShareRecipient[],
- *     mode: ShareMode | undefined,
- *     options: ShareOptions,
+ *     mode?: ShareMode,
+ *     success?: (value: Share[]) => void,
+ *     error?: (reason: unknown) => void,
  *   ): Promise<Share[]>,
  * }}
  */

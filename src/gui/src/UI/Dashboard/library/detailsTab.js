@@ -122,15 +122,30 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         }
     };
 
+    /** What was entered last in each field. */
+    const entered = new Map();
+    let sent = 0;
+    let lastAnswered = 0;
+
     const save = async (row, change) => {
         const { name } = row.field;
         const enteredAt = Date.now();
+        const nth = ++sent;
+        entered.set(name, change);
         row.unanswered++;
         row.setBusy(true);
         const send = async () => {
             let refusal = '';
             try {
                 const { values } = await store({ [name]: change }, enteredAt);
+                if ( nth < lastAnswered ) {
+                    // A later change stopped waiting for this one, which may
+                    // have undone it: what was entered last goes out again.
+                    row.unanswered--;
+                    save(rows.get(name), entered.get(name));
+                    return;
+                }
+                lastAnswered = nth;
                 takeOver(name, values);
             } catch ( err ) {
                 refusal = errorText(err);
@@ -356,8 +371,9 @@ export const createDetailsTab = ({ panel, file, canWrite, onChanged, onLateError
         destroy () {
             // Leaving a field saves it, and closing leaves it.
             if ( panel.contains(document.activeElement) ) document.activeElement.blur();
-            for ( const { field, problem } of rows.values() ) {
-                if ( problem ) onLateError?.(`${fieldLabel(field.name)}: ${problem}`);
+            for ( const { field, problem, refusal, unanswered } of rows.values() ) {
+                const why = problem || (unanswered === 0 && refusal);
+                if ( why ) onLateError?.(`${fieldLabel(field.name)}: ${why}`);
             }
             abort.abort();
             if ( previewUrl ) URL.revokeObjectURL(previewUrl);

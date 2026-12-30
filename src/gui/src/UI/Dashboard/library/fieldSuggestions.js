@@ -18,7 +18,7 @@
  */
 
 import { fieldLabel, fieldsToShow, MEASURED_FIELDS, STANDARD_FIELDS } from './fields.js';
-import { countMatches } from './libraryClient.js';
+import { countMatches, searchInTurn } from './libraryClient.js';
 
 /** Files near an item whose own fields are looked at. */
 const FILES_NEARBY = 100;
@@ -57,7 +57,8 @@ export const createFieldSuggestions = ({ folder }) => {
         learn(fields.filter(({ name }) => name !== 'kind'));
     };
     const learnNearby = async () => {
-        const { items } = await puter.fs.search({ query: '', path: folder, limit: FILES_NEARBY, customMetadata: true });
+        const nearby = { query: '', path: folder, limit: FILES_NEARBY, customMetadata: true };
+        const { items } = await searchInTurn(() => puter.fs.search(nearby), () => true);
         for ( const item of items ) learn(fieldsToShow(item.customMetadata ?? {}));
     };
     // One that can't be had leaves fewer to suggest.

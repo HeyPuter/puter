@@ -17,12 +17,10 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { createQueue } from './libraryClient.js';
+import { searchInTurn } from './libraryClient.js';
 
 /** The most one request answers. */
 const MOST_AT_ONCE = 200;
-/** Searches one account gets at a time; the next are refused. */
-const SEARCHES_AT_ONCE = 2;
 
 const IDLE = { loading: false, searching: false, paused: false, indexing: false, sharesOmitted: false, more: false, error: null };
 
@@ -51,7 +49,6 @@ export const createResultsLoader = ({ search, accepts = () => true, onItems, onS
     let found = [];
     let wanted = 1;
     let state = IDLE;
-    const inTurn = createQueue(SEARCHES_AT_ONCE);
 
     const update = (changes) => {
         state = { ...state, ...changes };
@@ -66,7 +63,7 @@ export const createResultsLoader = ({ search, accepts = () => true, onItems, onS
         update({ loading: true, searching: state.paused, paused: false, error: null });
         try {
             for ( ;; ) {
-                const page = await inTurn(() => search({
+                const page = await searchInTurn(() => search({
                     ...params,
                     limit: Math.min(MOST_AT_ONCE, Math.max(pageSize, wanted - found.length)),
                     ...(cursor ? { cursor } : {}),

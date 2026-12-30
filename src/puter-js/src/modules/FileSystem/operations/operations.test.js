@@ -1155,6 +1155,7 @@ describe('metadata reads and folder fields', () => {
         ['scanMetadata', {}],
         ['listVersions', {}],
         ['restoreVersion', { version: 'v1' }],
+        ['restoreVersion', {}],
     ])('%s rejects when no item is named, without a request', async (name, options) => {
         const missing = { message: 'Either path or uid must be provided.', code: 'NO_PATH_OR_UID' };
         await expect(fs[name](options)).rejects.toEqual(missing);
@@ -1264,6 +1265,22 @@ describe('a server without the newer features', () => {
         };
         await expect(fs.share(link)).rejects.toMatchObject({ code: 'not_enabled' });
         expect(FakeXHR.requests.every((r) => r.url.includes('/share/public/'))).toBe(true);
+    });
+
+    it('asks the server about such links once, also for shares made together, and again after a failure', async () => {
+        let status = 500;
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( ! xhr.url.includes('/share/public/') ) return { status: 'success', results: [{ status: 'success', anyone: true, requireAccount: false }] };
+            xhr.status = status;
+            return { code: status === 404 ? 'link_not_found' : 'internal_error' };
+        };
+        const questions = () => FakeXHR.requests.filter((r) => r.url.includes('/share/public/')).length;
+        await expect(fs.share(link)).rejects.toMatchObject({ code: 'internal_error' });
+        expect(questions()).toBe(1);
+        status = 404;
+        await Promise.all([fs.share(link), fs.share(link)]);
+        await fs.share(link);
+        expect(questions()).toBe(2);
     });
 
     it('takes back a link made as one that needs an account', async () => {
